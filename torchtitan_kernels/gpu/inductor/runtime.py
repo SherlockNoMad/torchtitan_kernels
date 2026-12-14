@@ -4,53 +4,53 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Runtime for kernels frozen from Inductor's output of a torchtitan region.
+"""Runtime for kernels frozen from Inductor's output of a torchtitan function.
 
-``dump_local_compile.py`` compiles a torchtitan ``local_compile`` region
-with Inductor at one input specialization and writes the result to a kernel's
-``generated/`` folder: Inductor's forward and backward wrapper code and its
-Triton kernels, each kernel pinned to the launch config Inductor chose. Nothing
-here runs Dynamo, AOTAutograd, or Inductor; the only compiler at run time is
-Triton, building the frozen kernel source.
+``generate`` compiles the eager torchtitan function a ``@kernel_override``
+declares with Inductor and writes one module per specialization to the kernel's
+``generated/``. A module holds Inductor's Triton kernels, each pinned to the
+launch config Inductor chose, and two functions transcribed from Inductor's
+wrapper code:
 
-This module provides:
+- ``forward(primals) -> outputs``: the function's forward on its tensor inputs.
+  Returns the distinct tensors it produces: the function's outputs and what
+  backward needs. None aliases an input or
+  another output, as custom ops require.
+- ``backward(primals, forward_outputs, tangents) -> grads``: rebuilds what
+  forward saved (views of the inputs included), runs the backward, and returns
+  the distinct gradient tensors.
 
-- what the generated modules call, under Inductor's names
-  (``empty_strided_cuda``, ``reinterpret_tensor``, ...), using public torch and
-  Triton APIs only;
-- ``frozen_kernel``, which pins a ``@triton.jit`` kernel to one launch config;
-- ``FrozenRegion``, which runs a kernel's generated modules as a forward and a
-  backward custom op under one ``autograd.Function``.
+Sizes Inductor compiled as symbolic (a dynamic token count, a stride) are
+recomputed inside these functions from their inputs, so one specialization
+covers every value of them, as a hand-written kernel that takes them as
+runtime arguments would. Metadata:
 
-A generated module is the region at one specialization. Its metadata replays
-the forward/backward split AOTAutograd chose: ``FORWARD_RETURNS`` describes
-Inductor's forward outputs (the region's ``NUM_OUTPUTS`` outputs, then the
-tensors saved for backward), and ``BACKWARD_RETURNS`` the gradient of each
-input. Each entry is ``None``, or ``(kind, index, view)``: ``kind`` is
-``"arg"`` (the function's ``index``-th argument) or ``"buffer"`` (its
-``index``-th returned buffer), and ``view`` is ``None`` or the
-``(size, stride, offset)`` view of it. Custom ops can't return aliases of their
-inputs or of each other, so each op returns every distinct buffer view once,
-and the backward op rebuilds the saved views of the forward's inputs itself.
+- ``INPUTS``: the ``(sizes, strides, dtype)`` pattern each input must match.
+  An entry is an int, or a string naming a symbolic expression (``"s47"``,
+  ``"4*s86"``).
+- ``OUTPUTS``: for each function output, its index in ``forward``'s outputs.
+- ``GRADS``: for each input, its gradient's index in ``backward``'s outputs, or
+  ``None``.
+
+Nothing here runs Dynamo, AOTAutograd, or Inductor; the only compiler at run
+time is Triton, building the frozen kernel source.
 """
 
+import ast
 import hashlib
 import importlib
 import json
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import torch
 import triton
+from torch._subclasses.fake_tensor import is_fake
 
 # One namespace per backend, so two backends can each have a "swiglu" op.
 _OP_NAMESPACE = "torchtitan_kernels_gpu_inductor"
-
-_Layout = tuple[tuple[int, ...], tuple[int, ...]]
-_Entry = tuple[str, int, tuple[tuple[int, ...], tuple[int, ...], int] | None] | None
 
 
 # ---------------------------------------------------------------------------
@@ -70,6 +70,16 @@ def reinterpret_tensor(
 ) -> torch.Tensor:
     """View ``base``, with ``offset`` elements past its storage offset."""
     return base.as_strided(size, stride, base.storage_offset() + offset)
+
+
+def as_layout(
+    tensor: torch.Tensor, size: Sequence[int], stride: Sequence[int]
+) -> torch.Tensor:
+    """Copy a tangent into the layout the backward was compiled for, if needed."""
+    if tuple(tensor.stride()) == tuple(stride):
+        return tensor
+    out = torch.empty_strided(size, stride, dtype=tensor.dtype, device=tensor.device)
+    return out.copy_(tensor)
 
 
 def assert_size_stride(
@@ -99,7 +109,8 @@ class FrozenTritonKernel:
     """A ``@triton.jit`` kernel launched with one fixed config.
 
     ``run(*args)`` takes the kernel's non-constexpr arguments, as Inductor's
-    launcher does, and launches on the current stream.
+    launcher does, and launches on the current stream. With fake tensors (a
+    custom op's fake implementation, tracing) it launches nothing.
     """
 
     def __init__(
@@ -141,6 +152,8 @@ class FrozenTritonKernel:
         return (x, y)
 
     def run(self, *args: Any) -> None:
+        if any(isinstance(a, torch.Tensor) and is_fake(a) for a in args):
+            return
         self.fn[self._grid(args)](*args, **self.launch_kwargs)
 
 
@@ -172,102 +185,86 @@ def frozen_kernel(
 # ---------------------------------------------------------------------------
 
 
-def specialization_key(
-    tensors: Sequence[torch.Tensor],
-) -> tuple[tuple[tuple[int, ...], tuple[int, ...], torch.dtype], ...]:
-    return tuple((tuple(t.shape), tuple(t.stride()), t.dtype) for t in tensors)
+def _is_symbol(entry: Any) -> bool:
+    return isinstance(entry, str) and entry.isidentifier()
 
 
-def _view(base: torch.Tensor, view: Any) -> torch.Tensor:
-    return base if view is None else reinterpret_tensor(base, *view)
+# A compiled ``INPUTS`` entry: an int, a symbol name, or an expression of the
+# symbols, compiled to a function of them.
+_Entry = int | str | Callable[..., int]
 
 
-def _as_layout(tensor: torch.Tensor, layout: _Layout | None) -> torch.Tensor:
-    """Copy a tangent into the layout the backward was compiled for."""
-    if layout is None or (
-        tuple(tensor.shape) == layout[0] and tuple(tensor.stride()) == layout[1]
-    ):
-        return tensor
-    return torch.empty_strided(
-        layout[0], layout[1], dtype=tensor.dtype, device=tensor.device
-    ).copy_(tensor)
+def _compile_inputs(
+    inputs: Sequence[tuple[tuple[Any, ...], tuple[Any, ...], torch.dtype]],
+) -> list[tuple[list[_Entry], int, torch.dtype]]:
+    """Compile an ``INPUTS`` pattern's expressions once, at load time.
 
-
-@dataclass(frozen=True)
-class _Returns:
-    """How a custom op returns one generated function's buffer entries.
-
-    The op returns each distinct ``(buffer, view)`` once, already viewed, so
-    nothing outside it needs the views (which need ``storage_offset``, an op
-    torch.compile can't trace). ``index[i]`` is the op output for entry ``i``,
-    or ``None`` for an ``"arg"`` or ``None`` entry.
+    Matching then runs no ``eval``, so it traces under ``torch.compile``.
     """
-
-    outputs: tuple[tuple[int, Any], ...]
-    index: tuple[int | None, ...]
-    layouts: tuple[tuple[tuple[int, ...], tuple[int, ...], torch.dtype], ...]
-
-    @staticmethod
-    def of(entries: Sequence[_Entry], buffers: Sequence[Any]) -> "_Returns":
-        outputs: list[tuple[int, Any]] = []
-        index: list[int | None] = []
-        for entry in entries:
-            if entry is None or entry[0] == "arg":
-                index.append(None)
+    symbols = sorted(
+        {e for sizes, strides, _ in inputs for e in (*sizes, *strides) if _is_symbol(e)}
+    )
+    compiled = []
+    for sizes, strides, dtype in inputs:
+        entries: list[_Entry] = []
+        for entry in (*sizes, *strides):
+            if isinstance(entry, int) or _is_symbol(entry):
+                entries.append(entry)
                 continue
-            key = (entry[1], entry[2])
-            if key not in outputs:
-                outputs.append(key)
-            index.append(outputs.index(key))
-        layouts = []
-        for buffer, view in outputs:
-            size, stride, dtype = buffers[buffer]
-            layouts.append(
-                (size, stride, dtype) if view is None else (view[0], view[1], dtype)
+            names = {
+                node.id
+                for node in ast.walk(ast.parse(entry, mode="eval"))
+                if isinstance(node, ast.Name)
+            }
+            if not names <= set(symbols):
+                raise ValueError(
+                    f"INPUTS expression {entry!r} uses sizes no input binds: "
+                    f"{sorted(names - set(symbols))}"
+                )
+            entries.append(
+                eval(
+                    f"lambda {', '.join(symbols)}: {entry}", {"__builtins__": {}}
+                )  # noqa: S307
             )
-        return _Returns(tuple(outputs), tuple(index), tuple(layouts))
-
-    def select(self, buffers: Sequence[torch.Tensor]) -> list[torch.Tensor]:
-        return [_view(buffers[b], view) for b, view in self.outputs]
-
-    def fake(self, device: torch.device) -> list[torch.Tensor]:
-        return [
-            torch.empty_strided(size, stride, dtype=dtype, device=device)
-            for size, stride, dtype in self.layouts
-        ]
+        compiled.append((entries, len(sizes), dtype))
+    return compiled
 
 
-class _Specialization:
-    """A generated module plus how the region's custom ops return its outputs."""
+def _matches(
+    pattern: list[tuple[list[_Entry], int, torch.dtype]],
+    tensors: Sequence[torch.Tensor],
+) -> bool:
+    """Whether ``tensors`` fit a compiled ``INPUTS`` pattern, binding its symbols."""
+    if len(pattern) != len(tensors):
+        return False
+    pairs = []
+    for (entries, ndim, dtype), t in zip(pattern, tensors):
+        if t.dtype != dtype or t.dim() != ndim:
+            return False
+        pairs += zip(entries, (*t.shape, *t.stride()))
+    symbols: dict[str, int] = {}
+    for want, got in pairs:
+        if isinstance(want, str) and symbols.setdefault(want, got) != got:
+            return False
+    # Dynamo compiles a symbol on the assumption that it is not 0 or 1.
+    if any(value < 2 for value in symbols.values()):
+        return False
+    return all(
+        (want if isinstance(want, int) else want(**symbols)) == got
+        for want, got in pairs
+        if not isinstance(want, str)
+    )
 
-    def __init__(self, module: ModuleType) -> None:
-        self.module = module
-        self.num_outputs = module.NUM_OUTPUTS
-        self.forward_returns = _Returns.of(
-            module.FORWARD_RETURNS, module.FORWARD_BUFFERS
-        )
-        self.backward_returns = _Returns.of(
-            module.BACKWARD_RETURNS, module.BACKWARD_BUFFERS
-        )
-        if any(e is not None and e[0] == "arg" for e in module.BACKWARD_RETURNS) or any(
-            e[0] == "arg" for e in module.FORWARD_RETURNS[: self.num_outputs]
-        ):
-            # TODO: support outputs and gradients that alias inputs.
-            raise ValueError(f"{module.__name__}: outputs that alias inputs")
 
-    def saved(
-        self, primals: Sequence[torch.Tensor], forward_outputs: Sequence[torch.Tensor]
-    ) -> list[torch.Tensor]:
-        """What forward saved for backward, in the generated backward's order."""
-        saved = []
-        entries = self.module.FORWARD_RETURNS
-        for i in range(self.num_outputs, len(entries)):
-            kind, index, view = entries[i]
-            if kind == "arg":
-                saved.append(_view(primals[index], view))
-            else:
-                saved.append(forward_outputs[self.forward_returns.index[i]])
-        return saved
+def _num_symbols(module: ModuleType) -> int:
+    return len(
+        {
+            e
+            for sizes, strides, _ in module.INPUTS
+            for e in (*sizes, *strides)
+            if _is_symbol(e)
+        }
+    )
 
 
 class _FrozenRegionFunction(torch.autograd.Function):
@@ -275,38 +272,35 @@ class _FrozenRegionFunction(torch.autograd.Function):
     def forward(  # pyrefly: ignore [bad-override]
         ctx: Any, region: "FrozenRegion", specialization: str, *primals: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
-        spec = region.specializations[specialization]
+        module = region.specializations[specialization]
         outputs = region.forward_op(specialization, list(primals))
         ctx.region = region
         ctx.specialization = specialization
         ctx.num_primals = len(primals)
         ctx.save_for_backward(*primals, *outputs)
-        return tuple(outputs[i] for i in spec.forward_returns.index[: spec.num_outputs])
+        return tuple(outputs[i] for i in module.OUTPUTS)
 
     @staticmethod
     def backward(ctx: Any, *tangents: torch.Tensor) -> tuple[torch.Tensor | None, ...]:
-        spec = ctx.region.specializations[ctx.specialization]
+        module = ctx.region.specializations[ctx.specialization]
         saved = ctx.saved_tensors
         primals, outputs = saved[: ctx.num_primals], saved[ctx.num_primals :]
         grads = ctx.region.backward_op(
             ctx.specialization, list(primals), list(outputs), list(tangents)
         )
-        return (
-            None,
-            None,
-            *(None if i is None else grads[i] for i in spec.backward_returns.index),
-        )
+        return (None, None, *(None if i is None else grads[i] for i in module.GRADS))
 
 
 class FrozenRegion:
-    """A torchtitan region's frozen forward and backward, as custom ops.
+    """A torchtitan function's frozen forward and backward, as custom ops.
 
     Loads every specialization listed in the kernel's ``manifest.json``,
     checking each generated file against its recorded sha256, and registers
-    ``torchtitan_kernels_gpu_inductor::{name}_forward`` and ``..._backward``. Calling
-    the region with tensors of a specialization it lacks raises ``ValueError``,
-    as does running it on a GPU or Triton version other than the manifest's
-    target: its bitwise contract was verified only there.
+    ``torchtitan_kernels_gpu_inductor::{name}_forward`` and ``..._backward``.
+    Inputs that fit no specialization raise ``ValueError``, as does running on
+    a GPU or Triton version other than the manifest's target: the kernel's
+    numerics were verified only there. When several specializations fit, the
+    one with the fewest symbolic sizes runs.
 
     Args:
         name: Op name prefix, unique in ``torchtitan_kernels_gpu_inductor``.
@@ -317,33 +311,37 @@ class FrozenRegion:
     def __init__(self, name: str, package: str) -> None:
         package_dir = Path(importlib.import_module(package).__file__).parent
         self.manifest = json.loads((package_dir / "manifest.json").read_text())
-        self.specializations: dict[str, _Specialization] = {}
-        self._by_key: dict[Any, str] = {}
+        self.specializations: dict[str, ModuleType] = {}
         for spec, info in self.manifest["specializations"].items():
             path = package_dir / info["file"]
             sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
             if sha256 != info["sha256"]:
                 raise ValueError(
                     f"{path} does not match its manifest sha256; regenerate it with "
-                    "dump_local_compile instead of editing it."
+                    "torchtitan_kernels.gpu.inductor.generate instead of editing it."
                 )
             module = importlib.import_module(f"{package}.generated.{spec}")
-            self.specializations[spec] = _Specialization(module)
-            self._by_key[tuple(module.INPUTS)] = spec
+            self.specializations[spec] = module
+        self._patterns = {
+            spec: _compile_inputs(module.INPUTS)
+            for spec, module in self.specializations.items()
+        }
+        # Most specific first, so a static specialization beats a dynamic one.
+        self._search_order = sorted(
+            self.specializations, key=lambda s: _num_symbols(self.specializations[s])
+        )
         self._target_checked = False
 
         def forward(
             specialization: str, primals: list[torch.Tensor]
         ) -> list[torch.Tensor]:
             self._check_target()
-            spec = self.specializations[specialization]
-            return spec.forward_returns.select(spec.module.forward(list(primals)))
+            return self.specializations[specialization].forward(primals)
 
         def forward_fake(
             specialization: str, primals: list[torch.Tensor]
         ) -> list[torch.Tensor]:
-            spec = self.specializations[specialization]
-            return spec.forward_returns.fake(primals[0].device)
+            return self.specializations[specialization].forward(primals)
 
         def backward(
             specialization: str,
@@ -352,12 +350,8 @@ class FrozenRegion:
             tangents: list[torch.Tensor],
         ) -> list[torch.Tensor]:
             self._check_target()
-            spec = self.specializations[specialization]
-            args = spec.saved(primals, forward_outputs) + [
-                _as_layout(t, layout)
-                for t, layout in zip(tangents, spec.module.TANGENTS, strict=True)
-            ]
-            return spec.backward_returns.select(spec.module.backward(args))
+            module = self.specializations[specialization]
+            return module.backward(primals, forward_outputs, tangents)
 
         def backward_fake(
             specialization: str,
@@ -365,8 +359,8 @@ class FrozenRegion:
             forward_outputs: list[torch.Tensor],
             tangents: list[torch.Tensor],
         ) -> list[torch.Tensor]:
-            spec = self.specializations[specialization]
-            return spec.backward_returns.fake(primals[0].device)
+            module = self.specializations[specialization]
+            return module.backward(primals, forward_outputs, tangents)
 
         self.forward_op = torch.library.custom_op(
             f"{_OP_NAMESPACE}::{name}_forward",
@@ -395,23 +389,26 @@ class FrozenRegion:
             if value != target[key]:
                 raise ValueError(
                     f"Kernel verified for {key}={target[key]}, running with "
-                    f"{key}={value}. Regenerate it with dump_local_compile "
-                    "on this target."
+                    f"{key}={value}. Regenerate it with "
+                    "torchtitan_kernels.gpu.inductor.generate on this target."
                 )
         self._target_checked = True
 
     def specialization(self, primals: Sequence[torch.Tensor]) -> str:
-        """Name of the specialization for ``primals``; raises if there is none."""
-        key = specialization_key(primals)
-        spec = self._by_key.get(key)
-        if spec is None:
-            raise ValueError(
-                f"No frozen specialization for inputs {key}; available: "
-                f"{sorted(self._by_key.values())}. Add one to the kernel's dump.py "
-                "and run dump_local_compile."
+        """Name of the specialization that runs ``primals``; raises if none fits."""
+        for spec in self._search_order:
+            if _matches(self._patterns[spec], primals):
+                return spec
+        found = [(tuple(t.shape), tuple(t.stride()), t.dtype) for t in primals]
+        raise ValueError(
+            f"No frozen specialization fits inputs {found}; available: "
+            + "; ".join(
+                f"{s}: {self.specializations[s].INPUTS}" for s in self._search_order
             )
-        return spec
+            + ". Add one to the kernel's recipe.py and run "
+            "torchtitan_kernels.gpu.inductor.generate."
+        )
 
     def __call__(self, *primals: torch.Tensor) -> tuple[torch.Tensor, ...]:
-        """Run the region on its tensor inputs, in Inductor's forward order."""
+        """Run the frozen function on its tensor inputs."""
         return _FrozenRegionFunction.apply(self, self.specialization(primals), *primals)

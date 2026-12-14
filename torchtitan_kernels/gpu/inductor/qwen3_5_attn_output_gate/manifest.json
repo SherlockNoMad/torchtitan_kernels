@@ -1,0 +1,30 @@
+{
+  "kernel_override": "qwen3_5_attn_output_gate",
+  "reference": "torchtitan.models.qwen3_5.model.Qwen35Attention._apply_output_gate",
+  "torchtitan_revision": "29214366c4a87c317a4e50c218e01f40c77170e0",
+  "inductor_config": {
+    "strict_pointwise": true
+  },
+  "decompositions": [
+    "aten.sigmoid_backward.default"
+  ],
+  "target": {
+    "gpu": "NVIDIA GB300",
+    "compute_capability": [
+      10,
+      3
+    ],
+    "triton": "3.8.0",
+    "torch": "2.16.0a0+git3c53c6f"
+  },
+  "specializations": {
+    "h4_v64_bf16": {
+      "file": "generated/h4_v64_bf16.py",
+      "sha256": "a26e881fc96f09dd24b175aaa87bb5a58939f81534b4f417fad6822a063f7114"
+    },
+    "h16_v256_bf16": {
+      "file": "generated/h16_v256_bf16.py",
+      "sha256": "7cd6e534b27857f959bde637e93742893d78f3555423ff15665b495d98e30274"
+    }
+  }
+}
