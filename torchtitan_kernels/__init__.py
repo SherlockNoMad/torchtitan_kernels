@@ -4,7 +4,10 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Opt-in kernels for torchtitan, one subpackage per hardware backend.
+"""Opt-in kernels for torchtitan.
 
-Importing this package loads no kernels; each kernel loads when imported.
+``interfaces/`` has one module per op: its native (eager PyTorch) reference,
+the backends that implement it, and the numerics each backend declares.
+``kernels/`` has one subpackage per backend. Importing this package loads no
+kernels; an op's interface loads its backends when imported.
 """

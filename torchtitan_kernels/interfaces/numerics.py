@@ -4,7 +4,7 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""The numerics a kernel declares. Every kernel, on every backend, declares all three."""
+"""The numerics each backend of an op declares. Every backend declares all three."""
 
 from dataclasses import dataclass
 
@@ -15,28 +15,29 @@ from torchtitan.distributed.batch_invariant import is_in_batch_invariant_mode
 
 @dataclass(frozen=True, kw_only=True)
 class Numerics:
-    """What a kernel guarantees about its outputs and gradients.
+    """What a backend guarantees about an op's outputs and gradients.
 
-    Each claim is checked by the kernel's tests at its specializations, on the
-    target in its ``manifest.json``.
+    Each claim is checked by the op's tests, for the backend's supported inputs
+    and target.
     """
 
     is_deterministic: bool
     """The same inputs give the same bits, run to run and rank to rank."""
 
     is_bitwise: bool
-    """Outputs and gradients are bitwise identical to the eager reference: the
-    overridden torchtitan function run without ``torch.compile``."""
+    """Outputs and gradients are bitwise identical to the op's native backend,
+    its eager PyTorch reference (which reproduces the torchtitan function the
+    op overrides)."""
 
     is_batch_invariant: bool
     """A token's outputs and gradients don't depend on the other tokens in the
     batch, or on how many there are."""
 
     def check(self) -> None:
-        """Raise if torchtitan runs in a mode this kernel doesn't support."""
+        """Raise if torchtitan runs in a mode this backend doesn't support."""
         if is_in_batch_invariant_mode() and not self.is_batch_invariant:
             raise ValueError(
-                "Kernel is not batch invariant; batch-invariant mode is on."
+                "Backend is not batch invariant; batch-invariant mode is on."
             )
         if torch.are_deterministic_algorithms_enabled() and not self.is_deterministic:
-            raise ValueError("Kernel is not deterministic; deterministic mode is on.")
+            raise ValueError("Backend is not deterministic; deterministic mode is on.")

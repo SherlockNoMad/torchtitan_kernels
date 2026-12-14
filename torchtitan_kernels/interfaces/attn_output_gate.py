@@ -1,0 +1,95 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Attention output gate: ``(out * sigmoid(gate))`` flattened to ``[T, H * V]``.
+
+Implements torchtitan's ``qwen3_5_attn_output_gate`` kernel override
+(``Qwen35Attention._apply_output_gate``)::
+
+    --override qwen3_5_attn_output_gate:torchtitan_kernels.interfaces.attn_output_gate.attn_output_gate
+
+Backends:
+    - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/attn_output_gate``). Default.
+
+Example:
+    >>> out_TD = attn_output_gate(out_THV, gate_THV)
+    >>> ref_TD = attn_output_gate(out_THV, gate_THV, backend="native")
+    >>> assert torch.equal(out_TD, ref_TD)  # INDUCTOR_TRITON declares is_bitwise
+"""
+
+import enum
+
+import torch
+
+from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.attn_output_gate import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
+
+
+class Backend(enum.Enum):
+    NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
+
+
+_DEFAULT_BACKEND: str = Backend.INDUCTOR_TRITON.value
+
+_NUMERICS: dict[str, Numerics] = {
+    Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+}
+
+
+def get_numerics(backend: str) -> Numerics:
+    """The numerics ``backend`` declares; its tests check each claim."""
+    return _NUMERICS[backend]
+
+
+def native_attn_output_gate(
+    out_THV: torch.Tensor, gate_THV: torch.Tensor
+) -> torch.Tensor:
+    """Reference implementation, in eager PyTorch.
+
+    The same ops as torchtitan's ``Qwen35Attention._apply_output_gate``, so
+    the same bits.
+    """
+    return (out_THV * torch.sigmoid(gate_THV)).reshape(out_THV.shape[0], -1)
+
+
+def attn_output_gate(
+    out_THV: torch.Tensor,
+    gate_THV: torch.Tensor,
+    *,
+    backend: str = _DEFAULT_BACKEND,
+) -> torch.Tensor:
+    """Gate the attention output and flatten heads into the feature dim.
+
+    Args:
+        out_THV: The inner attention output, ``[T, H, V]``.
+        gate_THV: The output gate, ``[T, H, V]``.
+        backend: ``"native"`` or ``"inductor_triton"``.
+
+    Returns:
+        ``(out_THV * sigmoid(gate_THV))`` as ``[T, H * V]``, forward and
+        backward, with the numerics ``get_numerics(backend)`` declares.
+
+    Raises:
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
+    """
+    if backend not in _NUMERICS:
+        raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
+    _NUMERICS[backend].check()
+    if backend == Backend.NATIVE.value:
+        return native_attn_output_gate(out_THV, gate_THV)
+    (out_TD,) = _INDUCTOR_TRITON_REGION(out_THV, gate_THV)
+    return out_TD

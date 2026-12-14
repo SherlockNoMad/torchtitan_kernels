@@ -4,10 +4,10 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Runtime for kernels frozen from Inductor's output of a torchtitan function.
+"""Runtime for kernels frozen from Inductor's output of an op's native reference.
 
-``generate`` compiles the eager torchtitan function a ``@kernel_override``
-declares with Inductor and writes one module per specialization to the kernel's
+``generate`` compiles an op's native reference (``interfaces/<op>.py``) with
+Inductor and writes one module per specialization to the kernel's
 ``generated/``. A module holds Inductor's Triton kernels, each pinned to the
 launch config Inductor chose, and two functions transcribed from Inductor's
 wrapper code:
@@ -49,8 +49,10 @@ import torch
 import triton
 from torch._subclasses.fake_tensor import is_fake
 
-# One namespace per backend, so two backends can each have a "swiglu" op.
-_OP_NAMESPACE = "torchtitan_kernels_gpu_inductor"
+_GENERATE = "torchtitan_kernels.kernels.inductor_triton.generate"
+
+# One namespace per backend, so two backends can each implement an op.
+_OP_NAMESPACE = "torchtitan_kernels_inductor_triton"
 
 
 # ---------------------------------------------------------------------------
@@ -292,45 +294,26 @@ class _FrozenRegionFunction(torch.autograd.Function):
 
 
 class FrozenRegion:
-    """A torchtitan function's frozen forward and backward, as custom ops.
+    """An op's frozen forward and backward, as custom ops.
 
-    Loads every specialization listed in the kernel's ``manifest.json``,
-    checking each generated file against its recorded sha256, and registers
-    ``torchtitan_kernels_gpu_inductor::{name}_forward`` and ``..._backward``.
+    Registers ``torchtitan_kernels_inductor_triton::{name}_forward`` and
+    ``..._backward``, and loads every specialization listed in the kernel's
+    ``manifest.json``, checking each generated file against its recorded
+    sha256. With no manifest (while ``generate`` rebuilds it), it loads none.
     Inputs that fit no specialization raise ``ValueError``, as does running on
     a GPU or Triton version other than the manifest's target: the kernel's
     numerics were verified only there. When several specializations fit, the
     one with the fewest symbolic sizes runs.
 
     Args:
-        name: Op name prefix, unique in ``torchtitan_kernels_gpu_inductor``.
+        name: Op name prefix, unique in ``torchtitan_kernels_inductor_triton``.
         package: Import path of the kernel package that holds ``manifest.json``
             and ``generated/``.
     """
 
     def __init__(self, name: str, package: str) -> None:
-        package_dir = Path(importlib.import_module(package).__file__).parent
-        self.manifest = json.loads((package_dir / "manifest.json").read_text())
-        self.specializations: dict[str, ModuleType] = {}
-        for spec, info in self.manifest["specializations"].items():
-            path = package_dir / info["file"]
-            sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
-            if sha256 != info["sha256"]:
-                raise ValueError(
-                    f"{path} does not match its manifest sha256; regenerate it with "
-                    "torchtitan_kernels.gpu.inductor.generate instead of editing it."
-                )
-            module = importlib.import_module(f"{package}.generated.{spec}")
-            self.specializations[spec] = module
-        self._patterns = {
-            spec: _compile_inputs(module.INPUTS)
-            for spec, module in self.specializations.items()
-        }
-        # Most specific first, so a static specialization beats a dynamic one.
-        self._search_order = sorted(
-            self.specializations, key=lambda s: _num_symbols(self.specializations[s])
-        )
-        self._target_checked = False
+        self.package = package
+        self.load()
 
         def forward(
             specialization: str, primals: list[torch.Tensor]
@@ -377,6 +360,36 @@ class FrozenRegion:
         )
         self.backward_op.register_fake(backward_fake)
 
+    def load(self) -> None:
+        """(Re)load the specializations in the kernel's ``manifest.json``."""
+        package_dir = Path(importlib.import_module(self.package).__file__).parent
+        manifest_path = package_dir / "manifest.json"
+        self.manifest = (
+            json.loads(manifest_path.read_text()) if manifest_path.exists() else None
+        )
+        self.specializations: dict[str, ModuleType] = {}
+        for spec, info in (self.manifest or {"specializations": {}})[
+            "specializations"
+        ].items():
+            path = package_dir / info["file"]
+            sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+            if sha256 != info["sha256"]:
+                raise ValueError(
+                    f"{path} does not match its manifest sha256; regenerate it with "
+                    f"{_GENERATE} instead of editing it."
+                )
+            module = importlib.import_module(f"{self.package}.generated.{spec}")
+            self.specializations[spec] = module
+        self._patterns = {
+            spec: _compile_inputs(module.INPUTS)
+            for spec, module in self.specializations.items()
+        }
+        # Most specific first, so a static specialization beats a dynamic one.
+        self._search_order = sorted(
+            self.specializations, key=lambda s: _num_symbols(self.specializations[s])
+        )
+        self._target_checked = False
+
     def _check_target(self) -> None:
         if self._target_checked:
             return
@@ -389,13 +402,16 @@ class FrozenRegion:
             if value != target[key]:
                 raise ValueError(
                     f"Kernel verified for {key}={target[key]}, running with "
-                    f"{key}={value}. Regenerate it with "
-                    "torchtitan_kernels.gpu.inductor.generate on this target."
+                    f"{key}={value}. Regenerate it with {_GENERATE} on this target."
                 )
         self._target_checked = True
 
     def specialization(self, primals: Sequence[torch.Tensor]) -> str:
         """Name of the specialization that runs ``primals``; raises if none fits."""
+        if not self.specializations:
+            raise ValueError(
+                f"{self.package} has no generated specializations; run {_GENERATE}."
+            )
         for spec in self._search_order:
             if _matches(self._patterns[spec], primals):
                 return spec
@@ -405,8 +421,7 @@ class FrozenRegion:
             + "; ".join(
                 f"{s}: {self.specializations[s].INPUTS}" for s in self._search_order
             )
-            + ". Add one to the kernel's recipe.py and run "
-            "torchtitan_kernels.gpu.inductor.generate."
+            + f". Add one to the kernel's recipe.py and run {_GENERATE}."
         )
 
     def __call__(self, *primals: torch.Tensor) -> tuple[torch.Tensor, ...]:

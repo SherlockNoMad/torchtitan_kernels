@@ -4,17 +4,18 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""How ``torchtitan_kernels.gpu.inductor.generate`` generates this kernel."""
-
-import inspect
+"""How ``torchtitan_kernels.kernels.inductor_triton.generate`` generates this kernel."""
 
 import torch
 
-from torchtitan.models.qwen3_5.model import Qwen35Attention
+from torchtitan_kernels.interfaces.attn_output_gate import (
+    Backend,
+    get_numerics,
+    native_attn_output_gate,
+)
 
-KERNEL_OVERRIDE = "qwen3_5_attn_output_gate"
-# The eager function the override declares (unwrap the @kernel_override wrapper).
-REFERENCE = inspect.unwrap(Qwen35Attention._apply_output_gate)
+REFERENCE = native_attn_output_gate
+NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 
 # strict_pointwise makes Inductor round and compute as CUDA eager does (bf16
 # rounding between ops, accurate exp and division).
@@ -59,7 +60,7 @@ VERIFY_NUM_TOKENS = (2, 7, 1000, 8192)
 def make_primals(
     *, num_tokens: int, num_heads: int, head_dim: int, dtype: torch.dtype
 ) -> list[torch.Tensor]:
-    """``out_THV`` and ``gate_THV``, laid out as ``Qwen35Attention.forward`` makes them.
+    """``out_THV`` and ``gate_THV``, laid out as torchtitan's ``Qwen35Attention`` makes them.
 
     ``out_THV`` is the inner attention output (contiguous); ``gate_THV`` is the
     second half of the ``[T, H, 2V]`` query/gate projection, a strided view.
