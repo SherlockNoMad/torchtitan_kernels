@@ -19,7 +19,7 @@ from torchtitan_kernels.gpu.frozen_inductor import FrozenRegion
 from torchtitan_kernels.numerics import Numerics
 
 REGION = FrozenRegion("swiglu", __name__)
-NUMERICS = Numerics(deterministic=True, bitwise_with_eager=True, batch_invariant=True)
+NUMERICS = Numerics(is_deterministic=True, is_bitwise=True, is_batch_invariant=True)
 
 
 def swiglu(

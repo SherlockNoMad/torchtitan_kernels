@@ -50,7 +50,7 @@ class TestSwiGLU(unittest.TestCase):
             mismatched = (g != w).float().mean().item()
             self.assertTrue(torch.equal(g, w), f"{mismatched:.2e} of elements differ")
 
-    @unittest.skipUnless(swiglu.NUMERICS.bitwise_with_eager, "not declared")
+    @unittest.skipUnless(swiglu.NUMERICS.is_bitwise, "not declared")
     def test_bitwise_with_eager(self):
         for spec in dump.SPECIALIZATIONS:
             with self.subTest(spec=spec):
@@ -60,7 +60,7 @@ class TestSwiGLU(unittest.TestCase):
                     _forward_backward(dump.call_eager, primals, tangents),
                 )
 
-    @unittest.skipUnless(swiglu.NUMERICS.deterministic, "not declared")
+    @unittest.skipUnless(swiglu.NUMERICS.is_deterministic, "not declared")
     def test_deterministic(self):
         primals, tangents = self._inputs("t16384_f768_bf16")
         self.assert_bitwise(
@@ -68,7 +68,7 @@ class TestSwiGLU(unittest.TestCase):
             _forward_backward(_kernel, primals, tangents),
         )
 
-    @unittest.skipUnless(swiglu.NUMERICS.batch_invariant, "not declared")
+    @unittest.skipUnless(swiglu.NUMERICS.is_batch_invariant, "not declared")
     def test_batch_invariant(self):
         # The first 8192 tokens give the same outputs and gradients whether
         # they run alone or in a 16384-token batch.

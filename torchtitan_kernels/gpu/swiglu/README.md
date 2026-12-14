@@ -27,7 +27,7 @@ Other shapes raise `ValueError`; add them to `dump.py` and regenerate.
 
 ## Numerics
 
-`NUMERICS = Numerics(deterministic=True, bitwise_with_eager=True, batch_invariant=True)`:
+`NUMERICS = Numerics(is_deterministic=True, is_bitwise=True, is_batch_invariant=True)`:
 
 | Property | Holds | Why |
 |---|---|---|

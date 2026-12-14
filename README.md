@@ -51,12 +51,12 @@ A kernel is a callable that takes the overridden function's arguments
   kernel, so forward and backward are both replaced.
 - **Declares its numerics.** Every kernel declares all three properties in a
   `Numerics` record (`torchtitan_kernels/numerics.py`):
-  - **deterministic** -- the same inputs give the same bits, run to run and
+  - **`is_deterministic`** -- the same inputs give the same bits, run to run and
     rank to rank;
-  - **bitwise with eager** -- outputs and gradients are bitwise identical to
+  - **`is_bitwise`** -- outputs and gradients are bitwise identical to
     the eager reference, the overridden torchtitan function run without
     `torch.compile`;
-  - **batch invariant** -- a token's results don't depend on the rest of the
+  - **`is_batch_invariant`** -- a token's results don't depend on the rest of the
     batch.
 
   Its tests check each declared property, and the kernel raises if torchtitan
@@ -96,7 +96,7 @@ config Inductor picked for each kernel, and writes them as one standalone
 module in `generated/`. The kernel's `dump.py` can set Inductor config for the
 compile; `gpu.swiglu` uses `strict_pointwise`, which makes Inductor round and
 compute as eager does. The tool then checks the frozen region bitwise against
-the compiled one on the same inputs, checks the kernel's `bitwise_with_eager`
+the compiled one on the same inputs, checks the kernel's `is_bitwise`
 claim against the eager reference, and records the target, the Inductor config,
 and file hashes in `manifest.json`.
 

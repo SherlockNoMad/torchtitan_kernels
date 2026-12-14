@@ -25,7 +25,7 @@ Usage, from the repo root, on the GPU the kernel is for::
 ``SPECIALIZATIONS`` (name -> kwargs), ``make_primals(**kwargs)`` (the region's
 tensor inputs, in Inductor's forward order), ``call_region(primals)`` (runs the
 compiled region), and ``call_eager(primals)`` (runs the eager reference). The
-kernel package's ``NUMERICS.bitwise_with_eager`` claim is checked here too.
+kernel package's ``NUMERICS.is_bitwise`` claim is checked here too.
 """
 
 import argparse
@@ -486,10 +486,8 @@ def _verify(
             lambda *p: recipe.call_eager(list(p)), ref["primals"], ref["tangents"]
         )
         with_eager = _bitwise(frozen, eager)
-        if kernel.NUMERICS.bitwise_with_eager and not with_eager:
-            raise SystemExit(
-                f"{spec}: NUMERICS declares bitwise_with_eager, but it differs"
-            )
+        if kernel.NUMERICS.is_bitwise and not with_eager:
+            raise SystemExit(f"{spec}: NUMERICS declares is_bitwise, but it differs")
         print(
             f"  {spec}: bitwise with the compiled region; bitwise with eager: {with_eager}"
         )

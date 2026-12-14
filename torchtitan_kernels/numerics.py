@@ -21,22 +21,22 @@ class Numerics:
     target in its ``manifest.json``.
     """
 
-    deterministic: bool
+    is_deterministic: bool
     """The same inputs give the same bits, run to run and rank to rank."""
 
-    bitwise_with_eager: bool
+    is_bitwise: bool
     """Outputs and gradients are bitwise identical to the eager reference: the
     overridden torchtitan function run without ``torch.compile``."""
 
-    batch_invariant: bool
+    is_batch_invariant: bool
     """A token's outputs and gradients don't depend on the other tokens in the
     batch, or on how many there are."""
 
     def check(self) -> None:
         """Raise if torchtitan runs in a mode this kernel doesn't support."""
-        if is_in_batch_invariant_mode() and not self.batch_invariant:
+        if is_in_batch_invariant_mode() and not self.is_batch_invariant:
             raise ValueError(
                 "Kernel is not batch invariant; batch-invariant mode is on."
             )
-        if torch.are_deterministic_algorithms_enabled() and not self.deterministic:
+        if torch.are_deterministic_algorithms_enabled() and not self.is_deterministic:
             raise ValueError("Kernel is not deterministic; deterministic mode is on.")
