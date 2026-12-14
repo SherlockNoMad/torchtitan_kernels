@@ -21,9 +21,11 @@ Usage, from the repo root, on the GPU the kernel is for::
 
 ``dump.py`` defines ``LOCAL_COMPILE_REGION`` (the region name), ``KERNEL_OVERRIDE``
 (the torchtitan ``@kernel_override`` name the kernel replaces),
+``INDUCTOR_CONFIG`` (Inductor config applied while compiling),
 ``SPECIALIZATIONS`` (name -> kwargs), ``make_primals(**kwargs)`` (the region's
-tensor inputs, in Inductor's forward order), and ``call_region(primals)`` (runs
-the region, returns its outputs).
+tensor inputs, in Inductor's forward order), ``call_region(primals)`` (runs the
+compiled region), and ``call_eager(primals)`` (runs the eager reference). The
+kernel package's ``NUMERICS.bitwise_with_eager`` claim is checked here too.
 """
 
 import argparse
@@ -470,24 +472,39 @@ def _torchtitan_revision() -> str:
     return rev + ("-dirty" if dirty else "")
 
 
-def _verify(package: str, results: dict[str, dict[str, Any]]) -> None:
-    """Check the frozen region (the package's ``REGION``) against the compiled one."""
-    region = importlib.import_module(package).REGION
+def _verify(
+    package: str, recipe: ModuleType, results: dict[str, dict[str, Any]]
+) -> None:
+    """Check the frozen region against the compiled one, and the eager claim."""
+    kernel = importlib.import_module(package)
     for spec, result in results.items():
         ref = result["reference"]
-        primals = [p.clone().requires_grad_(True) for p in ref["primals"]]
-        outputs = region(*primals)
-        grads = torch.autograd.grad(outputs, primals, ref["tangents"])
-        for name, got, want in [
-            ("output", outputs, ref["outputs"]),
-            ("grad", grads, ref["grads"]),
-        ]:
-            for i, (g, w) in enumerate(zip(got, want, strict=True)):
-                if not torch.equal(g, w):
-                    raise SystemExit(
-                        f"{spec}: frozen {name} {i} differs from local_compile"
-                    )
-        print(f"  {spec}: forward and backward bitwise identical to local_compile")
+        frozen = _forward_backward(kernel.REGION, ref["primals"], ref["tangents"])
+        if not _bitwise(frozen, ref["outputs"] + list(ref["grads"])):
+            raise SystemExit(f"{spec}: frozen region differs from the compiled region")
+        eager = _forward_backward(
+            lambda *p: recipe.call_eager(list(p)), ref["primals"], ref["tangents"]
+        )
+        with_eager = _bitwise(frozen, eager)
+        if kernel.NUMERICS.bitwise_with_eager and not with_eager:
+            raise SystemExit(
+                f"{spec}: NUMERICS declares bitwise_with_eager, but it differs"
+            )
+        print(
+            f"  {spec}: bitwise with the compiled region; bitwise with eager: {with_eager}"
+        )
+
+
+def _forward_backward(
+    fn: Any, primals: list[torch.Tensor], tangents: list[torch.Tensor]
+) -> list[torch.Tensor]:
+    primals = [p.clone().requires_grad_(True) for p in primals]
+    outputs = fn(*primals)
+    return list(outputs) + list(torch.autograd.grad(outputs, primals, tangents))
+
+
+def _bitwise(got: list[torch.Tensor], want: list[torch.Tensor]) -> bool:
+    return all(torch.equal(g, w) for g, w in zip(got, want, strict=True))
 
 
 def main() -> None:
@@ -511,14 +528,16 @@ def main() -> None:
     LocalCompileConfig(regions=[recipe.LOCAL_COMPILE_REGION]).apply()
 
     results = {}
-    for spec, kwargs in recipe.SPECIALIZATIONS.items():
-        print(f"dumping {spec}")
-        results[spec] = _dump_specialization(recipe, spec, kwargs, out_dir)
+    with torch._inductor.config.patch(recipe.INDUCTOR_CONFIG):
+        for spec, kwargs in recipe.SPECIALIZATIONS.items():
+            print(f"dumping {spec}")
+            results[spec] = _dump_specialization(recipe, spec, kwargs, out_dir)
 
     manifest = {
         "region": recipe.LOCAL_COMPILE_REGION,
         "kernel_override": recipe.KERNEL_OVERRIDE,
         "torchtitan_revision": _torchtitan_revision(),
+        "inductor_config": recipe.INDUCTOR_CONFIG,
         "target": {
             "gpu": torch.cuda.get_device_name(),
             "compute_capability": list(torch.cuda.get_device_capability()),
@@ -532,7 +551,7 @@ def main() -> None:
     }
     (package_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print("verifying")
-    _verify(args.package, results)
+    _verify(args.package, recipe, results)
 
 
 if __name__ == "__main__":

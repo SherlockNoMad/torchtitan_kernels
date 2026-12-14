@@ -10,9 +10,10 @@ feed-forward).
 ```
 
 Frozen from torchtitan's `fused_binary_activation` `local_compile` region by
-`tools/dump_local_compile.py`: Inductor's two Triton kernels (forward, and a
-backward that writes the gate and up gradients into one `[T, 2, F]` buffer),
-each launched with `XBLOCK=1024, num_warps=4, num_stages=1`.
+`tools/dump_local_compile.py`, compiled with Inductor's `strict_pointwise` so it
+rounds and computes as CUDA eager does: Inductor's two Triton kernels (forward,
+and a backward that writes the gate and up gradients into one `[T, 2, F]`
+buffer), each launched with `XBLOCK=1024, num_warps=4, num_stages=1`.
 
 ## Specializations
 
@@ -26,11 +27,18 @@ Other shapes raise `ValueError`; add them to `dump.py` and regenerate.
 
 ## Numerics
 
-- Bitwise identical (outputs and input gradients) to torchtitan's compiled
-  `fused_binary_activation` region at each specialization, on the target in
-  `manifest.json` (GB300, sm_103, Triton 3.8.0).
-- Deterministic and batch invariant (elementwise, fixed launch configs).
-- `SwiGLU` only: other activations that share the override point, such as
-  `LimitedSwiGLU`, raise `ValueError`.
+`NUMERICS = Numerics(deterministic=True, bitwise_with_eager=True, batch_invariant=True)`:
 
-`tests/gpu/test_swiglu.py` checks each of these.
+| Property | Holds | Why |
+|---|---|---|
+| Deterministic | yes | fixed launch configs, no atomics |
+| Bitwise with eager | yes, outputs and gradients | `strict_pointwise`: bf16 rounding between ops, accurate `exp` and division, as eager |
+| Batch invariant | yes | elementwise: each token is computed alone |
+
+Each holds at every specialization on the target in `manifest.json` (GB300,
+sm_103, Triton 3.8.0) and is checked by `tests/gpu/test_swiglu.py`. Without
+`strict_pointwise` (torchtitan's default `local_compile` region), ~27% of bf16
+outputs and gradients differ from eager by one rounding step.
+
+`SwiGLU` only: other activations that share the override point, such as
+`LimitedSwiGLU`, raise `ValueError`.

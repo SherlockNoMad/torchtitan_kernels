@@ -6,9 +6,9 @@ user maps the name to a kernel from this repo, and inside training the function
 runs the kernel instead, forward and backward. Nothing here runs unless asked
 for.
 
-| Kernel | Replaces (`@kernel_override` name) | Backend | Numerics |
-|---|---|---|---|
-| [`gpu.swiglu`](torchtitan_kernels/gpu/swiglu/README.md) | `fused_binary_activation` (`SwiGLU` only) | GPU, Triton | bitwise identical to torchtitan's compiled region |
+| Kernel | Replaces (`@kernel_override` name) | Backend | Deterministic | Bitwise with eager | Batch invariant |
+|---|---|---|---|---|---|
+| [`gpu.swiglu`](torchtitan_kernels/gpu/swiglu/README.md) | `fused_binary_activation` (`SwiGLU` only) | GPU, Triton | yes | yes | yes |
 
 ## Use
 
@@ -49,9 +49,18 @@ A kernel is a callable that takes the overridden function's arguments
   with fake (meta) implementations, so it works under `torch.compile`, graph
   tracing, fake process groups, and CUDA graphs. Autograd is handled by the
   kernel, so forward and backward are both replaced.
-- **States its numerics.** Its README says what it matches and how exactly
-  (bitwise, or a tolerance against a named reference), and whether it is
-  deterministic and batch invariant. Tests check each claim.
+- **Declares its numerics.** Every kernel declares all three properties in a
+  `Numerics` record (`torchtitan_kernels/numerics.py`):
+  - **deterministic** -- the same inputs give the same bits, run to run and
+    rank to rank;
+  - **bitwise with eager** -- outputs and gradients are bitwise identical to
+    the eager reference, the overridden torchtitan function run without
+    `torch.compile`;
+  - **batch invariant** -- a token's results don't depend on the rest of the
+    batch.
+
+  Its tests check each declared property, and the kernel raises if torchtitan
+  runs in a mode (deterministic, batch invariant) it does not support.
 - **States its target.** `manifest.json` records the hardware and compiler
   versions its numerics were verified on. Running elsewhere raises.
 - **Fails loudly.** Inputs it does not support (shape, dtype, layout, or a
@@ -62,6 +71,7 @@ A kernel is a callable that takes the overridden function's arguments
 
 ```
 torchtitan_kernels/
+  numerics.py               Numerics: the properties every kernel declares
   gpu/                      CUDA kernels
     frozen_inductor.py      runtime for kernels frozen from Inductor output
     swiglu/                 one kernel: __init__.py (the kernel), README.md,
@@ -83,9 +93,12 @@ generator: for each specialization in a kernel's `dump.py`, it compiles the
 region through torchtitan's own `local_compile` path, captures Inductor's
 forward and backward wrapper code and Triton kernels together with the launch
 config Inductor picked for each kernel, and writes them as one standalone
-module in `generated/`. It then checks the frozen region against the compiled
-one on the same inputs, bitwise, and records the target and file hashes in
-`manifest.json`.
+module in `generated/`. The kernel's `dump.py` can set Inductor config for the
+compile; `gpu.swiglu` uses `strict_pointwise`, which makes Inductor round and
+compute as eager does. The tool then checks the frozen region bitwise against
+the compiled one on the same inputs, checks the kernel's `bitwise_with_eager`
+claim against the eager reference, and records the target, the Inductor config,
+and file hashes in `manifest.json`.
 
 At run time no Dynamo, AOTAutograd, or Inductor runs: the region's forward and
 backward are two custom ops that launch the frozen Triton kernels with fixed

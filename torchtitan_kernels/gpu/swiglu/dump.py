@@ -6,12 +6,21 @@
 
 """How ``tools/dump_local_compile.py`` generates this kernel."""
 
+import inspect
+
 import torch
 
-from torchtitan.models.common.activation import SwiGLU
+from torchtitan.models.common.activation import BinaryActivationFn, SwiGLU
 
 LOCAL_COMPILE_REGION = "fused_binary_activation"
 KERNEL_OVERRIDE = "fused_binary_activation"
+
+# Inductor config applied while compiling the region, on top of its own
+# local_compile options. strict_pointwise makes pointwise code round and compute
+# as CUDA eager does (bf16 rounding between ops, accurate exp and division), so
+# the kernel is bitwise identical to eager. Without it, ~27% of bf16 outputs and
+# gradients differ from eager by one rounding step.
+INDUCTOR_CONFIG = {"strict_pointwise": True}
 
 SPECIALIZATIONS = {
     # llama3 debugmodel (torchtitan_recipes/tests/models/llama3.py): 8 x 2048
@@ -33,6 +42,13 @@ def make_primals(
 
 
 def call_region(primals: list[torch.Tensor]) -> tuple[torch.Tensor, ...]:
-    """Run the region; under ``local_compile`` this is the compiled region."""
+    """Run the region, compiled by ``local_compile``."""
     (gate_up,) = primals
     return (SwiGLU(SwiGLU.Config())(gate_up),)
+
+
+def call_eager(primals: list[torch.Tensor]) -> tuple[torch.Tensor, ...]:
+    """Run the eager reference: the region's body, without ``torch.compile``."""
+    (gate_up,) = primals
+    reference = inspect.unwrap(BinaryActivationFn.__call__)
+    return (reference(SwiGLU(SwiGLU.Config()), gate_up),)

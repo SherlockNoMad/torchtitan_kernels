@@ -16,8 +16,10 @@ import torch
 from torchtitan.models.common.activation import BinaryActivationFn, SwiGLU
 
 from torchtitan_kernels.gpu.frozen_inductor import FrozenRegion
+from torchtitan_kernels.numerics import Numerics
 
 REGION = FrozenRegion("swiglu", __name__)
+NUMERICS = Numerics(deterministic=True, bitwise_with_eager=True, batch_invariant=True)
 
 
 def swiglu(
@@ -34,10 +36,11 @@ def swiglu(
         offsets: Ignored, like the compiled region: every row is computed.
 
     Returns:
-        ``[T, F]``, bitwise identical to the compiled region at the
+        ``[T, F]``, with the numerics ``NUMERICS`` declares at the
         specializations in manifest.json.
     """
     del offsets
+    NUMERICS.check()
     if type(self) is not SwiGLU:
         raise ValueError(
             f"torchtitan_kernels.gpu.swiglu implements SwiGLU, not {type(self).__name__}."

@@ -31,7 +31,7 @@ BACKWARD_RETURNS = [('buffer', 0, ((8192, 2, 14336), (28672, 14336, 1), 0))]
 
 
 # Topologically Sorted Source Nodes: [unbind, silu, mul], Original ATen: [aten.unbind, aten.silu, aten.mul]
-@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': True, 'launch_pdl': False}, XBLOCK=1024)
+@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=1024)
 @triton.jit
 def triton_poi_fused_mul_silu_unbind_0(in_ptr0, out_ptr0, xnumel, XBLOCK : tl.constexpr):
     xnumel = 117440512
@@ -42,19 +42,24 @@ def triton_poi_fused_mul_silu_unbind_0(in_ptr0, out_ptr0, xnumel, XBLOCK : tl.co
     x1 = xindex // 14336
     x2 = xindex
     tmp0 = tl.load(in_ptr0 + (x0 + 28672*x1), None).to(tl.float32)
-    tmp8 = tl.load(in_ptr0 + (14336 + x0 + 28672*x1), None).to(tl.float32)
+    tmp9 = tl.load(in_ptr0 + (14336 + x0 + 28672*x1), None).to(tl.float32)
     tmp1 = tmp0.to(tl.float32)
     tmp2 = -tmp1
     tmp3 = libdevice.exp(tmp2)
     tmp4 = tl.full([1], 1.0, tl.float32)
     tmp5 = tmp3 + tmp4
-    tmp6 = (tmp1 / tmp5)
-    tmp7 = tmp6.to(tl.float32)
-    tmp9 = tmp7 * tmp8
-    tl.store(out_ptr0 + (x2), tmp9, None)
+    tmp6 = triton.language.div_rn(tmp1, tmp5)
+    tmp7 = tmp6.to(tl.bfloat16)
+    tmp8 = tmp7.to(tl.float32)
+    tmp10 = tmp9.to(tl.bfloat16)
+    tmp11 = tmp10.to(tl.float32)
+    tmp12 = tmp8 * tmp11
+    tmp13 = tmp12.to(tl.bfloat16)
+    tmp14 = tmp13.to(tl.float32)
+    tl.store(out_ptr0 + (x2), tmp14, None)
 
 
-@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': True, 'launch_pdl': False}, XBLOCK=1024)
+@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=1024)
 @triton.jit
 def triton_poi_fused_mul_silu_silu_backward_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, out_ptr1, xnumel, XBLOCK : tl.constexpr):
     xnumel = 117440512
@@ -65,27 +70,37 @@ def triton_poi_fused_mul_silu_silu_backward_0(in_ptr0, in_ptr1, in_ptr2, out_ptr
     x0 = (xindex % 14336)
     x1 = xindex // 14336
     tmp0 = tl.load(in_ptr0 + (x2), None).to(tl.float32)
-    tmp1 = tl.load(in_ptr1 + (x0 + 28672*x1), None).to(tl.float32)
-    tmp4 = tl.load(in_ptr2 + (x0 + 28672*x1), None).to(tl.float32)
-    tmp2 = tmp0 * tmp1
-    tmp3 = tmp2.to(tl.float32)
+    tmp3 = tl.load(in_ptr1 + (x0 + 28672*x1), None).to(tl.float32)
+    tmp10 = tl.load(in_ptr2 + (x0 + 28672*x1), None).to(tl.float32)
+    tmp1 = tmp0.to(tl.bfloat16)
+    tmp2 = tmp1.to(tl.float32)
+    tmp4 = tmp3.to(tl.bfloat16)
     tmp5 = tmp4.to(tl.float32)
-    tmp6 = tl.sigmoid(tmp5)
-    tmp7 = tmp3 * tmp6
-    tmp8 = tl.full([1], 1.0, tl.float32)
-    tmp9 = tmp8 - tmp6
-    tmp10 = tmp5 * tmp9
-    tmp11 = tmp10 + tmp8
-    tmp12 = tmp7 * tmp11
-    tmp13 = tmp12.to(tl.float32)
-    tmp14 = -tmp5
-    tmp15 = libdevice.exp(tmp14)
-    tmp16 = tmp15 + tmp8
-    tmp17 = (tmp5 / tmp16)
-    tmp18 = tmp17.to(tl.float32)
-    tmp19 = tmp0 * tmp18
-    tl.store(out_ptr0 + (x0 + 28672*x1), tmp13, None)
-    tl.store(out_ptr1 + (x0 + 28672*x1), tmp19, None)
+    tmp6 = tmp2 * tmp5
+    tmp7 = tmp6.to(tl.bfloat16)
+    tmp8 = tmp7.to(tl.float32)
+    tmp9 = tmp8.to(tl.float32)
+    tmp11 = tmp10.to(tl.float32)
+    tmp12 = libdevice.rcp_rn(1.0 + libdevice.exp(-(tmp11)))
+    tmp13 = tmp9 * tmp12
+    tmp14 = tl.full([1], 1.0, tl.float32)
+    tmp15 = tmp14 - tmp12
+    tmp16 = tmp11 * tmp15
+    tmp17 = tmp16 + tmp14
+    tmp18 = tmp13 * tmp17
+    tmp19 = tmp18.to(tl.bfloat16)
+    tmp20 = tmp19.to(tl.float32)
+    tmp21 = -tmp11
+    tmp22 = libdevice.exp(tmp21)
+    tmp23 = tmp22 + tmp14
+    tmp24 = triton.language.div_rn(tmp11, tmp23)
+    tmp25 = tmp24.to(tl.bfloat16)
+    tmp26 = tmp25.to(tl.float32)
+    tmp27 = tmp2 * tmp26
+    tmp28 = tmp27.to(tl.bfloat16)
+    tmp29 = tmp28.to(tl.float32)
+    tl.store(out_ptr0 + (x0 + 28672*x1), tmp20, None)
+    tl.store(out_ptr1 + (x0 + 28672*x1), tmp29, None)
 
 
 def forward(args):
