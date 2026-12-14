@@ -12,7 +12,7 @@ for.
 
 ## Use
 
-Requires torchtitan with `kernel_override` (`torchtitan/distributed/kernel_override.py`).
+Requires torchtitan with `kernel_override` ([pytorch/torchtitan#6772](https://github.com/pytorch/torchtitan/pull/6772), branch `kernel-override`).
 
 ```bash
 pip install git+https://github.com/SherlockNoMad/torchtitan_kernels
