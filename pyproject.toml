@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "torchtitan-kernels"
+version = "0.1.0"
+description = "Opt-in kernels for torchtitan's @kernel_override points"
+readme = "README.md"
+license = { text = "BSD-3-Clause" }
+requires-python = ">=3.10"
+# torch, triton and torchtitan are not declared: each kernel's manifest.json
+# "target" pins the Triton build and GPU its numerics were verified on.
+dependencies = []
+
+[tool.setuptools.packages.find]
+include = ["torchtitan_kernels*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+"*" = ["manifest.json", "README.md"]
