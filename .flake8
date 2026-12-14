@@ -3,4 +3,4 @@ max-line-length = 120
 # E203, W503: black formatting. E731: lambda assignment. N803, N806: Triton
 # kernel argument style. B950: line length, bounded by max-line-length.
 ignore = E203,E501,E731,W503,N803,N806
-exclude = .git,__pycache__,torchtitan_kernels/*/*/generated
+exclude = .git,__pycache__,torchtitan_kernels/*/*/*/generated

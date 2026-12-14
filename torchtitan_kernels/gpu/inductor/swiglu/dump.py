@@ -4,7 +4,7 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""How ``tools/dump_local_compile.py`` generates this kernel."""
+"""How ``torchtitan_kernels.gpu.inductor.dump_local_compile`` generates this kernel."""
 
 import inspect
 

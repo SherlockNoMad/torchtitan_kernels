@@ -6,9 +6,9 @@ user maps the name to a kernel from this repo, and inside training the function
 runs the kernel instead, forward and backward. Nothing here runs unless asked
 for.
 
-| Kernel | Replaces (`@kernel_override` name) | Backend | Deterministic | Bitwise with eager | Batch invariant |
-|---|---|---|---|---|---|
-| [`gpu.swiglu`](torchtitan_kernels/gpu/swiglu/README.md) | `fused_binary_activation` (`SwiGLU` only) | GPU, Triton | yes | yes | yes |
+| Kernel | Replaces (`@kernel_override` name) | Hardware | Backend | Deterministic | Bitwise with eager | Batch invariant |
+|---|---|---|---|---|---|---|
+| [`gpu.inductor.swiglu`](torchtitan_kernels/gpu/inductor/swiglu/README.md) | `fused_binary_activation` (`SwiGLU` only) | GPU | Inductor (frozen Triton) | yes | yes | yes |
 
 ## Use
 
@@ -18,7 +18,7 @@ Requires torchtitan with `kernel_override` ([pytorch/torchtitan#6772](https://gi
 pip install git+https://github.com/SherlockNoMad/torchtitan_kernels
 
 python -m torchtitan.train --module torchtitan_recipes.tests.models.llama3 --config llama3_debugmodel \
-    --override fused_binary_activation:torchtitan_kernels.gpu.swiglu.swiglu
+    --override fused_binary_activation:torchtitan_kernels.gpu.inductor.swiglu.swiglu
 ```
 
 `--override name:module.attribute` is the same flag as torchtitan's config
@@ -26,7 +26,7 @@ overrides; kernel overrides are the entries with a `name:`. In a Python recipe,
 set the same mapping on the config:
 
 ```python
-config.override.kernels["fused_binary_activation"] = "torchtitan_kernels.gpu.swiglu.swiglu"
+config.override.kernels["fused_binary_activation"] = "torchtitan_kernels.gpu.inductor.swiglu.swiglu"
 ```
 
 The trainer runs training inside `override_kernels(config.override.kernels)`.
@@ -35,7 +35,7 @@ Scripts and tests can use the context manager directly, e.g. to A/B a kernel:
 ```python
 from torchtitan.distributed.kernel_override import override_kernels
 
-with override_kernels({"fused_binary_activation": "torchtitan_kernels.gpu.swiglu.swiglu"}):
+with override_kernels({"fused_binary_activation": "torchtitan_kernels.gpu.inductor.swiglu.swiglu"}):
     loss = model(tokens).sum()
 loss.backward()  # the kernel's backward runs here too: autograd recorded it in forward
 ```
@@ -69,36 +69,42 @@ A kernel is a callable that takes the overridden function's arguments
 
 ## Layout
 
+Kernels are grouped by hardware, then by backend (how the kernel is made), then
+by kernel:
+
 ```
 torchtitan_kernels/
-  numerics.py               Numerics: the properties every kernel declares
-  gpu/                      CUDA kernels
-    frozen_inductor.py      runtime for kernels frozen from Inductor output
-    swiglu/                 one kernel: __init__.py (the kernel), README.md,
-                            dump.py, manifest.json, generated/
-  <backend>/                other hardware backends, same contract
-tools/dump_local_compile.py
-tests/<backend>/
+  numerics.py                 Numerics: the properties every kernel declares
+  gpu/
+    inductor/                 backend: kernels frozen from Inductor output
+      runtime.py              runs generated modules (custom ops, autograd)
+      dump_local_compile.py   generates a kernel's generated/ from a region
+      swiglu/                 one kernel: __init__.py (the kernel), README.md,
+                              dump.py, manifest.json, generated/
+    <backend>/                e.g. hand-written Triton or CuTe DSL kernels
+  <hardware>/                 e.g. tpu/
+tests/<hardware>/<backend>/
 ```
 
-A kernel for other hardware goes in its own backend folder (for example
-`torchtitan_kernels/tpu/`) with its own tests, and follows the same contract.
-It does not need anything from `gpu/`.
+Several backends can implement the same `@kernel_override` name; the user picks
+one by its import path (`torchtitan_kernels.gpu.<backend>.swiglu.swiglu`). A
+backend owns its runtime and tools and registers its custom ops in its own
+namespace (`torchtitan_kernels_<hardware>_<backend>`), so adding one doesn't
+touch the others. Kernels on other hardware follow the same layout and contract.
 
-## How the GPU kernels are made
+## How the Inductor backend makes kernels
 
 torchtitan already compiles small regions of the model with Inductor
-(`local_compile`). `tools/dump_local_compile.py` uses that as a kernel
-generator: for each specialization in a kernel's `dump.py`, it compiles the
-region through torchtitan's own `local_compile` path, captures Inductor's
-forward and backward wrapper code and Triton kernels together with the launch
-config Inductor picked for each kernel, and writes them as one standalone
-module in `generated/`. The kernel's `dump.py` can set Inductor config for the
-compile; `gpu.swiglu` uses `strict_pointwise`, which makes Inductor round and
-compute as eager does. The tool then checks the frozen region bitwise against
-the compiled one on the same inputs, checks the kernel's `is_bitwise`
-claim against the eager reference, and records the target, the Inductor config,
-and file hashes in `manifest.json`.
+(`local_compile`). `dump_local_compile` uses that as a kernel generator: for
+each specialization in a kernel's `dump.py`, it compiles the region through
+torchtitan's own `local_compile` path, captures Inductor's forward and backward
+wrapper code and Triton kernels together with the launch config Inductor picked
+for each kernel, and writes them as one standalone module in `generated/`. The
+kernel's `dump.py` can set Inductor config for the compile; `swiglu` uses
+`strict_pointwise`, which makes Inductor round and compute as eager does. The
+tool then checks the frozen region bitwise against the compiled one on the same
+inputs, checks the kernel's `is_bitwise` claim against the eager reference, and
+records the target, the Inductor config, and file hashes in `manifest.json`.
 
 At run time no Dynamo, AOTAutograd, or Inductor runs: the region's forward and
 backward are two custom ops that launch the frozen Triton kernels with fixed
@@ -108,7 +114,7 @@ numerics, which is why `manifest.json` pins both.
 
 ```bash
 # On the target GPU, with torchtitan importable:
-python tools/dump_local_compile.py torchtitan_kernels.gpu.swiglu
+python -m torchtitan_kernels.gpu.inductor.dump_local_compile torchtitan_kernels.gpu.inductor.swiglu
 pytest tests/gpu
 ```
 
@@ -117,11 +123,11 @@ sha256 in `manifest.json` when the kernel loads.
 
 ## Limitations
 
-- Specializations are static: a kernel covers the exact input shapes, strides,
+- Inductor-backend specializations are static: a kernel covers the exact input shapes, strides,
   and dtypes it was dumped at, and raises for others.
 - Each rank still builds the frozen Triton source with Triton on its first
   launch. Shipping the compiled binaries would remove that step.
-- The dump tool supports regions whose Inductor output is Triton kernels only
+- The Inductor backend supports regions whose Inductor output is Triton kernels only
   (no extern calls such as matmuls), with 1D or 2D grids, and whose outputs and
   gradients do not alias their inputs.
 

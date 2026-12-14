@@ -1,4 +1,4 @@
-# gpu.swiglu
+# gpu.inductor.swiglu
 
 SwiGLU forward and backward, `silu(gate) * up` over `gate_up [T, 2, F]`, for
 torchtitan's `fused_binary_activation` kernel override
@@ -6,11 +6,11 @@ torchtitan's `fused_binary_activation` kernel override
 feed-forward).
 
 ```bash
---override fused_binary_activation:torchtitan_kernels.gpu.swiglu.swiglu
+--override fused_binary_activation:torchtitan_kernels.gpu.inductor.swiglu.swiglu
 ```
 
 Frozen from torchtitan's `fused_binary_activation` `local_compile` region by
-`tools/dump_local_compile.py`, compiled with Inductor's `strict_pointwise` so it
+`dump_local_compile` (the Inductor backend's generator), compiled with Inductor's `strict_pointwise` so it
 rounds and computes as CUDA eager does: Inductor's two Triton kernels (forward,
 and a backward that writes the gate and up gradients into one `[T, 2, F]`
 buffer), each launched with `XBLOCK=1024, num_warps=4, num_stages=1`.
@@ -36,7 +36,7 @@ Other shapes raise `ValueError`; add them to `dump.py` and regenerate.
 | Batch invariant | yes | elementwise: each token is computed alone |
 
 Each holds at every specialization on the target in `manifest.json` (GB300,
-sm_103, Triton 3.8.0) and is checked by `tests/gpu/test_swiglu.py`. Without
+sm_103, Triton 3.8.0) and is checked by `tests/gpu/inductor/test_swiglu.py`. Without
 `strict_pointwise` (torchtitan's default `local_compile` region), ~27% of bf16
 outputs and gradients differ from eager by one rounding step.
 

@@ -6,7 +6,7 @@
 
 """Runtime for kernels frozen from Inductor's output of a torchtitan region.
 
-``tools/dump_local_compile.py`` compiles a torchtitan ``local_compile`` region
+``dump_local_compile.py`` compiles a torchtitan ``local_compile`` region
 with Inductor at one input specialization and writes the result to a kernel's
 ``generated/`` folder: Inductor's forward and backward wrapper code and its
 Triton kernels, each kernel pinned to the launch config Inductor chose. Nothing
@@ -45,6 +45,9 @@ from typing import Any
 
 import torch
 import triton
+
+# One namespace per backend, so two backends can each have a "swiglu" op.
+_OP_NAMESPACE = "torchtitan_kernels_gpu_inductor"
 
 _Layout = tuple[tuple[int, ...], tuple[int, ...]]
 _Entry = tuple[str, int, tuple[tuple[int, ...], tuple[int, ...], int] | None] | None
@@ -300,13 +303,13 @@ class FrozenRegion:
 
     Loads every specialization listed in the kernel's ``manifest.json``,
     checking each generated file against its recorded sha256, and registers
-    ``torchtitan_kernels_gpu::{name}_forward`` and ``..._backward``. Calling
+    ``torchtitan_kernels_gpu_inductor::{name}_forward`` and ``..._backward``. Calling
     the region with tensors of a specialization it lacks raises ``ValueError``,
     as does running it on a GPU or Triton version other than the manifest's
     target: its bitwise contract was verified only there.
 
     Args:
-        name: Op name prefix, unique in ``torchtitan_kernels_gpu``.
+        name: Op name prefix, unique in ``torchtitan_kernels_gpu_inductor``.
         package: Import path of the kernel package that holds ``manifest.json``
             and ``generated/``.
     """
@@ -322,7 +325,7 @@ class FrozenRegion:
             if sha256 != info["sha256"]:
                 raise ValueError(
                     f"{path} does not match its manifest sha256; regenerate it with "
-                    "tools/dump_local_compile.py instead of editing it."
+                    "dump_local_compile instead of editing it."
                 )
             module = importlib.import_module(f"{package}.generated.{spec}")
             self.specializations[spec] = _Specialization(module)
@@ -366,14 +369,14 @@ class FrozenRegion:
             return spec.backward_returns.fake(primals[0].device)
 
         self.forward_op = torch.library.custom_op(
-            f"torchtitan_kernels_gpu::{name}_forward",
+            f"{_OP_NAMESPACE}::{name}_forward",
             forward,
             mutates_args=(),
             device_types="cuda",
         )
         self.forward_op.register_fake(forward_fake)
         self.backward_op = torch.library.custom_op(
-            f"torchtitan_kernels_gpu::{name}_backward",
+            f"{_OP_NAMESPACE}::{name}_backward",
             backward,
             mutates_args=(),
             device_types="cuda",
@@ -392,7 +395,7 @@ class FrozenRegion:
             if value != target[key]:
                 raise ValueError(
                     f"Kernel verified for {key}={target[key]}, running with "
-                    f"{key}={value}. Regenerate it with tools/dump_local_compile.py "
+                    f"{key}={value}. Regenerate it with dump_local_compile "
                     "on this target."
                 )
         self._target_checked = True
@@ -405,7 +408,7 @@ class FrozenRegion:
             raise ValueError(
                 f"No frozen specialization for inputs {key}; available: "
                 f"{sorted(self._by_key.values())}. Add one to the kernel's dump.py "
-                "and run tools/dump_local_compile.py."
+                "and run dump_local_compile."
             )
         return spec
 

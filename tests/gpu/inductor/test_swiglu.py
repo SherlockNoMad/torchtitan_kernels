@@ -4,7 +4,7 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Contract tests for ``torchtitan_kernels.gpu.swiglu``.
+"""Contract tests for ``torchtitan_kernels.gpu.inductor.swiglu``.
 
 The numerics tests check the three properties ``swiglu.NUMERICS`` declares;
 each is skipped if the kernel doesn't declare it. The eager reference is the
@@ -20,8 +20,8 @@ import torch
 from torchtitan.distributed.kernel_override import override_kernels
 from torchtitan.models.common.activation import LimitedSwiGLU, SwiGLU
 
-from torchtitan_kernels.gpu import swiglu
-from torchtitan_kernels.gpu.swiglu import dump
+from torchtitan_kernels.gpu.inductor import swiglu
+from torchtitan_kernels.gpu.inductor.swiglu import dump
 
 
 def _forward_backward(fn, primals, tangents):
@@ -92,7 +92,7 @@ class TestSwiGLU(unittest.TestCase):
             swiglu.REGION, "forward_op", wraps=swiglu.REGION.forward_op
         ) as forward_op:
             with override_kernels(
-                {dump.KERNEL_OVERRIDE: "torchtitan_kernels.gpu.swiglu.swiglu"}
+                {dump.KERNEL_OVERRIDE: "torchtitan_kernels.gpu.inductor.swiglu.swiglu"}
             ):
                 got = _forward_backward(lambda p: (act(*p),), primals, tangents)
             _forward_backward(lambda p: (act(*p),), primals, tangents)
