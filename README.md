@@ -9,6 +9,7 @@ runs the op instead, forward and backward. Nothing here runs unless asked for.
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/README.md#attn_output_gate) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
 | [`attn_output_gate_flat`](torchtitan_kernels/interfaces/README.md#attn_output_gate_flat) | none yet (Kimi K3's `attn_output_gate` local_compile region, `KimiMLAAttention._apply_output_gate`) | `inductor_triton`, `native` |
+| [`mask_padded_routes`](torchtitan_kernels/interfaces/README.md#mask_padded_routes) | none yet (`dist_moe_padded_route_mask` local_compile region, `_mask_padded_routes`) | `inductor_triton`, `native` |
 
 ## Use
 
@@ -158,9 +159,13 @@ sha256 in `manifest.json` when the kernel loads.
   custom-op wrapper). It matters without CUDA graphs and for small kernels.
 - Each rank still builds the frozen Triton source with Triton on its first
   launch. Shipping the compiled binaries would remove that step.
+- Host overhead matters most for small ops: `mask_padded_routes` costs ~120 us
+  of host time per call against ~48 us eager.
 - The `inductor_triton` backend supports references whose Inductor output is Triton
   kernels only (no extern calls such as matmuls), with 1D or 2D grids, and whose
-  outputs and gradients do not alias their inputs.
+  outputs and gradients do not alias their inputs. Integer or other outputs
+  that take no gradient are marked non-differentiable; a reference with no
+  input that requires grad generates a forward-only kernel.
 - Inductor's caches key on the graph, not on custom decompositions, so
   `generate` compiles into an empty cache directory.
 

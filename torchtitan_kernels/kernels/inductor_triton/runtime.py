@@ -29,6 +29,9 @@ runtime arguments would. Metadata:
   An entry is an int, or a string naming a symbolic expression (``"s47"``,
   ``"4*s86"``).
 - ``OUTPUTS``: for each function output, its index in ``forward``'s outputs.
+- ``TANGENT_OUTPUTS``: the function outputs that take a gradient (the others,
+  e.g. integer outputs, are non-differentiable). A forward-only module (from
+  an inference graph) has no ``backward``.
 - ``GRADS``: for each input, its gradient's index in ``backward``'s outputs, or
   ``None``.
 
@@ -288,15 +291,22 @@ class _FrozenRegionFunction(torch.autograd.Function):
         ctx.specialization = specialization
         ctx.num_primals = len(primals)
         ctx.save_for_backward(*primals, *outputs)
-        return tuple(outputs[i] for i in module.OUTPUTS)
+        result = tuple(outputs[i] for i in module.OUTPUTS)
+        ctx.mark_non_differentiable(
+            *(r for i, r in enumerate(result) if i not in module.TANGENT_OUTPUTS)
+        )
+        return result
 
     @staticmethod
-    def backward(ctx: Any, *tangents: torch.Tensor) -> tuple[torch.Tensor | None, ...]:
+    def backward(
+        ctx: Any, *grad_outputs: torch.Tensor
+    ) -> tuple[torch.Tensor | None, ...]:
         module = ctx.region.specializations[ctx.specialization]
         saved = ctx.saved_tensors
         primals, outputs = saved[: ctx.num_primals], saved[ctx.num_primals :]
+        tangents = [grad_outputs[i] for i in module.TANGENT_OUTPUTS]
         grads = ctx.region.backward_op(
-            ctx.specialization, list(primals), list(outputs), list(tangents)
+            ctx.specialization, list(primals), list(outputs), tangents
         )
         return (None, None, *(None if i is None else grads[i] for i in module.GRADS))
 
@@ -434,4 +444,14 @@ class FrozenRegion:
 
     def __call__(self, *primals: torch.Tensor) -> tuple[torch.Tensor, ...]:
         """Run the frozen function on its tensor inputs."""
-        return _FrozenRegionFunction.apply(self, self.specialization(primals), *primals)
+        spec = self.specialization(primals)
+        module = self.specializations[spec]
+        if not hasattr(module, "backward"):
+            if torch.is_grad_enabled() and any(p.requires_grad for p in primals):
+                raise ValueError(
+                    f"Specialization {spec!r} is forward-only (generated without "
+                    "gradients), but an input requires grad."
+                )
+            outputs = self.forward_op(spec, list(primals))
+            return tuple(outputs[i] for i in module.OUTPUTS)
+        return _FrozenRegionFunction.apply(self, spec, *primals)

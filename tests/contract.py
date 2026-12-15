@@ -13,8 +13,9 @@ An op's test case subclasses ``OpContract`` and ``unittest.TestCase`` and sets:
 - ``BACKEND``, ``get_numerics``: the interface's ``Backend`` and numerics;
 - ``REGION``: the ``inductor_triton`` backend's ``FrozenRegion``;
 - ``CASES``: shape cases ``make_inputs`` takes, production shapes first;
-- ``make_inputs(case, seed)``: ``(primals, tangents)``; float primals require
-  grad, tangents match the op's outputs;
+- ``make_inputs(case, seed)``: ``(primals, tangents)``; primals that take a
+  gradient require grad; one tangent per output (None for an output that
+  takes no gradient);
 - optionally ``torchtitan_reference()`` (the torchtitan function the native
   reference copies, or None if torchtitan isn't installed) and
   ``unsupported_inputs()`` (primals every non-native backend must reject).
@@ -152,7 +153,7 @@ class OpContract:
         ops = [(region.forward_op, (spec, primals))]
         if getattr(region, "backward_op", None) is not None:
             module = region.specializations[spec]
-            grad_tangents = [tangents[i] for i in range(len(module.OUTPUTS))]
+            grad_tangents = [tangents[i] for i in module.TANGENT_OUTPUTS]
             ops.append(
                 (region.backward_op, (spec, primals, forward_outputs, grad_tangents))
             )

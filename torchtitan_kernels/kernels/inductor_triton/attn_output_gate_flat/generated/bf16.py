@@ -23,6 +23,7 @@ from torchtitan_kernels.kernels.inductor_triton.runtime import (
 INPUTS = [(('s47', 's96', 's94'), ('s94 * s96', 's94', 1), torch.bfloat16),
  (('s47', 's94 * s96'), ('s94 * s96', 1), torch.bfloat16)]
 OUTPUTS = [0]
+TANGENT_OUTPUTS = [0]
 GRADS = [0, 1]
 
 

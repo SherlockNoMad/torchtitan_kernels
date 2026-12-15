@@ -58,3 +58,23 @@ out_TD = attn_output_gate_flat(out_THV, gate_TD)
 | `inductor_triton` (default) | yes | yes | yes | bf16, any `T, H >= 2` and head dim; `out_THV` token-major or head-major ([details](../kernels/inductor_triton/attn_output_gate_flat/README.md#specializations)) |
 
 **Location:** `torchtitan_kernels/interfaces/attn_output_gate_flat.py`
+
+### `mask_padded_routes`
+
+`(ids.masked_fill(mask, -1), scores.masked_fill(mask, 0.0))` with the padding
+mask broadcast over top-k, forward and backward (the ids take no gradient).
+Copies torchtitan's `dist_moe_padded_route_mask` region
+(`dist_moe.routed_experts._mask_padded_routes`).
+
+```python
+from torchtitan_kernels.interfaces.mask_padded_routes import mask_padded_routes
+
+ids_TK, scores_TK = mask_padded_routes(topk_expert_ids_TK, topk_scores_TK, padding_mask_T)
+```
+
+| Backend | Deterministic | Bitwise with native | Batch invariant | Inputs |
+|---|---|---|---|---|
+| `native` | yes | -- | yes | any |
+| `inductor_triton` (default) | yes | yes | yes | int64 ids, fp32 or bf16 scores, bool mask, any `T >= 2` and top-k ([details](../kernels/inductor_triton/mask_padded_routes/README.md#specializations)) |
+
+**Location:** `torchtitan_kernels/interfaces/mask_padded_routes.py`
