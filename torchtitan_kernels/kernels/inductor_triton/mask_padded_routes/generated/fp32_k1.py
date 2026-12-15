@@ -19,6 +19,7 @@ from torchtitan_kernels.kernels.inductor_triton.runtime import (
     reinterpret_tensor,
 )
 
+SCALARS = {}
 INPUTS = [(('s64', 1), (1, 1), torch.int64),
  (('s64', 1), (1, 1), torch.float32),
  (('s64',), (1,), torch.bool)]

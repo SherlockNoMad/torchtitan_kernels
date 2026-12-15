@@ -25,6 +25,8 @@ recomputed inside these functions from their inputs, so one specialization
 covers every value of them, as a hand-written kernel that takes them as
 runtime arguments would. Metadata:
 
+- ``SCALARS``: the non-tensor arguments (name -> value) compiled in; a call
+  must pass the same values.
 - ``INPUTS``: the ``(sizes, strides, dtype)`` pattern each input must match.
   An entry is an int, or a string naming a symbolic expression (``"s47"``,
   ``"4*s86"``).
@@ -424,27 +426,37 @@ class FrozenRegion:
                 )
         self._target_checked = True
 
-    def specialization(self, primals: Sequence[torch.Tensor]) -> str:
-        """Name of the specialization that runs ``primals``; raises if none fits."""
+    def specialization(
+        self, primals: Sequence[torch.Tensor], scalars: dict[str, Any] | None = None
+    ) -> str:
+        """Name of the specialization that runs ``primals`` with ``scalars``
+        (the non-tensor arguments it was compiled with); raises if none fits."""
+        scalars = scalars or {}
         if not self.specializations:
             raise ValueError(
                 f"{self.package} has no generated specializations; run {_GENERATE}."
             )
         for spec in self._search_order:
-            if _matches(self._patterns[spec], primals):
+            if self.specializations[spec].SCALARS == scalars and _matches(
+                self._patterns[spec], primals
+            ):
                 return spec
         found = [(tuple(t.shape), tuple(t.stride()), t.dtype) for t in primals]
         raise ValueError(
-            f"No frozen specialization fits inputs {found}; available: "
+            f"No frozen specialization fits inputs {found} with {scalars}; available: "
             + "; ".join(
-                f"{s}: {self.specializations[s].INPUTS}" for s in self._search_order
+                f"{s}: {self.specializations[s].INPUTS} with "
+                f"{self.specializations[s].SCALARS}"
+                for s in self._search_order
             )
             + f". Add one to the kernel's recipe.py and run {_GENERATE}."
         )
 
-    def __call__(self, *primals: torch.Tensor) -> tuple[torch.Tensor, ...]:
-        """Run the frozen function on its tensor inputs."""
-        spec = self.specialization(primals)
+    def __call__(
+        self, *primals: torch.Tensor, **scalars: Any
+    ) -> tuple[torch.Tensor, ...]:
+        """Run the frozen function on its tensor inputs and scalar arguments."""
+        spec = self.specialization(primals, scalars)
         module = self.specializations[spec]
         if not hasattr(module, "backward"):
             if torch.is_grad_enabled() and any(p.requires_grad for p in primals):

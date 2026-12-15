@@ -20,6 +20,7 @@ from torchtitan_kernels.kernels.inductor_triton.runtime import (
     reinterpret_tensor,
 )
 
+SCALARS = {}
 INPUTS = [(('s47', 's77', 's50'), ('s50 * s77', 's50', 1), torch.bfloat16),
  (('s47', 's77', 's50'), ('s77 * s86', 's86', 1), torch.bfloat16)]
 OUTPUTS = [0]

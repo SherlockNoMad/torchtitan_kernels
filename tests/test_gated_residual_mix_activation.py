@@ -13,6 +13,10 @@ import torch
 
 from contract import OpContract
 from torchtitan_kernels.interfaces import gated_residual_mix_activation as op
+from torchtitan_kernels.kernels.inductor_triton.gated_residual_mix_activation import (
+    recipe,
+    REGION,
+)
 
 NUM_STREAMS = 4
 
@@ -30,20 +34,38 @@ class TestGatedResidualMixActivation(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_gated_residual_mix_activation)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
 
-    def make_inputs(self, case, seed=0):
+    def make_inputs(self, case, seed=0, num_streams=NUM_STREAMS):
         num_tokens, rank = case
         torch.manual_seed(seed)
-        kw = dict(device="cuda", dtype=torch.bfloat16)
-        down_TR = torch.randn(num_tokens, rank, **kw).requires_grad_(True)
-        tangent = torch.randn(num_tokens, rank, **kw)
-        return [down_TR, NUM_STREAMS], [tangent]
+        (down_TR,) = recipe.make_primals(
+            num_tokens=num_tokens,
+            rank=rank,
+            num_streams=num_streams,
+            dtype=torch.bfloat16,
+        )
+        tangent = torch.randn(num_tokens, rank, device="cuda", dtype=torch.bfloat16)
+        return [down_TR, num_streams], [tangent]
+
+    def region_inputs(self, primals):
+        down_TR, num_streams = primals
+        return [down_TR], {"num_streams": num_streams}
 
     def torchtitan_reference(self):
         from torchtitan.models.qwen3_8_flash_next.model import GatedResidual
 
         return inspect.unwrap(GatedResidual.mix_activation)
+
+    def unsupported_inputs(self, backend):
+        (down_TR, num_streams), _ = self.make_inputs((64, 32))
+        return [
+            [down_TR.detach().half(), num_streams],  # no fp16 specialization
+            [down_TR.t().contiguous().t(), num_streams],  # column-major
+            self.make_inputs((64, 32), num_streams=3)[0],  # not compiled in
+            self.make_inputs((1, 32))[0],  # T < 2
+        ]
 
 
 if __name__ == "__main__":

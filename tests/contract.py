@@ -20,8 +20,10 @@ An op's test case subclasses ``OpContract`` and ``unittest.TestCase`` and sets:
 - optionally ``scalars(case)`` (the non-tensor arguments the op takes by
   keyword, such as an epsilon; passed to ``OP``, ``NATIVE`` and the torchtitan
   reference), ``torchtitan_reference()`` (the torchtitan function the native
-  reference copies, or None if torchtitan isn't installed), and
-  ``unsupported_inputs(backend)`` (primals that backend must reject).
+  reference copies, or None if torchtitan isn't installed),
+  ``unsupported_inputs(backend)`` (primals that backend must reject), and
+  ``region_inputs(primals)`` (for an op with scalar arguments: the tensor
+  inputs and the scalars, by name, that ``REGION`` takes).
 
 Batch invariance runs the first k tokens alone, for every case and every k in
 ``batch_splits(primals)``, and compares them with the same tokens in the full
@@ -78,6 +80,9 @@ class OpContract:
 
     def unsupported_inputs(self, backend):
         return []
+
+    def region_inputs(self, primals):
+        return primals, {}
 
     def scalars(self, case):
         return {}
@@ -219,7 +224,8 @@ class OpContract:
         if region is None:
             self.skipTest("no inductor_triton backend")
         primals, tangents = self.make_inputs(self.CASES[0])
-        spec = region.specialization(primals)
+        primals, scalars = self.region_inputs(primals)
+        spec = region.specialization(primals, scalars)
         primals = [p.detach() for p in primals]
         forward_outputs = region.forward_op(spec, primals)
         ops = [(region.forward_op, (spec, primals))]

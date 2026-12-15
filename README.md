@@ -145,6 +145,10 @@ and raises `ValueError` if none does. Symbolic sizes must be at least 2, as
 Inductor assumes. A kernel whose index math would divide by a symbolic size
 can ask Inductor for 2D tiling (`triton.prefer_nd_tiling`) to avoid it.
 
+Non-tensor arguments (a stream count, an epsilon) are compiled in: a recipe
+lists them in `SCALARS`, each specialization records its values, and a call
+must pass the same values to match it.
+
 ```bash
 # On the target GPU, with torchtitan importable:
 python -m torchtitan_kernels.kernels.inductor_triton.generate torchtitan_kernels.kernels.inductor_triton.attn_output_gate
