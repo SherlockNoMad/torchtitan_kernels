@@ -391,18 +391,24 @@ def _render(
     recipe: ModuleType,
     spec: str,
     forward: _Graph,
-    backward: _Graph,
+    backward: _Graph | None,
     primal_names: list[str],
     primals: list[torch.Tensor],
+    tangent_outputs: list[int],
 ) -> str:
     """Render a generated module; ``primal_names`` are the forward's tensor
-    arguments in the order the kernel passes the inputs."""
+    arguments in the order the kernel passes the inputs, ``tangent_outputs``
+    the outputs that take a gradient. ``backward`` is None for a forward-only
+    (inference) graph."""
     entries = [e for e in forward.returns if e != ("sym",)]
-    saved_names = [a for a in backward.tensor_args if not a.startswith("tangents_")]
-    tangent_names = [a for a in backward.tensor_args if a.startswith("tangents_")]
+    if backward is None:
+        saved_names, tangent_names = [], []
+    else:
+        saved_names = [a for a in backward.tensor_args if not a.startswith("tangents_")]
+        tangent_names = [a for a in backward.tensor_args if a.startswith("tangents_")]
     num_outputs = len(entries) - len(saved_names)
-    if num_outputs != len(tangent_names):
-        raise _Unsupported("reference outputs without a gradient")
+    if len(tangent_names) != len(tangent_outputs):
+        raise _Unsupported("tangents don't match the differentiable outputs")
     if any(e is None or e[0] != "out" for e in entries[:num_outputs]):
         raise _Unsupported("reference outputs that alias inputs")
     forward_outs, forward_index = _unique(
@@ -417,7 +423,8 @@ def _render(
     outputs = [out_position[i] for i in range(num_outputs)]
 
     grad_entries = [
-        backward.returns[forward.arg_names.index(name)] for name in primal_names
+        None if backward is None else backward.returns[forward.arg_names.index(name)]
+        for name in primal_names
     ]
     if any(e is not None and e[0] != "out" for e in grad_entries):
         raise _Unsupported("gradients that alias the backward's inputs")
@@ -444,27 +451,18 @@ def _render(
         saved_exprs.append(
             e[2] if e[0] == "arg" else f"forward_outputs[{out_position[i]}]"
         )
-    bwd = [
-        "def backward(primals, forward_outputs, tangents):",
-        f"    {', '.join(primal_names)}, = primals",
-    ]
-    bwd += [f"    {line}" for line in derivation_lines(forward)]
-    if saved_names:
-        bwd.append(f"    {', '.join(saved_names)}, = [{', '.join(saved_exprs)}]")
-    bwd.append(f"    {', '.join(tangent_names)}, = tangents")
-    bwd += [f"    {line}" for line in derivation_lines(backward)]
-    for name in tangent_names:
-        if name in backward.layouts:
-            sizes, strides = backward.layouts[name]
-            bwd.append(
-                f"    {name} = as_layout({name}, ({', '.join(sizes)},), ({', '.join(strides)},))"
-            )
-    bwd += [
-        f"    {line}"
-        for stmt in backward.body
-        for line in ast.unparse(stmt).splitlines()
-    ]
-    bwd.append(f"    return [{', '.join(grad_outs)}]")
+    bwd = (
+        []
+        if backward is None
+        else [
+            "def backward(primals, forward_outputs, tangents):",
+            f"    {', '.join(primal_names)}, = primals",
+        ]
+    )
+    if backward is not None:
+        bwd += _render_backward(
+            forward, backward, saved_names, saved_exprs, tangent_names, grad_outs
+        )
 
     inputs = []
     for name, p in zip(primal_names, primals):
@@ -479,11 +477,12 @@ def _render(
             )
         )
 
+    kernels = forward.kernels + (backward.kernels if backward is not None else [])
     body = "\n\n\n".join(
         [
-            *(_render_kernel(k) for k in forward.kernels + backward.kernels),
+            *(_render_kernel(k) for k in kernels),
             "\n".join(fwd),
-            "\n".join(bwd),
+            *(["\n".join(bwd)] if bwd else []),
         ]
     )
     if "triton_helpers." in body:
@@ -492,7 +491,12 @@ def _render(
     if "libdevice." in body:
         imports.append("from triton.language.extra import libdevice")
     helpers = sorted(_HELPERS | {"frozen_kernel"})
-    meta = {"INPUTS": inputs, "OUTPUTS": outputs, "GRADS": grads}
+    meta = {
+        "INPUTS": inputs,
+        "OUTPUTS": outputs,
+        "TANGENT_OUTPUTS": tangent_outputs,
+        "GRADS": grads,
+    }
     meta_src = "\n".join(
         f"{k} = {pprint.pformat(v, width=88)}" for k, v in meta.items()
     )
@@ -519,6 +523,34 @@ def _render(
         + body
         + "\n"
     )
+
+
+def _render_backward(
+    forward: _Graph,
+    backward: _Graph,
+    saved_names: list[str],
+    saved_exprs: list[str],
+    tangent_names: list[str],
+    grad_outs: list[str],
+) -> list[str]:
+    lines = [f"    {s} = {e}" for s, e in forward.derivations.items()]
+    if saved_names:
+        lines.append(f"    {', '.join(saved_names)}, = [{', '.join(saved_exprs)}]")
+    lines.append(f"    {', '.join(tangent_names)}, = tangents")
+    lines += [f"    {s} = {e}" for s, e in backward.derivations.items()]
+    for name in tangent_names:
+        if name in backward.layouts:
+            sizes, strides = backward.layouts[name]
+            lines.append(
+                f"    {name} = as_layout({name}, ({', '.join(sizes)},), ({', '.join(strides)},))"
+            )
+    lines += [
+        f"    {line}"
+        for stmt in backward.body
+        for line in ast.unparse(stmt).splitlines()
+    ]
+    lines.append(f"    return [{', '.join(grad_outs)}]")
+    return lines
 
 
 def _render_kernel(kernel: dict[str, Any]) -> str:
@@ -561,6 +593,8 @@ def _frozen_forward_backward(
     module: ModuleType, primals: list[torch.Tensor], tangents: list[torch.Tensor]
 ) -> list[torch.Tensor]:
     outputs = module.forward(list(primals))
+    if not hasattr(module, "backward"):
+        return [outputs[i] for i in module.OUTPUTS]
     grad_outs = module.backward(list(primals), outputs, list(tangents))
     return [outputs[i] for i in module.OUTPUTS] + [
         grad_outs[i] for i in module.GRADS if i is not None
@@ -603,26 +637,37 @@ def _generate_specialization(
 
     def run() -> Any:
         outputs = _as_tuple(compiled(*primals))
-        tangents = [torch.randn_like(o) for o in outputs]
-        grads = torch.autograd.grad(outputs, primals, tangents)
-        return outputs, tangents, grads
+        tangent_outputs = [i for i, o in enumerate(outputs) if o.requires_grad]
+        tangents = [torch.randn_like(outputs[i]) for i in tangent_outputs]
+        diff_primals = [p for p in primals if p.requires_grad]
+        grads = (
+            torch.autograd.grad(
+                [outputs[i] for i in tangent_outputs], diff_primals, tangents
+            )
+            if tangent_outputs
+            else ()
+        )
+        return outputs, tangents, grads, tangent_outputs
 
     CompiledFxGraph.__call__ = recording_call
     try:
-        (outputs, tangents, grads), codes = run_and_get_code(run)
+        (outputs, tangents, grads, tangent_outputs), codes = run_and_get_code(run)
     finally:
         CompiledFxGraph.__call__ = original_call
 
     by_kind = {}
     for code in codes:
-        kind = "forward" if "_forward']" in code.splitlines()[0] else "backward"
+        first = code.splitlines()[0]
+        kind = "backward" if "_backward']" in first else "forward"
         if kind in by_kind:
             raise _Unsupported(f"more than one {kind} graph; the reference graph-broke")
-        by_kind[kind] = code
+        by_kind[kind] = code  # an inference graph counts as the forward
     autotuners = _new_autotuners(known)
     forward = _parse(by_kind["forward"], autotuners)
-    backward = _parse(by_kind["backward"], autotuners)
-    _rename_kernels(backward, {k["name"] for k in forward.kernels}, "_bwd")
+    backward = None
+    if "backward" in by_kind:
+        backward = _parse(by_kind["backward"], autotuners)
+        _rename_kernels(backward, {k["name"] for k in forward.kernels}, "_bwd")
 
     forward_inputs = graph_inputs[0]
     primal_names = []
@@ -644,7 +689,9 @@ def _generate_specialization(
         raise _Unsupported("the graph has tensor inputs make_primals doesn't return")
 
     path = out_dir / f"{spec}.py"
-    source = _render(recipe, spec, forward, backward, primal_names, primals)
+    source = _render(
+        recipe, spec, forward, backward, primal_names, primals, tangent_outputs
+    )
     path.write_text(source)
     module = _run_module(path)
     frozen = _frozen_forward_backward(module, primals, tangents)
@@ -659,7 +706,7 @@ def _generate_specialization(
         "sha256": hashlib.sha256(source.encode()).hexdigest(),
         "kwargs": kwargs,
         "reference": {
-            "primals": [p.detach() for p in primals],
+            "primals": [p.detach().requires_grad_(p.requires_grad) for p in primals],
             "tangents": tangents,
             "values": [w.detach().clone() for w in want],
         },
@@ -669,14 +716,20 @@ def _generate_specialization(
 def _forward_backward(
     fn: Any, primals: list[torch.Tensor], tangents: list[torch.Tensor] | None = None
 ) -> list[torch.Tensor]:
+    """Outputs, then the gradients of the primals that require grad."""
     # detach, not clone: a clone of a strided view (a chunked gate) is contiguous.
-    primals = [p.detach().requires_grad_(True) for p in primals]
+    primals = [p.detach().requires_grad_(p.requires_grad) for p in primals]
     outputs = _as_tuple(fn(*primals))
+    diff_outputs = [o for o in outputs if o.requires_grad]
     if tangents is None:
-        tangents = [torch.randn_like(o) for o in outputs]
-    return [o.detach() for o in outputs] + list(
-        torch.autograd.grad(outputs, primals, tangents)
+        tangents = [torch.randn_like(o) for o in diff_outputs]
+    diff_primals = [p for p in primals if p.requires_grad]
+    grads = (
+        torch.autograd.grad(diff_outputs, diff_primals, tangents)
+        if diff_outputs
+        else ()
     )
+    return [o.detach() for o in outputs] + list(grads)
 
 
 def _verify(

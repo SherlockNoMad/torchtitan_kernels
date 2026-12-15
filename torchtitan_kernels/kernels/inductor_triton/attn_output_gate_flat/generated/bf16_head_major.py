@@ -23,11 +23,12 @@ from torchtitan_kernels.kernels.inductor_triton.runtime import (
 INPUTS = [(('s47', 's96', 's94'), ('s94', 's47 * s94', 1), torch.bfloat16),
  (('s47', 's94 * s96'), ('s94 * s96', 1), torch.bfloat16)]
 OUTPUTS = [0]
+TANGENT_OUTPUTS = [0]
 GRADS = [0, 1]
 
 
 # Topologically Sorted Source Nodes: [flatten, sigmoid, mul], Original ATen: [aten.clone, aten._unsafe_view, aten.sigmoid, aten.mul]
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=16, YBLOCK=256)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=32, YBLOCK=32)
 @triton.jit
 def triton_poi_fused__unsafe_view_clone_mul_sigmoid_0(in_ptr0, in_ptr1, out_ptr0, ks0, ks1, ks2, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)) * YBLOCK

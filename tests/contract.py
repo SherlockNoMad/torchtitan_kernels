@@ -222,10 +222,14 @@ class OpContract:
         spec = region.specialization(primals)
         primals = [p.detach() for p in primals]
         forward_outputs = region.forward_op(spec, primals)
-        for op, args in [
-            (region.forward_op, (spec, primals)),
-            (region.backward_op, (spec, primals, forward_outputs, tangents)),
-        ]:
+        ops = [(region.forward_op, (spec, primals))]
+        if getattr(region, "backward_op", None) is not None:
+            module = region.specializations[spec]
+            grad_tangents = [tangents[i] for i in module.TANGENT_OUTPUTS]
+            ops.append(
+                (region.backward_op, (spec, primals, forward_outputs, grad_tangents))
+            )
+        for op, args in ops:
             torch.library.opcheck(
                 op, args, test_utils=("test_schema", "test_faketensor")
             )
