@@ -17,6 +17,8 @@ op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/gated_residual_write_gates``). Default.
 """
 
 import enum
@@ -24,6 +26,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.gated_residual_write_gates import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -34,12 +39,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.INDUCTOR_TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -68,7 +77,7 @@ def gated_residual_write_gates(
     Args:
         inject_TS: The write gate logits, ``[T, S]`` (S: the streams).
         num_streams: The number of residual streams.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         ``2 * sigmoid(inject_TS / num_streams)``, ``[T, S]``, forward and
@@ -76,8 +85,13 @@ def gated_residual_write_gates(
 
     Raises:
         ValueError: An unknown backend, a mode the backend doesn't support
-            (deterministic, batch invariant), or inputs it doesn't support.
+            (deterministic, batch invariant), or inputs (including
+            ``num_streams``) it doesn't support.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_gated_residual_write_gates(inject_TS, num_streams)
+    if backend == Backend.NATIVE.value:
+        return native_gated_residual_write_gates(inject_TS, num_streams)
+    _NUMERICS[backend].check()
+    (write_TS,) = _INDUCTOR_TRITON_REGION(inject_TS, num_streams=num_streams)
+    return write_TS

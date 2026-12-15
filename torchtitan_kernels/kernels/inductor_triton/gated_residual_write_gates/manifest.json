@@ -1,0 +1,24 @@
+{
+  "reference": "torchtitan_kernels.interfaces.gated_residual_write_gates.native_gated_residual_write_gates",
+  "inductor_config": {
+    "strict_pointwise": true
+  },
+  "decompositions": [
+    "aten.sigmoid_backward.default"
+  ],
+  "target": {
+    "gpu": "NVIDIA GB300",
+    "compute_capability": [
+      10,
+      3
+    ],
+    "triton": "3.8.0",
+    "torch": "2.16.0a0+git3c53c6f"
+  },
+  "specializations": {
+    "bf16": {
+      "file": "generated/bf16.py",
+      "sha256": "65ce39de952124440463c94a64f5740a62f6b1d68c236e4315088408dc35e328"
+    }
+  }
+}

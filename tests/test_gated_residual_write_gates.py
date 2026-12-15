@@ -13,6 +13,10 @@ import torch
 
 from contract import OpContract
 from torchtitan_kernels.interfaces import gated_residual_write_gates as op
+from torchtitan_kernels.kernels.inductor_triton.gated_residual_write_gates import (
+    recipe,
+    REGION,
+)
 
 # (num_tokens, num_streams): every model's dims at a few token counts.
 CASES = [
@@ -27,20 +31,37 @@ class TestGatedResidualWriteGates(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_gated_residual_write_gates)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
 
     def make_inputs(self, case, seed=0):
         num_tokens, num_streams = case
         torch.manual_seed(seed)
-        kw = dict(device="cuda", dtype=torch.bfloat16)
-        inject_TS = torch.randn(num_tokens, num_streams, **kw).requires_grad_(True)
-        tangent = torch.randn(num_tokens, num_streams, **kw)
+        (inject_TS,) = recipe.make_primals(
+            num_tokens=num_tokens, num_streams=num_streams, dtype=torch.bfloat16
+        )
+        tangent = torch.randn(
+            num_tokens, num_streams, device="cuda", dtype=torch.bfloat16
+        )
         return [inject_TS, num_streams], [tangent]
+
+    def region_inputs(self, primals):
+        inject_TS, num_streams = primals
+        return [inject_TS], {"num_streams": num_streams}
 
     def torchtitan_reference(self):
         from torchtitan.models.qwen3_8_flash_next.model import GatedResidual
 
         return inspect.unwrap(GatedResidual.write_gates)
+
+    def unsupported_inputs(self, backend):
+        (inject_TS, num_streams), _ = self.make_inputs((64, 4))
+        return [
+            [inject_TS.detach().half(), num_streams],  # no fp16 specialization
+            [inject_TS.t().contiguous().t(), num_streams],  # column-major
+            self.make_inputs((64, 2))[0],  # not compiled in
+            self.make_inputs((1, 4))[0],  # T < 2
+        ]
 
 
 if __name__ == "__main__":
