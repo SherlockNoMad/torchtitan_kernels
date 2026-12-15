@@ -17,14 +17,22 @@ An op's test case subclasses ``OpContract`` and ``unittest.TestCase`` and sets:
 - ``make_inputs(case, seed)``: ``(primals, tangents)``; primals that take a
   gradient require grad; one tangent per output (None for an output that
   takes no gradient);
-- optionally ``torchtitan_reference()`` (the torchtitan function the native
+- optionally ``scalars(case)`` (the non-tensor arguments the op takes by
+  keyword, such as an epsilon; passed to ``OP``, ``NATIVE`` and the torchtitan
+  reference), ``torchtitan_reference()`` (the torchtitan function the native
   reference copies, or None if torchtitan isn't installed),
   ``unsupported_inputs(backend)`` (primals that backend must reject), and
   ``region_inputs(primals)`` (for an op with scalar arguments: the tensor
   inputs and the scalars, by name, that ``REGION`` takes).
 
-Batch invariance slices dim 0 (tokens) of every primal, output and tangent;
-override ``slice_tokens`` for ops whose inputs don't all start with tokens.
+Batch invariance runs the first k tokens alone, for every case and every k in
+``batch_splits(primals)``, and compares them with the same tokens in the full
+batch: every output, and the gradient of every primal indexed by token. It slices dim 0 of those;
+``NON_TOKEN_PRIMALS`` lists the primals that aren't indexed by token (weights,
+per-head parameters), which are passed whole and whose gradients, sums over
+every token, aren't compared. An op that mixes tokens within a sequence
+overrides ``batch_splits`` to split at sequence boundaries; an op whose token
+dim isn't dim 0 overrides ``slice_tokens``.
 """
 
 import importlib.util
@@ -62,6 +70,7 @@ class OpContract:
     get_numerics = None
     REGION = None
     CASES = ()
+    NON_TOKEN_PRIMALS: tuple[int, ...] = ()
 
     def make_inputs(self, case, seed=0):
         raise NotImplementedError
@@ -75,8 +84,27 @@ class OpContract:
     def region_inputs(self, primals):
         return primals, {}
 
+    def scalars(self, case):
+        return {}
+
+    def batch_splits(self, primals):
+        num_tokens = next(
+            p.shape[0]
+            for i, p in enumerate(primals)
+            if i not in self.NON_TOKEN_PRIMALS and isinstance(p, torch.Tensor)
+        )
+        # At least 2 tokens: backends compile symbolic sizes as >= 2.
+        candidates = (2, num_tokens // 3, num_tokens - 1)
+        return sorted({k for k in candidates if 2 <= k < num_tokens})
+
     def slice_tokens(self, tensors, k):
-        return [t[:k] if isinstance(t, torch.Tensor) else t for t in tensors]
+        # A dense copy in the same dim order: the layout a k-token batch has.
+        return [
+            t[:k].clone(memory_format=torch.preserve_format)
+            if isinstance(t, torch.Tensor)
+            else t
+            for t in tensors
+        ]
 
     # -- helpers ------------------------------------------------------------
 
@@ -111,9 +139,12 @@ class OpContract:
             for case in self.CASES:
                 with self.subTest(backend=backend, case=case):
                     primals, tangents = self.make_inputs(case)
+                    kw = self.scalars(case)
                     self.assert_bitwise(
-                        forward_backward(self._op, primals, tangents, backend=backend),
-                        forward_backward(native, primals, tangents),
+                        forward_backward(
+                            self._op, primals, tangents, backend=backend, **kw
+                        ),
+                        forward_backward(native, primals, tangents, **kw),
                     )
 
     def test_native_matches_torchtitan(self):
@@ -125,33 +156,68 @@ class OpContract:
         for case in self.CASES:
             with self.subTest(case=case):
                 primals, tangents = self.make_inputs(case)
+                kw = self.scalars(case)
                 self.assert_bitwise(
-                    forward_backward(type(self).NATIVE, primals, tangents),
-                    forward_backward(reference, primals, tangents),
+                    forward_backward(type(self).NATIVE, primals, tangents, **kw),
+                    forward_backward(reference, primals, tangents, **kw),
                 )
 
     def test_deterministic(self):
         primals, tangents = self.make_inputs(self.CASES[0])
+        kw = self.scalars(self.CASES[0])
         for backend in self._backends("is_deterministic"):
             with self.subTest(backend=backend):
                 self.assert_bitwise(
-                    forward_backward(self._op, primals, tangents, backend=backend),
-                    forward_backward(self._op, primals, tangents, backend=backend),
+                    forward_backward(
+                        self._op, primals, tangents, backend=backend, **kw
+                    ),
+                    forward_backward(
+                        self._op, primals, tangents, backend=backend, **kw
+                    ),
                 )
 
     def test_batch_invariant(self):
-        primals, tangents = self.make_inputs(self.CASES[0])
-        k = max(2, primals[0].shape[0] // 3)
-        for backend in self._backends("is_batch_invariant"):
-            with self.subTest(backend=backend):
-                batch = forward_backward(self._op, primals, tangents, backend=backend)
-                alone = forward_backward(
-                    self._op,
-                    self.slice_tokens(primals, k),
-                    self.slice_tokens(tangents, k),
-                    backend=backend,
+        backends = self._backends("is_batch_invariant")
+        if not backends:
+            self.skipTest("no backend claims batch invariance")
+        for case in self.CASES:
+            primals, tangents = self.make_inputs(case)
+            kw = self.scalars(case)
+            is_token = [i not in self.NON_TOKEN_PRIMALS for i in range(len(primals))]
+            # forward_backward returns the outputs, then one gradient per
+            # primal that requires grad, in order; keep outputs and
+            # token-indexed gradients.
+            grad_is_token = [
+                token
+                for p, token in zip(primals, is_token)
+                if isinstance(p, torch.Tensor) and p.requires_grad
+            ]
+
+            def compared(results):
+                num_outputs = len(results) - len(grad_is_token)
+                keep = [True] * num_outputs + grad_is_token
+                return [r for r, kept in zip(results, keep) if kept]
+
+            for backend in backends:
+                batch = forward_backward(
+                    self._op, primals, tangents, backend=backend, **kw
                 )
-                self.assert_bitwise(alone, self.slice_tokens(batch, k))
+                for k in self.batch_splits(primals):
+                    with self.subTest(backend=backend, case=case, split=k):
+                        alone_primals = [
+                            self.slice_tokens([p], k)[0] if token else p
+                            for p, token in zip(primals, is_token)
+                        ]
+                        alone = forward_backward(
+                            self._op,
+                            alone_primals,
+                            self.slice_tokens(tangents, k),
+                            backend=backend,
+                            **kw,
+                        )
+                        self.assert_bitwise(
+                            compared(alone), self.slice_tokens(compared(batch), k)
+                        )
 
     def test_inductor_triton_opcheck(self):
         region = type(self).REGION
@@ -187,9 +253,10 @@ class OpContract:
             for case in self.CASES[:2]:
                 with self.subTest(backend=backend, case=case):
                     primals, tangents = self.make_inputs(case)
+                    kw = dict(self.scalars(case), backend=backend)
                     self.assert_bitwise(
-                        forward_backward(compiled, primals, tangents, backend=backend),
-                        forward_backward(self._op, primals, tangents, backend=backend),
+                        forward_backward(compiled, primals, tangents, **kw),
+                        forward_backward(self._op, primals, tangents, **kw),
                     )
 
     def test_cuda_graph(self):
@@ -197,6 +264,7 @@ class OpContract:
             self.skipTest("native only")
         primals, tangents = self.make_inputs(self.CASES[0])
         for backend in self._accelerated_backends():
+            kw = dict(self.scalars(self.CASES[0]), backend=backend)
             with self.subTest(backend=backend):
                 static = [
                     p.detach().requires_grad_(p.requires_grad)
@@ -208,25 +276,23 @@ class OpContract:
                 stream = torch.cuda.Stream()
                 stream.wait_stream(torch.cuda.current_stream())
                 with torch.cuda.stream(stream):
-                    forward_backward(self._op, static, tangents, backend=backend)
+                    forward_backward(self._op, static, tangents, **kw)
                 torch.cuda.current_stream().wait_stream(stream)
                 graph = torch.cuda.CUDAGraph()
                 with torch.cuda.graph(graph):
-                    captured = forward_backward(
-                        self._op, static, tangents, backend=backend
-                    )
+                    captured = forward_backward(self._op, static, tangents, **kw)
                 graph.replay()
                 self.assert_bitwise(
-                    captured,
-                    forward_backward(self._op, primals, tangents, backend=backend),
+                    captured, forward_backward(self._op, primals, tangents, **kw)
                 )
 
     def test_unsupported_raise(self):
         primals, _ = self.make_inputs(self.CASES[0])
+        kw = self.scalars(self.CASES[0])
         with self.assertRaisesRegex(ValueError, "Unknown backend"):
-            self._op(*primals, backend="no_such_backend")
+            self._op(*primals, backend="no_such_backend", **kw)
         for backend in self._accelerated_backends():
             for i, bad in enumerate(self.unsupported_inputs(backend)):
                 with self.subTest(backend=backend, case=i):
                     with self.assertRaises(ValueError):
-                        self._op(*bad, backend=backend)
+                        self._op(*bad, backend=backend, **kw)

@@ -32,8 +32,11 @@ class Numerics:
     op overrides)."""
 
     is_batch_invariant: bool
-    """A token's outputs and gradients don't depend on the other tokens in the
-    batch, or on how many there are."""
+    """A sequence's outputs, and the gradients of its token inputs, don't depend
+    on the other sequences packed in the batch, or on how many there are. For
+    an op that doesn't mix tokens, every token is its own sequence. Gradients
+    of parameters (weights, per-head scales) sum over every token, so the
+    claim doesn't cover them."""
 
     def check(self) -> None:
         """Raise if torchtitan runs in a mode this backend doesn't support."""
