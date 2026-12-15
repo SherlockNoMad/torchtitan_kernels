@@ -7,9 +7,13 @@
 """Attention output gate: ``(out * sigmoid(gate))`` flattened to ``[T, H * V]``.
 
 Implements torchtitan's ``qwen3_5_attn_output_gate`` kernel override
-(``Qwen35Attention._apply_output_gate``)::
+(``Qwen35Attention._apply_output_gate``, which Qwen3.8 Flash Next's and
+Qwen4-MoE's ``QSAAttention`` inherit)::
 
     --override qwen3_5_attn_output_gate:torchtitan_kernels.interfaces.attn_output_gate.attn_output_gate
+
+Dims: T tokens (dynamic), H heads, V head dim. ``MODEL_DIMS`` lists the fixed
+dims of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
@@ -30,6 +34,24 @@ from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.attn_output_gate import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
+
+# Fixed dims per model flavor, unsharded (TP 1).
+MODEL_DIMS: dict[str, dict[str, int]] = {
+    "Qwen3.5 0.8B": {"H": 8, "V": 256},
+    "Qwen3.5 2B": {"H": 8, "V": 256},
+    "Qwen3.5 4B": {"H": 16, "V": 256},
+    "Qwen3.5 9B": {"H": 16, "V": 256},
+    "Qwen3.5 27B": {"H": 24, "V": 256},
+    "Qwen3.5 35B-A3B": {"H": 16, "V": 256},
+    "Qwen3.5 122B-A10B": {"H": 32, "V": 256},
+    "Qwen3.5 397B-A17B": {"H": 32, "V": 256},
+    "Qwen3.6 27B": {"H": 24, "V": 256},
+    "Qwen3.6 35B-A3B": {"H": 16, "V": 256},
+    "Qwen3.8 27B": {"H": 24, "V": 256},
+    "Qwen3.8 2.4T-A95B": {"H": 64, "V": 256},
+    "Qwen3.8 Flash Next 125B-A6B": {"H": 24, "V": 256},
+    "Qwen4-MoE 35B-A3B": {"H": 16, "V": 256},
+}
 
 
 class Backend(enum.Enum):
@@ -88,8 +110,8 @@ def attn_output_gate(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    _NUMERICS[backend].check()
     if backend == Backend.NATIVE.value:
         return native_attn_output_gate(out_THV, gate_THV)
+    _NUMERICS[backend].check()
     (out_TD,) = _INDUCTOR_TRITON_REGION(out_THV, gate_THV)
     return out_TD
