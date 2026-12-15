@@ -80,8 +80,8 @@ def gated_residual_mix_activation(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    _NUMERICS[backend].check()
     if backend == Backend.NATIVE.value:
         return native_gated_residual_mix_activation(down_TR, num_streams)
+    _NUMERICS[backend].check()
     (mix_TR,) = _INDUCTOR_TRITON_REGION(down_TR, num_streams=num_streams)
     return mix_TR

@@ -79,8 +79,8 @@ def gated_residual_write_gates(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    _NUMERICS[backend].check()
     if backend == Backend.NATIVE.value:
         return native_gated_residual_write_gates(inject_TS, num_streams)
+    _NUMERICS[backend].check()
     (write_TS,) = _INDUCTOR_TRITON_REGION(inject_TS, num_streams=num_streams)
     return write_TS

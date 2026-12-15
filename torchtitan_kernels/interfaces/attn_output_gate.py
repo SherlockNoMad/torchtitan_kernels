@@ -103,9 +103,9 @@ def attn_output_gate(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    _NUMERICS[backend].check()
     if backend == Backend.NATIVE.value:
         return native_attn_output_gate(out_THV, gate_THV)
+    _NUMERICS[backend].check()
     if backend == Backend.CUTE.value:
         if _cute_attn_output_gate is None:
             raise ValueError("The cute backend needs nvidia-cutlass-dsl.")

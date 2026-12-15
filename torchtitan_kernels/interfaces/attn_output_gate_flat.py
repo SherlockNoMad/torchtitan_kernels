@@ -78,8 +78,8 @@ def attn_output_gate_flat(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    _NUMERICS[backend].check()
     if backend == Backend.NATIVE.value:
         return native_attn_output_gate_flat(out_THV, gate_TD)
+    _NUMERICS[backend].check()
     (out_TD,) = _INDUCTOR_TRITON_REGION(out_THV, gate_TD)
     return out_TD

@@ -18,7 +18,9 @@ class Numerics:
     """What a backend guarantees about an op's outputs and gradients.
 
     Each claim is checked by the op's tests, for the backend's supported inputs
-    and target.
+    and target. The native backend's claims describe plain eager PyTorch;
+    interfaces don't ``check`` it, since it is torchtitan's own eager code,
+    which torchtitan runs in every mode.
     """
 
     is_deterministic: bool

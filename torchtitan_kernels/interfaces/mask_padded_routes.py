@@ -85,11 +85,11 @@ def mask_padded_routes(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    _NUMERICS[backend].check()
     if backend == Backend.NATIVE.value:
         return native_mask_padded_routes(
             topk_expert_ids_TK, topk_scores_TK, padding_mask_T
         )
+    _NUMERICS[backend].check()
     ids_TK, scores_TK = _INDUCTOR_TRITON_REGION(
         topk_expert_ids_TK, topk_scores_TK, padding_mask_T
     )
