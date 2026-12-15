@@ -30,8 +30,10 @@ Usage, on the GPU the kernel is for::
 ``SPECIALIZATIONS`` (name -> ``make_primals`` kwargs: the size hints a
 specialization compiles at), ``VERIFY_CASES`` (``make_primals`` kwargs to check
 at), ``make_primals(**kwargs)`` (the reference's tensor inputs, in order), and
-optionally ``STATIC_DIMS`` (``(input index, dim)`` pairs to compile as
-constants; default none).
+optionally ``SCALARS`` (names of non-tensor arguments, such as a stream count
+or an epsilon: taken from the kwargs, passed to the reference by keyword, and
+compiled in, so each specialization records its values) and ``STATIC_DIMS``
+(``(input index, dim)`` pairs to compile as constants; default none).
 """
 
 import argparse
@@ -395,6 +397,7 @@ def _render(
     primal_names: list[str],
     primals: list[torch.Tensor],
     tangent_outputs: list[int],
+    scalars: dict[str, Any],
 ) -> str:
     """Render a generated module; ``primal_names`` are the forward's tensor
     arguments in the order the kernel passes the inputs, ``tangent_outputs``
@@ -492,6 +495,7 @@ def _render(
         imports.append("from triton.language.extra import libdevice")
     helpers = sorted(_HELPERS | {"frozen_kernel"})
     meta = {
+        "SCALARS": scalars,
         "INPUTS": inputs,
         "OUTPUTS": outputs,
         "TANGENT_OUTPUTS": tangent_outputs,
@@ -577,6 +581,10 @@ def _qualname(fn: Any) -> str:
     return f"{fn.__module__}.{fn.__qualname__}"
 
 
+def _scalars(recipe: ModuleType, kwargs: dict[str, Any]) -> dict[str, Any]:
+    return {name: kwargs[name] for name in getattr(recipe, "SCALARS", ())}
+
+
 def _as_tuple(outputs: Any) -> tuple[torch.Tensor, ...]:
     return (outputs,) if isinstance(outputs, torch.Tensor) else tuple(outputs)
 
@@ -617,6 +625,7 @@ def _generate_specialization(
     torch._dynamo.reset()
     torch.manual_seed(0)
     primals = recipe.make_primals(**kwargs)
+    scalars = _scalars(recipe, kwargs)
     # Every dim dynamic unless the recipe pins it; maybe_mark_dynamic lets
     # Dynamo keep a dim static where the code needs its value.
     static = set(getattr(recipe, "STATIC_DIMS", ()))
@@ -636,7 +645,7 @@ def _generate_specialization(
         return original_call(self, inputs)
 
     def run() -> Any:
-        outputs = _as_tuple(compiled(*primals))
+        outputs = _as_tuple(compiled(*primals, **scalars))
         tangent_outputs = [i for i, o in enumerate(outputs) if o.requires_grad]
         tangents = [torch.randn_like(outputs[i]) for i in tangent_outputs]
         diff_primals = [p for p in primals if p.requires_grad]
@@ -690,7 +699,14 @@ def _generate_specialization(
 
     path = out_dir / f"{spec}.py"
     source = _render(
-        recipe, spec, forward, backward, primal_names, primals, tangent_outputs
+        recipe,
+        spec,
+        forward,
+        backward,
+        primal_names,
+        primals,
+        tangent_outputs,
+        scalars,
     )
     path.write_text(source)
     module = _run_module(path)
@@ -705,6 +721,7 @@ def _generate_specialization(
         "file": f"generated/{spec}.py",
         "sha256": hashlib.sha256(source.encode()).hexdigest(),
         "kwargs": kwargs,
+        "scalars": scalars,
         "reference": {
             "primals": [p.detach().requires_grad_(p.requires_grad) for p in primals],
             "tangents": tangents,
@@ -740,7 +757,11 @@ def _verify(
     kernel.REGION.load()  # the manifest this run wrote
     for spec, result in results.items():
         ref = result["reference"]
-        frozen = _forward_backward(kernel.REGION, ref["primals"], ref["tangents"])
+        frozen = _forward_backward(
+            functools.partial(kernel.REGION, **result["scalars"]),
+            ref["primals"],
+            ref["tangents"],
+        )
         if not all(
             torch.equal(f, w) for f, w in zip(frozen, ref["values"], strict=True)
         ):
@@ -751,11 +772,14 @@ def _verify(
     for i, case in enumerate(cases):
         torch.manual_seed(i)
         primals = recipe.make_primals(**case)
-        spec = kernel.REGION.specialization(primals)  # raises if none fits
+        scalars = _scalars(recipe, case)
+        spec = kernel.REGION.specialization(primals, scalars)  # raises if none fits
         torch.manual_seed(1)
-        got = _forward_backward(kernel.REGION, primals)
+        got = _forward_backward(functools.partial(kernel.REGION, **scalars), primals)
         torch.manual_seed(1)
-        want = _forward_backward(recipe.REFERENCE, primals)
+        want = _forward_backward(
+            functools.partial(recipe.REFERENCE, **scalars), primals
+        )
         bitwise = all(torch.equal(g, w) for g, w in zip(got, want, strict=True))
         print(f"  {case} -> {spec}: {'bitwise' if bitwise else 'DIFFERS'} with native")
         if not bitwise:
@@ -792,6 +816,7 @@ def main() -> None:
     for stale in out_dir.glob("*.py"):
         if stale.name != "__init__.py":
             stale.unlink()
+    out_dir.mkdir(exist_ok=True)
     (out_dir / "__init__.py").touch()
     recipe = importlib.import_module(f"{args.package}.recipe")
 

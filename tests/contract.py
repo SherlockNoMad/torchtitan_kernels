@@ -17,8 +17,10 @@ An op's test case subclasses ``OpContract`` and ``unittest.TestCase`` and sets:
   gradient require grad; one tangent per output (None for an output that
   takes no gradient);
 - optionally ``torchtitan_reference()`` (the torchtitan function the native
-  reference copies, or None if torchtitan isn't installed) and
-  ``unsupported_inputs(backend)`` (primals that backend must reject).
+  reference copies, or None if torchtitan isn't installed),
+  ``unsupported_inputs(backend)`` (primals that backend must reject), and
+  ``region_inputs(primals)`` (for an op with scalar arguments: the tensor
+  inputs and the scalars, by name, that ``REGION`` takes).
 
 Batch invariance slices dim 0 (tokens) of every primal, output and tangent;
 override ``slice_tokens`` for ops whose inputs don't all start with tokens.
@@ -68,6 +70,9 @@ class OpContract:
 
     def unsupported_inputs(self, backend):
         return []
+
+    def region_inputs(self, primals):
+        return primals, {}
 
     def slice_tokens(self, tensors, k):
         return [t[:k] if isinstance(t, torch.Tensor) else t for t in tensors]
@@ -147,7 +152,8 @@ class OpContract:
     def test_inductor_triton_opcheck(self):
         region = type(self).REGION
         primals, tangents = self.make_inputs(self.CASES[0])
-        spec = region.specialization(primals)
+        primals, scalars = self.region_inputs(primals)
+        spec = region.specialization(primals, scalars)
         primals = [p.detach() for p in primals]
         forward_outputs = region.forward_op(spec, primals)
         ops = [(region.forward_op, (spec, primals))]

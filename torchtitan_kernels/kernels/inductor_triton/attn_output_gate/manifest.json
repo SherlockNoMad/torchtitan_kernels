@@ -19,7 +19,7 @@
   "specializations": {
     "bf16": {
       "file": "generated/bf16.py",
-      "sha256": "133122472253b913bddb594fecd7d80ddb183b7da1283a579116feeb6f166f71"
+      "sha256": "5fc8b1fce406c37290eeff3397cbcd0494ef40e1b615de4c8118e73909b3eb74"
     }
   }
 }

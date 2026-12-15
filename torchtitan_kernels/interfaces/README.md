@@ -80,3 +80,21 @@ ids_TK, scores_TK = mask_padded_routes(topk_expert_ids_TK, topk_scores_TK, paddi
 | `inductor_triton` (default) | yes | yes | yes | int64 ids, fp32 or bf16 scores, bool mask, any `T >= 2` and top-k ([details](../kernels/inductor_triton/mask_padded_routes/README.md#specializations)) |
 
 **Location:** `torchtitan_kernels/interfaces/mask_padded_routes.py`
+
+### `gated_residual_mix_activation`
+
+`silu(down_TR / num_streams)`, forward and backward. Copies torchtitan's
+`gated_residual` region in Qwen3.8 Flash Next (`GatedResidual.mix_activation`).
+
+```python
+from torchtitan_kernels.interfaces.gated_residual_mix_activation import gated_residual_mix_activation
+
+mix_TR = gated_residual_mix_activation(down_TR, num_streams)
+```
+
+| Backend | Deterministic | Bitwise with native | Batch invariant | Inputs |
+|---|---|---|---|---|
+| `native` | yes | -- | yes | any |
+| `inductor_triton` (default) | yes | yes | yes | bf16 `[T, R]` contiguous, any `T, R >= 2`, `num_streams == 4` ([details](../kernels/inductor_triton/gated_residual_mix_activation/README.md#specializations)) |
+
+**Location:** `torchtitan_kernels/interfaces/gated_residual_mix_activation.py`
