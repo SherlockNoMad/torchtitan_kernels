@@ -26,7 +26,7 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 
-# Fixed dims per model flavor and use, unsharded (TP 1). attention_norm,
+# Fixed dims per model flavor and use, including observed TP cases. attention_norm,
 # ffn_norm and the final norm normalize the residual stream; q_norm and k_norm
 # each query and key head. Qwen3.6 27B and 35B-A3B, and Qwen3.8 27B, reuse
 # Qwen3.5's 27B and 35B-A3B configs. The Flash Next and Qwen4 flavors are those
@@ -56,9 +56,26 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
     "Qwen3.5 397B-A17B attention_norm/ffn_norm/norm": {"D": 4096},
     "Qwen3.5 397B-A17B q_norm": {"H": 32, "D": 256},
     "Qwen3.5 397B-A17B k_norm": {"H": 2, "D": 256},
+    "Qwen3.6 27B attention_norm/ffn_norm/norm": {"D": 5120},
+    "Qwen3.6 27B q_norm": {"H": 24, "D": 256},
+    "Qwen3.6 27B (TP4) q_norm": {"H": 6, "D": 256},
+    "Qwen3.6 27B k_norm": {"H": 4, "D": 256},
+    "Qwen3.6 27B (TP4) k_norm": {"H": 1, "D": 256},
+    "Qwen3.6 35B-A3B attention_norm/ffn_norm/norm": {"D": 2048},
+    "Qwen3.6 35B-A3B q_norm": {"H": 16, "D": 256},
+    "Qwen3.6 35B-A3B (TP2) q_norm": {"H": 8, "D": 256},
+    "Qwen3.6 35B-A3B k_norm": {"H": 2, "D": 256},
+    "Qwen3.6 35B-A3B (TP2) k_norm": {"H": 1, "D": 256},
+    "Qwen3.8 27B attention_norm/ffn_norm/norm": {"D": 5120},
+    "Qwen3.8 27B q_norm": {"H": 24, "D": 256},
+    "Qwen3.8 27B (TP4) q_norm": {"H": 6, "D": 256},
+    "Qwen3.8 27B k_norm": {"H": 4, "D": 256},
+    "Qwen3.8 27B (TP4) k_norm": {"H": 1, "D": 256},
     "Qwen3.8 2.4T-A95B attention_norm/ffn_norm/norm": {"D": 8192},
     "Qwen3.8 2.4T-A95B q_norm": {"H": 64, "D": 256},
+    "Qwen3.8 2.4T-A95B (TP4) q_norm": {"H": 16, "D": 256},
     "Qwen3.8 2.4T-A95B k_norm": {"H": 4, "D": 256},
+    "Qwen3.8 2.4T-A95B (TP4) k_norm": {"H": 1, "D": 256},
     "Qwen3.8 Flash Next 125B-A6B q_norm": {"H": 24, "D": 256},
     "Qwen3.8 Flash Next 125B-A6B k_norm": {"H": 2, "D": 256},
     "Qwen3.8 Flash Next 125B-A6B indexer.q_layernorm": {"H": 4, "D": 128},

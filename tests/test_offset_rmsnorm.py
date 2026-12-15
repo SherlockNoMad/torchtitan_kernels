@@ -22,7 +22,7 @@ CASES = [(t, use) for use in op.MODEL_DIMS for t in (256, 129, 2)]
 _GATED_QUERY_USES = {
     use
     for use in op.MODEL_DIMS
-    if use.startswith(("Qwen3.5 ", "Qwen3.8 2.4T")) and use.endswith(" q_norm")
+    if use.startswith(("Qwen3.5 ", "Qwen3.6 ", "Qwen3.8 ")) and use.endswith(" q_norm")
 }
 
 

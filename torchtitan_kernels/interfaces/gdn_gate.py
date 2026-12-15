@@ -28,7 +28,7 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 
-# Fixed dims per model flavor, unsharded (TP 1).
+# Fixed dims per model flavor, including observed tensor-parallel cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Qwen3.5 0.8B": {"H": 16},
     "Qwen3.5 2B": {"H": 16},
@@ -39,9 +39,13 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
     "Qwen3.5 122B-A10B": {"H": 64},
     "Qwen3.5 397B-A17B": {"H": 64},
     "Qwen3.6 27B": {"H": 48},
+    "Qwen3.6 27B (TP4)": {"H": 12},
     "Qwen3.6 35B-A3B": {"H": 32},
+    "Qwen3.6 35B-A3B (TP2)": {"H": 16},
     "Qwen3.8 27B": {"H": 48},
+    "Qwen3.8 27B (TP4)": {"H": 12},
     "Qwen3.8 2.4T-A95B": {"H": 128},
+    "Qwen3.8 2.4T-A95B (TP4)": {"H": 32},
     "Qwen3.8-Flash-Next 125B-A6B-text": {"H": 48},
     "Qwen4 35B-A3B": {"H": 32},
 }

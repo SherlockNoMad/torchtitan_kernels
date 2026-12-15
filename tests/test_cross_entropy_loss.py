@@ -15,7 +15,7 @@ from contract import OpContract
 from torchtitan_kernels.interfaces import cross_entropy_loss as op
 
 # Models whose LM head returns fp32 logits; the others return bf16.
-FP32_LOGITS = {"Muse Spark 816B-A42B", "Inkling2 2-small"}
+FP32_LOGITS = {"Muse Glimmer 30B", "Muse Spark 816B-A42B", "Inkling2 2-small"}
 
 # (num_tokens, dims, logits dtype): every vocab at a few token counts.
 CASES = [

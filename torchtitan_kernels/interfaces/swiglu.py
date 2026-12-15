@@ -26,12 +26,13 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 
-# Fixed dims per model flavor, unsharded (TP 1).
+# Fixed dims per model flavor and observed tensor parallelism.
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Llama 3 1B": {"F": 8192},
     "Llama 3 3B": {"F": 8192},
     "Llama 3 8B": {"F": 14336},
     "Llama 3 70B": {"F": 28672},
+    "Llama 3 70B (TP8)": {"F": 3584},
     "Llama 3 405B": {"F": 53248},
     "Qwen3 0.6B": {"F": 3072},
     "Qwen3 1.7B": {"F": 6144},
@@ -50,9 +51,13 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
     "Qwen3.5 122B-A10B experts": {"F": 1024},
     "Qwen3.5 397B-A17B experts": {"F": 1024},
     "Qwen3.6 27B": {"F": 17408},
+    "Qwen3.6 27B (TP4)": {"F": 4352},
     "Qwen3.6 35B-A3B experts": {"F": 512},
+    "Qwen3.6 35B-A3B (TP2) shared expert": {"F": 256},
     "Qwen3.8 27B": {"F": 17408},
+    "Qwen3.8 27B (TP4)": {"F": 4352},
     "Qwen3.8 2.4T-A95B experts": {"F": 2048},
+    "Qwen3.8 2.4T-A95B (TP4) shared expert": {"F": 512},
     "Qwen3.8-Flash-Next 125B-A6B-text experts": {"F": 640},
     "Qwen4 35B-A3B experts": {"F": 512},
     "DeepSeek-V3 16B dense": {"F": 10944},
@@ -66,6 +71,9 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
     "Kimi K2.7 moonlight-16B-A3B dense": {"F": 11264},
     "Kimi K2.7 moonlight-16B-A3B routed experts": {"F": 1408},
     "Kimi K2.7 moonlight-16B-A3B shared experts": {"F": 2816},
+    "Kimi K2.7 Kimi-VL-A3B dense": {"F": 11264},
+    "Kimi K2.7 Kimi-VL-A3B routed experts": {"F": 1408},
+    "Kimi K2.7 Kimi-VL-A3B shared experts": {"F": 2816},
     "Kimi K2.7 Kimi-K2.5 dense": {"F": 18432},
     "Kimi K2.7 Kimi-K2.5 experts": {"F": 2048},
     "Muse Glimmer 30B": {"F": 19968},

@@ -17,9 +17,11 @@ from torchtitan_kernels.interfaces import mse_loss as op
 # Distinct dims (the Flux flavors share theirs).
 DIMS = list({tuple(d.items()): d for d in op.MODEL_DIMS.values()}.values())
 
-# (num_images, num_patches, dims): flux-dev's microbatch of 256-pixel images
-# (24576 tokens / 768 per sample), then smaller ones.
-CASES = [(b, p, dims) for dims in DIMS for b, p in ((32, 256), (3, 129), (1, 2))]
+# The Flux Dev and Schnell recipes use 32 and 64 images per microbatch,
+# respectively. Each 256-pixel image contributes 256 latent patches.
+CASES = [
+    (b, p, dims) for dims in DIMS for b, p in ((32, 256), (64, 256), (3, 129), (1, 2))
+]
 
 
 class TestMseLoss(OpContract, unittest.TestCase):

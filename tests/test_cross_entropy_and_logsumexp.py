@@ -12,10 +12,8 @@ import unittest
 import torch
 
 from contract import OpContract
+from test_cross_entropy_loss import FP32_LOGITS, make_labels
 from torchtitan_kernels.interfaces import cross_entropy_and_logsumexp as op
-
-# Models whose LM head returns fp32 logits; the others return bf16.
-FP32_LOGITS = {"Muse Spark 816B-A42B", "Inkling2 2-small"}
 
 # (num_tokens, dims, logits dtype): every vocab at a few token counts.
 CASES = [
@@ -23,14 +21,6 @@ CASES = [
     for model, dims in op.MODEL_DIMS.items()
     for t in (256, 129, 2)
 ]
-
-
-def make_labels(num_tokens, vocab_size):
-    """Target ids in range, with about one in eight ignored (padding, masked)."""
-    labels_T = torch.randint(vocab_size, (num_tokens,), device="cuda")
-    ignored_T = torch.rand(num_tokens, device="cuda") < 1 / 8
-    ignored_T[0], ignored_T[-1] = False, True
-    return labels_T.masked_fill(ignored_T, op.IGNORE_INDEX)
 
 
 class TestCrossEntropyAndLogsumexp(OpContract, unittest.TestCase):
