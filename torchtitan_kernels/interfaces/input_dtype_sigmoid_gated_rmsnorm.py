@@ -1,0 +1,98 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Sigmoid-gated RMSNorm rounded to the input dtype before the weight.
+
+``(rms_norm(x_THV).to(x.dtype) * weight_V) * sigmoid(gate_THV)``. Copies
+torchtitan's ``gated_rmsnorm`` local_compile region in Qwen3.8 Flash Next
+(``qwen3_8_flash_next.norm.InputDtypeGatedRMSNorm.forward``) with the sigmoid
+activation its GatedDeltaNet uses: the unweighted RMSNorm runs in fp32 and is
+rounded to ``x``'s dtype, scaled by the weight in that dtype, then gated by the
+fp32 sigmoid of the gate and cast back to ``x``'s dtype.
+
+Dims: T tokens (dynamic), H value heads, V value head dim (normalized).
+``MODEL_DIMS`` lists the fixed dims of each model that runs the op.
+
+Backends:
+    - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+"""
+
+import enum
+
+import torch
+
+from torchtitan_kernels.interfaces.numerics import Numerics
+
+# Fixed dims per model flavor, unsharded (TP 1): GatedDeltaNet's norm. The
+# flavors are those of the text decoder, which the multimodal flavors share.
+MODEL_DIMS: dict[str, dict[str, int]] = {
+    "Qwen3.8 Flash Next 125B-A6B": {"H": 48, "V": 128},
+    "Qwen4 35B-A3B": {"H": 32, "V": 128},
+}
+
+
+class Backend(enum.Enum):
+    NATIVE = "native"
+
+
+_DEFAULT_BACKEND: str = Backend.NATIVE.value
+
+_NUMERICS: dict[str, Numerics] = {
+    Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+}
+
+
+def get_numerics(backend: str) -> Numerics:
+    """The numerics ``backend`` declares; its tests check each claim."""
+    return _NUMERICS[backend]
+
+
+def native_input_dtype_sigmoid_gated_rmsnorm(
+    x_THV: torch.Tensor,
+    gate_THV: torch.Tensor,
+    weight_V: torch.Tensor,
+    *,
+    eps: float,
+) -> torch.Tensor:
+    """Reference implementation: the same ops as torchtitan's region."""
+    normalized_THV = torch.nn.functional.rms_norm(
+        x_THV.float(), (x_THV.shape[-1],), eps=eps
+    )
+    normalized_THV = normalized_THV.to(x_THV.dtype) * weight_V
+    return (normalized_THV * torch.sigmoid(gate_THV.float())).to(x_THV.dtype)
+
+
+def input_dtype_sigmoid_gated_rmsnorm(
+    x_THV: torch.Tensor,
+    gate_THV: torch.Tensor,
+    weight_V: torch.Tensor,
+    *,
+    eps: float,
+    backend: str = _DEFAULT_BACKEND,
+) -> torch.Tensor:
+    """RMSNorm each head of ``x_THV`` in its dtype and gate it by ``sigmoid(gate_THV)``.
+
+    Args:
+        x_THV: The input, ``[T, H, V]``.
+        gate_THV: The gate logits, ``[T, H, V]``.
+        weight_V: The norm weight, ``[V]``, in ``x_THV``'s dtype.
+        eps: The RMSNorm epsilon.
+        backend: ``"native"``.
+
+    Returns:
+        ``(rms_norm(x_THV).to(x_THV.dtype) * weight_V) * sigmoid(gate_THV)``,
+        ``[T, H, V]`` in ``x_THV``'s dtype, forward and backward, with the
+        numerics ``get_numerics(backend)`` declares.
+
+    Raises:
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
+    """
+    if backend not in _NUMERICS:
+        raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
+    return native_input_dtype_sigmoid_gated_rmsnorm(x_THV, gate_THV, weight_V, eps=eps)

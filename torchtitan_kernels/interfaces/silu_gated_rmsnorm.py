@@ -1,0 +1,105 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""SiLU-gated RMSNorm: ``rms_norm(x_THV, weight_V) * silu(gate_THV)``.
+
+Copies torchtitan's ``gated_rmsnorm`` local_compile region
+(``models.common.norm.GatedRMSNorm.forward``) with the SiLU activation, as
+Qwen3.5's GatedDeltaNet runs it on each value head of its output: RMSNorm over
+the head dim with the weight, times the SiLU of the gate, all in fp32, cast
+back to ``x``'s dtype. ``sigmoid_gated_rmsnorm`` is the same region with the
+sigmoid activation.
+
+Dims: T tokens (dynamic), H value heads, V value head dim (normalized).
+``MODEL_DIMS`` lists the fixed dims of each model that runs the op.
+
+Backends:
+    - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+"""
+
+import enum
+
+import torch
+
+from torchtitan_kernels.interfaces.numerics import Numerics
+
+# Fixed dims per model flavor, unsharded (TP 1): GatedDeltaNet's norm. Qwen3.6
+# 27B and 35B-A3B, and Qwen3.8 27B, reuse Qwen3.5's 27B and 35B-A3B configs.
+MODEL_DIMS: dict[str, dict[str, int]] = {
+    "Qwen3.5 0.8B": {"H": 16, "V": 128},
+    "Qwen3.5 2B": {"H": 16, "V": 128},
+    "Qwen3.5 4B": {"H": 32, "V": 128},
+    "Qwen3.5 9B": {"H": 32, "V": 128},
+    "Qwen3.5 27B": {"H": 48, "V": 128},
+    "Qwen3.5 35B-A3B": {"H": 32, "V": 128},
+    "Qwen3.5 122B-A10B": {"H": 64, "V": 128},
+    "Qwen3.5 397B-A17B": {"H": 64, "V": 128},
+    "Qwen3.8 2.4T-A95B": {"H": 128, "V": 128},
+}
+
+
+class Backend(enum.Enum):
+    NATIVE = "native"
+
+
+_DEFAULT_BACKEND: str = Backend.NATIVE.value
+
+_NUMERICS: dict[str, Numerics] = {
+    Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+}
+
+
+def get_numerics(backend: str) -> Numerics:
+    """The numerics ``backend`` declares; its tests check each claim."""
+    return _NUMERICS[backend]
+
+
+def native_silu_gated_rmsnorm(
+    x_THV: torch.Tensor,
+    gate_THV: torch.Tensor,
+    weight_V: torch.Tensor,
+    *,
+    eps: float,
+) -> torch.Tensor:
+    """Reference implementation: the same ops as torchtitan's region."""
+    input_dtype = x_THV.dtype
+    normalized_THV = torch.nn.functional.rms_norm(
+        x_THV.float(), (x_THV.shape[-1],), weight_V.float(), eps
+    )
+    return (normalized_THV * torch.nn.functional.silu(gate_THV.float())).to(input_dtype)
+
+
+def silu_gated_rmsnorm(
+    x_THV: torch.Tensor,
+    gate_THV: torch.Tensor,
+    weight_V: torch.Tensor,
+    *,
+    eps: float,
+    backend: str = _DEFAULT_BACKEND,
+) -> torch.Tensor:
+    """RMSNorm each head of ``x_THV`` and gate it by ``silu(gate_THV)``.
+
+    Args:
+        x_THV: The input, ``[T, H, V]``.
+        gate_THV: The gate logits, ``[T, H, V]``.
+        weight_V: The norm weight, ``[V]``; Qwen3.5 keeps it in fp32.
+        eps: The RMSNorm epsilon.
+        backend: ``"native"``.
+
+    Returns:
+        ``rms_norm(x_THV, weight_V) * silu(gate_THV)``, ``[T, H, V]`` in
+        ``x_THV``'s dtype, forward and backward, with the numerics
+        ``get_numerics(backend)`` declares.
+
+    Raises:
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
+    """
+    if backend not in _NUMERICS:
+        raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
+    return native_silu_gated_rmsnorm(x_THV, gate_THV, weight_V, eps=eps)

@@ -1,0 +1,100 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Tests for ``torchtitan_kernels.interfaces.offset_rmsnorm``."""
+
+import inspect
+import types
+import unittest
+
+import torch
+
+from contract import forward_backward, OpContract
+from torchtitan_kernels.interfaces import offset_rmsnorm as op
+
+# (num_tokens, use): every use's dims at a few token counts.
+CASES = [(t, use) for use in op.MODEL_DIMS for t in (256, 129, 2)]
+
+# q_norm inputs that are the query half of Qwen35Attention's [query | gate] heads.
+_GATED_QUERY_USES = {
+    use
+    for use in op.MODEL_DIMS
+    if use.startswith(("Qwen3.5 ", "Qwen3.8 2.4T")) and use.endswith(" q_norm")
+}
+
+
+class TestOffsetRMSNorm(OpContract, unittest.TestCase):
+    OP = staticmethod(op.offset_rmsnorm)
+    NATIVE = staticmethod(op.native_offset_rmsnorm)
+    BACKEND = op.Backend
+    get_numerics = staticmethod(op.get_numerics)
+    CASES = CASES
+    NON_TOKEN_PRIMALS = (1,)  # weight_D
+
+    def make_inputs(self, case, seed=0):
+        num_tokens, use = case
+        dims = op.MODEL_DIMS[use]
+        num_heads, dim = dims.get("H"), dims["D"]
+        torch.manual_seed(seed)
+        kw = dict(device="cuda", dtype=torch.bfloat16)
+        if use in _GATED_QUERY_USES:
+            x_TD = torch.randn(num_tokens, num_heads, 2 * dim, **kw)[..., :dim]
+        elif use.endswith("indexer.q_layernorm"):
+            # The query columns of the indexer's [query | key] projection.
+            x_TD = torch.randn(num_tokens, (num_heads + 1) * dim, **kw)
+            x_TD = x_TD[:, : num_heads * dim].unflatten(-1, (num_heads, dim))
+        else:
+            heads = () if num_heads is None else (num_heads,)
+            x_TD = torch.randn(num_tokens, *heads, dim, **kw)
+        x_TD.requires_grad_(True)
+        # FSDP mixed precision hands the fp32 weight to forward in bf16.
+        weight_D = (0.1 * torch.randn(dim, **kw)).requires_grad_(True)
+        return [x_TD, weight_D], [torch.randn(x_TD.shape, **kw)]
+
+    def scalars(self, case):
+        return {"eps": 1e-6}  # every OffsetRMSNorm in torchtitan's flavors
+
+    def test_native_not_batch_invariant(self):
+        # Why native claims no batch invariance; the contract's splits at the
+        # production token counts happen to agree. At D 8192 the first k of 32
+        # tokens alone get a different input gradient than in the batch for
+        # some k (10 to 15 on GB300): the reduction schedule changes with the
+        # number of rows.
+        case = (32, "Qwen3.8 2.4T-A95B attention_norm/ffn_norm/norm")
+        (x_TD, weight_D), tangents = self.make_inputs(case)
+        kw = self.scalars(case)
+        out_TD, grad_x_TD, _ = forward_backward(
+            self._op, [x_TD, weight_D], tangents, **kw
+        )
+        mismatched = []
+        for k in range(2, 32):
+            [alone_x_TD] = self.slice_tokens([x_TD], k)
+            alone_out_TD, alone_grad_x_TD, _ = forward_backward(
+                self._op, [alone_x_TD, weight_D], self.slice_tokens(tangents, k), **kw
+            )
+            if not (
+                torch.equal(alone_out_TD, out_TD[:k])
+                and torch.equal(alone_grad_x_TD, grad_x_TD[:k])
+            ):
+                mismatched.append(k)
+        self.assertTrue(mismatched)
+
+    def torchtitan_reference(self):
+        from torchtitan.models.qwen3_5.model import OffsetRMSNorm
+
+        forward = inspect.unwrap(OffsetRMSNorm.forward)
+
+        def reference(x_TD, weight_D, *, eps):
+            with torch.device("cuda"):
+                norm = OffsetRMSNorm.Config(dim=x_TD.shape[-1], eps=eps).build()
+            norm.forward = types.MethodType(forward, norm)
+            return torch.func.functional_call(norm, {"weight": weight_D}, (x_TD,))
+
+        return reference
+
+
+if __name__ == "__main__":
+    unittest.main()
