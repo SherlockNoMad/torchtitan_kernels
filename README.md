@@ -7,7 +7,7 @@ runs the op instead, forward and backward. Nothing here runs unless asked for.
 
 | Op | Replaces (`@kernel_override` name) | Backends (default first) |
 |---|---|---|
-| [`attn_output_gate`](torchtitan_kernels/interfaces/README.md#attn_output_gate) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
+| [`attn_output_gate`](torchtitan_kernels/interfaces/README.md#attn_output_gate) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `cute`, `native` |
 | [`attn_output_gate_flat`](torchtitan_kernels/interfaces/README.md#attn_output_gate_flat) | none yet (Kimi K3's `attn_output_gate` local_compile region, `KimiMLAAttention._apply_output_gate`) | `inductor_triton`, `native` |
 | [`mask_padded_routes`](torchtitan_kernels/interfaces/README.md#mask_padded_routes) | none yet (`dist_moe_padded_route_mask` local_compile region, `_mask_padded_routes`) | `inductor_triton`, `native` |
 
@@ -89,6 +89,8 @@ torchtitan_kernels/
       runtime.py              runs generated modules (custom ops, autograd)
       generate.py             generates a kernel's generated/ from its recipe.py
       attn_output_gate/       recipe.py, manifest.json, generated/, README.md
+    cute/                     backend: hand-written CuTe DSL kernels
+      attn_output_gate/       kernel.py (verified, byte-identical), README.md
     <backend>/                later: triton (hand-written), inductor_helion,
                               ROCm or TPU kernels
 tests/contract.py             the checks every op's tests run (OpContract)
@@ -100,6 +102,17 @@ a new backend, not a new tree. A backend owns its runtime and tools and
 registers its custom ops in its own namespace
 (`torchtitan_kernels_<backend>`), so adding one doesn't touch the others; the
 op's interface adds it to its `Backend` enum and numerics table.
+
+## How the `cute` backend makes kernels
+
+With the agentic compiler's kernel-generation step (autokernel): the op's
+native reference and an exactness harness define the problem; a writer agent
+writes a CuTe DSL kernel and hands it off once the harness passes; a newly
+spawned verifier agent, which does not trust the writer's tests, re-checks it
+bytewise against native with poisoned output memory, exhaustive sweeps where
+the input domain allows, compute-sanitizer, CUDA graphs, adversarial inputs and
+negative controls. Only a verified kernel is promoted, byte-identical, with its
+sha256 and the verification summary in the kernel's README.
 
 ## How the `inductor_triton` backend makes kernels
 

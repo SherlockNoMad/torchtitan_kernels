@@ -15,6 +15,8 @@ Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
       frozen (``kernels/inductor_triton/attn_output_gate``). Default.
+    - CUTE: hand-written CuTe DSL kernels (``kernels/cute/attn_output_gate``);
+      needs nvidia-cutlass-dsl.
 
 Example:
     >>> out_TD = attn_output_gate(out_THV, gate_THV)
@@ -23,6 +25,7 @@ Example:
 """
 
 import enum
+import importlib.util
 
 import torch
 
@@ -31,10 +34,19 @@ from torchtitan_kernels.kernels.inductor_triton.attn_output_gate import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
 
+# The cute backend's dependency is optional (pip extra "cute").
+if importlib.util.find_spec("cutlass") is not None:
+    from torchtitan_kernels.kernels.cute.attn_output_gate import (
+        attn_output_gate as _cute_attn_output_gate,
+    )
+else:
+    _cute_attn_output_gate = None
+
 
 class Backend(enum.Enum):
     NATIVE = "native"
     INDUCTOR_TRITON = "inductor_triton"
+    CUTE = "cute"
 
 
 _DEFAULT_BACKEND: str = Backend.INDUCTOR_TRITON.value
@@ -44,6 +56,9 @@ _NUMERICS: dict[str, Numerics] = {
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
     Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.CUTE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -76,7 +91,7 @@ def attn_output_gate(
     Args:
         out_THV: The inner attention output, ``[T, H, V]``.
         gate_THV: The output gate, ``[T, H, V]``.
-        backend: ``"native"`` or ``"inductor_triton"``.
+        backend: ``"native"``, ``"inductor_triton"``, or ``"cute"``.
 
     Returns:
         ``(out_THV * sigmoid(gate_THV))`` as ``[T, H * V]``, forward and
@@ -91,5 +106,9 @@ def attn_output_gate(
     _NUMERICS[backend].check()
     if backend == Backend.NATIVE.value:
         return native_attn_output_gate(out_THV, gate_THV)
+    if backend == Backend.CUTE.value:
+        if _cute_attn_output_gate is None:
+            raise ValueError("The cute backend needs nvidia-cutlass-dsl.")
+        return _cute_attn_output_gate(out_THV, gate_THV)
     (out_TD,) = _INDUCTOR_TRITON_REGION(out_THV, gate_THV)
     return out_TD

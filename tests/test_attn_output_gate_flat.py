@@ -54,7 +54,7 @@ class TestAttnOutputGateFlat(OpContract, unittest.TestCase):
 
         return inspect.unwrap(KimiMLAAttention._apply_output_gate)
 
-    def unsupported_inputs(self):
+    def unsupported_inputs(self, backend):
         primals, _ = self.make_inputs((64, 4, 128, "token_major"))
         return [
             [p.detach().half() for p in primals],  # no fp16 specialization

@@ -18,7 +18,7 @@ An op's test case subclasses ``OpContract`` and ``unittest.TestCase`` and sets:
   takes no gradient);
 - optionally ``torchtitan_reference()`` (the torchtitan function the native
   reference copies, or None if torchtitan isn't installed) and
-  ``unsupported_inputs()`` (primals every non-native backend must reject).
+  ``unsupported_inputs(backend)`` (primals that backend must reject).
 
 Batch invariance slices dim 0 (tokens) of every primal, output and tangent;
 override ``slice_tokens`` for ops whose inputs don't all start with tokens.
@@ -66,7 +66,7 @@ class OpContract:
     def torchtitan_reference(self):
         return None
 
-    def unsupported_inputs(self):
+    def unsupported_inputs(self, backend):
         return []
 
     def slice_tokens(self, tensors, k):
@@ -162,46 +162,55 @@ class OpContract:
                 op, args, test_utils=("test_schema", "test_faketensor")
             )
 
+    def _accelerated_backends(self):
+        return [b.value for b in type(self).BACKEND if b.value != "native"]
+
     def test_torch_compile_dynamic(self):
         compiled = torch.compile(
             type(self).OP, fullgraph=True, backend="aot_eager", dynamic=True
         )
-        for case in self.CASES[:2]:
-            with self.subTest(case=case):
-                primals, tangents = self.make_inputs(case)
-                self.assert_bitwise(
-                    forward_backward(compiled, primals, tangents),
-                    forward_backward(self._op, primals, tangents),
-                )
+        for backend in self._accelerated_backends():
+            for case in self.CASES[:2]:
+                with self.subTest(backend=backend, case=case):
+                    primals, tangents = self.make_inputs(case)
+                    self.assert_bitwise(
+                        forward_backward(compiled, primals, tangents, backend=backend),
+                        forward_backward(self._op, primals, tangents, backend=backend),
+                    )
 
     def test_cuda_graph(self):
         primals, tangents = self.make_inputs(self.CASES[0])
-        static = [
-            p.detach().requires_grad_(p.requires_grad)
-            if isinstance(p, torch.Tensor)
-            else p
-            for p in primals
-        ]
-        # Warm up (compiles the Triton kernels) on a side stream, then capture.
-        stream = torch.cuda.Stream()
-        stream.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(stream):
-            forward_backward(self._op, static, tangents)
-        torch.cuda.current_stream().wait_stream(stream)
-        graph = torch.cuda.CUDAGraph()
-        with torch.cuda.graph(graph):
-            captured = forward_backward(self._op, static, tangents)
-        graph.replay()
-        self.assert_bitwise(captured, forward_backward(self._op, primals, tangents))
+        for backend in self._accelerated_backends():
+            with self.subTest(backend=backend):
+                static = [
+                    p.detach().requires_grad_(p.requires_grad)
+                    if isinstance(p, torch.Tensor)
+                    else p
+                    for p in primals
+                ]
+                # Warm up on a side stream, then capture.
+                stream = torch.cuda.Stream()
+                stream.wait_stream(torch.cuda.current_stream())
+                with torch.cuda.stream(stream):
+                    forward_backward(self._op, static, tangents, backend=backend)
+                torch.cuda.current_stream().wait_stream(stream)
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(graph):
+                    captured = forward_backward(
+                        self._op, static, tangents, backend=backend
+                    )
+                graph.replay()
+                self.assert_bitwise(
+                    captured,
+                    forward_backward(self._op, primals, tangents, backend=backend),
+                )
 
     def test_unsupported_raise(self):
         primals, _ = self.make_inputs(self.CASES[0])
         with self.assertRaisesRegex(ValueError, "Unknown backend"):
             self._op(*primals, backend="no_such_backend")
-        for bad in self.unsupported_inputs():
-            for backend in (b.value for b in type(self).BACKEND):
-                if backend == "native":
-                    continue
-                with self.subTest(backend=backend):
+        for backend in self._accelerated_backends():
+            for i, bad in enumerate(self.unsupported_inputs(backend)):
+                with self.subTest(backend=backend, case=i):
                     with self.assertRaises(ValueError):
                         self._op(*bad, backend=backend)

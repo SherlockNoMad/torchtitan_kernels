@@ -13,9 +13,17 @@ requires-python = ">=3.10"
 # "target" pins the Triton build and GPU its numerics were verified on.
 dependencies = []
 
+[project.optional-dependencies]
+# The cute backend's kernels (kernels/cute/).
+cute = ["nvidia-cutlass-dsl>=4.8"]
+
 [tool.setuptools.packages.find]
 include = ["torchtitan_kernels*"]
 namespaces = false
 
 [tool.setuptools.package-data]
 "*" = ["manifest.json", "README.md"]
+
+[tool.ufmt]
+# Generated modules and verified hand-written kernels stay byte-identical.
+excludes = ["torchtitan_kernels/kernels/*/*/generated/", "torchtitan_kernels/kernels/cute/*/kernel.py"]

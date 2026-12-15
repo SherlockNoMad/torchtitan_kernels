@@ -47,7 +47,7 @@ class TestMaskPaddedRoutes(OpContract, unittest.TestCase):
 
         return inspect.unwrap(_mask_padded_routes)
 
-    def unsupported_inputs(self):
+    def unsupported_inputs(self, backend):
         ids, scores, mask = self.make_inputs(CASES[0])[0]
         return [
             [ids.int(), scores, mask],  # int32 ids

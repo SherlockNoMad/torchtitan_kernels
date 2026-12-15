@@ -26,6 +26,7 @@ Implements torchtitan's `qwen3_5_attn_output_gate` kernel override
 from torchtitan_kernels.interfaces.attn_output_gate import attn_output_gate
 
 out_TD = attn_output_gate(out_THV, gate_THV)                    # inductor_triton
+fast_TD = attn_output_gate(out_THV, gate_THV, backend="cute")  # same bits
 ref_TD = attn_output_gate(out_THV, gate_THV, backend="native")  # same bits
 ```
 
@@ -37,6 +38,7 @@ ref_TD = attn_output_gate(out_THV, gate_THV, backend="native")  # same bits
 |---|---|---|---|---|
 | `native` | yes | -- | yes | any |
 | `inductor_triton` (default) | yes | yes | yes | bf16, any `T, H >= 2`, any head dim and gate head stride ([details](../kernels/inductor_triton/attn_output_gate/README.md#specializations)) |
+| `cute` (`pip install torchtitan-kernels[cute]`) | yes | yes | yes | bf16, any `T, H >= 1`, head dim a multiple of 8, any gate head stride ([details](../kernels/cute/attn_output_gate/README.md#inputs)) |
 
 **Location:** `torchtitan_kernels/interfaces/attn_output_gate.py`
 
