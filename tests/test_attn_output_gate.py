@@ -53,12 +53,42 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
     def unsupported_inputs(self, backend):
         primals, _ = self.make_inputs((64, 4, 64))
         out_HTV = torch.randn(4, 64, 64, device="cuda", dtype=torch.bfloat16)
-        return [
+        both = [
             self.make_inputs((64, 4, 64), dtype=torch.float16)[0],  # no fp16
-            self.make_inputs((64, 8, 256))[0],  # 8 heads (Qwen3.5 0.8B, 2B)
             [out_HTV.transpose(0, 1), primals[1]],  # head-major out_THV
-            self.make_inputs((1, 4, 64))[0],  # Inductor compiled T >= 2
         ]
+        if backend == "inductor_triton":
+            return both + [
+                self.make_inputs((64, 8, 256))[0],  # 8 heads (Qwen3.5 0.8B, 2B)
+                self.make_inputs((1, 4, 64))[0],  # Inductor compiled T >= 2
+            ]
+        # cute: 16-byte vectors of the head dim.
+        return both + [self.make_inputs((64, 4, 36))[0]]
+
+    def test_cute_single_token_and_head(self):
+        # Sizes are runtime arguments of the CuTe kernel, down to 1.
+        for case in ((1, 4, 64), (64, 1, 64), (1, 1, 8)):
+            with self.subTest(case=case):
+                primals, tangents = self.make_inputs(case)
+                self.assert_bitwise(
+                    forward_backward(
+                        op.attn_output_gate, primals, tangents, backend="cute"
+                    ),
+                    forward_backward(op.native_attn_output_gate, primals, tangents),
+                )
+
+    def test_cute_opcheck(self):
+        from torchtitan_kernels.kernels.cute.attn_output_gate import _backward, _forward
+
+        primals, tangents = self.make_inputs((2048, 4, 64))
+        primals = [p.detach() for p in primals]
+        for op_, args in [
+            (_forward, tuple(primals)),
+            (_backward, (*primals, tangents[0])),
+        ]:
+            torch.library.opcheck(
+                op_, args, test_utils=("test_schema", "test_faketensor")
+            )
 
     @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
     def test_native_matches_torchtitan_at_model_dims(self):
