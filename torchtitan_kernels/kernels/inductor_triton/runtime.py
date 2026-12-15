@@ -346,7 +346,8 @@ class FrozenRegion:
     Inputs that fit no specialization raise ``ValueError``, as does running on
     a GPU or Triton version other than the manifest's target: the kernel's
     numerics were verified only there. When several specializations fit, the
-    one with the fewest symbolic sizes runs.
+    one with the fewest symbolic sizes runs: a model's specialization (its
+    dims fixed) before the generic one.
 
     Args:
         name: Op name prefix, unique in ``torchtitan_kernels_inductor_triton``.
@@ -456,6 +457,21 @@ class FrozenRegion:
                 )
         self._target_checked = True
 
+    def _failed_guard(self, spec: str, primals: Sequence[torch.Tensor]) -> str | None:
+        """Why ``spec`` doesn't run ``primals``: "layout", a guard it fails,
+        or None if it runs them."""
+        symbols = _match(self._patterns[spec], primals)
+        if symbols is None:
+            return "layout"
+        return next(
+            (guard for guard, holds in self._guards[spec] if not holds(**symbols)),
+            None,
+        )
+
+    def fitting(self, primals: Sequence[torch.Tensor]) -> list[str]:
+        """Every specialization that runs ``primals``, most specific first."""
+        return [s for s in self._search_order if self._failed_guard(s, primals) is None]
+
     def specialization(self, primals: Sequence[torch.Tensor]) -> str:
         """Name of the specialization that runs ``primals``; raises if none fits."""
         if not self.specializations:
@@ -464,16 +480,11 @@ class FrozenRegion:
             )
         failed = []
         for spec in self._search_order:
-            symbols = _match(self._patterns[spec], primals)
-            if symbols is None:
-                continue
-            guard = next(
-                (guard for guard, holds in self._guards[spec] if not holds(**symbols)),
-                None,
-            )
+            guard = self._failed_guard(spec, primals)
             if guard is None:
                 return spec
-            failed.append(f"{spec} fits but needs {guard}")
+            if guard != "layout":
+                failed.append(f"{spec} fits but needs {guard}")
         found = [(tuple(t.shape), tuple(t.stride()), t.dtype) for t in primals]
         raise ValueError(
             f"No frozen specialization fits inputs {found}"

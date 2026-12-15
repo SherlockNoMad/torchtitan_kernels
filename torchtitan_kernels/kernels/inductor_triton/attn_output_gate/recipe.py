@@ -67,6 +67,25 @@ SPECIALIZATIONS = {
     ),
 }
 
+# The token dims, (input index, dim): the dims a model specialization keeps
+# dynamic.
+TOKEN_DIMS = [(0, 0), (1, 0)]
+
+# Candidates with each model's head shape fixed, per gate layout; generate keeps
+# those that beat the generic specializations.
+MODEL_SPECIALIZATIONS = {
+    f"bf16_h{h}_v{v}"
+    + ("_contiguous_gate" if contiguous_gate else ""): dict(
+        num_tokens=16384,
+        num_heads=h,
+        head_dim=v,
+        dtype=torch.bfloat16,
+        contiguous_gate=contiguous_gate,
+    )
+    for h, v in sorted({(d["H"], d["V"]) for d in MODEL_DIMS.values()})
+    for contiguous_gate in (False, True)
+}
+
 # Shapes the launch configs are tuned at: every model's head shape, in both
 # gate layouts, at 4k to 1M tokens, up to 2^31 elements. Tuning a shape holds
 # copies of every launch's arguments and outputs (2^32 elements ran out of a

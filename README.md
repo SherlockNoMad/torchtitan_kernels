@@ -176,6 +176,23 @@ whose code is unchanged, and tunes only new or changed kernels; changing
 `TUNE_CASES` retunes every kernel, and so does `--retune` (after changing how
 `generate` tunes).
 
+### Model specializations
+
+The generic specializations take every dim at run time. A model's dims other
+than its token counts never change, so a recipe can also list
+`MODEL_SPECIALIZATIONS`: candidates compiled with one model's dims fixed and
+only the `TOKEN_DIMS` dynamic, which lets Inductor fold those sizes into the
+index math. Tuning times every `TUNE_CASES` shape on each specialization that
+runs it, and `generate` keeps a model specialization only if its models'
+shapes, forward plus backward with tuned configs, run at least 3% faster on it
+than on the generic ones. `manifest.json` records each decision with the
+measured ratio and a hash of the kernels it compared; regenerating repeats a
+decision without timing while that hash is unchanged, for the same reason it
+keeps tables. At a call the runtime prefers the specialization with the fewest
+symbolic sizes, so a kept model specialization runs for its model and the
+generic one for every other shape. Every specialization is checked bitwise
+against native, so which one runs never changes the result.
+
 ```bash
 # On the target GPU, with torchtitan importable:
 python -m torchtitan_kernels.kernels.inductor_triton.generate torchtitan_kernels.kernels.inductor_triton.attn_output_gate

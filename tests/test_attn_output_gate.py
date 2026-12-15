@@ -63,12 +63,16 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
             self.make_inputs((64, 1, 64))[0],
         ]
 
-    def test_one_specialization_per_gate_layout(self):
-        for case in CASES:
-            primals, _ = self.make_inputs(case)
-            self.assertEqual(REGION.specialization(primals), "bf16")
+    def test_specializations(self):
+        # A model's head shape runs its own specialization if generate kept
+        # one, else the generic one for the gate layout.
+        for num_tokens, num_heads, head_dim in CASES:
+            primals, _ = self.make_inputs((num_tokens, num_heads, head_dim))
             dense = [p.contiguous() for p in primals]
-            self.assertEqual(REGION.specialization(dense), "bf16_contiguous_gate")
+            for inputs, layout in ((primals, ""), (dense, "_contiguous_gate")):
+                model = f"bf16_h{num_heads}_v{head_dim}{layout}"
+                want = model if model in REGION.specializations else f"bf16{layout}"
+                self.assertEqual(REGION.specialization(inputs), want)
 
     def test_int64_indexing(self):
         # Shapes only: meta tensors. 2**31 elements overflow the int32

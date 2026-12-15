@@ -35,7 +35,11 @@ specialization compiles at), ``TUNE_CASES`` (``make_primals`` kwargs to tune
 launch configs at: the models' shapes, at the token counts they run),
 ``VERIFY_CASES`` (``make_primals`` kwargs to check at), ``make_primals(**kwargs)`` (the reference's tensor inputs, in order), and
 optionally ``STATIC_DIMS`` (``(input index, dim)`` pairs to compile as
-constants; default none).
+constants; default none) and ``MODEL_SPECIALIZATIONS`` with ``TOKEN_DIMS``:
+candidates compiled with one model's dims fixed, only ``TOKEN_DIMS`` (``(input
+index, dim)`` pairs: the token counts) dynamic, each kept only if its models'
+``TUNE_CASES`` shapes run at least 3% faster on it than on the generic
+specializations.
 """
 
 import argparse
@@ -631,17 +635,25 @@ def _generate_specialization(
     spec: str,
     kwargs: dict[str, Any],
     out_dir: Path,
+    dynamic_dims: set[tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
+    """Compile and freeze one specialization: with ``dynamic_dims`` (``(input
+    index, dim)`` pairs) dynamic and every other dim fixed, or by default every
+    dim dynamic but the recipe's ``STATIC_DIMS``."""
     torch._dynamo.reset()
     shape_envs.clear()
     torch.manual_seed(0)
     primals = recipe.make_primals(**kwargs)
-    # Every dim dynamic unless the recipe pins it; maybe_mark_dynamic lets
-    # Dynamo keep a dim static where the code needs its value.
+    # maybe_mark_dynamic lets Dynamo keep a dim static where the code needs
+    # its value.
     static = set(getattr(recipe, "STATIC_DIMS", ()))
     for index, primal in enumerate(primals):
         for dim in range(primal.dim()):
-            if (index, dim) not in static:
+            if (
+                (index, dim) not in static
+                if dynamic_dims is None
+                else (index, dim) in dynamic_dims
+            ):
                 torch._dynamo.maybe_mark_dynamic(primal, dim)
     known = {id(m) for m in PyCodeCache.modules}
 
@@ -963,21 +975,26 @@ def _tune(
     for case in recipe.TUNE_CASES if to_tune else ():
         torch.manual_seed(0)
         primals = recipe.make_primals(**case)
-        try:
-            spec = region.specialization(primals)
-        except ValueError as e:
-            print(f"  {case}: not tuned, no specialization fits ({str(e)[:60]}...)")
+        # Every specialization that runs the case, not only the one the
+        # runtime would pick: a model specialization may be dropped later.
+        fits = region.fitting(primals)
+        if not fits:
+            print(f"  {case}: not tuned, no specialization fits")
             continue
-        for kernel, args, outputs in _launches(region.specializations[spec], primals):
-            if (spec, kernel.fn.__name__) not in to_tune:
+        for spec in fits:
+            if not any(s == spec for s, _ in to_tune):
                 continue
-            per_numel = samples[spec].setdefault(kernel.fn.__name__, {})
-            by_config = per_numel.setdefault(kernel.numel(args), {})
-            for config, ms in _time_configs(kernel, args, outputs).items():
-                total = by_config.setdefault(config, [0.0, 0])
-                total[0] += ms
-                total[1] += 1
-        print(f"  {case} -> {spec}")
+            launches = _launches(region.specializations[spec], primals)
+            for kernel, args, outputs in launches:
+                if (spec, kernel.fn.__name__) not in to_tune:
+                    continue
+                per_numel = samples[spec].setdefault(kernel.fn.__name__, {})
+                by_config = per_numel.setdefault(kernel.numel(args), {})
+                for config, ms in _time_configs(kernel, args, outputs).items():
+                    total = by_config.setdefault(config, [0.0, 0])
+                    total[0] += ms
+                    total[1] += 1
+        print(f"  {case} -> {', '.join(fits)}")
     for spec, result in results.items():
         for kernel in result["kernels"]:
             per_numel = samples[spec].get(kernel["name"])
@@ -1011,6 +1028,55 @@ def _tune(
         result["sha256"] = hashlib.sha256(source.encode()).hexdigest()
         # The next load imports the rewritten module.
         sys.modules.pop(f"{package}.generated.{spec}", None)
+
+
+# A model specialization is kept if its models' shapes run at least this much
+# faster on it than on the generic specializations: each one adds a module to
+# load and kernels for Triton to build.
+_MODEL_SPECIALIZATION_GAIN = 0.03
+
+
+def _kernel_codes_sha256(*results: dict[str, Any]) -> str:
+    """Hash of the kernels' code (without their config tables) in ``results``."""
+    codes = [
+        code
+        for result in results
+        for code, _ in _kernel_tables(result["render"]()).values()
+    ]
+    return hashlib.sha256(json.dumps(codes).encode()).hexdigest()
+
+
+def _table_ms(module: ModuleType, primals: list[torch.Tensor]) -> float:
+    """GPU milliseconds of ``module``'s forward and backward kernels on
+    ``primals``, each launched with its table's config."""
+    flush = torch.empty(_L2_FLUSH_BYTES, dtype=torch.uint8, device="cuda")
+    total = 0.0
+    for kernel, args, _ in _launches(module, primals):
+        copies = [_exact_copy(a) if isinstance(a, torch.Tensor) else a for a in args]
+        total += _gpu_ms(lambda: kernel.run(*copies), flush)
+    return total
+
+
+def _model_specialization_ratios(
+    package: str, recipe: ModuleType, candidates: set[str], model_specs: set[str]
+) -> dict[str, float]:
+    """For each of ``candidates``, its kernels' time on the ``TUNE_CASES`` shapes
+    it runs, over the generic specializations' time on the same shapes."""
+    region = importlib.import_module(package).REGION
+    region.load()
+    times = {spec: [0.0, 0.0] for spec in candidates}
+    for case in recipe.TUNE_CASES:
+        torch.manual_seed(0)
+        primals = recipe.make_primals(**case)
+        fits = region.fitting(primals)
+        for spec in candidates.intersection(fits):
+            generic = next(s for s in fits if s not in model_specs)
+            times[spec][0] += _table_ms(region.specializations[spec], primals)
+            times[spec][1] += _table_ms(region.specializations[generic], primals)
+    unused = sorted(spec for spec, (ms, _) in times.items() if ms == 0.0)
+    if unused:
+        raise SystemExit(f"no TUNE_CASES shape runs model specializations {unused}")
+    return {spec: ms / generic_ms for spec, (ms, generic_ms) in times.items()}
 
 
 def _forward_backward(
@@ -1089,13 +1155,11 @@ def main() -> None:
     )
     out_dir = package_dir / "generated"
     manifest_path = package_dir / "manifest.json"
-    # The previous output's tables, kept for kernels whose code is unchanged.
-    previous_tune_cases, previous_sources = None, {}
+    # The previous output's tables, kept for kernels whose code is unchanged,
+    # and its model specialization decisions.
+    previous_manifest, previous_sources = {}, {}
     if manifest_path.exists() and not args.retune:
-        # None from a manifest of untuned kernels.
-        previous_tune_cases = json.loads(manifest_path.read_text()).get(
-            "tune_cases_sha256"
-        )
+        previous_manifest = json.loads(manifest_path.read_text())
         previous_sources = {
             path.stem: path.read_text()
             for path in out_dir.glob("*.py")
@@ -1108,11 +1172,13 @@ def main() -> None:
     (out_dir / "__init__.py").touch()
     recipe = importlib.import_module(f"{args.package}.recipe")
     tune_cases_sha256 = hashlib.sha256(repr(recipe.TUNE_CASES).encode()).hexdigest()
-    previous = {}
-    if tune_cases_sha256 == previous_tune_cases:  # else tuned at other shapes
+    previous, previous_decisions = {}, {}
+    # None from a manifest of untuned kernels; else tuned at other shapes.
+    if previous_manifest.get("tune_cases_sha256") == tune_cases_sha256:
         previous = {
             spec: _kernel_tables(source) for spec, source in previous_sources.items()
         }
+        previous_decisions = previous_manifest.get("model_specializations", {})
 
     # Dims are dynamic exactly as marked (a second specialization doesn't
     # recompile the first's), and two dims with equal size hints still get
@@ -1141,6 +1207,37 @@ def main() -> None:
         results[spec] = _generate_specialization(
             recipe, compiled, shape_envs, spec, kwargs, out_dir
         )
+    model_specs = getattr(recipe, "MODEL_SPECIALIZATIONS", {})
+    for spec, kwargs in model_specs.items():
+        print(f"generating {spec} (model dims fixed)")
+        results[spec] = _generate_specialization(
+            recipe,
+            compiled,
+            shape_envs,
+            spec,
+            kwargs,
+            out_dir,
+            dynamic_dims=set(recipe.TOKEN_DIMS),
+        )
+
+    # A model specialization's decision stands while its kernels and the
+    # generic ones are unchanged: remeasuring would flip decisions near the
+    # threshold on timing noise alone.
+    decisions, undecided = {}, {}
+    for spec in model_specs:
+        kernels_sha256 = _kernel_codes_sha256(
+            results[spec], *(results[s] for s in recipe.SPECIALIZATIONS)
+        )
+        decision = previous_decisions.get(spec)
+        if decision is None or decision["kernels_sha256"] != kernels_sha256:
+            undecided[spec] = kernels_sha256
+            continue
+        decisions[spec] = decision
+        print(
+            f"  {spec}: kernels unchanged, {'kept' if decision['kept'] else 'dropped'} again"
+        )
+        if not decision["kept"]:
+            (package_dir / results.pop(spec)["file"]).unlink()
 
     manifest = {
         "reference": _qualname(recipe.REFERENCE),
@@ -1162,8 +1259,35 @@ def main() -> None:
     _tune(args.package, recipe, results, previous)
     for spec, r in results.items():
         manifest["specializations"][spec]["sha256"] = r["sha256"]
-    # Only now: a run that stops before here leaves untuned tables, which the
-    # next run must not keep.
+    (package_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    if undecided:
+        print("timing model specializations against the generic ones")
+        ratios = _model_specialization_ratios(
+            args.package, recipe, set(undecided), set(model_specs)
+        )
+        for spec, kernels_sha256 in undecided.items():
+            kept = ratios[spec] <= 1 - _MODEL_SPECIALIZATION_GAIN
+            decisions[spec] = {
+                "kept": kept,
+                "time_vs_generic": round(ratios[spec], 3),
+                "kernels_sha256": kernels_sha256,
+            }
+            print(
+                f"  {spec}: {ratios[spec]:.3f}x the generic specializations' time; "
+                f"{'kept' if kept else 'dropped'}"
+            )
+            if not kept:
+                (package_dir / results.pop(spec)["file"]).unlink()
+                sys.modules.pop(f"{args.package}.generated.{spec}", None)
+        manifest["specializations"] = {
+            spec: manifest["specializations"][spec] for spec in results
+        }
+    if model_specs:
+        manifest["model_specializations"] = {
+            spec: decisions[spec] for spec in model_specs
+        }
+    # Only now: a run that stops before here leaves untuned tables and
+    # unmade decisions, which the next run must not keep.
     manifest["tune_cases_sha256"] = tune_cases_sha256
     (package_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print("verifying")

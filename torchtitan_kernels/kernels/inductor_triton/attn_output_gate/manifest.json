@@ -34,5 +34,57 @@
       "sha256": "a96cc9d1db08807fffe7f613d022b40a1291dc27c486f01637d7b0788e51ae27"
     }
   },
+  "model_specializations": {
+    "bf16_h8_v256": {
+      "kept": false,
+      "time_vs_generic": 0.997,
+      "kernels_sha256": "7c59fba21c0afcf7afc5a4f90722724d2d2082b6d46c0f66a3c91234732f7d39"
+    },
+    "bf16_h8_v256_contiguous_gate": {
+      "kept": false,
+      "time_vs_generic": 0.999,
+      "kernels_sha256": "0822bfc92bb81e902872887ee9bd55e13922268f1945469d334df8f03007216d"
+    },
+    "bf16_h16_v256": {
+      "kept": false,
+      "time_vs_generic": 1.0,
+      "kernels_sha256": "7c59fba21c0afcf7afc5a4f90722724d2d2082b6d46c0f66a3c91234732f7d39"
+    },
+    "bf16_h16_v256_contiguous_gate": {
+      "kept": false,
+      "time_vs_generic": 0.997,
+      "kernels_sha256": "3e863b9b44891cd350fa07ae2bed710ff5244d9e3c9c2d82fb677a3f9ca7d6d6"
+    },
+    "bf16_h24_v256": {
+      "kept": false,
+      "time_vs_generic": 0.996,
+      "kernels_sha256": "7c59fba21c0afcf7afc5a4f90722724d2d2082b6d46c0f66a3c91234732f7d39"
+    },
+    "bf16_h24_v256_contiguous_gate": {
+      "kept": false,
+      "time_vs_generic": 0.999,
+      "kernels_sha256": "0822bfc92bb81e902872887ee9bd55e13922268f1945469d334df8f03007216d"
+    },
+    "bf16_h32_v256": {
+      "kept": false,
+      "time_vs_generic": 1.003,
+      "kernels_sha256": "7c59fba21c0afcf7afc5a4f90722724d2d2082b6d46c0f66a3c91234732f7d39"
+    },
+    "bf16_h32_v256_contiguous_gate": {
+      "kept": false,
+      "time_vs_generic": 0.997,
+      "kernels_sha256": "3e863b9b44891cd350fa07ae2bed710ff5244d9e3c9c2d82fb677a3f9ca7d6d6"
+    },
+    "bf16_h64_v256": {
+      "kept": false,
+      "time_vs_generic": 1.0,
+      "kernels_sha256": "7c59fba21c0afcf7afc5a4f90722724d2d2082b6d46c0f66a3c91234732f7d39"
+    },
+    "bf16_h64_v256_contiguous_gate": {
+      "kept": false,
+      "time_vs_generic": 0.998,
+      "kernels_sha256": "3e863b9b44891cd350fa07ae2bed710ff5244d9e3c9c2d82fb677a3f9ca7d6d6"
+    }
+  },
   "tune_cases_sha256": "f344158c5dafd2009586f12201f6eb54a6e30172021c46088d818e252788a260"
 }
