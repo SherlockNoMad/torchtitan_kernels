@@ -36,6 +36,6 @@ ref_TD = attn_output_gate(out_THV, gate_THV, backend="native")  # same bits
 | Backend | Deterministic | Bitwise with native | Batch invariant | Inputs |
 |---|---|---|---|---|
 | `native` | yes | -- | yes | any |
-| `inductor_triton` (default) | yes | yes | yes | [specializations](../kernels/inductor_triton/attn_output_gate/README.md#specializations): 4x64 or 16x256 heads, bf16, any `T >= 2` |
+| `inductor_triton` (default) | yes | yes | yes | bf16, any `T, H >= 2`, any head dim and gate head stride ([details](../kernels/inductor_triton/attn_output_gate/README.md#specializations)) |
 
 **Location:** `torchtitan_kernels/interfaces/attn_output_gate.py`

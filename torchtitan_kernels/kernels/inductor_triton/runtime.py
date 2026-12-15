@@ -50,6 +50,7 @@ import triton
 from torch._subclasses.fake_tensor import is_fake
 
 _GENERATE = "torchtitan_kernels.kernels.inductor_triton.generate"
+_MAX_Y_GRID = 65535  # torch._inductor.runtime.runtime_utils.get_max_y_grid
 
 # One namespace per backend, so two backends can each implement an op.
 _OP_NAMESPACE = "torchtitan_kernels_inductor_triton"
@@ -125,7 +126,7 @@ class FrozenTritonKernel:
         options: dict[str, Any],
         constexprs: dict[str, int],
     ) -> None:
-        if grid not in ("Grid1D", "Grid2D"):
+        if grid not in ("Grid1D", "Grid2D", "Grid2DWithYZOverflow"):
             raise ValueError(f"Unsupported Inductor grid type {grid!r}.")
         self.fn = fn
         self.grid = grid
@@ -147,11 +148,18 @@ class FrozenTritonKernel:
         }
 
     def _grid(self, args: Sequence[Any]) -> tuple[int, ...]:
+        # As torch._inductor.runtime.triton_heuristics' grid types.
         x = triton.cdiv(args[self._numel_index["xnumel"]], self.constexprs["XBLOCK"])
         if self.grid == "Grid1D":
             return (x,)
         y = triton.cdiv(args[self._numel_index["ynumel"]], self.constexprs["YBLOCK"])
-        return (x, y)
+        if self.grid == "Grid2D":
+            return (x, y)
+        # Grid2DWithYZOverflow: y blocks beyond the CUDA y-grid limit spill
+        # into z; the kernel recombines them as program_id(1) + program_id(2) *
+        # num_programs(1).
+        z = triton.cdiv(y, _MAX_Y_GRID)
+        return (x, 0 if z == 0 else triton.cdiv(y, z), z)
 
     def run(self, *args: Any) -> None:
         if any(isinstance(a, torch.Tensor) and is_fake(a) for a in args):

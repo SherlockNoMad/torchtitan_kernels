@@ -19,7 +19,7 @@ NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 
 # strict_pointwise makes Inductor round and compute as CUDA eager does (bf16
 # rounding between ops, accurate exp and division).
-INDUCTOR_CONFIG = {"strict_pointwise": True}
+INDUCTOR_CONFIG = {"strict_pointwise": True, "triton.prefer_nd_tiling": True}
 
 
 def _sigmoid_backward_as_eager(grad_out: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
@@ -39,22 +39,25 @@ def _sigmoid_backward_as_eager(grad_out: torch.Tensor, y: torch.Tensor) -> torch
 
 DECOMPOSITIONS = {torch.ops.aten.sigmoid_backward.default: _sigmoid_backward_as_eager}
 
-# Both inputs' token dim is symbolic, so one specialization covers any token count.
-DYNAMIC_DIMS = [(0, 0), (1, 0)]
-
+# Every dim is symbolic, so one specialization per dtype covers every token
+# count, head count, head dim, and gate head stride. Its sizes are the hints
+# Inductor picks launch configs for.
 SPECIALIZATIONS = {
-    # Qwen3.5 debugmodel: 4 heads of 64.
-    "h4_v64_bf16": dict(
-        num_tokens=2048, num_heads=4, head_dim=64, dtype=torch.bfloat16
-    ),
-    # Qwen3.5 flavors with 16 heads of 256 (per rank, without TP).
-    "h16_v256_bf16": dict(
-        num_tokens=4096, num_heads=16, head_dim=256, dtype=torch.bfloat16
-    ),
+    "bf16": dict(num_tokens=4096, num_heads=16, head_dim=256, dtype=torch.bfloat16),
 }
 
-# Token counts each specialization is checked at, besides the one it compiles at.
-VERIFY_NUM_TOKENS = (2, 7, 1000, 8192)
+VERIFY_CASES = [
+    dict(num_tokens=t, num_heads=h, head_dim=v, dtype=torch.bfloat16)
+    for t, h, v in [
+        (2, 4, 64),
+        (7, 8, 128),
+        (1000, 32, 128),
+        (2048, 4, 64),
+        (8192, 16, 256),
+        (5, 3, 40),
+        (129, 2, 8),
+    ]
+]
 
 
 def make_primals(

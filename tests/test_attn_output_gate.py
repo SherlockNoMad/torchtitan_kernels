@@ -38,12 +38,15 @@ def _forward_backward(fn, primals, tangent, **kwargs):
     return [out.detach(), *torch.autograd.grad(out, primals, tangent)]
 
 
-def _inputs(spec, *, num_tokens=None, seed=0):
+# (num_tokens, num_heads, head_dim): production shapes, and odd ones.
+SHAPES = [(2048, 4, 64), (16384, 16, 256), (1000, 8, 256), (129, 32, 128), (2, 3, 40)]
+
+
+def _inputs(num_tokens, num_heads, head_dim, *, seed=0, dtype=torch.bfloat16):
     torch.manual_seed(seed)
-    kwargs = dict(recipe.SPECIALIZATIONS[spec])
-    if num_tokens is not None:
-        kwargs["num_tokens"] = num_tokens
-    primals = recipe.make_primals(**kwargs)
+    primals = recipe.make_primals(
+        num_tokens=num_tokens, num_heads=num_heads, head_dim=head_dim, dtype=dtype
+    )
     out_THV = primals[0]
     tangent = torch.randn(
         out_THV.shape[0], out_THV.shape[1] * out_THV.shape[2], device="cuda"
@@ -59,31 +62,30 @@ class TestAttnOutputGate(unittest.TestCase):
 
     @unittest.skipUnless(get_numerics(INDUCTOR_TRITON).is_bitwise, "not declared")
     def test_inductor_triton_bitwise_with_native(self):
-        # The token dim is symbolic: one specialization covers every count.
-        for spec in recipe.SPECIALIZATIONS:
-            for num_tokens in (2, 3, 129, 1000, 2048, 5000):
-                with self.subTest(spec=spec, num_tokens=num_tokens):
-                    primals, tangent = _inputs(spec, num_tokens=num_tokens)
-                    self.assertEqual(REGION.specialization(primals), spec)
-                    self.assert_bitwise(
-                        _forward_backward(attn_output_gate, primals, tangent),
-                        _forward_backward(native_attn_output_gate, primals, tangent),
-                    )
+        # Every dim is symbolic: one specialization covers every shape.
+        for shape in SHAPES:
+            with self.subTest(shape=shape):
+                primals, tangent = _inputs(*shape)
+                self.assertEqual(REGION.specialization(primals), "bf16")
+                self.assert_bitwise(
+                    _forward_backward(attn_output_gate, primals, tangent),
+                    _forward_backward(native_attn_output_gate, primals, tangent),
+                )
 
     @unittest.skipUnless(get_numerics(INDUCTOR_TRITON).is_bitwise, "not declared")
     def test_inductor_triton_contiguous_gate(self):
         # The gate's head stride is symbolic too, so a contiguous gate (as from
         # a separate gate projection) runs the same specialization.
-        primals, tangent = _inputs("h4_v64_bf16")
+        primals, tangent = _inputs(2048, 4, 64)
         primals = [primals[0], primals[1].contiguous()]
-        self.assertEqual(REGION.specialization(primals), "h4_v64_bf16")
+        self.assertEqual(REGION.specialization(primals), "bf16")
         self.assert_bitwise(
             _forward_backward(attn_output_gate, primals, tangent),
             _forward_backward(native_attn_output_gate, primals, tangent),
         )
 
     def test_deterministic(self):
-        primals, tangent = _inputs("h16_v256_bf16")
+        primals, tangent = _inputs(4096, 16, 256)
         for backend in Backend:
             if not get_numerics(backend.value).is_deterministic:
                 continue
@@ -100,7 +102,7 @@ class TestAttnOutputGate(unittest.TestCase):
     def test_batch_invariant(self):
         # The first 1000 tokens give the same output and gradients whether
         # they run alone or in a 4096-token batch.
-        primals, tangent = _inputs("h16_v256_bf16")
+        primals, tangent = _inputs(4096, 16, 256)
         for backend in Backend:
             if not get_numerics(backend.value).is_batch_invariant:
                 continue
@@ -121,9 +123,9 @@ class TestAttnOutputGate(unittest.TestCase):
         from torchtitan.models.qwen3_5.model import Qwen35Attention
 
         torchtitan_fn = inspect.unwrap(Qwen35Attention._apply_output_gate)
-        for spec in recipe.SPECIALIZATIONS:
-            with self.subTest(spec=spec):
-                primals, tangent = _inputs(spec, num_tokens=1000)
+        for shape in SHAPES:
+            with self.subTest(shape=shape):
+                primals, tangent = _inputs(*shape)
                 self.assert_bitwise(
                     _forward_backward(native_attn_output_gate, primals, tangent),
                     _forward_backward(torchtitan_fn, primals, tangent),
@@ -137,7 +139,7 @@ class TestAttnOutputGate(unittest.TestCase):
         from torchtitan.distributed.kernel_override import override_kernels
         from torchtitan.models.qwen3_5.model import Qwen35Attention
 
-        primals, tangent = _inputs("h4_v64_bf16")
+        primals, tangent = _inputs(2048, 4, 64)
         with mock.patch.object(
             REGION, "forward_op", wraps=REGION.forward_op
         ) as forward_op:
@@ -150,7 +152,7 @@ class TestAttnOutputGate(unittest.TestCase):
         self.assert_bitwise(got, _forward_backward(attn_output_gate, primals, tangent))
 
     def test_inductor_triton_opcheck(self):
-        primals, tangent = _inputs("h4_v64_bf16")
+        primals, tangent = _inputs(2048, 4, 64)
         spec = REGION.specialization(primals)
         primals = [p.detach() for p in primals]
         forward_outputs = REGION.forward_op(spec, primals)
@@ -168,14 +170,14 @@ class TestAttnOutputGate(unittest.TestCase):
         )
         for num_tokens in (1000, 2048):
             with self.subTest(num_tokens=num_tokens):
-                primals, tangent = _inputs("h4_v64_bf16", num_tokens=num_tokens)
+                primals, tangent = _inputs(num_tokens, 4, 64)
                 self.assert_bitwise(
                     _forward_backward(compiled, primals, tangent),
                     _forward_backward(attn_output_gate, primals, tangent),
                 )
 
     def test_cuda_graph(self):
-        primals, tangent = _inputs("h4_v64_bf16")
+        primals, tangent = _inputs(2048, 4, 64)
         static = [p.detach().requires_grad_(True) for p in primals]
         # Warm up (compiles the Triton kernels) on a side stream, then capture.
         stream = torch.cuda.Stream()
@@ -193,7 +195,7 @@ class TestAttnOutputGate(unittest.TestCase):
         )
 
     def test_unsupported_raise(self):
-        primals, _ = _inputs("h4_v64_bf16")
+        primals, _ = _inputs(2048, 4, 64)
         with self.assertRaisesRegex(ValueError, "Unknown backend"):
             attn_output_gate(*primals, backend="triton")
 
@@ -201,18 +203,14 @@ class TestAttnOutputGate(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "No frozen specialization"):
                 attn_output_gate(*primals)
 
-        # 8 heads: no specialization.
-        assert_no_specialization(
-            recipe.make_primals(
-                num_tokens=64, num_heads=8, head_dim=64, dtype=torch.bfloat16
-            )
-        )
+        # fp16: no specialization for the dtype.
+        assert_no_specialization(_inputs(64, 4, 64, dtype=torch.float16)[0])
         # A head-major out_THV: the kernel reads it as token-major contiguous.
         out_HTV = torch.randn(4, 2048, 64, device="cuda", dtype=torch.bfloat16)
         assert_no_specialization([out_HTV.transpose(0, 1), primals[1]])
-        # One token: Inductor compiled the symbolic token count as >= 2.
-        primals, _ = _inputs("h4_v64_bf16", num_tokens=1)
-        assert_no_specialization(primals)
+        # One token or one head: Inductor compiled each symbolic size as >= 2.
+        assert_no_specialization(_inputs(1, 4, 64)[0])
+        assert_no_specialization(_inputs(64, 1, 64)[0])
 
 
 if __name__ == "__main__":
