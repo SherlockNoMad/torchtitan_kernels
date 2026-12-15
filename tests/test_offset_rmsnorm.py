@@ -34,6 +34,9 @@ class TestOffsetRMSNorm(OpContract, unittest.TestCase):
     CASES = CASES
     NON_TOKEN_PRIMALS = (1,)  # weight_D
 
+    def model_case(self, model, dims, num_tokens):
+        return (num_tokens, model)
+
     def make_inputs(self, case, seed=0):
         num_tokens, use = case
         dims = op.MODEL_DIMS[use]

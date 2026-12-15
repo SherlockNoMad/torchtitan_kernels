@@ -53,6 +53,9 @@ class TestInkling2BlockMix(OpContract, unittest.TestCase):
     def scalars(self, case):
         return {"eps": EPS}
 
+    def model_case(self, model, dims, num_tokens):
+        return (num_tokens, "mlp", 8, dims)
+
     def make_inputs(self, case, seed=0):
         num_tokens, site, num_blocks, dims = case
         num_queries, partial_dtype = SITES[site]

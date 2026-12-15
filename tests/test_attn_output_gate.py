@@ -36,6 +36,9 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
     REGION = REGION
     CASES = CASES
 
+    def model_case(self, model, dims, num_tokens):
+        return (num_tokens, dims["H"], dims["V"])
+
     def make_inputs(self, case, seed=0, dtype=torch.bfloat16):
         num_tokens, num_heads, head_dim = case
         torch.manual_seed(seed)

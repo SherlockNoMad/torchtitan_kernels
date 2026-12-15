@@ -34,6 +34,13 @@ class TestGdnGate(OpContract, unittest.TestCase):
     CASES = CASES
     NON_TOKEN_PRIMALS = (2, 3)  # A_log_H, dt_bias_H
 
+    def model_case(self, model, dims, num_tokens):
+        return (
+            num_tokens,
+            dims,
+            torch.bfloat16 if model in _BF16_PARAMS else torch.float32,
+        )
+
     def make_inputs(self, case, seed=0):
         num_tokens, dims, param_dtype = case
         num_heads = dims["H"]

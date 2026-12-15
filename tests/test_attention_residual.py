@@ -49,6 +49,10 @@ class TestAttentionResidual(OpContract, unittest.TestCase):
     def scalars(self, case):
         return {"eps": EPS}
 
+    def model_case(self, model, dims, num_tokens):
+        # A full block residual and a partial block.
+        return (num_tokens, 8, True, dims)
+
     def make_inputs(self, case, seed=0):
         num_tokens, num_entries, has_partial, dims = case
         dim = dims["D"]

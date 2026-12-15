@@ -95,6 +95,7 @@ torchtitan_kernels/
                               ROCm or TPU kernels
 tests/contract.py             the checks every op's tests run (OpContract)
 tests/test_<op>.py            every backend of the op against native
+benchmarks/bench.py           every backend of an op at its models' dims
 ```
 
 A backend is how kernels are made and for which hardware, so new hardware is

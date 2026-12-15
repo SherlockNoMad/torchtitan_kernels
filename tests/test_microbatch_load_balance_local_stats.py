@@ -37,6 +37,9 @@ class TestMicrobatchLoadBalanceLocalStats(OpContract, unittest.TestCase):
     get_numerics = staticmethod(op.get_numerics)
     CASES = CASES
 
+    def model_case(self, model, dims, num_tokens):
+        return (num_tokens, model, True)
+
     def make_inputs(self, case, seed=0):
         num_tokens, model, padded = case
         num_experts = op.MODEL_DIMS[model]["E"]

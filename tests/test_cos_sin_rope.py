@@ -51,6 +51,9 @@ class TestCosSinRoPE(OpContract, unittest.TestCase):
     CASES = CASES
     NON_TOKEN_PRIMALS = (3,)  # the cache, indexed by position
 
+    def model_case(self, model, dims, num_tokens):
+        return (num_tokens, model, dims, True)
+
     def make_inputs(self, case, seed=0):
         num_tokens, name, dims, with_positions = case
         torch.manual_seed(seed)

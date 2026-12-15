@@ -41,6 +41,9 @@ class TestQwen38FlashNextPartialRoPE(OpContract, unittest.TestCase):
     CASES = CASES
     NON_TOKEN_PRIMALS = (3,)  # the cache, indexed by position
 
+    def model_case(self, model, dims, num_tokens):
+        return (num_tokens, dims, "text")
+
     def make_inputs(self, case, seed=0):
         num_tokens, dims, positions_kind = case
         torch.manual_seed(seed)

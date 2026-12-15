@@ -29,6 +29,10 @@ class TestMseLoss(OpContract, unittest.TestCase):
     get_numerics = staticmethod(op.get_numerics)
     CASES = CASES
 
+    def model_case(self, model, dims, num_tokens):
+        # 256 patches per 256-pixel image.
+        return (max(1, num_tokens // 256), 256, dims)
+
     def make_inputs(self, case, seed=0):
         num_images, num_patches, dims = case
         torch.manual_seed(seed)

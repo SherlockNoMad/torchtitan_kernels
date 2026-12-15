@@ -1,0 +1,318 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Benchmark an op's backends at its models' dims. See benchmarks/README.md.
+
+Usage, on the GPU to measure, with torchtitan importable for the op's tests::
+
+    python benchmarks/bench.py attn_output_gate [--tokens 4096 16384] [--csv out.csv]
+"""
+
+import argparse
+import csv
+import gc
+import importlib
+import statistics
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+from contract import as_tuple, OpContract  # noqa: E402
+
+# Bigger than any current GPU's L2, zeroed before each timed replay so every
+# replay reads its inputs from DRAM.
+_L2_FLUSH_BYTES = 512 * 2**20
+
+
+# The stream every measured function is warmed up and captured on. A
+# backward's kernels run on the stream of their forward, so a backward is
+# captured on the stream its forward ran on.
+_STREAM: torch.cuda.Stream | None = None
+
+
+def _stream() -> torch.cuda.Stream:
+    global _STREAM
+    if _STREAM is None:
+        _STREAM = torch.cuda.Stream()
+    return _STREAM
+
+
+def gpu_us(fn: Callable[[], object], *, reps: int) -> float:
+    """Median GPU time of ``fn`` in microseconds: CUDA-graph replays, cold L2.
+
+    A CUDA graph removes host launch overhead, so this is the kernels' time
+    alone (host time is measured separately).
+    """
+    stream = _stream()
+    stream.wait_stream(torch.cuda.current_stream())
+    with torch.cuda.stream(stream):
+        for _ in range(3):  # Triton compiles, autotuners settle
+            fn()
+    torch.cuda.current_stream().wait_stream(stream)
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph, stream=stream):
+        fn()
+    flush = torch.empty(_L2_FLUSH_BYTES, dtype=torch.uint8, device="cuda")
+    times = []
+    for _ in range(reps):
+        flush.zero_()
+        start = torch.cuda.Event(enable_timing=True)
+        end = torch.cuda.Event(enable_timing=True)
+        start.record()
+        graph.replay()
+        end.record()
+        end.synchronize()
+        times.append(start.elapsed_time(end) * 1e3)
+    return statistics.median(times)
+
+
+def host_us(fn: Callable[[], object], *, calls: int, repeats: int = 5) -> float:
+    """Host time per call of ``fn`` in microseconds, launches queued without
+    syncs: the minimum over ``repeats`` of the mean over ``calls`` calls, with
+    the garbage collector off, as ``timeit`` measures. A process's first calls
+    run slow for tens of milliseconds, so it warms up for a fixed time."""
+    warmup_end = time.perf_counter() + 0.2
+    while time.perf_counter() < warmup_end:
+        fn()
+    means = []
+    gc.disable()
+    try:
+        for _ in range(repeats):
+            torch.cuda.synchronize()
+            start = time.perf_counter()
+            for _ in range(calls):
+                fn()
+            means.append((time.perf_counter() - start) / calls * 1e6)
+    finally:
+        gc.enable()
+    torch.cuda.synchronize()
+    return min(means)
+
+
+def peak_bandwidth() -> float:
+    """The device's theoretical DRAM bandwidth in GB/s, the memory roofline:
+    memory clock x 2 (double data rate) x bus width."""
+    props = torch.cuda.get_device_properties()
+    return props.memory_clock_rate * 1e3 * 2 * props.memory_bus_width / 8 / 1e9
+
+
+def elementwise_bandwidth() -> float:
+    """GB/s of an elementwise kernel reading and writing 1 GiB: what a
+    memory-bound op can reach. (A same-dtype ``copy_`` is a device-to-device
+    memcpy, about half as fast on GB300.)"""
+    src = torch.empty(2**28, dtype=torch.float32, device="cuda")
+    dst = torch.empty_like(src)
+    return 2 * 2**30 / gpu_us(lambda: torch.neg(src, out=dst), reps=20) / 1e3
+
+
+def _backward_only(
+    fn: Callable[..., object],
+    primals: list[object],
+    tangents: list[object],
+    kwargs: dict[str, object],
+) -> tuple[Callable[[], object], list[torch.Tensor]] | None:
+    """A function running only the backward of ``fn(*primals)``, and the
+    gradients it returns; None if nothing takes a gradient.
+
+    Runs the forward once, on the benchmark stream; each call then runs
+    ``autograd.grad`` with ``retain_graph``: the same backward every time.
+    """
+    leaves = [
+        p.detach().requires_grad_(p.requires_grad) if isinstance(p, torch.Tensor) else p
+        for p in primals
+    ]
+    with torch.cuda.stream(_stream()):
+        outputs = as_tuple(fn(*leaves, **kwargs))
+    inputs = [p for p in leaves if isinstance(p, torch.Tensor) and p.requires_grad]
+    pairs = [(o, t) for o, t in zip(outputs, tangents) if o.requires_grad]
+    if not inputs or not pairs:
+        return None
+    outs, grad_outs = zip(*pairs)
+
+    def backward() -> tuple[torch.Tensor, ...]:
+        return torch.autograd.grad(outs, inputs, grad_outs, retain_graph=True)
+
+    with torch.cuda.stream(_stream()):
+        grads = list(backward())
+    torch.cuda.current_stream().wait_stream(_stream())
+    return backward, grads
+
+
+def _nbytes(tensors: list[object]) -> int:
+    return sum(
+        t.numel() * t.element_size() for t in tensors if isinstance(t, torch.Tensor)
+    )
+
+
+def _test_case(op_name: str) -> OpContract:
+    module = importlib.import_module(f"test_{op_name}")
+    classes = [
+        v
+        for v in vars(module).values()
+        if isinstance(v, type) and issubclass(v, OpContract) and v is not OpContract
+    ]
+    if len(classes) != 1:
+        raise ValueError(f"test_{op_name} defines {len(classes)} OpContract tests")
+    return classes[0]()
+
+
+def _model_cases(
+    test: OpContract, op_module: object, num_tokens: int
+) -> list[tuple[object, list[str]]]:
+    """Each distinct case the op's models run at ``num_tokens``, with those models."""
+    cases: dict[str, tuple[object, list[str]]] = {}
+    for model, dims in op_module.MODEL_DIMS.items():
+        case = test.model_case(model, dims, num_tokens)
+        cases.setdefault(repr(case), (case, []))[1].append(model)
+    return list(cases.values())
+
+
+def bench_op(
+    op_name: str,
+    *,
+    tokens: list[int],
+    backends: list[str] | None,
+    reps: int,
+    peak_gbps: float,
+) -> list[dict[str, object]]:
+    op_module = importlib.import_module(f"torchtitan_kernels.interfaces.{op_name}")
+    test = _test_case(op_name)
+    native = type(test).NATIVE
+    # native, then torch.compile, then the op's other backends.
+    names = ["native", "torch.compile"]
+    names += [b.value for b in type(test).BACKEND if b.value != "native"]
+    names = [n for n in names if backends is None or n in backends]
+    rows = []
+    for num_tokens in tokens:
+        for case, models in _model_cases(test, op_module, num_tokens):
+            primals, tangents = test.make_inputs(case)
+            scalars = test.scalars(case)
+            torch._dynamo.reset()
+            compiled = torch.compile(native, dynamic=False)
+            for name in names:
+                if name == "torch.compile":
+                    fn, kwargs = compiled, scalars
+                else:
+                    fn, kwargs = type(test).OP, dict(scalars, backend=name)
+                row = {
+                    "op": op_name,
+                    "models": models[0]
+                    + (f" (+{len(models) - 1})" if len(models) > 1 else ""),
+                    "dims": " ".join(
+                        f"{k}={v}" for k, v in op_module.MODEL_DIMS[models[0]].items()
+                    ),
+                    "tokens": num_tokens,
+                    "backend": name,
+                }
+                detached = [
+                    p.detach() if isinstance(p, torch.Tensor) else p for p in primals
+                ]
+
+                def forward(fn=fn, kwargs=kwargs, detached=detached):
+                    return fn(*detached, **kwargs)
+
+                try:
+                    outputs = as_tuple(forward())
+                    backward = _backward_only(fn, primals, tangents, kwargs)
+                except ValueError as e:  # inputs this backend doesn't support
+                    row["error"] = str(e).split(";")[0][:80]
+                    rows.append(row)
+                    continue
+                fwd_bytes = _nbytes(primals) + _nbytes(outputs)
+                row["fwd_us"] = gpu_us(forward, reps=reps)
+                row["fwd_%roofline"] = 100 * fwd_bytes / row["fwd_us"] / 1e3 / peak_gbps
+                if backward is not None:
+                    backward_fn, grads = backward
+                    # The backward reads the tangents and every input, and
+                    # writes the gradients: a lower bound on its traffic.
+                    bwd_bytes = _nbytes(tangents) + _nbytes(primals) + _nbytes(grads)
+                    row["bwd_us"] = gpu_us(backward_fn, reps=reps)
+                    row["bwd_%roofline"] = (
+                        100 * bwd_bytes / row["bwd_us"] / 1e3 / peak_gbps
+                    )
+                row["host_fwd_us"] = host_us(forward, calls=200)
+                rows.append(row)
+    return rows
+
+
+def _print(rows: list[dict[str, object]]) -> None:
+    columns = [
+        "models",
+        "dims",
+        "tokens",
+        "backend",
+        "fwd_us",
+        "fwd_%roofline",
+        "bwd_us",
+        "bwd_%roofline",
+        "host_fwd_us",
+    ]
+    table = [columns] + [
+        [
+            f"{row[c]:.1f}" if isinstance(row.get(c), float) else str(row.get(c, ""))
+            for c in columns
+        ]
+        + ([row["error"]] if "error" in row else [])
+        for row in rows
+    ]
+    widths = [max(len(r[i]) for r in table if i < len(r)) for i in range(len(columns))]
+    for r in table:
+        print(
+            "  ".join(
+                cell.rjust(w) if i >= 2 else cell.ljust(w)
+                for i, (cell, w) in enumerate(
+                    zip(r, widths + [0] * (len(r) - len(widths)))
+                )
+            )
+        )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("ops", nargs="+", help="interface names, e.g. attn_output_gate")
+    parser.add_argument("--tokens", type=int, nargs="+", default=[4096, 16384])
+    parser.add_argument(
+        "--backends",
+        nargs="+",
+        help="backends to run (default: all, plus torch.compile)",
+    )
+    parser.add_argument("--reps", type=int, default=50)
+    parser.add_argument("--csv", type=Path, help="also write every row here")
+    args = parser.parse_args()
+
+    peak = peak_bandwidth()
+    elementwise = elementwise_bandwidth()
+    print(
+        f"{torch.cuda.get_device_name()}, torch {torch.__version__}; DRAM roofline "
+        f"{peak:.0f} GB/s; an elementwise kernel reaches {elementwise:.0f} GB/s "
+        f"({100 * elementwise / peak:.0f}%)"
+    )
+    rows = []
+    for op_name in args.ops:
+        print(f"\n{op_name}")
+        op_rows = bench_op(
+            op_name,
+            tokens=args.tokens,
+            backends=args.backends,
+            reps=args.reps,
+            peak_gbps=peak,
+        )
+        _print(op_rows)
+        rows += op_rows
+    if args.csv:
+        fields = list(dict.fromkeys(k for row in rows for k in row))
+        with args.csv.open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(rows)
+
+
+if __name__ == "__main__":
+    main()

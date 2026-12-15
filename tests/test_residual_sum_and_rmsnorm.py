@@ -35,6 +35,9 @@ class TestResidualSumAndRMSNorm(OpContract, unittest.TestCase):
     CASES = CASES
     NON_TOKEN_PRIMALS = (2,)  # weight_D
 
+    def model_case(self, model, dims, num_tokens):
+        return (num_tokens, model)
+
     def make_inputs(self, case, seed=0):
         num_tokens, model = case
         dim = op.MODEL_DIMS[model]["D"]

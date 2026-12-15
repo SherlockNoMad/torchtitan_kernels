@@ -33,6 +33,14 @@ class TestAttnOutputGateFlat(OpContract, unittest.TestCase):
     get_numerics = staticmethod(op.get_numerics)
     CASES = CASES
 
+    def model_case(self, model, dims, num_tokens):
+        return (
+            num_tokens,
+            dims["H"],
+            dims["V"],
+            "head_major" if "K3.1" in model else "token_major",
+        )
+
     def make_inputs(self, case, seed=0):
         num_tokens, num_heads, head_dim, layout = case
         torch.manual_seed(seed)

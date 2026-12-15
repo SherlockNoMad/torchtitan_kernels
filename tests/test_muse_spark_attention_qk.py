@@ -47,6 +47,10 @@ class TestMuseSparkAttentionQK(OpContract, unittest.TestCase):
     CASES = CASES
     NON_TOKEN_PRIMALS = (2,)  # the cache, indexed by position
 
+    def model_case(self, model, dims, num_tokens):
+        # The RoPE layers.
+        return (num_tokens, dims, "sliding_window")
+
     def make_inputs(self, case, seed=0):
         num_tokens, dims, layer = case
         torch.manual_seed(seed)

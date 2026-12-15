@@ -41,6 +41,10 @@ class TestSparseIndexerTeacher(OpContract, unittest.TestCase):
     get_numerics = staticmethod(op.get_numerics)
     CASES = CASES
 
+    def model_case(self, model, dims, num_tokens):
+        # One query chunk.
+        return (min(num_tokens, 128), model)
+
     def make_inputs(self, case, seed=0):
         num_tokens, model = case
         num_heads, num_slots = op.MODEL_DIMS[model]["H"], op.MODEL_DIMS[model]["K"]

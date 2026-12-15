@@ -17,7 +17,9 @@ An op's test case subclasses ``OpContract`` and ``unittest.TestCase`` and sets:
 - ``make_inputs(case, seed)``: ``(primals, tangents)``; primals that take a
   gradient require grad; one tangent per output (None for an output that
   takes no gradient);
-- optionally ``scalars(case)`` (the non-tensor arguments the op takes by
+- optionally ``model_case(model, dims, num_tokens)`` (the case a model runs,
+  for benchmarks; the default is ``(num_tokens, dims)``), ``scalars(case)``
+  (the non-tensor arguments the op takes by
   keyword, such as an epsilon; passed to ``OP``, ``NATIVE`` and the torchtitan
   reference), ``torchtitan_reference()`` (the torchtitan function the native
   reference copies, or None if torchtitan isn't installed), and
@@ -33,6 +35,7 @@ overrides ``batch_splits`` to split at sequence boundaries; an op whose token
 dim isn't dim 0 overrides ``slice_tokens``.
 """
 
+import importlib
 import importlib.util
 
 import torch
@@ -82,6 +85,12 @@ class OpContract:
     def scalars(self, case):
         return {}
 
+    def model_case(self, model, dims, num_tokens):
+        """The case for ``MODEL_DIMS[model]`` (``dims``) at ``num_tokens``
+        tokens, as the model runs the op; benchmarks/bench.py measures these.
+        The default fits cases written ``(num_tokens, dims)``."""
+        return (num_tokens, dims)
+
     def batch_splits(self, primals):
         num_tokens = next(
             p.shape[0]
@@ -124,6 +133,18 @@ class OpContract:
         return type(self).OP(*primals, **kwargs)
 
     # -- checks -------------------------------------------------------------
+
+    def test_model_cases(self):
+        # Every MODEL_DIMS entry's case builds and runs (CASES cover each
+        # distinct dims; benchmarks/bench.py measures every entry).
+        model_dims = importlib.import_module(type(self).OP.__module__).MODEL_DIMS
+        for model, dims in model_dims.items():
+            with self.subTest(model=model):
+                case = self.model_case(model, dims, 64)
+                primals, tangents = self.make_inputs(case)
+                forward_backward(
+                    type(self).NATIVE, primals, tangents, **self.scalars(case)
+                )
 
     def test_bitwise_with_native(self):
         native = type(self).NATIVE

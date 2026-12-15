@@ -30,6 +30,9 @@ class TestSparseIndexerKl(OpContract, unittest.TestCase):
     get_numerics = staticmethod(op.get_numerics)
     CASES = CASES
 
+    def model_case(self, model, dims, num_tokens):
+        return (num_tokens, dims, False)
+
     def make_inputs(self, case, seed=0):
         num_tokens, dims, _ = case
         num_slots = dims["K"]

@@ -32,6 +32,10 @@ class TestMaskPaddedRoutes(OpContract, unittest.TestCase):
     get_numerics = staticmethod(op.get_numerics)
     CASES = CASES
 
+    def model_case(self, model, dims, num_tokens):
+        # Routers score in fp32.
+        return (num_tokens, dims["K"], torch.float32)
+
     def make_inputs(self, case, seed=0):
         num_tokens, top_k, dtype = case
         torch.manual_seed(seed)

@@ -40,6 +40,13 @@ class TestCrossEntropyAndLogsumexp(OpContract, unittest.TestCase):
     get_numerics = staticmethod(op.get_numerics)
     CASES = CASES
 
+    def model_case(self, model, dims, num_tokens):
+        return (
+            num_tokens,
+            dims,
+            torch.float32 if model in FP32_LOGITS else torch.bfloat16,
+        )
+
     def make_inputs(self, case, seed=0):
         num_tokens, dims, dtype = case
         torch.manual_seed(seed)
