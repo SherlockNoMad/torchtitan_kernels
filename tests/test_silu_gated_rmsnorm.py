@@ -32,7 +32,12 @@ class TestSiluGatedRMSNorm(OpContract, unittest.TestCase):
         shape = (num_tokens, dims["H"], dims["V"])
         torch.manual_seed(seed)
         kw = dict(device="cuda", dtype=torch.bfloat16)
-        x_THV = torch.randn(shape, **kw).requires_grad_(True)
+        # The packed GDN kernel returns token-minor storage.
+        x_THV = (
+            torch.randn(dims["H"], dims["V"], num_tokens, **kw)
+            .permute(2, 0, 1)
+            .requires_grad_(True)
+        )
         gate_THV = torch.randn(shape, **kw).requires_grad_(True)
         # preserve_dtype_params keeps the weight in fp32 under FSDP mixed precision.
         weight_V = 1.0 + 0.1 * torch.randn(dims["V"], device="cuda")

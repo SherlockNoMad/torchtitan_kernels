@@ -20,10 +20,14 @@ generated or hand-written backends are added to it later.
 
 ## Ops
 
-Every torchtitan `local_compile` region is one op, or several when it computes
-different math in different models (`rope` is three). Each op's module has the
-formula, the torchtitan function it copies, and `MODEL_DIMS`: the fixed dims of
-every model flavor that runs it.
+The training `local_compile` regions covered here map to one op or to several
+ops when models use different math. Each module gives the formula, the
+TorchTitan function it copies, and the fixed dimensions in `MODEL_DIMS`.
+Entries labeled with a TP degree describe tensors after sharding. For example,
+Llama 3 70B at TP8 passes 8 query heads and 1 key head to RoPE, and 3584
+intermediate channels to SwiGLU. Model fixtures supply the matching input
+dtypes and layouts. Token counts are rank-local at the op and can vary
+within a step.
 
 The numerics below are the native reference's, plain eager PyTorch. The op's
 tests check them, and that the reference is bitwise with torchtitan's function.
@@ -48,7 +52,7 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`gated_residual_write_gates`](gated_residual_write_gates.py) | `gated_residual` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`input_dtype_sigmoid_gated_rmsnorm`](input_dtype_sigmoid_gated_rmsnorm.py) | `gated_rmsnorm` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`sigmoid_gated_rmsnorm`](sigmoid_gated_rmsnorm.py) | `gated_rmsnorm` | Kimi K3, Kimi K3.1 | yes | yes |
-| [`silu_gated_rmsnorm`](silu_gated_rmsnorm.py) | `gated_rmsnorm` | Qwen3.5, Qwen3.8 | yes | yes |
+| [`silu_gated_rmsnorm`](silu_gated_rmsnorm.py) | `gated_rmsnorm` | Qwen3.5, Qwen3.6, Qwen3.8 | yes | yes |
 | [`gdn_gate`](gdn_gate.py) | `gdn_gate` | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`gdn_split_in_proj`](gdn_split_in_proj.py) | `gdn_split_in_proj` | Qwen3.5, Qwen3.6, Qwen3.8 | yes | yes |
 | [`gdn_split_projections`](gdn_split_projections.py) | `gdn_split_in_proj` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
@@ -71,21 +75,28 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`muse_spark_residual`](muse_spark_residual.py) | `muse_spark_residual` | Muse Spark | yes | yes |
 | [`muse_spark_rmsnorm`](muse_spark_rmsnorm.py) | `muse_spark_rmsnorm` | Muse Spark | yes | yes |
 | [`grouped_offset_rmsnorm`](grouped_offset_rmsnorm.py) | `offset_rmsnorm` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
-| [`offset_rmsnorm`](offset_rmsnorm.py) | `offset_rmsnorm` | Qwen3.5, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | no: eager's `pow().mean()` changes order with the token count |
+| [`offset_rmsnorm`](offset_rmsnorm.py) | `offset_rmsnorm` | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | no: eager's `pow().mean()` changes order with the token count |
 | [`partial_rope`](partial_rope.py) | `partial_rope` | Qwen3.5, Qwen3.6, Qwen3.8 | yes | yes |
 | [`qwen3_8_flash_next_partial_rope`](qwen3_8_flash_next_partial_rope.py) | `partial_rope` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`ple_conv`](ple_conv.py) | `ple_conv` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`ple_gate`](ple_gate.py) | `ple_gate` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`ple_hash_ids`](ple_hash_ids.py) | `ple_hash_ids` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
-| [`residual_sum_and_offset_rmsnorm`](residual_sum_and_offset_rmsnorm.py) | `residual_sum_and_norm` | Qwen3.5, Qwen3.8 | yes | no: eager's `pow().mean()` changes order with the token count |
+| [`residual_sum_and_offset_rmsnorm`](residual_sum_and_offset_rmsnorm.py) | `residual_sum_and_norm` | Qwen3.5, Qwen3.6, Qwen3.8 | yes | no: eager's `pow().mean()` changes order with the token count |
 | [`residual_sum_and_rmsnorm`](residual_sum_and_rmsnorm.py) | `residual_sum_and_norm` | DeepSeek V3, gpt-oss, Kimi K2.7, Llama 3, Qwen3 | yes | yes |
 | [`complex_rope`](complex_rope.py) | `rope` | DeepSeek V3, DeepSeek V4, Kimi K2.7, Llama 3, Muse Glimmer, Muse Spark | yes | yes |
 | [`cos_sin_rope`](cos_sin_rope.py) | `rope` | gpt-oss, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8 | yes | yes |
 | [`qwen3_8_flash_next_rope`](qwen3_8_flash_next_rope.py) | `rope` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
-| [`shared_expert_gate`](shared_expert_gate.py) | `shared_expert_gate` | Qwen3.5, Qwen3.6, Qwen3.8 | yes | yes |
+| [`shared_expert_gate`](shared_expert_gate.py) | `shared_expert_gate` | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`sparse_indexer_scores`](sparse_indexer_scores.py) | `sparse_indexer_scores` | DeepSeek V4, Kimi K3.1 | yes | yes |
 
-Region uses without an op: `loss` in `compute_logprobs` (takes a process group)
-and in RL's `PolicyGradientLoss`, `moe_masked_output_postprocess` (takes a
-module; runs on expert-parallel rows), and `ple_conv` in the RL generator's
-decode step (keeps state between calls).
+The language-model loss interfaces cover the full-vocabulary training paths
+at TP1. TorchTitan's vocab-parallel loss uses reductions across the TP group.
+Its inputs include shards such as 16032 bf16 logits per token for Llama 3 70B
+at TP8 and 50512 fp32 logits per token for Muse Spark at TP4.
+
+Other call sites outside these interfaces include RL's `compute_logprobs`
+and `PolicyGradientLoss`, `moe_masked_output_postprocess` for non-blocking
+HybridEP, and the generator's stateful PLE convolution. The vLLM generator
+also registers query positions, PLE decoding and table lookups, and QSA
+padding and decode helpers under `inference_batch_invariant` and
+`inference_batch_variant`.

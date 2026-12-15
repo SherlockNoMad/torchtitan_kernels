@@ -34,7 +34,7 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 
-# Fixed dims per model flavor, unsharded (TP 1).
+# Fixed dims per model flavor, including observed tensor-parallel cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Qwen3.5 0.8B": {"G": 16, "H": 16, "K": 128, "V": 128},
     "Qwen3.5 2B": {"G": 16, "H": 16, "K": 128, "V": 128},
@@ -45,9 +45,13 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
     "Qwen3.5 122B-A10B": {"G": 16, "H": 64, "K": 128, "V": 128},
     "Qwen3.5 397B-A17B": {"G": 16, "H": 64, "K": 128, "V": 128},
     "Qwen3.6 27B": {"G": 16, "H": 48, "K": 128, "V": 128},
+    "Qwen3.6 27B (TP4)": {"G": 4, "H": 12, "K": 128, "V": 128},
     "Qwen3.6 35B-A3B": {"G": 16, "H": 32, "K": 128, "V": 128},
+    "Qwen3.6 35B-A3B (TP2)": {"G": 8, "H": 16, "K": 128, "V": 128},
     "Qwen3.8 27B": {"G": 16, "H": 48, "K": 128, "V": 128},
+    "Qwen3.8 27B (TP4)": {"G": 4, "H": 12, "K": 128, "V": 128},
     "Qwen3.8 2.4T-A95B": {"G": 16, "H": 128, "K": 128, "V": 128},
+    "Qwen3.8 2.4T-A95B (TP4)": {"G": 4, "H": 32, "K": 128, "V": 128},
 }
 
 

@@ -40,9 +40,11 @@ import torch
 from torchtitan_kernels.interfaces.complex_rope import native_complex_rope
 from torchtitan_kernels.interfaces.numerics import Numerics
 
-# Fixed dims per model flavor, unsharded (TP 1).
+# Fixed dims per model flavor, including observed tensor-parallel cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Muse Spark 816B-A42B": {"N": 128, "K": 16, "H": 64},
+    "Muse Spark 816B-A42B (TP4)": {"N": 32, "K": 4, "H": 64},
+    "Muse Spark 816B-A42B (TP8)": {"N": 16, "K": 2, "H": 64},
 }
 
 

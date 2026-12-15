@@ -34,9 +34,11 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 
-# Fixed dims per model flavor, unsharded (TP 1).
+# Fixed dims per model flavor, including observed TP cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Muse Spark 816B-A42B LM head": {"O": 202048, "P": 2},
+    "Muse Spark 816B-A42B (TP4) LM head": {"O": 50512, "P": 2},
+    "Muse Spark 816B-A42B (TP8) LM head": {"O": 25256, "P": 2},
     "Muse Spark 816B-A42B router": {"O": 256, "P": 3},
     "Qwen3 30B-A3B router": {"O": 128, "P": 3},
     "Qwen3 235B-A22B router": {"O": 128, "P": 3},
@@ -55,6 +57,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
     "gpt-oss 20b router": {"O": 32, "P": 3},
     "gpt-oss 120b router": {"O": 128, "P": 3},
     "Kimi K2.7 moonlight-16B-A3B router": {"O": 64, "P": 3},
+    "Kimi K2.7 Kimi-VL-A3B router": {"O": 64, "P": 3},
     "Kimi K2.7 Kimi-K2.5 router": {"O": 384, "P": 3},
     "Kimi K3 Kimi-K3 router": {"O": 896, "P": 3},
     "Kimi K3.1 Kimi-K3.1-Pro router": {"O": 896, "P": 3},

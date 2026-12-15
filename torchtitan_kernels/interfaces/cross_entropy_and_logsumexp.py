@@ -48,7 +48,8 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
     "GPT-OSS 120b": {"V": 201088},
     # Also Kimi K2.7 (moonlight-16B-A3B, Kimi-VL-A3B, Kimi-K2.5) and Kimi K3.
     "Kimi K3.1 Kimi-K3.1-Pro": {"V": 163840},
-    # Also Muse Glimmer 30B. fp32 logits.
+    # Both heads return fp32 logits.
+    "Muse Glimmer 30B": {"V": 202048},
     "Muse Spark 816B-A42B": {"V": 202048},
     # The LM head's output vocabulary. fp32 (soft-capped) logits.
     "Inkling2 2-small": {"V": 200058},

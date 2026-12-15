@@ -34,12 +34,13 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 
-# Fixed dims per model flavor (and call site), unsharded (TP 1).
+# Fixed dims per model flavor, call site, and observed tensor parallelism.
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Llama 3 1B": {"N": 32, "K": 8, "R": 64},
     "Llama 3 3B": {"N": 24, "K": 8, "R": 128},
     "Llama 3 8B": {"N": 32, "K": 8, "R": 128},
     "Llama 3 70B": {"N": 64, "K": 8, "R": 128},
+    "Llama 3 70B (TP8)": {"N": 8, "K": 1, "R": 128},
     "Llama 3 405B": {"N": 128, "K": 8, "R": 128},
     # Inside mla_qk: the query's rope columns and the shared key.
     "DeepSeek-V3 16B": {"N": 16, "K": 1, "R": 64},
@@ -61,6 +62,8 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
     "Muse Glimmer 30B": {"N": 32, "K": 2, "R": 128},
     # Inside muse_spark_attention_qk, on the sliding-window layers.
     "Muse Spark 816B-A42B": {"N": 128, "K": 16, "R": 64},
+    "Muse Spark 816B-A42B (TP4)": {"N": 32, "K": 4, "R": 64},
+    "Muse Spark 816B-A42B (TP8)": {"N": 16, "K": 2, "R": 64},
 }
 
 

@@ -26,7 +26,7 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 
-# Fixed dims per model flavor, unsharded (TP 1): GatedDeltaNet's norm. Qwen3.6
+# Fixed dims per model flavor, including observed TP cases: GatedDeltaNet's norm. Qwen3.6
 # 27B and 35B-A3B, and Qwen3.8 27B, reuse Qwen3.5's 27B and 35B-A3B configs.
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Qwen3.5 0.8B": {"H": 16, "V": 128},
@@ -37,7 +37,14 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
     "Qwen3.5 35B-A3B": {"H": 32, "V": 128},
     "Qwen3.5 122B-A10B": {"H": 64, "V": 128},
     "Qwen3.5 397B-A17B": {"H": 64, "V": 128},
+    "Qwen3.6 27B": {"H": 48, "V": 128},
+    "Qwen3.6 27B (TP4)": {"H": 12, "V": 128},
+    "Qwen3.6 35B-A3B": {"H": 32, "V": 128},
+    "Qwen3.6 35B-A3B (TP2)": {"H": 16, "V": 128},
+    "Qwen3.8 27B": {"H": 48, "V": 128},
+    "Qwen3.8 27B (TP4)": {"H": 12, "V": 128},
     "Qwen3.8 2.4T-A95B": {"H": 128, "V": 128},
+    "Qwen3.8 2.4T-A95B (TP4)": {"H": 32, "V": 128},
 }
 
 

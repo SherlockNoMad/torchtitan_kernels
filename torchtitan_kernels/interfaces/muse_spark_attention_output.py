@@ -29,9 +29,11 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 
-# Fixed dims per model flavor, unsharded (TP 1).
+# Fixed dims per model flavor, including observed tensor-parallel cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Muse Spark 816B-A42B": {"N": 128, "H": 64},
+    "Muse Spark 816B-A42B (TP4)": {"N": 32, "H": 64},
+    "Muse Spark 816B-A42B (TP8)": {"N": 16, "H": 64},
 }
 
 
