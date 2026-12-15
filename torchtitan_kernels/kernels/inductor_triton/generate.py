@@ -9,14 +9,16 @@
 The reference is an op's native backend (``interfaces/<op>.py``). For each
 specialization in ``<kernel package>/recipe.py``, this compiles the reference
 with ``torch.compile`` and Inductor (with the recipe's ``INDUCTOR_CONFIG`` and
-``DECOMPOSITIONS``), with the input dims in ``DYNAMIC_DIMS`` marked dynamic,
-and runs its forward and backward once. It captures Inductor's output -- the
-forward and backward wrapper code, its Triton kernels, and the launch config
-Inductor picked for each kernel -- and writes one standalone module per
-specialization (format in ``runtime.py``). It checks the frozen module bitwise
-against the compiled reference on the same inputs, checks the backend's
-``is_bitwise`` claim against the native reference (at ``VERIFY_NUM_TOKENS``
-too), and records the target and file hashes in ``manifest.json``.
+``DECOMPOSITIONS``), with every input dim dynamic (except ``STATIC_DIMS``), and
+runs its forward and backward once. It captures Inductor's output -- the
+forward and backward wrapper code, its Triton kernels, the launch config
+Inductor picked for each kernel, and the shape guards the compile recorded --
+and writes one standalone module per specialization (format in
+``runtime.py``). It checks the frozen module bitwise
+against the compiled reference on the same inputs, checks that every shape in
+``VERIFY_CASES`` dispatches to a specialization and (if the backend declares
+``is_bitwise``) is bitwise identical to the native reference, and records the
+target and file hashes in ``manifest.json``.
 
 Usage, on the GPU the kernel is for::
 
@@ -26,15 +28,15 @@ Usage, on the GPU the kernel is for::
 ``recipe.py`` defines ``REFERENCE`` (the op's native reference), ``NUMERICS``
 (what the interface declares for this backend), ``INDUCTOR_CONFIG``,
 ``DECOMPOSITIONS`` (aten op -> decomposition, on top of Inductor's),
-``DYNAMIC_DIMS`` (``(input index, dim)`` pairs compiled with a symbolic size),
-``SPECIALIZATIONS`` (name -> ``make_primals`` kwargs, including
-``num_tokens``), ``VERIFY_NUM_TOKENS``, and ``make_primals(**kwargs)`` (the
-reference's tensor inputs, in order).
+``SPECIALIZATIONS`` (name -> ``make_primals`` kwargs: the size hints a
+specialization compiles at), ``VERIFY_CASES`` (``make_primals`` kwargs to check
+at), ``make_primals(**kwargs)`` (the reference's tensor inputs, in order), and
+optionally ``STATIC_DIMS`` (``(input index, dim)`` pairs to compile as
+constants; default none).
 """
 
 import argparse
 import ast
-import functools
 import hashlib
 import importlib
 import importlib.util
@@ -49,14 +51,19 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import sympy
 import torch
+import torch.fx.experimental._config
 import triton
+from torch._guards import TracingContext
 from torch._inductor.codecache import PyCodeCache
 from torch._inductor.compile_fx import compile_fx
 from torch._inductor.decomposition import select_decomp_table
 from torch._inductor.output_code import CompiledFxGraph
 from torch._inductor.runtime.triton_heuristics import CachingAutotuner
 from torch._inductor.utils import run_and_get_code
+from torch.fx.experimental.symbolic_shapes import ShapeEnv
+from torch.utils._sympy.printers import PythonPrinter
 
 _HELPERS = {
     "as_layout",
@@ -391,6 +398,7 @@ def _render(
     backward: _Graph,
     primal_names: list[str],
     primals: list[torch.Tensor],
+    shape_env: ShapeEnv,
 ) -> str:
     """Render a generated module; ``primal_names`` are the forward's tensor
     arguments in the order the kernel passes the inputs."""
@@ -489,7 +497,20 @@ def _render(
     if "libdevice." in body:
         imports.append("from triton.language.extra import libdevice")
     helpers = sorted(_HELPERS | {"frozen_kernel"})
-    meta = {"INPUTS": inputs, "OUTPUTS": outputs, "GRADS": grads}
+    # The symbols the runtime binds from the inputs (other entries are
+    # expressions of them).
+    symbols = {
+        e
+        for sizes, strides, _ in inputs
+        for e in (*sizes, *strides)
+        if isinstance(e, str) and e.isidentifier()
+    }
+    meta = {
+        "INPUTS": inputs,
+        "OUTPUTS": outputs,
+        "GRADS": grads,
+        "GUARDS": _guards(shape_env, symbols),
+    }
     meta_src = "\n".join(
         f"{k} = {pprint.pformat(v, width=88)}" for k, v in meta.items()
     )
@@ -516,6 +537,27 @@ def _render(
         + body
         + "\n"
     )
+
+
+def _guards(shape_env: ShapeEnv, symbols: set[str]) -> list[str]:
+    """The compile's shape guards, as Python expressions of the input symbols.
+
+    Each guard with symbol replacements applied but not simplified:
+    simplifying uses facts the guards themselves establish (a divisibility,
+    say) and would prove them true.
+    """
+    guards: list[str] = []
+    for guard in shape_env.guards:
+        expr = shape_env.replace(guard.expr)
+        if expr == sympy.true:
+            continue
+        unbound = {str(s) for s in expr.free_symbols} - symbols
+        if unbound:
+            raise _Unsupported(f"guard {expr} uses sizes no input binds: {unbound}")
+        source = PythonPrinter().doprint(expr)
+        if source not in guards:
+            guards.append(source)
+    return guards
 
 
 def _render_kernel(kernel: dict[str, Any]) -> str:
@@ -573,15 +615,22 @@ def _check_unaliased(tensors: list[torch.Tensor], what: str) -> None:
 def _generate_specialization(
     recipe: ModuleType,
     compiled: Any,
+    shape_envs: list[ShapeEnv],
     spec: str,
     kwargs: dict[str, Any],
     out_dir: Path,
 ) -> dict[str, Any]:
     torch._dynamo.reset()
+    shape_envs.clear()
     torch.manual_seed(0)
     primals = recipe.make_primals(**kwargs)
-    for index, dim in recipe.DYNAMIC_DIMS:
-        torch._dynamo.mark_dynamic(primals[index], dim)
+    # Every dim dynamic unless the recipe pins it; maybe_mark_dynamic lets
+    # Dynamo keep a dim static where the code needs its value.
+    static = set(getattr(recipe, "STATIC_DIMS", ()))
+    for index, primal in enumerate(primals):
+        for dim in range(primal.dim()):
+            if (index, dim) not in static:
+                torch._dynamo.maybe_mark_dynamic(primal, dim)
     known = {id(m) for m in PyCodeCache.modules}
 
     # Record each compiled graph's inputs, to map Inductor's argument order
@@ -605,6 +654,8 @@ def _generate_specialization(
     finally:
         CompiledFxGraph.__call__ = original_call
 
+    if len(shape_envs) != 1:
+        raise _Unsupported(f"{len(shape_envs)} Dynamo compiles; expected one")
     by_kind = {}
     for code in codes:
         kind = "forward" if "_forward']" in code.splitlines()[0] else "backward"
@@ -636,7 +687,9 @@ def _generate_specialization(
         raise _Unsupported("the graph has tensor inputs make_primals doesn't return")
 
     path = out_dir / f"{spec}.py"
-    source = _render(recipe, spec, forward, backward, primal_names, primals)
+    source = _render(
+        recipe, spec, forward, backward, primal_names, primals, shape_envs[0]
+    )
     path.write_text(source)
     module = _run_module(path)
     frozen = _frozen_forward_backward(module, primals, tangents)
@@ -684,30 +737,24 @@ def _verify(
             torch.equal(f, w) for f, w in zip(frozen, ref["values"], strict=True)
         ):
             raise SystemExit(f"{spec}: kernel differs from the compiled reference")
-        sizes = sorted({result["kwargs"]["num_tokens"], *recipe.VERIFY_NUM_TOKENS})
-        bitwise = {}
-        for num_tokens in sizes:
-            torch.manual_seed(num_tokens)
-            primals = recipe.make_primals(
-                **{**result["kwargs"], "num_tokens": num_tokens}
-            )
-            if kernel.REGION.specialization(primals) != spec:
-                raise SystemExit(
-                    f"{spec}: {num_tokens} tokens dispatch to another specialization"
-                )
-            torch.manual_seed(1)
-            got = _forward_backward(kernel.REGION, primals)
-            torch.manual_seed(1)
-            want = _forward_backward(recipe.REFERENCE, primals)
-            bitwise[num_tokens] = all(
-                torch.equal(g, w) for g, w in zip(got, want, strict=True)
-            )
-        if recipe.NUMERICS.is_bitwise and not all(bitwise.values()):
-            raise SystemExit(
-                f"{spec}: the interface declares is_bitwise, but differs: {bitwise}"
-            )
-        print(
-            f"  {spec}: bitwise with the compiled reference; bitwise with native at tokens {bitwise}"
+        print(f"  {spec}: bitwise with the compiled reference")
+    cases = [r["kwargs"] for r in results.values()] + list(recipe.VERIFY_CASES)
+    mismatches = []
+    for i, case in enumerate(cases):
+        torch.manual_seed(i)
+        primals = recipe.make_primals(**case)
+        spec = kernel.REGION.specialization(primals)  # raises if none fits
+        torch.manual_seed(1)
+        got = _forward_backward(kernel.REGION, primals)
+        torch.manual_seed(1)
+        want = _forward_backward(recipe.REFERENCE, primals)
+        bitwise = all(torch.equal(g, w) for g, w in zip(got, want, strict=True))
+        print(f"  {case} -> {spec}: {'bitwise' if bitwise else 'DIFFERS'} with native")
+        if not bitwise:
+            mismatches.append(case)
+    if recipe.NUMERICS.is_bitwise and mismatches:
+        raise SystemExit(
+            f"the interface declares is_bitwise, but these differ: {mismatches}"
         )
 
 
@@ -740,21 +787,32 @@ def main() -> None:
     (out_dir / "__init__.py").touch()
     recipe = importlib.import_module(f"{args.package}.recipe")
 
-    # Only DYNAMIC_DIMS are symbolic: a second specialization compiles as
-    # marked, instead of recompiling with every size dynamic.
+    # Dims are dynamic exactly as marked (a second specialization doesn't
+    # recompile the first's), and two dims with equal size hints still get
+    # separate symbols.
     torch._dynamo.config.automatic_dynamic_shapes = False
-    backend = functools.partial(
-        compile_fx,
-        config_patches=recipe.INDUCTOR_CONFIG,
-        decompositions={**select_decomp_table(), **recipe.DECOMPOSITIONS},
-    )
+    torch.fx.experimental._config.use_duck_shape = False
+    decompositions = {**select_decomp_table(), **recipe.DECOMPOSITIONS}
+    shape_envs: list[ShapeEnv] = []
+
+    def backend(gm: torch.fx.GraphModule, example_inputs: list[Any]) -> Any:
+        # The shape env collects the guards Dynamo and Inductor (forward and
+        # backward) add; generated modules check them at run time.
+        shape_envs.append(TracingContext.get().fake_mode.shape_env)
+        return compile_fx(
+            gm,
+            example_inputs,
+            config_patches=recipe.INDUCTOR_CONFIG,
+            decompositions=decompositions,
+        )
+
     compiled = torch.compile(recipe.REFERENCE, fullgraph=True, backend=backend)
 
     results = {}
     for spec, kwargs in recipe.SPECIALIZATIONS.items():
         print(f"generating {spec}")
         results[spec] = _generate_specialization(
-            recipe, compiled, spec, kwargs, out_dir
+            recipe, compiled, shape_envs, spec, kwargs, out_dir
         )
 
     manifest = {

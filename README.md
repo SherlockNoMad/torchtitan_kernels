@@ -134,17 +134,22 @@ numerics, which is why `manifest.json` pins both.
 
 ### Shapes
 
-A specialization is compiled with the recipe's `DYNAMIC_DIMS` symbolic, so it
-covers every value of them, as a hand-written kernel that takes the size as a
-runtime argument does. The generated module recomputes symbolic sizes and
-strides from its inputs and passes them to the kernels at launch.
-Inductor may also make strides symbolic (Qwen3.5's gate head stride is). Each
-specialization records the size and stride pattern its inputs must match, with
-symbols and expressions such as `4 * s86`; at a call, the runtime picks the
-specialization whose pattern fits (fewest symbols first) and raises
-`ValueError` if none does. Symbolic sizes must be at least 2, as Inductor
-assumes. Sizes that change the kernel's code (head count, head dim, dtype) are
-separate specializations.
+`generate` compiles every input dim symbolic (a recipe can pin some with
+`STATIC_DIMS`), so a specialization covers every value of them, as a
+hand-written kernel that takes sizes as runtime arguments does; in practice
+an op needs one specialization per dtype and input layout, plus one compiled
+at 2^31 elements, where Inductor indexes with int64, for inputs that big
+(the others guard `s47*s50*s77 <= 2147483647`). The generated module recomputes
+symbolic sizes and strides from its inputs and passes them to the kernels at
+launch. Each specialization records the size and stride pattern its inputs
+must match, with symbols and expressions such as `s50 * s77`; at a call, the
+runtime picks the specialization whose pattern fits (fewest symbols first)
+and raises `ValueError` if none does. Symbolic sizes must be at least 2, as
+Inductor assumes, and must satisfy the guards the compile recorded, which the
+runtime checks at each call: int32 indexing (`s47*s50*s77 <= 2147483647`),
+divisibility of a size Inductor splits, and the like. A kernel whose index
+math would divide by a symbolic size can ask Inductor for 2D tiling
+(`triton.prefer_nd_tiling`) to avoid it.
 
 ```bash
 # On the target GPU, with torchtitan importable:
