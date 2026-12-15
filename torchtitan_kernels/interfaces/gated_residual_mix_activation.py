@@ -7,8 +7,13 @@
 """Gated residual mix activation: ``silu(down / num_streams)``.
 
 Copies torchtitan's ``gated_residual`` local_compile region in Qwen3.8 Flash
-Next (``GatedResidual.mix_activation``): the activation applied to the low-rank
-down projection of the normalized residual streams.
+Next (``GatedResidual.mix_activation``; Qwen4-MoE reuses the module): the
+activation applied to the low-rank down projection of the normalized residual
+streams.
+
+Dims: T tokens (dynamic), R mixing rank (``hc_rank``). ``MODEL_DIMS`` lists
+the fixed dims of each model that runs the op. ``num_streams`` is a scalar,
+4 in every flavor.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
@@ -25,6 +30,12 @@ from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.gated_residual_mix_activation import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
+
+# Fixed dims per model flavor, unsharded (TP 1).
+MODEL_DIMS: dict[str, dict[str, int]] = {
+    "Qwen3.8 Flash Next 125B-A6B": {"R": 320},
+    "Qwen4-MoE 35B-A3B": {"R": 256},
+}
 
 
 class Backend(enum.Enum):

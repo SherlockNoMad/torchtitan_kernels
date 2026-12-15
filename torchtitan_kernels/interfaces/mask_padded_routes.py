@@ -8,6 +8,11 @@
 
 Copies torchtitan's ``dist_moe_padded_route_mask`` local_compile region
 (``torchtitan.models.common.dist_moe.routed_experts._mask_padded_routes``).
+Dist-MoE is a config transform, so any MoE model whose experts it accepts can
+run the op.
+
+Dims: T tokens (dynamic), K experts per token (top-k). ``MODEL_DIMS`` lists the
+fixed dims of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
@@ -23,6 +28,30 @@ from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.mask_padded_routes import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
+
+# Fixed dims per model flavor, unsharded (TP 1). DeepSeek V4 and GPT-OSS are
+# absent: Dist-MoE rejects their experts (LimitedSwiGLU; non-stock projections).
+MODEL_DIMS: dict[str, dict[str, int]] = {
+    "DeepSeek V3 16B": {"K": 6},
+    "DeepSeek V3 236B": {"K": 6},
+    "DeepSeek V3 671B": {"K": 8},
+    "Inkling 2 2-small": {"K": 8},
+    "Kimi K2.7 moonlight-16B-A3B": {"K": 6},
+    "Kimi K2.7 Kimi-VL-A3B": {"K": 6},
+    "Kimi K2.7 Kimi-K2.5": {"K": 8},
+    "Kimi K3 Kimi-K3": {"K": 16},
+    "Kimi K3.1 Kimi-K3.1-Pro": {"K": 16},
+    "Muse Spark 816B-A42B": {"K": 8},
+    "Qwen3 30B-A3B": {"K": 8},
+    "Qwen3 235B-A22B": {"K": 8},
+    "Qwen3.5 35B-A3B": {"K": 8},
+    "Qwen3.5 122B-A10B": {"K": 8},
+    "Qwen3.5 397B-A17B": {"K": 10},
+    "Qwen3.6 35B-A3B": {"K": 8},
+    "Qwen3.8 2.4T-A95B": {"K": 10},
+    "Qwen3.8 Flash Next 125B-A6B": {"K": 10},
+    "Qwen4-MoE 35B-A3B": {"K": 8},
+}
 
 
 class Backend(enum.Enum):

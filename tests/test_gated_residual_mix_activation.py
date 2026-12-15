@@ -20,8 +20,13 @@ from torchtitan_kernels.kernels.inductor_triton.gated_residual_mix_activation im
 
 NUM_STREAMS = 4
 
-# (num_tokens, rank), production shapes first.
-CASES = [(16384, 320), (8192, 32), (1000, 320), (129, 3), (2, 2)]
+# (num_tokens, rank): every model's dims at a few token counts, then shapes no
+# model uses.
+CASES = [
+    (t, r)
+    for r in dict.fromkeys(d["R"] for d in op.MODEL_DIMS.values())
+    for t in (256, 129, 2)
+] + [(129, 3), (2, 2)]
 
 
 class TestGatedResidualMixActivation(OpContract, unittest.TestCase):

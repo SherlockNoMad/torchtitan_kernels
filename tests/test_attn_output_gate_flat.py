@@ -18,14 +18,16 @@ from torchtitan_kernels.kernels.inductor_triton.attn_output_gate_flat import (
     REGION,
 )
 
-# (num_tokens, num_heads, head_dim, layout), production shapes first.
+# (num_tokens, num_heads, head_dim, layout): every model's dims at a few token
+# counts in both out_THV layouts (Kimi K3's varlen attention returns it
+# token-major, Kimi K3.1's sparse attention head-major), then shapes no model
+# uses.
 CASES = [
-    (8192, 12, 128, "token_major"),
-    (2048, 4, 128, "head_major"),
-    (1000, 96, 128, "token_major"),
-    (129, 3, 40, "head_major"),
-    (2, 2, 8, "token_major"),
-]
+    (t, h, v, layout)
+    for h, v in dict.fromkeys((d["H"], d["V"]) for d in op.MODEL_DIMS.values())
+    for layout in ("token_major", "head_major")
+    for t in (256, 129, 2)
+] + [(129, 3, 40, "head_major"), (2, 2, 8, "token_major")]
 
 
 class TestAttnOutputGateFlat(OpContract, unittest.TestCase):
@@ -63,8 +65,9 @@ class TestAttnOutputGateFlat(OpContract, unittest.TestCase):
         ]
 
     def test_specializations(self):
-        for case, spec in ((CASES[0], "bf16"), (CASES[1], "bf16_head_major")):
+        for case in CASES:
             primals, _ = self.make_inputs(case)
+            spec = "bf16" if case[-1] == "token_major" else "bf16_head_major"
             self.assertEqual(REGION.specialization(primals), spec)
 
 

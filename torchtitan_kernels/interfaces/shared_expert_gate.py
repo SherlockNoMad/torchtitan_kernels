@@ -28,6 +28,8 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
     "Qwen3.5 35B-A3B": {"D": 2048},
     "Qwen3.5 122B-A10B": {"D": 3072},
     "Qwen3.5 397B-A17B": {"D": 4096},
+    "Qwen3.6 35B-A3B": {"D": 2048},
+    "Qwen3.8 2.4T-A95B": {"D": 8192},
 }
 
 

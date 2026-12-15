@@ -7,8 +7,12 @@
 """Attention output gate with a flat gate: ``out.flatten(-2) * sigmoid(gate)``.
 
 Copies torchtitan's ``attn_output_gate`` local_compile region in Kimi K3
-(``KimiK3Attention._apply_output_gate``), where the gate is a dense
-``[T, H * V]`` projection rather than per-head (compare ``attn_output_gate``).
+(``KimiMLAAttention._apply_output_gate``, which Kimi K3.1's
+``KimiDSAAttention`` inherits), where the gate is a dense ``[T, H * V]``
+projection rather than per-head (compare ``attn_output_gate``).
+
+Dims: T tokens (dynamic), H heads, V value head dim. ``MODEL_DIMS`` lists the
+fixed dims of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
@@ -24,6 +28,12 @@ from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.attn_output_gate_flat import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
+
+# Fixed dims per model flavor, unsharded (TP 1).
+MODEL_DIMS: dict[str, dict[str, int]] = {
+    "Kimi K3 Kimi-K3": {"H": 96, "V": 128},
+    "Kimi K3.1 Kimi-K3.1-Pro": {"H": 96, "V": 128},
+}
 
 
 class Backend(enum.Enum):

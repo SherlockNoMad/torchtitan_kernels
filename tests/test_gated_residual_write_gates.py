@@ -18,10 +18,12 @@ from torchtitan_kernels.kernels.inductor_triton.gated_residual_write_gates impor
     REGION,
 )
 
-NUM_STREAMS = 4
-
-# Token counts, production shapes first.
-CASES = [16384, 8192, 1000, 129, 2]
+# (num_tokens, num_streams): every model's dims at a few token counts.
+CASES = [
+    (t, s)
+    for s in dict.fromkeys(d["S"] for d in op.MODEL_DIMS.values())
+    for t in (256, 129, 2)
+]
 
 
 class TestGatedResidualWriteGates(OpContract, unittest.TestCase):
@@ -32,12 +34,15 @@ class TestGatedResidualWriteGates(OpContract, unittest.TestCase):
     REGION = REGION
     CASES = CASES
 
-    def make_inputs(self, case, seed=0, num_streams=NUM_STREAMS):
+    def make_inputs(self, case, seed=0):
+        num_tokens, num_streams = case
         torch.manual_seed(seed)
         (inject_TS,) = recipe.make_primals(
-            num_tokens=case, num_streams=num_streams, dtype=torch.bfloat16
+            num_tokens=num_tokens, num_streams=num_streams, dtype=torch.bfloat16
         )
-        tangent = torch.randn(case, num_streams, device="cuda", dtype=torch.bfloat16)
+        tangent = torch.randn(
+            num_tokens, num_streams, device="cuda", dtype=torch.bfloat16
+        )
         return [inject_TS, num_streams], [tangent]
 
     def region_inputs(self, primals):
@@ -50,12 +55,12 @@ class TestGatedResidualWriteGates(OpContract, unittest.TestCase):
         return inspect.unwrap(GatedResidual.write_gates)
 
     def unsupported_inputs(self, backend):
-        (inject_TS, num_streams), _ = self.make_inputs(64)
+        (inject_TS, num_streams), _ = self.make_inputs((64, 4))
         return [
             [inject_TS.detach().half(), num_streams],  # no fp16 specialization
             [inject_TS.t().contiguous().t(), num_streams],  # column-major
-            self.make_inputs(64, num_streams=2)[0],  # not compiled in
-            self.make_inputs(1)[0],  # T < 2
+            self.make_inputs((64, 2))[0],  # not compiled in
+            self.make_inputs((1, 4))[0],  # T < 2
         ]
 
 

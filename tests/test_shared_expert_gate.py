@@ -14,8 +14,9 @@ import torch
 from contract import OpContract
 from torchtitan_kernels.interfaces import shared_expert_gate as op
 
-# (num_tokens, dims): every model's dims at a few token counts.
-CASES = [(t, dims) for dims in op.MODEL_DIMS.values() for t in (256, 129, 2)]
+# (num_tokens, dims): every distinct model dims at a few token counts.
+_DIMS = list({tuple(d.items()): d for d in op.MODEL_DIMS.values()}.values())
+CASES = [(t, dims) for dims in _DIMS for t in (256, 129, 2)]
 
 
 class TestSharedExpertGate(OpContract, unittest.TestCase):

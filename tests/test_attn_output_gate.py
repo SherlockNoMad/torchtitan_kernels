@@ -18,8 +18,13 @@ from torchtitan_kernels.kernels.inductor_triton.attn_output_gate import recipe, 
 
 KERNEL = "torchtitan_kernels.interfaces.attn_output_gate.attn_output_gate"
 
-# (num_tokens, num_heads, head_dim), production shapes first.
-CASES = [(4096, 16, 256), (2048, 4, 64), (1000, 8, 256), (129, 32, 128), (2, 3, 40)]
+# (num_tokens, num_heads, head_dim): every model's dims at a few token counts,
+# then shapes no model uses.
+CASES = [
+    (t, h, v)
+    for h, v in dict.fromkeys((d["H"], d["V"]) for d in op.MODEL_DIMS.values())
+    for t in (256, 129, 2)
+] + [(2048, 4, 64), (2, 3, 40)]
 
 
 class TestAttnOutputGate(OpContract, unittest.TestCase):
