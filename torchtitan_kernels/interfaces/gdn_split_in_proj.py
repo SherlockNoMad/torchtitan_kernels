@@ -1,0 +1,121 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""GDN in_proj split: ``(mixed_qkv_TQ, a_TH, b_TH, gate_THV)`` from ``projected_TC``.
+
+Copies torchtitan's ``gdn_split_in_proj`` local_compile region in the shared
+Gated DeltaNet (``torchtitan.models.common.attention.gdn._split_in_proj_with_grad``
+and ``_split_in_proj_no_grad``, the same function compiled with different
+Inductor options). ``GDN.in_proj``'s output rows are grouped by key head::
+
+    projected_TC  per key head [q K | k K | v E | z E | a R | b R]
+    mixed_qkv_TQ  [q of every key head | k of every key head | v of every key head]
+    a_TH, b_TH    [T, H]
+    gate_THV      z as [T, H, V]
+
+The four outputs are contiguous copies.
+
+Dims: T tokens (dynamic), G key heads, K key head dim, H value heads, V value
+head dim. Derived: R = H / G value heads per key head, E = R * V value
+channels per key head, P = 2 * K + 2 * E + 2 * R channels per key head (the
+sum of ``split_sizes``), C = G * P, Q = 2 * G * K + H * V. ``MODEL_DIMS`` lists
+the fixed dims of each model that runs the op.
+
+Backends:
+    - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+"""
+
+import enum
+
+import torch
+
+from torchtitan_kernels.interfaces.numerics import Numerics
+
+# Fixed dims per model flavor, unsharded (TP 1).
+MODEL_DIMS: dict[str, dict[str, int]] = {
+    "Qwen3.5 0.8B": {"G": 16, "H": 16, "K": 128, "V": 128},
+    "Qwen3.5 2B": {"G": 16, "H": 16, "K": 128, "V": 128},
+    "Qwen3.5 4B": {"G": 16, "H": 32, "K": 128, "V": 128},
+    "Qwen3.5 9B": {"G": 16, "H": 32, "K": 128, "V": 128},
+    "Qwen3.5 27B": {"G": 16, "H": 48, "K": 128, "V": 128},
+    "Qwen3.5 35B-A3B": {"G": 16, "H": 32, "K": 128, "V": 128},
+    "Qwen3.5 122B-A10B": {"G": 16, "H": 64, "K": 128, "V": 128},
+    "Qwen3.5 397B-A17B": {"G": 16, "H": 64, "K": 128, "V": 128},
+    "Qwen3.6 27B": {"G": 16, "H": 48, "K": 128, "V": 128},
+    "Qwen3.6 35B-A3B": {"G": 16, "H": 32, "K": 128, "V": 128},
+    "Qwen3.8 27B": {"G": 16, "H": 48, "K": 128, "V": 128},
+    "Qwen3.8 2.4T-A95B": {"G": 16, "H": 128, "K": 128, "V": 128},
+}
+
+
+class Backend(enum.Enum):
+    NATIVE = "native"
+
+
+_DEFAULT_BACKEND: str = Backend.NATIVE.value
+
+_NUMERICS: dict[str, Numerics] = {
+    Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+}
+
+
+def get_numerics(backend: str) -> Numerics:
+    """The numerics ``backend`` declares; its tests check each claim."""
+    return _NUMERICS[backend]
+
+
+def native_gdn_split_in_proj(
+    projected_TC: torch.Tensor,
+    split_sizes: list[int],
+    value_head_dim: int,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Reference implementation: the same ops as torchtitan's region."""
+    num_tokens = projected_TC.shape[0]
+    grouped_TGP = projected_TC.unflatten(-1, (-1, sum(split_sizes)))
+    query_TGK, key_TGK, value_TGE, gate_TGE, a_TGR, b_TGR = grouped_TGP.split(
+        split_sizes, dim=-1
+    )
+    mixed_qkv_TQ = torch.cat(
+        [query_TGK.flatten(1), key_TGK.flatten(1), value_TGE.flatten(1)], dim=-1
+    )
+    gate_THV = gate_TGE.reshape(num_tokens, -1, value_head_dim)
+    return (
+        mixed_qkv_TQ,
+        a_TGR.flatten(1).contiguous(),
+        b_TGR.flatten(1).contiguous(),
+        gate_THV.contiguous(),
+    )
+
+
+def gdn_split_in_proj(
+    projected_TC: torch.Tensor,
+    split_sizes: list[int],
+    value_head_dim: int,
+    *,
+    backend: str = _DEFAULT_BACKEND,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Split GDN's key-head-grouped in_proj output into q|k|v, a, b and the gate.
+
+    Args:
+        projected_TC: ``GDN.in_proj``'s output, ``[T, C]``, rows grouped by key
+            head as ``[q K | k K | v E | z E | a R | b R]``.
+        split_sizes: ``[K, K, E, E, R, R]``, one key head's channels.
+        value_head_dim: V.
+        backend: ``"native"``.
+
+    Returns:
+        ``(mixed_qkv_TQ, a_TH, b_TH, gate_THV)``, contiguous, forward and
+        backward, with the numerics ``get_numerics(backend)`` declares.
+
+    Raises:
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
+    """
+    if backend not in _NUMERICS:
+        raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
+    return native_gdn_split_in_proj(projected_TC, split_sizes, value_head_dim)

@@ -1,0 +1,103 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Clamped SwiGLU: ``s * (up_TF.clamp(-limit, limit) + 1)``, ``s = g * sigmoid(alpha * g)``.
+
+Here ``g = gate_TF.clamp(max=limit)``. Copies torchtitan's
+``fused_binary_activation`` local_compile region with the ``ClampedSwiGLU``
+activation, gpt-oss's
+(``torchtitan.models.common.activation.BinaryActivationFn.__call__`` and
+``ClampedSwiGLU._activation_fn``): the activation of the experts' fused
+gate-and-up projection, ``w13``. The result is ``addcmul(s, s, up)``. gpt-oss's
+flavors use ``alpha = 1.702``, ``limit = 7.0``.
+
+Dims: T routed rows (dynamic), F hidden dim. ``MODEL_DIMS`` lists the fixed
+dims of each model that runs the op; ``experts``: the routed experts.
+
+Backends:
+    - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+"""
+
+import enum
+
+import torch
+
+from torchtitan_kernels.interfaces.numerics import Numerics
+
+# Fixed dims per model flavor, unsharded (TP 1).
+MODEL_DIMS: dict[str, dict[str, int]] = {
+    "gpt-oss 20b experts": {"F": 2880},
+    "gpt-oss 120b experts": {"F": 2880},
+}
+
+
+class Backend(enum.Enum):
+    NATIVE = "native"
+
+
+_DEFAULT_BACKEND: str = Backend.NATIVE.value
+
+_NUMERICS: dict[str, Numerics] = {
+    Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+}
+
+
+def get_numerics(backend: str) -> Numerics:
+    """The numerics ``backend`` declares; its tests check each claim."""
+    return _NUMERICS[backend]
+
+
+def native_clamped_swiglu(
+    gate_up_T2F: torch.Tensor,
+    *,
+    offsets: torch.Tensor | None = None,
+    alpha: float,
+    limit: float,
+) -> torch.Tensor:
+    """Reference implementation: the same ops as torchtitan's region."""
+    del offsets  # torchtitan's region computes every row, padding included.
+    gate_TF, up_TF = gate_up_T2F.unbind(-2)
+    gate_TF = gate_TF.clamp(max=limit)
+    up_TF = up_TF.clamp(min=-limit, max=limit)
+    silu_TF = gate_TF * torch.sigmoid(alpha * gate_TF)
+    return torch.addcmul(silu_TF, silu_TF, up_TF)
+
+
+def clamped_swiglu(
+    gate_up_T2F: torch.Tensor,
+    *,
+    offsets: torch.Tensor | None = None,
+    alpha: float,
+    limit: float,
+    backend: str = _DEFAULT_BACKEND,
+) -> torch.Tensor:
+    """gpt-oss's clamped SwiGLU of a fused gate-and-up projection.
+
+    Args:
+        gate_up_T2F: ``w13``'s output, ``[T, 2, F]``: ``[:, 0]`` is the gate,
+            ``[:, 1]`` the up projection.
+        offsets: For routed experts, where each expert's rows end; rows past
+            ``offsets[-1]`` are padding. Native, like torchtitan's region,
+            computes every row and never reads it.
+        alpha: The sigmoid's scale.
+        limit: The gate's upper bound and the up projection's bound.
+        backend: ``"native"``.
+
+    Returns:
+        ``s + s * up_TF.clamp(-limit, limit)`` with
+        ``s = g * sigmoid(alpha * g)``, ``g = gate_TF.clamp(max=limit)``,
+        ``[T, F]``, forward and backward, with the numerics
+        ``get_numerics(backend)`` declares.
+
+    Raises:
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
+    """
+    if backend not in _NUMERICS:
+        raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
+    return native_clamped_swiglu(gate_up_T2F, offsets=offsets, alpha=alpha, limit=limit)

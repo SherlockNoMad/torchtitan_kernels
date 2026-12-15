@@ -1,0 +1,72 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Tests for ``torchtitan_kernels.interfaces.muse_spark_logit_postprocess``."""
+
+import inspect
+import unittest
+
+import torch
+
+from contract import OpContract
+from torchtitan_kernels.interfaces import muse_spark_logit_postprocess as op
+
+# Muse Spark 816B-A42B's lm_head config.
+OUTPUT_MULTIPLIER = 0.17677669529663687
+OUTPUT_SOFT_CAP_TEMP = 20.0
+
+# (num_tokens, dims, output_soft_cap_temp): every model's dims at a few token
+# counts, then torchtitan's uncapped path (no flavor uses it).
+CASES = [
+    (t, dims, OUTPUT_SOFT_CAP_TEMP)
+    for dims in op.MODEL_DIMS.values()
+    for t in (256, 129, 2)
+] + [(129, {"V": 202048}, None)]
+
+
+class TestMuseSparkLogitPostprocess(OpContract, unittest.TestCase):
+    OP = staticmethod(op.muse_spark_logit_postprocess)
+    NATIVE = staticmethod(op.native_muse_spark_logit_postprocess)
+    BACKEND = op.Backend
+    get_numerics = staticmethod(op.get_numerics)
+    CASES = CASES
+
+    def make_inputs(self, case, seed=0):
+        num_tokens, dims, _ = case
+        torch.manual_seed(seed)
+        # fp32 logits; scaled so that the soft cap saturates for the largest.
+        logits_TV = 64 * torch.randn(num_tokens, dims["V"], device="cuda")
+        tangent = torch.randn(num_tokens, dims["V"], device="cuda")
+        return [logits_TV.requires_grad_(True)], [tangent]
+
+    def scalars(self, case):
+        _, _, output_soft_cap_temp = case
+        return {
+            "output_multiplier": OUTPUT_MULTIPLIER,
+            "output_soft_cap_temp": output_soft_cap_temp,
+        }
+
+    def torchtitan_reference(self):
+        from torchtitan.models.muse_spark.model import MuseSparkLMHead
+
+        postprocess = inspect.unwrap(MuseSparkLMHead.postprocess_logits)
+
+        def reference(logits_TV, *, output_multiplier, output_soft_cap_temp):
+            # postprocess_logits reads only the config, not the weight.
+            with torch.device("cuda"):
+                lm_head = MuseSparkLMHead.Config(
+                    in_features=1,
+                    out_features=1,
+                    output_multiplier=output_multiplier,
+                    output_soft_cap_temp=output_soft_cap_temp,
+                ).build()
+            return postprocess(lm_head, logits_TV)
+
+        return reference
+
+
+if __name__ == "__main__":
+    unittest.main()

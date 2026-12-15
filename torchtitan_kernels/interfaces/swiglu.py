@@ -1,0 +1,129 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""SwiGLU: ``silu(gate_TF) * up_TF``, with ``gate_up_T2F`` stacking gate and up.
+
+Copies torchtitan's ``fused_binary_activation`` local_compile region with the
+``SwiGLU`` activation (``torchtitan.models.common.activation.BinaryActivationFn.__call__``
+and ``SwiGLU._activation_fn``): the activation of a feed-forward's or experts'
+fused gate-and-up projection, ``w13``.
+
+Dims: T tokens or routed rows (dynamic), F hidden dim. ``MODEL_DIMS`` lists
+the fixed dims of each model that runs the op; in an MoE model, one entry per
+distinct F: ``dense`` (dense FFN layers), ``routed experts``, ``shared
+experts``, or ``experts`` (every expert FFN, routed and shared if any).
+
+Backends:
+    - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+"""
+
+import enum
+
+import torch
+
+from torchtitan_kernels.interfaces.numerics import Numerics
+
+# Fixed dims per model flavor, unsharded (TP 1).
+MODEL_DIMS: dict[str, dict[str, int]] = {
+    "Llama 3 1B": {"F": 8192},
+    "Llama 3 3B": {"F": 8192},
+    "Llama 3 8B": {"F": 14336},
+    "Llama 3 70B": {"F": 28672},
+    "Llama 3 405B": {"F": 53248},
+    "Qwen3 0.6B": {"F": 3072},
+    "Qwen3 1.7B": {"F": 6144},
+    "Qwen3 4B": {"F": 9728},
+    "Qwen3 8B": {"F": 12288},
+    "Qwen3 14B": {"F": 17408},
+    "Qwen3 32B": {"F": 25600},
+    "Qwen3 30B-A3B experts": {"F": 768},
+    "Qwen3 235B-A22B experts": {"F": 1536},
+    "Qwen3.5 0.8B": {"F": 3584},
+    "Qwen3.5 2B": {"F": 6144},
+    "Qwen3.5 4B": {"F": 9216},
+    "Qwen3.5 9B": {"F": 12288},
+    "Qwen3.5 27B": {"F": 17408},
+    "Qwen3.5 35B-A3B experts": {"F": 512},
+    "Qwen3.5 122B-A10B experts": {"F": 1024},
+    "Qwen3.5 397B-A17B experts": {"F": 1024},
+    "Qwen3.6 27B": {"F": 17408},
+    "Qwen3.6 35B-A3B experts": {"F": 512},
+    "Qwen3.8 27B": {"F": 17408},
+    "Qwen3.8 2.4T-A95B experts": {"F": 2048},
+    "Qwen3.8-Flash-Next 125B-A6B-text experts": {"F": 640},
+    "Qwen4 35B-A3B experts": {"F": 512},
+    "DeepSeek-V3 16B dense": {"F": 10944},
+    "DeepSeek-V3 16B routed experts": {"F": 1408},
+    "DeepSeek-V3 16B shared experts": {"F": 2816},
+    "DeepSeek-V3 236B dense": {"F": 12288},
+    "DeepSeek-V3 236B routed experts": {"F": 1536},
+    "DeepSeek-V3 236B shared experts": {"F": 3072},
+    "DeepSeek-V3 671B dense": {"F": 18432},
+    "DeepSeek-V3 671B experts": {"F": 2048},
+    "Kimi K2.7 moonlight-16B-A3B dense": {"F": 11264},
+    "Kimi K2.7 moonlight-16B-A3B routed experts": {"F": 1408},
+    "Kimi K2.7 moonlight-16B-A3B shared experts": {"F": 2816},
+    "Kimi K2.7 Kimi-K2.5 dense": {"F": 18432},
+    "Kimi K2.7 Kimi-K2.5 experts": {"F": 2048},
+    "Muse Glimmer 30B": {"F": 19968},
+    "Muse Spark 816B-A42B experts": {"F": 4096},
+}
+
+
+class Backend(enum.Enum):
+    NATIVE = "native"
+
+
+_DEFAULT_BACKEND: str = Backend.NATIVE.value
+
+_NUMERICS: dict[str, Numerics] = {
+    Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+}
+
+
+def get_numerics(backend: str) -> Numerics:
+    """The numerics ``backend`` declares; its tests check each claim."""
+    return _NUMERICS[backend]
+
+
+def native_swiglu(
+    gate_up_T2F: torch.Tensor, *, offsets: torch.Tensor | None = None
+) -> torch.Tensor:
+    """Reference implementation: the same ops as torchtitan's region."""
+    del offsets  # torchtitan's region computes every row, padding included.
+    gate_TF, up_TF = gate_up_T2F.unbind(-2)
+    return torch.nn.functional.silu(gate_TF) * up_TF
+
+
+def swiglu(
+    gate_up_T2F: torch.Tensor,
+    *,
+    offsets: torch.Tensor | None = None,
+    backend: str = _DEFAULT_BACKEND,
+) -> torch.Tensor:
+    """SwiGLU of a fused gate-and-up projection.
+
+    Args:
+        gate_up_T2F: ``w13``'s output, ``[T, 2, F]``: ``[:, 0]`` is the gate,
+            ``[:, 1]`` the up projection.
+        offsets: For routed experts, where each expert's rows end; rows past
+            ``offsets[-1]`` are padding. Native, like torchtitan's region,
+            computes every row and never reads it.
+        backend: ``"native"``.
+
+    Returns:
+        ``silu(gate_TF) * up_TF``, ``[T, F]``, forward and backward, with the
+        numerics ``get_numerics(backend)`` declares.
+
+    Raises:
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
+    """
+    if backend not in _NUMERICS:
+        raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
+    return native_swiglu(gate_up_T2F, offsets=offsets)
