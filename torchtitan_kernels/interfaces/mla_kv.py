@@ -1,0 +1,104 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""MLA K/V materialization: per-head keys and values from packed KV and a shared key.
+
+Copies torchtitan's ``mla_kv`` local_compile region
+(``torchtitan.models.common.attention.mla.materialize_mla_kv``): split each
+head's packed KV into its nope key and value, and append the head-shared
+rope key to every head's nope key::
+
+    k_nope_THN, v_THV = split(kv_THP, [N, V])
+    k_THK = cat([k_nope_THN, k_shared_TR.unsqueeze(1).expand(-1, H, -1)], -1)
+
+``q_THK`` gives only its width ``K = N + R`` (it takes no gradient here).
+``v_THV`` is a view of ``kv_THP``. DeepSeek-V3, Kimi K2.7 and Kimi K3 run it
+(``MLAAttention`` and its context-parallel variants).
+
+Dims: T tokens (dynamic), H heads, N nope key columns, R shared key columns,
+V value columns, K = N + R, P = N + V packed KV columns. ``MODEL_DIMS`` lists
+the fixed dims of each model that runs the op.
+
+Backends:
+    - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+"""
+
+import enum
+
+import torch
+
+from torchtitan_kernels.interfaces.numerics import Numerics
+
+# Fixed dims per model flavor, unsharded (TP 1).
+MODEL_DIMS: dict[str, dict[str, int]] = {
+    "DeepSeek-V3 16B": {"H": 16, "N": 128, "R": 64, "V": 128},
+    "DeepSeek-V3 236B": {"H": 128, "N": 128, "R": 64, "V": 128},
+    "DeepSeek-V3 671B": {"H": 128, "N": 128, "R": 64, "V": 128},
+    "Kimi K2.7 moonlight-16B-A3B": {"H": 16, "N": 128, "R": 64, "V": 128},
+    "Kimi K2.7 Kimi-VL-A3B": {"H": 16, "N": 128, "R": 64, "V": 128},
+    "Kimi K2.7 Kimi-K2.5": {"H": 64, "N": 128, "R": 64, "V": 128},
+    "Kimi K3 Kimi-K3": {"H": 96, "N": 128, "R": 64, "V": 128},
+}
+
+
+class Backend(enum.Enum):
+    NATIVE = "native"
+
+
+_DEFAULT_BACKEND: str = Backend.NATIVE.value
+
+_NUMERICS: dict[str, Numerics] = {
+    Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+}
+
+
+def get_numerics(backend: str) -> Numerics:
+    """The numerics ``backend`` declares; its tests check each claim."""
+    return _NUMERICS[backend]
+
+
+def native_mla_kv(
+    q_THK: torch.Tensor, kv_THP: torch.Tensor, k_shared_TR: torch.Tensor
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Reference implementation: the same ops as torchtitan's region."""
+    nope_head_dim = q_THK.shape[-1] - k_shared_TR.shape[-1]
+    value_head_dim = kv_THP.shape[-1] - nope_head_dim
+    k_nope_THN, v_THV = torch.split(kv_THP, [nope_head_dim, value_head_dim], dim=-1)
+    k_shared_THR = k_shared_TR.unsqueeze(1).expand(-1, k_nope_THN.shape[1], -1)
+    k_THK = torch.cat((k_nope_THN, k_shared_THR), dim=-1)
+    return k_THK, v_THV
+
+
+def mla_kv(
+    q_THK: torch.Tensor,
+    kv_THP: torch.Tensor,
+    k_shared_TR: torch.Tensor,
+    *,
+    backend: str = _DEFAULT_BACKEND,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Materialize per-head keys and values from packed KV and a shared key.
+
+    Args:
+        q_THK: The query, ``[T, H, N + R]``; only its width is read.
+        kv_THP: The up-projected packed KV, ``[T, H, N + V]``: each head's
+            nope key columns, then its value columns.
+        k_shared_TR: The rope key shared by all heads, ``[T, R]``.
+        backend: ``"native"``.
+
+    Returns:
+        The keys ``[T, H, N + R]`` and the values ``[T, H, V]`` (a view of
+        ``kv_THP``), forward and backward, with the numerics
+        ``get_numerics(backend)`` declares.
+
+    Raises:
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
+    """
+    if backend not in _NUMERICS:
+        raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
+    return native_mla_kv(q_THK, kv_THP, k_shared_TR)
