@@ -9,14 +9,15 @@
 The reference is an op's native backend (``interfaces/<op>.py``). For each
 specialization in ``<kernel package>/recipe.py``, this compiles the reference
 with ``torch.compile`` and Inductor (with the recipe's ``INDUCTOR_CONFIG`` and
-``DECOMPOSITIONS``), with the input dims in ``DYNAMIC_DIMS`` marked dynamic,
-and runs its forward and backward once. It captures Inductor's output -- the
+``DECOMPOSITIONS``), with every input dim dynamic (except ``STATIC_DIMS``), and
+runs its forward and backward once. It captures Inductor's output -- the
 forward and backward wrapper code, its Triton kernels, and the launch config
 Inductor picked for each kernel -- and writes one standalone module per
 specialization (format in ``runtime.py``). It checks the frozen module bitwise
-against the compiled reference on the same inputs, checks the backend's
-``is_bitwise`` claim against the native reference (at ``VERIFY_NUM_TOKENS``
-too), and records the target and file hashes in ``manifest.json``.
+against the compiled reference on the same inputs, checks that every shape in
+``VERIFY_CASES`` dispatches to a specialization and (if the backend declares
+``is_bitwise``) is bitwise identical to the native reference, and records the
+target and file hashes in ``manifest.json``.
 
 Usage, on the GPU the kernel is for::
 
@@ -26,10 +27,11 @@ Usage, on the GPU the kernel is for::
 ``recipe.py`` defines ``REFERENCE`` (the op's native reference), ``NUMERICS``
 (what the interface declares for this backend), ``INDUCTOR_CONFIG``,
 ``DECOMPOSITIONS`` (aten op -> decomposition, on top of Inductor's),
-``DYNAMIC_DIMS`` (``(input index, dim)`` pairs compiled with a symbolic size),
-``SPECIALIZATIONS`` (name -> ``make_primals`` kwargs, including
-``num_tokens``), ``VERIFY_NUM_TOKENS``, and ``make_primals(**kwargs)`` (the
-reference's tensor inputs, in order).
+``SPECIALIZATIONS`` (name -> ``make_primals`` kwargs: the size hints a
+specialization compiles at), ``VERIFY_CASES`` (``make_primals`` kwargs to check
+at), ``make_primals(**kwargs)`` (the reference's tensor inputs, in order), and
+optionally ``STATIC_DIMS`` (``(input index, dim)`` pairs to compile as
+constants; default none).
 """
 
 import argparse
@@ -50,6 +52,7 @@ from types import ModuleType
 from typing import Any
 
 import torch
+import torch.fx.experimental._config
 import triton
 from torch._inductor.codecache import PyCodeCache
 from torch._inductor.compile_fx import compile_fx
@@ -580,8 +583,13 @@ def _generate_specialization(
     torch._dynamo.reset()
     torch.manual_seed(0)
     primals = recipe.make_primals(**kwargs)
-    for index, dim in recipe.DYNAMIC_DIMS:
-        torch._dynamo.mark_dynamic(primals[index], dim)
+    # Every dim dynamic unless the recipe pins it; maybe_mark_dynamic lets
+    # Dynamo keep a dim static where the code needs its value.
+    static = set(getattr(recipe, "STATIC_DIMS", ()))
+    for index, primal in enumerate(primals):
+        for dim in range(primal.dim()):
+            if (index, dim) not in static:
+                torch._dynamo.maybe_mark_dynamic(primal, dim)
     known = {id(m) for m in PyCodeCache.modules}
 
     # Record each compiled graph's inputs, to map Inductor's argument order
@@ -684,30 +692,24 @@ def _verify(
             torch.equal(f, w) for f, w in zip(frozen, ref["values"], strict=True)
         ):
             raise SystemExit(f"{spec}: kernel differs from the compiled reference")
-        sizes = sorted({result["kwargs"]["num_tokens"], *recipe.VERIFY_NUM_TOKENS})
-        bitwise = {}
-        for num_tokens in sizes:
-            torch.manual_seed(num_tokens)
-            primals = recipe.make_primals(
-                **{**result["kwargs"], "num_tokens": num_tokens}
-            )
-            if kernel.REGION.specialization(primals) != spec:
-                raise SystemExit(
-                    f"{spec}: {num_tokens} tokens dispatch to another specialization"
-                )
-            torch.manual_seed(1)
-            got = _forward_backward(kernel.REGION, primals)
-            torch.manual_seed(1)
-            want = _forward_backward(recipe.REFERENCE, primals)
-            bitwise[num_tokens] = all(
-                torch.equal(g, w) for g, w in zip(got, want, strict=True)
-            )
-        if recipe.NUMERICS.is_bitwise and not all(bitwise.values()):
-            raise SystemExit(
-                f"{spec}: the interface declares is_bitwise, but differs: {bitwise}"
-            )
-        print(
-            f"  {spec}: bitwise with the compiled reference; bitwise with native at tokens {bitwise}"
+        print(f"  {spec}: bitwise with the compiled reference")
+    cases = [r["kwargs"] for r in results.values()] + list(recipe.VERIFY_CASES)
+    mismatches = []
+    for i, case in enumerate(cases):
+        torch.manual_seed(i)
+        primals = recipe.make_primals(**case)
+        spec = kernel.REGION.specialization(primals)  # raises if none fits
+        torch.manual_seed(1)
+        got = _forward_backward(kernel.REGION, primals)
+        torch.manual_seed(1)
+        want = _forward_backward(recipe.REFERENCE, primals)
+        bitwise = all(torch.equal(g, w) for g, w in zip(got, want, strict=True))
+        print(f"  {case} -> {spec}: {'bitwise' if bitwise else 'DIFFERS'} with native")
+        if not bitwise:
+            mismatches.append(case)
+    if recipe.NUMERICS.is_bitwise and mismatches:
+        raise SystemExit(
+            f"the interface declares is_bitwise, but these differ: {mismatches}"
         )
 
 
@@ -740,9 +742,11 @@ def main() -> None:
     (out_dir / "__init__.py").touch()
     recipe = importlib.import_module(f"{args.package}.recipe")
 
-    # Only DYNAMIC_DIMS are symbolic: a second specialization compiles as
-    # marked, instead of recompiling with every size dynamic.
+    # Dims are dynamic exactly as marked (a second specialization doesn't
+    # recompile the first's), and two dims with equal size hints still get
+    # separate symbols.
     torch._dynamo.config.automatic_dynamic_shapes = False
+    torch.fx.experimental._config.use_duck_shape = False
     backend = functools.partial(
         compile_fx,
         config_patches=recipe.INDUCTOR_CONFIG,
