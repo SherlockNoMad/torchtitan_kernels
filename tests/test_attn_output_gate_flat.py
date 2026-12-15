@@ -13,6 +13,10 @@ import torch
 
 from contract import OpContract
 from torchtitan_kernels.interfaces import attn_output_gate_flat as op
+from torchtitan_kernels.kernels.inductor_triton.attn_output_gate_flat import (
+    recipe,
+    REGION,
+)
 
 # (num_tokens, num_heads, head_dim, layout): every model's dims at a few token
 # counts in both out_THV layouts (Kimi K3's varlen attention returns it
@@ -31,26 +35,40 @@ class TestAttnOutputGateFlat(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_attn_output_gate_flat)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
 
     def make_inputs(self, case, seed=0):
         num_tokens, num_heads, head_dim, layout = case
         torch.manual_seed(seed)
-        kw = dict(device="cuda", dtype=torch.bfloat16)
-        # out_THV is the inner attention output: token-major contiguous, or the
-        # transpose of a contiguous [H, T, V]; gate_TD is a projection output.
-        if layout == "token_major":
-            out_THV = torch.randn(num_tokens, num_heads, head_dim, **kw)
-        else:
-            out_THV = torch.randn(num_heads, num_tokens, head_dim, **kw).transpose(0, 1)
-        gate_TD = torch.randn(num_tokens, num_heads * head_dim, **kw)
-        tangent = torch.randn(num_tokens, num_heads * head_dim, **kw)
-        return [out_THV.requires_grad_(True), gate_TD.requires_grad_(True)], [tangent]
+        primals = recipe.make_primals(
+            num_tokens=num_tokens,
+            num_heads=num_heads,
+            head_dim=head_dim,
+            dtype=torch.bfloat16,
+            layout=layout,
+        )
+        tangent = torch.randn(num_tokens, num_heads * head_dim, device="cuda")
+        return primals, [tangent.to(torch.bfloat16)]
 
     def torchtitan_reference(self):
         from torchtitan.models.kimi_k3.attention import KimiMLAAttention
 
         return inspect.unwrap(KimiMLAAttention._apply_output_gate)
+
+    def unsupported_inputs(self, backend):
+        primals, _ = self.make_inputs((64, 4, 128, "token_major"))
+        return [
+            [p.detach().half() for p in primals],  # no fp16 specialization
+            [primals[0], primals[1].t().contiguous().t()],  # column-major gate
+            self.make_inputs((1, 4, 128, "token_major"))[0],  # T < 2
+        ]
+
+    def test_specializations(self):
+        for case in CASES:
+            primals, _ = self.make_inputs(case)
+            spec = "bf16" if case[-1] == "token_major" else "bf16_head_major"
+            self.assertEqual(REGION.specialization(primals), spec)
 
 
 if __name__ == "__main__":
