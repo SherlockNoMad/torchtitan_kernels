@@ -98,3 +98,22 @@ mix_TR = gated_residual_mix_activation(down_TR, num_streams)
 | `inductor_triton` (default) | yes | yes | yes | bf16 `[T, R]` contiguous, any `T, R >= 2`, `num_streams == 4` ([details](../kernels/inductor_triton/gated_residual_mix_activation/README.md#specializations)) |
 
 **Location:** `torchtitan_kernels/interfaces/gated_residual_mix_activation.py`
+
+### `gated_residual_write_gates`
+
+`2 * sigmoid(inject_TS / num_streams)`, forward and backward. Copies
+torchtitan's `gated_residual` region in Qwen3.8 Flash Next
+(`GatedResidual.write_gates`).
+
+```python
+from torchtitan_kernels.interfaces.gated_residual_write_gates import gated_residual_write_gates
+
+write_TS = gated_residual_write_gates(inject_TS, num_streams)
+```
+
+| Backend | Deterministic | Bitwise with native | Batch invariant | Inputs |
+|---|---|---|---|---|
+| `native` | yes | -- | yes | any |
+| `inductor_triton` (default) | yes | yes | yes | bf16 `[T, S]` contiguous, any `T, S >= 2`, `num_streams == 4` ([details](../kernels/inductor_triton/gated_residual_write_gates/README.md#specializations)) |
+
+**Location:** `torchtitan_kernels/interfaces/gated_residual_write_gates.py`

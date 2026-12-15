@@ -11,6 +11,7 @@ runs the op instead, forward and backward. Nothing here runs unless asked for.
 | [`attn_output_gate_flat`](torchtitan_kernels/interfaces/README.md#attn_output_gate_flat) | none yet (Kimi K3's `attn_output_gate` local_compile region, `KimiMLAAttention._apply_output_gate`) | `inductor_triton`, `native` |
 | [`mask_padded_routes`](torchtitan_kernels/interfaces/README.md#mask_padded_routes) | none yet (`dist_moe_padded_route_mask` local_compile region, `_mask_padded_routes`) | `inductor_triton`, `native` |
 | [`gated_residual_mix_activation`](torchtitan_kernels/interfaces/README.md#gated_residual_mix_activation) | none yet (Qwen3.8 Flash Next's `gated_residual` local_compile region, `GatedResidual.mix_activation`) | `inductor_triton`, `native` |
+| [`gated_residual_write_gates`](torchtitan_kernels/interfaces/README.md#gated_residual_write_gates) | none yet (Qwen3.8 Flash Next's `gated_residual` local_compile region, `GatedResidual.write_gates`) | `inductor_triton`, `native` |
 
 ## Use
 
