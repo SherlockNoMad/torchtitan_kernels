@@ -29,6 +29,10 @@ from contract import as_tuple, OpContract  # noqa: E402
 # Bigger than any current GPU's L2, zeroed before each timed replay so every
 # replay reads its inputs from DRAM.
 _L2_FLUSH_BYTES = 512 * 2**20
+# Fraction of the fastest and of the slowest replays left out of the mean.
+_TRIM = 0.1
+# The token counts models run at, from a short sequence to a long one.
+_TOKENS = [2**i for i in range(12, 21)]  # 4k to 1M
 
 
 # The stream every measured function is warmed up and captured on. A
@@ -45,10 +49,13 @@ def _stream() -> torch.cuda.Stream:
 
 
 def gpu_us(fn: Callable[[], object], *, reps: int) -> float:
-    """Median GPU time of ``fn`` in microseconds: CUDA-graph replays, cold L2.
+    """Mean GPU time of ``fn`` in microseconds over CUDA-graph replays with
+    L2 flushed before each, the fastest and slowest ``_TRIM`` left out.
 
     A CUDA graph removes host launch overhead, so this is the kernels' time
-    alone (host time is measured separately).
+    alone (host time is measured separately). Not the median: a launch after a
+    flush takes one of a few times about 2 us apart, and the median jumps
+    between them from run to run, by 20% of a 10 us kernel.
     """
     stream = _stream()
     stream.wait_stream(torch.cuda.current_stream())
@@ -70,7 +77,9 @@ def gpu_us(fn: Callable[[], object], *, reps: int) -> float:
         end.record()
         end.synchronize()
         times.append(start.elapsed_time(end) * 1e3)
-    return statistics.median(times)
+    times.sort()
+    trim = int(_TRIM * len(times))
+    return statistics.fmean(times[trim : len(times) - trim])
 
 
 def host_us(fn: Callable[[], object], *, calls: int, repeats: int = 5) -> float:
@@ -174,6 +183,39 @@ def _model_cases(
     return list(cases.values())
 
 
+def _bench_backend(
+    fn: Callable[..., object],
+    kwargs: dict[str, object],
+    primals: list[object],
+    tangents: list[object],
+    *,
+    reps: int,
+    peak_gbps: float,
+) -> dict[str, float]:
+    """``fn``'s times on ``primals``. Its outputs, autograd graph and gradients
+    are freed on return, before the next backend runs."""
+    row = {}
+    detached = [p.detach() if isinstance(p, torch.Tensor) else p for p in primals]
+
+    def forward() -> object:
+        return fn(*detached, **kwargs)
+
+    outputs = as_tuple(forward())
+    backward = _backward_only(fn, primals, tangents, kwargs)
+    fwd_bytes = _nbytes(primals) + _nbytes(outputs)
+    row["fwd_us"] = gpu_us(forward, reps=reps)
+    row["fwd_%roofline"] = 100 * fwd_bytes / row["fwd_us"] / 1e3 / peak_gbps
+    if backward is not None:
+        backward_fn, grads = backward
+        # The backward reads the tangents and every input, and writes the
+        # gradients: a lower bound on its traffic.
+        bwd_bytes = _nbytes(tangents) + _nbytes(primals) + _nbytes(grads)
+        row["bwd_us"] = gpu_us(backward_fn, reps=reps)
+        row["bwd_%roofline"] = 100 * bwd_bytes / row["bwd_us"] / 1e3 / peak_gbps
+    row["host_fwd_us"] = host_us(forward, calls=200)
+    return row
+
+
 def bench_op(
     op_name: str,
     *,
@@ -192,16 +234,8 @@ def bench_op(
     rows = []
     for num_tokens in tokens:
         for case, models in _model_cases(test, op_module, num_tokens):
-            primals, tangents = test.make_inputs(case)
-            scalars = test.scalars(case)
-            torch._dynamo.reset()
-            compiled = torch.compile(native, dynamic=False)
-            for name in names:
-                if name == "torch.compile":
-                    fn, kwargs = compiled, scalars
-                else:
-                    fn, kwargs = type(test).OP, dict(scalars, backend=name)
-                row = {
+            case_rows = [
+                {
                     "op": op_name,
                     "models": models[0]
                     + (f" (+{len(models) - 1})" if len(models) > 1 else ""),
@@ -211,34 +245,39 @@ def bench_op(
                     "tokens": num_tokens,
                     "backend": name,
                 }
-                detached = [
-                    p.detach() if isinstance(p, torch.Tensor) else p for p in primals
-                ]
-
-                def forward(fn=fn, kwargs=kwargs, detached=detached):
-                    return fn(*detached, **kwargs)
-
+                for name in names
+            ]
+            rows += case_rows
+            try:
+                primals, tangents = test.make_inputs(case)
+            except torch.OutOfMemoryError:
+                for row in case_rows:
+                    row["error"] = "out of memory"
+                continue
+            scalars = test.scalars(case)
+            torch._dynamo.reset()
+            compiled = torch.compile(native, dynamic=False)
+            for row in case_rows:
+                if row["backend"] == "torch.compile":
+                    fn, kwargs = compiled, scalars
+                else:
+                    fn, kwargs = type(test).OP, dict(scalars, backend=row["backend"])
                 try:
-                    outputs = as_tuple(forward())
-                    backward = _backward_only(fn, primals, tangents, kwargs)
+                    row.update(
+                        _bench_backend(
+                            fn,
+                            kwargs,
+                            primals,
+                            tangents,
+                            reps=reps,
+                            peak_gbps=peak_gbps,
+                        )
+                    )
                 except ValueError as e:  # inputs this backend doesn't support
                     row["error"] = str(e).split(";")[0][:80]
-                    rows.append(row)
-                    continue
-                fwd_bytes = _nbytes(primals) + _nbytes(outputs)
-                row["fwd_us"] = gpu_us(forward, reps=reps)
-                row["fwd_%roofline"] = 100 * fwd_bytes / row["fwd_us"] / 1e3 / peak_gbps
-                if backward is not None:
-                    backward_fn, grads = backward
-                    # The backward reads the tangents and every input, and
-                    # writes the gradients: a lower bound on its traffic.
-                    bwd_bytes = _nbytes(tangents) + _nbytes(primals) + _nbytes(grads)
-                    row["bwd_us"] = gpu_us(backward_fn, reps=reps)
-                    row["bwd_%roofline"] = (
-                        100 * bwd_bytes / row["bwd_us"] / 1e3 / peak_gbps
-                    )
-                row["host_fwd_us"] = host_us(forward, calls=200)
-                rows.append(row)
+                except torch.OutOfMemoryError:
+                    row["error"] = "out of memory"
+            del primals, tangents  # before the next case's inputs
     return rows
 
 
@@ -277,7 +316,13 @@ def _print(rows: list[dict[str, object]]) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("ops", nargs="+", help="interface names, e.g. attn_output_gate")
-    parser.add_argument("--tokens", type=int, nargs="+", default=[4096, 16384])
+    parser.add_argument(
+        "--tokens",
+        type=int,
+        nargs="+",
+        default=_TOKENS,
+        help="token counts to run each model's case at (default: 4k to 1M)",
+    )
     parser.add_argument(
         "--backends",
         nargs="+",
