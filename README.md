@@ -108,10 +108,9 @@ op's interface adds it to its `Backend` enum and numerics table.
 
 The reference is the op's native backend. `generate` compiles it with `torch.compile` and Inductor, as a kernel
 generator: for each specialization in a kernel's `recipe.py`, it compiles the
-reference with the input dims the recipe lists marked dynamic, captures
-Inductor's forward and backward wrapper code and Triton kernels together with
-the launch config Inductor picked for each kernel, and writes them as one
-standalone module in `generated/`. The recipe sets the Inductor config and any
+reference with every input dim dynamic, captures Inductor's forward and
+backward wrapper code and Triton kernels, writes them as one standalone module
+in `generated/`, and tunes each kernel's launch configs (below). The recipe sets the Inductor config and any
 extra decompositions; `attn_output_gate` uses `strict_pointwise`, which
 makes Inductor round and compute as eager does, and a `sigmoid_backward` that
 rounds as ATen's does. The tool then checks the frozen module bitwise against
@@ -128,7 +127,7 @@ fused kernel opt in.
 
 At run time no Dynamo, AOTAutograd, or Inductor runs: the op's forward
 and backward are two custom ops that launch the frozen Triton kernels with
-fixed configs. That makes the kernel deterministic, identical on every rank,
+configs fixed at generation time; nothing tunes at load or run time. That makes the kernel deterministic, identical on every rank,
 and stable across PyTorch upgrades; only a Triton or GPU change can change its
 numerics, which is why `manifest.json` pins both.
 
@@ -150,6 +149,32 @@ runtime checks at each call: int32 indexing (`s47*s50*s77 <= 2147483647`),
 divisibility of a size Inductor splits, and the like. A kernel whose index
 math would divide by a symbolic size can ask Inductor for 2D tiling
 (`triton.prefer_nd_tiling`) to avoid it.
+
+### Launch configs
+
+Inductor picks a kernel's launch config by trying two or three at one size
+hint, and one config then serves every size: for `attn_output_gate` with a
+contiguous gate, its forward config ran up to 1.95x slower than the best one.
+So `generate` tunes instead, offline, on the target GPU: it runs the module at
+every shape in the recipe's `TUNE_CASES` (each model's dims at 4k to 1M
+tokens, as far as tuning fits in GPU memory), and for each kernel launch times
+a grid of tile sizes and `num_warps` (the trimmed mean of CUDA-graph replays
+with L2 flushed), keeping only configs whose output is bitwise identical to
+Inductor's config's. Each kernel gets a table of `(max_numel, config)` pairs.
+Configs within 3% of the fastest at a size count as tied; the sampled sizes
+are split into as few ranges as possible such that one config ties at every
+size of a range, each range gets its first tied config in a fixed order
+(Inductor's first), and ranges switch halfway between sampled sizes. At a
+launch, the runtime picks the config by the kernel's problem size (`xnumel`,
+times `ynumel` for a 2D grid). Pointwise kernels are tuned; a kernel with
+other block-size constexprs, such as a reduction's `R0_BLOCK`, keeps
+Inductor's config, since those set its summation order.
+
+Timing noise decides between near-equal configs, so tuning twice can give
+different tables. Regenerating therefore keeps the table of every tuned kernel
+whose code is unchanged, and tunes only new or changed kernels; changing
+`TUNE_CASES` retunes every kernel, and so does `--retune` (after changing how
+`generate` tunes).
 
 ```bash
 # On the target GPU, with torchtitan importable:

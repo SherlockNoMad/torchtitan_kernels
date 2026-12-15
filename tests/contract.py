@@ -37,8 +37,11 @@ dim isn't dim 0 overrides ``slice_tokens``.
 
 import importlib
 import importlib.util
+from unittest import mock
 
 import torch
+
+from torchtitan_kernels.kernels.inductor_triton.runtime import FrozenTritonKernel
 
 HAS_TORCHTITAN = importlib.util.find_spec("torchtitan") is not None
 
@@ -250,6 +253,41 @@ class OpContract:
             torch.library.opcheck(
                 op, args, test_utils=("test_schema", "test_faketensor")
             )
+
+    def assert_every_launch_config_bitwise(self, primals, tangents, **kwargs):
+        """Run ``primals`` with each of the inductor_triton kernels' launch
+        configs in turn, bitwise with native: configs are tuned per problem
+        size, so small test shapes otherwise run only the first."""
+        region = type(self).REGION
+        num_configs = max(
+            len(kernel.configs)
+            for module in region.specializations.values()
+            for kernel in vars(module).values()
+            if isinstance(kernel, FrozenTritonKernel)
+        )
+        want = forward_backward(type(self).NATIVE, primals, tangents, **kwargs)
+        for i in range(num_configs):
+
+            def config_index(kernel, args, i=i):
+                return min(i, len(kernel.configs) - 1)
+
+            with self.subTest(config=i), mock.patch.object(
+                FrozenTritonKernel, "config_index", config_index
+            ):
+                got = forward_backward(
+                    self._op, primals, tangents, backend="inductor_triton", **kwargs
+                )
+                self.assert_bitwise(got, want)
+
+    def test_inductor_triton_every_launch_config(self):
+        if type(self).REGION is None:
+            self.skipTest("no inductor_triton backend")
+        for case in self.CASES:
+            with self.subTest(case=case):
+                primals, tangents = self.make_inputs(case)
+                self.assert_every_launch_config_bitwise(
+                    primals, tangents, **self.scalars(case)
+                )
 
     def _accelerated_backends(self):
         return [b.value for b in type(self).BACKEND if b.value != "native"]

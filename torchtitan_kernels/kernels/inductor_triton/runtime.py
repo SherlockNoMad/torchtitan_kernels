@@ -8,9 +8,9 @@
 
 ``generate`` compiles an op's native reference (``interfaces/<op>.py``) with
 Inductor and writes one module per specialization to the kernel's
-``generated/``. A module holds Inductor's Triton kernels, each pinned to the
-launch config Inductor chose, and two functions transcribed from Inductor's
-wrapper code:
+``generated/``. A module holds Inductor's Triton kernels, each with the launch
+configs ``generate`` tuned for it (one per range of problem sizes), and two
+functions transcribed from Inductor's wrapper code:
 
 - ``forward(primals) -> outputs``: the function's forward on its tensor inputs.
   Returns the distinct tensors it produces: the function's outputs and what
@@ -37,11 +37,14 @@ runtime arguments would. Metadata:
   divisibility (``"(s2 % 4) == 0"``). Inputs that fail one don't fit the
   specialization.
 
-Nothing here runs Dynamo, AOTAutograd, or Inductor; the only compiler at run
-time is Triton, building the frozen kernel source.
+Nothing here runs Dynamo, AOTAutograd, or Inductor, and nothing tunes: a
+kernel launches with the config its module lists for the problem size. The only
+compiler at run time is Triton, building the frozen kernel source once per
+config.
 """
 
 import ast
+import bisect
 import hashlib
 import importlib
 import json
@@ -114,7 +117,13 @@ def assert_size_stride_grouped(
 
 
 class FrozenTritonKernel:
-    """A ``@triton.jit`` kernel launched with one fixed config.
+    """A ``@triton.jit`` kernel launched with configs fixed at generation time.
+
+    ``configs`` lists ``(max_numel, config)`` pairs, ``max_numel`` increasing
+    and None (no bound) last; a launch with ``numel`` elements (``xnumel``, or
+    ``xnumel * ynumel`` for a 2D grid) runs the first config whose bound
+    covers it. A config holds ``num_warps``, ``num_stages`` and the block-size
+    constexprs (``XBLOCK``, ``YBLOCK``).
 
     ``run(*args)`` takes the kernel's non-constexpr arguments, as Inductor's
     launcher does, and launches on the current stream. With fake tensors (a
@@ -126,38 +135,51 @@ class FrozenTritonKernel:
         fn: triton.runtime.JITFunction,
         *,
         grid: str,
-        num_warps: int,
-        num_stages: int,
         options: dict[str, Any],
-        constexprs: dict[str, int],
+        configs: Sequence[tuple[int | None, dict[str, int]]],
     ) -> None:
         if grid not in ("Grid1D", "Grid2D", "Grid2DWithYZOverflow"):
             raise ValueError(f"Unsupported Inductor grid type {grid!r}.")
+        bounds = [bound for bound, _ in configs]
+        if not bounds or bounds[-1] is not None or None in bounds[:-1]:
+            raise ValueError(
+                f"{fn.__name__}: the last config, and only it, is unbounded"
+            )
+        if bounds[:-1] != sorted(set(bounds[:-1])):
+            raise ValueError(f"{fn.__name__}: config bounds must increase: {bounds}")
         self.fn = fn
         self.grid = grid
-        self.constexprs = constexprs
+        self.options = dict(options)
+        self.configs = [(bound, dict(config)) for bound, config in configs]
+        self._bounds = bounds[:-1]
         # Match the options Inductor compiles with (triton_heuristics
         # _create_compile_options): no debug asserts, no overflow sanitizer.
-        self.launch_kwargs = {
-            **constexprs,
-            "num_warps": num_warps,
-            "num_stages": num_stages,
-            "debug": False,
-            "sanitize_overflow": False,
-            **options,
-        }
+        self._launch_kwargs = [
+            {**config, "debug": False, "sanitize_overflow": False, **options}
+            for _, config in self.configs
+        ]
         self._numel_index = {
             name: fn.arg_names.index(name)
             for name in ("xnumel", "ynumel")
             if name in fn.arg_names
         }
 
-    def _grid(self, args: Sequence[Any]) -> tuple[int, ...]:
+    def numel(self, args: Sequence[Any]) -> int:
+        """The problem size the config is chosen by."""
+        numel = args[self._numel_index["xnumel"]]
+        if self.grid != "Grid1D":
+            numel *= args[self._numel_index["ynumel"]]
+        return numel
+
+    def config_index(self, args: Sequence[Any]) -> int:
+        return bisect.bisect_left(self._bounds, self.numel(args))
+
+    def _grid(self, args: Sequence[Any], config: dict[str, int]) -> tuple[int, ...]:
         # As torch._inductor.runtime.triton_heuristics' grid types.
-        x = triton.cdiv(args[self._numel_index["xnumel"]], self.constexprs["XBLOCK"])
+        x = triton.cdiv(args[self._numel_index["xnumel"]], config["XBLOCK"])
         if self.grid == "Grid1D":
             return (x,)
-        y = triton.cdiv(args[self._numel_index["ynumel"]], self.constexprs["YBLOCK"])
+        y = triton.cdiv(args[self._numel_index["ynumel"]], config["YBLOCK"])
         if self.grid == "Grid2D":
             return (x, y)
         # Grid2DWithYZOverflow: y blocks beyond the CUDA y-grid limit spill
@@ -169,28 +191,20 @@ class FrozenTritonKernel:
     def run(self, *args: Any) -> None:
         if any(isinstance(a, torch.Tensor) and is_fake(a) for a in args):
             return
-        self.fn[self._grid(args)](*args, **self.launch_kwargs)
+        i = self.config_index(args)
+        self.fn[self._grid(args, self.configs[i][1])](*args, **self._launch_kwargs[i])
 
 
 def frozen_kernel(
     *,
     grid: str,
-    num_warps: int,
-    num_stages: int,
     options: dict[str, Any],
-    **constexprs: int,
+    configs: Sequence[tuple[int | None, dict[str, int]]],
 ) -> Callable[[triton.runtime.JITFunction], FrozenTritonKernel]:
-    """Pin a ``@triton.jit`` kernel to the launch config Inductor chose."""
+    """Pin a ``@triton.jit`` kernel to the launch configs ``generate`` chose."""
 
     def decorate(fn: triton.runtime.JITFunction) -> FrozenTritonKernel:
-        return FrozenTritonKernel(
-            fn,
-            grid=grid,
-            num_warps=num_warps,
-            num_stages=num_stages,
-            options=options,
-            constexprs=constexprs,
-        )
+        return FrozenTritonKernel(fn, grid=grid, options=options, configs=configs)
 
     return decorate
 

@@ -19,19 +19,20 @@
   "specializations": {
     "bf16": {
       "file": "generated/bf16.py",
-      "sha256": "efcbabeb1e7305bc3115fc034020b3d91f7791a11f2eefba2a5038b588c23535"
+      "sha256": "e94ae9e9197c461d56baa2360f1464511db2c54658314247fe1dd21bf67c195c"
     },
     "bf16_contiguous_gate": {
       "file": "generated/bf16_contiguous_gate.py",
-      "sha256": "244df48b9f8fdc5bb7c28785d4656df9c0258253d62c405596c48de5e172332f"
+      "sha256": "c8d9a9c632ec6912033cc80faa72728fc3242410b168d17dc8dd69389eb84de3"
     },
     "bf16_int64_indexing": {
       "file": "generated/bf16_int64_indexing.py",
-      "sha256": "5eb5e51609bc4f62a3532512351b906ef0480c8ea5371df97d02a7a7a8f71575"
+      "sha256": "6293b552ab45d6687c045c903bcd5ee99f902bfa1a03c38e536b4795279c91d2"
     },
     "bf16_contiguous_gate_int64_indexing": {
       "file": "generated/bf16_contiguous_gate_int64_indexing.py",
-      "sha256": "a5b08a367dbe943842cd9a1efb8dde4419ba239454edc1012c8c2b6b488bf716"
+      "sha256": "a96cc9d1db08807fffe7f613d022b40a1291dc27c486f01637d7b0788e51ae27"
     }
-  }
+  },
+  "tune_cases_sha256": "f344158c5dafd2009586f12201f6eb54a6e30172021c46088d818e252788a260"
 }

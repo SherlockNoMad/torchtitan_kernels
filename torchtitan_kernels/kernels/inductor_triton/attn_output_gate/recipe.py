@@ -11,6 +11,7 @@ import torch
 from torchtitan_kernels.interfaces.attn_output_gate import (
     Backend,
     get_numerics,
+    MODEL_DIMS,
     native_attn_output_gate,
 )
 
@@ -65,6 +66,25 @@ SPECIALIZATIONS = {
         contiguous_gate=True,
     ),
 }
+
+# Shapes the launch configs are tuned at: every model's head shape, in both
+# gate layouts, at 4k to 1M tokens, up to 2^31 elements. Tuning a shape holds
+# copies of every launch's arguments and outputs (2^32 elements ran out of a
+# 277 GiB GPU); beyond 2^31 the kernels are bandwidth-bound, so the largest
+# tuned size's config serves.
+TUNE_CASES = [
+    dict(
+        num_tokens=t,
+        num_heads=h,
+        head_dim=v,
+        dtype=torch.bfloat16,
+        contiguous_gate=contiguous_gate,
+    )
+    for h, v in sorted({(d["H"], d["V"]) for d in MODEL_DIMS.values()})
+    for contiguous_gate in (False, True)
+    for t in (2**i for i in range(12, 21))
+    if t * h * v <= 2**31
+]
 
 VERIFY_CASES = [
     dict(

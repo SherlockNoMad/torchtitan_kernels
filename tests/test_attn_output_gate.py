@@ -90,10 +90,7 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
         primals, tangents = self.make_inputs((2048, 4, 64))
         primals = [primals[0], primals[1].detach().contiguous().requires_grad_()]
         self.assertEqual(REGION.specialization(primals), "bf16_contiguous_gate")
-        self.assert_bitwise(
-            forward_backward(op.attn_output_gate, primals, tangents),
-            forward_backward(op.native_attn_output_gate, primals, tangents),
-        )
+        self.assert_every_launch_config_bitwise(primals, tangents)
 
     @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
     def test_override_kernels_routes_to_kernel(self):
