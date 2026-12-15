@@ -20,98 +20,72 @@ generated or hand-written backends are added to it later.
 
 ## Ops
 
-### `attn_output_gate`
+Every torchtitan `local_compile` region is one op, or several when it computes
+different math in different models (`rope` is three). Each op's module has the
+formula, the torchtitan function it copies, and `MODEL_DIMS`: the fixed dims of
+every model flavor that runs it.
 
-`(out_THV * sigmoid(gate_THV))` flattened to `[T, H * V]`, forward and backward.
-Implements torchtitan's `qwen3_5_attn_output_gate` kernel override
-(`Qwen35Attention._apply_output_gate`; Qwen3.5/3.6/3.8 and Qwen3.8 Flash Next).
+The numerics below are the native reference's, plain eager PyTorch. The op's
+tests check them, and that the reference is bitwise with torchtitan's function.
+Batch invariant: a sequence's outputs, and the gradients of its token inputs,
+don't depend on the rest of the batch; parameter gradients are excluded (see
+[`Numerics`](numerics.py)).
 
-```python
-from torchtitan_kernels.interfaces.attn_output_gate import attn_output_gate
-
-out_TD = attn_output_gate(out_THV, gate_THV)                    # inductor_triton
-ref_TD = attn_output_gate(out_THV, gate_THV, backend="native")  # same bits
-```
-
-```bash
---override qwen3_5_attn_output_gate:torchtitan_kernels.interfaces.attn_output_gate.attn_output_gate
-```
-
-| Backend | Deterministic | Bitwise with native | Batch invariant | Inputs |
+| Op | torchtitan region | Models | Deterministic | Batch invariant |
 |---|---|---|---|---|
-| `native` | yes | -- | yes | any |
-| `inductor_triton` (default) | yes | yes | yes | [specializations](../kernels/inductor_triton/attn_output_gate/README.md#specializations): 4x64 or 16x256 heads, bf16, any `T >= 2` |
+| [`attention_residual`](attention_residual.py) | `attention_residual` | Kimi K3, Kimi K3.1 | yes | no: eager's fp32 sums over D change order with the token count |
+| [`attn_output_gate`](attn_output_gate.py) | `qwen3_5_attn_output_gate` (kernel override) | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`attn_output_gate_flat`](attn_output_gate_flat.py) | `attn_output_gate` | Kimi K3, Kimi K3.1 | yes | yes |
+| [`mask_padded_routes`](mask_padded_routes.py) | `dist_moe_padded_route_mask` | DeepSeek V3, Inkling 2, Kimi K2.7, Kimi K3, Kimi K3.1, Muse Spark, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`fp32_to_bf16_split`](fp32_to_bf16_split.py) | `fp32_to_bf16_split` | DeepSeek V3, DeepSeek V4, gpt-oss, Kimi K2.7, Kimi K3, Kimi K3.1, Muse Spark, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`clamped_swiglu`](clamped_swiglu.py) | `fused_binary_activation` | gpt-oss | yes | yes |
+| [`limited_swiglu`](limited_swiglu.py) | `fused_binary_activation` | DeepSeek V4 | yes | yes |
+| [`situ_glu`](situ_glu.py) | `fused_binary_activation` | Inkling 2, Kimi K3, Kimi K3.1 | yes | yes |
+| [`swiglu`](swiglu.py) | `fused_binary_activation` | DeepSeek V3, Kimi K2.7, Llama 3, Muse Glimmer, Muse Spark, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`gated_residual_add_residuals`](gated_residual_add_residuals.py) | `gated_residual` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`gated_residual_mix_activation`](gated_residual_mix_activation.py) | `gated_residual` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`gated_residual_read_streams`](gated_residual_read_streams.py) | `gated_residual` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`gated_residual_write_gates`](gated_residual_write_gates.py) | `gated_residual` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`input_dtype_sigmoid_gated_rmsnorm`](input_dtype_sigmoid_gated_rmsnorm.py) | `gated_rmsnorm` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`sigmoid_gated_rmsnorm`](sigmoid_gated_rmsnorm.py) | `gated_rmsnorm` | Kimi K3, Kimi K3.1 | yes | yes |
+| [`silu_gated_rmsnorm`](silu_gated_rmsnorm.py) | `gated_rmsnorm` | Qwen3.5, Qwen3.8 | yes | yes |
+| [`gdn_gate`](gdn_gate.py) | `gdn_gate` | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`gdn_split_in_proj`](gdn_split_in_proj.py) | `gdn_split_in_proj` | Qwen3.5, Qwen3.6, Qwen3.8 | yes | yes |
+| [`gdn_split_projections`](gdn_split_projections.py) | `gdn_split_in_proj` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`qsa_block_kl`](qsa_block_kl.py) | `indexer_loss` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | no: sums over tokens |
+| [`sparse_indexer_kl`](sparse_indexer_kl.py) | `indexer_loss` | DeepSeek V4, Kimi K3.1 | yes | no: sums over tokens |
+| [`qsa_selected_block_scores`](qsa_selected_block_scores.py) | `indexer_scores` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | no: eager's fp32 GEMMs pick a kernel by the query count |
+| [`sparse_indexer_teacher`](sparse_indexer_teacher.py) | `indexer_teacher` | DeepSeek V4, Kimi K3.1 | yes | yes |
+| [`inkling2_block_mix`](inkling2_block_mix.py) | `inkling2_block_mix` | Inkling 2 | yes | no: eager's fp32 sums over D change order with the token count |
+| [`cross_entropy_and_logsumexp`](cross_entropy_and_logsumexp.py) | `loss` | every language model, with z-loss on | yes | no: the loss sums over tokens |
+| [`cross_entropy_loss`](cross_entropy_loss.py) | `loss` | every language model | yes | no: sums over tokens |
+| [`mse_loss`](mse_loss.py) | `loss` | Flux | yes | no: sums over images |
+| [`mla_kv`](mla_kv.py) | `mla_kv` | DeepSeek V3, Kimi K2.7, Kimi K3 | yes | yes |
+| [`mla_qk`](mla_qk.py) | `mla_qk` | DeepSeek V3, Kimi K2.7 | yes | yes |
+| [`microbatch_load_balance_local_stats`](microbatch_load_balance_local_stats.py) | `moe_aux_loss` | DeepSeek V3 | yes | no: sums over tokens |
+| [`muse_glimmer_logit_postprocess`](muse_glimmer_logit_postprocess.py) | `muse_glimmer_logit_postprocess` | Muse Glimmer | yes | yes |
+| [`muse_spark_attention_output`](muse_spark_attention_output.py) | `muse_spark_attention_output` | Muse Spark | yes | yes |
+| [`muse_spark_attention_qk`](muse_spark_attention_qk.py) | `muse_spark_attention_qk` | Muse Spark | yes | yes |
+| [`muse_spark_input_scaled_rmsnorm`](muse_spark_input_scaled_rmsnorm.py) | `muse_spark_input_scaled_rmsnorm` | Muse Spark | yes | yes |
+| [`muse_spark_logit_postprocess`](muse_spark_logit_postprocess.py) | `muse_spark_logit_postprocess` | Muse Spark | yes | yes |
+| [`muse_spark_residual`](muse_spark_residual.py) | `muse_spark_residual` | Muse Spark | yes | yes |
+| [`muse_spark_rmsnorm`](muse_spark_rmsnorm.py) | `muse_spark_rmsnorm` | Muse Spark | yes | yes |
+| [`grouped_offset_rmsnorm`](grouped_offset_rmsnorm.py) | `offset_rmsnorm` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`offset_rmsnorm`](offset_rmsnorm.py) | `offset_rmsnorm` | Qwen3.5, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | no: eager's `pow().mean()` changes order with the token count |
+| [`partial_rope`](partial_rope.py) | `partial_rope` | Qwen3.5, Qwen3.6, Qwen3.8 | yes | yes |
+| [`qwen3_8_flash_next_partial_rope`](qwen3_8_flash_next_partial_rope.py) | `partial_rope` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`ple_conv`](ple_conv.py) | `ple_conv` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`ple_gate`](ple_gate.py) | `ple_gate` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`ple_hash_ids`](ple_hash_ids.py) | `ple_hash_ids` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`residual_sum_and_offset_rmsnorm`](residual_sum_and_offset_rmsnorm.py) | `residual_sum_and_norm` | Qwen3.5, Qwen3.8 | yes | no: eager's `pow().mean()` changes order with the token count |
+| [`residual_sum_and_rmsnorm`](residual_sum_and_rmsnorm.py) | `residual_sum_and_norm` | DeepSeek V3, gpt-oss, Kimi K2.7, Llama 3, Qwen3 | yes | yes |
+| [`complex_rope`](complex_rope.py) | `rope` | DeepSeek V3, DeepSeek V4, Kimi K2.7, Llama 3, Muse Glimmer, Muse Spark | yes | yes |
+| [`cos_sin_rope`](cos_sin_rope.py) | `rope` | gpt-oss, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8 | yes | yes |
+| [`qwen3_8_flash_next_rope`](qwen3_8_flash_next_rope.py) | `rope` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`shared_expert_gate`](shared_expert_gate.py) | `shared_expert_gate` | Qwen3.5, Qwen3.6, Qwen3.8 | yes | yes |
+| [`sparse_indexer_scores`](sparse_indexer_scores.py) | `sparse_indexer_scores` | DeepSeek V4, Kimi K3.1 | yes | yes |
 
-**Location:** `torchtitan_kernels/interfaces/attn_output_gate.py`
-
-### `attn_output_gate_flat`
-
-`out_THV.flatten(-2) * sigmoid(gate_TD)`, `[T, H * V]`, forward and backward:
-the attention output gate with a dense (not per-head) gate. Copies torchtitan's
-`attn_output_gate` region in Kimi K3 (`KimiMLAAttention._apply_output_gate`).
-
-```python
-from torchtitan_kernels.interfaces.attn_output_gate_flat import attn_output_gate_flat
-
-out_TD = attn_output_gate_flat(out_THV, gate_TD)
-```
-
-| Backend | Deterministic | Bitwise with native | Batch invariant | Inputs |
-|---|---|---|---|---|
-| `native` (default) | yes | -- | yes | any |
-
-**Location:** `torchtitan_kernels/interfaces/attn_output_gate_flat.py`
-
-### `mask_padded_routes`
-
-`(ids.masked_fill(mask, -1), scores.masked_fill(mask, 0.0))` with the padding
-mask broadcast over top-k, forward and backward (the ids take no gradient).
-Copies torchtitan's `dist_moe_padded_route_mask` region
-(`dist_moe.routed_experts._mask_padded_routes`).
-
-```python
-from torchtitan_kernels.interfaces.mask_padded_routes import mask_padded_routes
-
-ids_TK, scores_TK = mask_padded_routes(topk_expert_ids_TK, topk_scores_TK, padding_mask_T)
-```
-
-| Backend | Deterministic | Bitwise with native | Batch invariant | Inputs |
-|---|---|---|---|---|
-| `native` (default) | yes | -- | yes | any |
-
-**Location:** `torchtitan_kernels/interfaces/mask_padded_routes.py`
-
-### `gated_residual_mix_activation`
-
-`silu(down_TR / num_streams)`, forward and backward. Copies torchtitan's
-`gated_residual` region in Qwen3.8 Flash Next (`GatedResidual.mix_activation`).
-
-```python
-from torchtitan_kernels.interfaces.gated_residual_mix_activation import gated_residual_mix_activation
-
-mix_TR = gated_residual_mix_activation(down_TR, num_streams)
-```
-
-| Backend | Deterministic | Bitwise with native | Batch invariant | Inputs |
-|---|---|---|---|---|
-| `native` (default) | yes | -- | yes | any |
-
-**Location:** `torchtitan_kernels/interfaces/gated_residual_mix_activation.py`
-
-### `gated_residual_write_gates`
-
-`2 * sigmoid(inject_TS / num_streams)`, forward and backward. Copies
-torchtitan's `gated_residual` region in Qwen3.8 Flash Next
-(`GatedResidual.write_gates`).
-
-```python
-from torchtitan_kernels.interfaces.gated_residual_write_gates import gated_residual_write_gates
-
-write_TS = gated_residual_write_gates(inject_TS, num_streams)
-```
-
-| Backend | Deterministic | Bitwise with native | Batch invariant | Inputs |
-|---|---|---|---|---|
-| `native` (default) | yes | -- | yes | any |
-
-**Location:** `torchtitan_kernels/interfaces/gated_residual_write_gates.py`
+Region uses without an op: `loss` in `compute_logprobs` (takes a process group)
+and in RL's `PolicyGradientLoss`, `moe_masked_output_postprocess` (takes a
+module; runs on expert-parallel rows), and `ple_conv` in the RL generator's
+decode step (keeps state between calls).

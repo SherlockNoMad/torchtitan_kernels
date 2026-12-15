@@ -7,11 +7,11 @@ runs the op instead, forward and backward. Nothing here runs unless asked for.
 
 | Op | Replaces (`@kernel_override` name) | Backends (default first) |
 |---|---|---|
-| [`attn_output_gate`](torchtitan_kernels/interfaces/README.md#attn_output_gate) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
-| [`attn_output_gate_flat`](torchtitan_kernels/interfaces/README.md#attn_output_gate_flat) | none yet (Kimi K3's `attn_output_gate` local_compile region, `KimiMLAAttention._apply_output_gate`) | `native` |
-| [`mask_padded_routes`](torchtitan_kernels/interfaces/README.md#mask_padded_routes) | none yet (`dist_moe_padded_route_mask` local_compile region, `_mask_padded_routes`) | `native` |
-| [`gated_residual_mix_activation`](torchtitan_kernels/interfaces/README.md#gated_residual_mix_activation) | none yet (Qwen3.8 Flash Next's `gated_residual` local_compile region, `GatedResidual.mix_activation`) | `native` |
-| [`gated_residual_write_gates`](torchtitan_kernels/interfaces/README.md#gated_residual_write_gates) | none yet (Qwen3.8 Flash Next's `gated_residual` local_compile region, `GatedResidual.write_gates`) | `native` |
+| [`attn_output_gate`](torchtitan_kernels/interfaces/attn_output_gate.py) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
+
+The other ops have no `@kernel_override` point in torchtitan yet. Every op, with
+its torchtitan region and numerics, is listed in
+[`interfaces/README.md`](torchtitan_kernels/interfaces/README.md#ops).
 
 ## Use
 
