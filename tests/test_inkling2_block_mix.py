@@ -1,0 +1,83 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Tests for ``torchtitan_kernels.interfaces.inkling2_block_mix``."""
+
+import inspect
+import unittest
+
+import torch
+
+from contract import OpContract
+from torchtitan_kernels.interfaces import inkling2_block_mix as op
+
+# Inkling 2's RMSNorm eps.
+EPS = 1e-6
+
+# Call site -> (queries, the partial block's dtype). Sliding-window layers'
+# attention mix is shaped like the final mix.
+SITES = {
+    "mlp": (1, torch.float32),
+    "full_attention": (3, torch.bfloat16),
+    "final": (1, torch.bfloat16),
+}
+
+# (num_tokens, call site, block snapshots, dims): 2-small's 48 layers make 8
+# blocks of 6, so 1 to 8 snapshots.
+CASES = [
+    (t, site, num_blocks, dims)
+    for dims in op.MODEL_DIMS.values()
+    for t, site, num_blocks in (
+        (256, "mlp", 8),
+        (256, "full_attention", 7),
+        (256, "final", 8),
+        (129, "mlp", 1),
+        (129, "final", 3),
+        (2, "full_attention", 4),
+    )
+]
+
+
+class TestInkling2BlockMix(OpContract, unittest.TestCase):
+    OP = staticmethod(op.inkling2_block_mix)
+    NATIVE = staticmethod(op.native_inkling2_block_mix)
+    BACKEND = op.Backend
+    get_numerics = staticmethod(op.get_numerics)
+    CASES = CASES
+    # The learned queries.
+    NON_TOKEN_PRIMALS = (0,)
+
+    def scalars(self, case):
+        return {"eps": EPS}
+
+    def make_inputs(self, case, seed=0):
+        num_tokens, site, num_blocks, dims = case
+        num_queries, partial_dtype = SITES[site]
+        dim = dims["D"]
+        torch.manual_seed(seed)
+        kw = dict(device="cuda", dtype=torch.float32)
+        # fp32 parameters, zero-initialized; trained queries spread the softmax.
+        query_shape = (num_queries, dim) if num_queries > 1 else (dim,)
+        query = torch.randn(query_shape, **kw).requires_grad_(True)
+        partial_TD = 4 * torch.randn(num_tokens, dim, **kw)
+        partial_TD = partial_TD.to(partial_dtype).requires_grad_(True)
+        # Snapshots are bf16 layer inputs, RMS-normalized in fp32.
+        blocks_TD = []
+        for _ in range(num_blocks):
+            x_TD = torch.randn(num_tokens, dim, **kw).bfloat16().float()
+            x_TD = x_TD * torch.rsqrt(x_TD.square().mean(-1, keepdim=True) + EPS)
+            blocks_TD.append(x_TD.requires_grad_(True))
+        tangent_TQD = torch.randn(num_tokens, num_queries, dim, **kw)
+        return [query, partial_TD, *blocks_TD], [tangent_TQD]
+
+    def torchtitan_reference(self):
+        from torchtitan.models.inkling2.model import _mix_blocks
+
+        return inspect.unwrap(_mix_blocks)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,128 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""PLE convolution: ``gated_TC + silu(causal_depthwise_conv(normed_TC))``.
+
+Copies torchtitan's ``ple_conv`` local_compile region in Qwen3.8 Flash Next
+(``qwen3_8_flash_next.embedding.PLELayer._conv``), which Qwen4 reuses: the
+per-layer embedding (PLE) update, a causal depthwise convolution over the
+normalized gated values, dilated, reset at document boundaries::
+
+    shift_w = (W - 1 - w) * dilation
+    conv_TC[t] = sum_w normed_TC[t - shift_w] * weight_C1W[:, 0, w]
+                 (in fp32; a tap before t's document start is zero)
+    out_TC = gated_TC + silu(conv_TC cast to gated's dtype)
+
+A token's document starts at the last ``document_positions_T == 0`` at or
+before it (index 0 if none: the document continues from the previous
+microbatch).
+
+Dims: T tokens (dynamic), C channels (residual streams times model dim),
+W kernel width. ``MODEL_DIMS`` lists the fixed dims of each model that runs
+the op; ``dilation`` is the n-gram size, 3 in every model.
+
+Backends:
+    - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+"""
+
+import enum
+
+import torch
+
+from torchtitan_kernels.interfaces.numerics import Numerics
+
+# Fixed dims per model flavor, unsharded (TP 1).
+MODEL_DIMS: dict[str, dict[str, int]] = {
+    "Qwen3.8 Flash Next 125B-A6B-text": {"C": 10240, "W": 4},
+    "Qwen4 35B-A3B": {"C": 8192, "W": 4},
+}
+
+
+class Backend(enum.Enum):
+    NATIVE = "native"
+
+
+_DEFAULT_BACKEND: str = Backend.NATIVE.value
+
+# A token reads earlier tokens of its document only: the documents are the
+# sequences.
+_NUMERICS: dict[str, Numerics] = {
+    Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+}
+
+
+def get_numerics(backend: str) -> Numerics:
+    """The numerics ``backend`` declares; its tests check each claim."""
+    return _NUMERICS[backend]
+
+
+def native_ple_conv(
+    gated_TC: torch.Tensor,
+    normed_TC: torch.Tensor,
+    document_positions_T: torch.Tensor,
+    conv_weight_C1W: torch.Tensor,
+    *,
+    dilation: int,
+) -> torch.Tensor:
+    """Reference implementation: the same ops as torchtitan's region."""
+    indices_T = torch.arange(gated_TC.shape[0], device=gated_TC.device)
+    # torchtitan's document_starts.
+    position_indices_T = torch.arange(
+        document_positions_T.numel(), device=document_positions_T.device
+    )
+    starts_T = (
+        torch.where(document_positions_T == 0, position_indices_T, 0).cummax(0).values
+    )
+    kernel_size = conv_weight_C1W.shape[-1]
+    taps_TC = []
+    for tap in range(kernel_size):
+        source_T = indices_T - (kernel_size - 1 - tap) * dilation
+        taps_TC.append(
+            normed_TC[source_T.clamp_min(0)].float()
+            * (source_T >= starts_T).unsqueeze(-1)
+        )
+    conv_TC = torch.zeros_like(gated_TC, dtype=torch.float32)
+    # Cross-correlation's last coefficient multiplies the current token.
+    for tap, shifted_TC in enumerate(taps_TC):
+        conv_TC = conv_TC + shifted_TC * conv_weight_C1W[:, 0, tap].float()
+    return gated_TC + torch.nn.functional.silu(conv_TC.to(gated_TC.dtype))
+
+
+def ple_conv(
+    gated_TC: torch.Tensor,
+    normed_TC: torch.Tensor,
+    document_positions_T: torch.Tensor,
+    conv_weight_C1W: torch.Tensor,
+    *,
+    dilation: int,
+    backend: str = _DEFAULT_BACKEND,
+) -> torch.Tensor:
+    """Add the dilated causal convolution of the normalized gated values.
+
+    Args:
+        gated_TC: The gated lexical values, ``[T, C]``.
+        normed_TC: Their grouped RMSNorm, ``[T, C]``.
+        document_positions_T: Each token's position in its document, ``[T]``,
+            int64; no gradient.
+        conv_weight_C1W: The depthwise convolution's weight, ``[C, 1, W]``.
+        dilation: The distance between taps, in tokens.
+        backend: ``"native"``.
+
+    Returns:
+        ``gated_TC + silu(conv_TC)``, ``[T, C]`` in gated's dtype, forward and
+        backward, with the numerics ``get_numerics(backend)`` declares.
+
+    Raises:
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
+    """
+    if backend not in _NUMERICS:
+        raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
+    return native_ple_conv(
+        gated_TC, normed_TC, document_positions_T, conv_weight_C1W, dilation=dilation
+    )

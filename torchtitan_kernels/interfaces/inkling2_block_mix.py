@@ -1,0 +1,110 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Inkling 2 block mix: ``sum_B softmax_B(s_TBD . q_QD / sqrt(D)) * s_TBD``.
+
+Copies torchtitan's ``inkling2_block_mix`` local_compile region in Inkling 2
+(``inkling2.model._mix_blocks``): each of Q learned queries attends, at each
+token, over the block snapshots and the current partial block, in fp32 with
+autocast off. The states ``s_TBD`` are the snapshots (already RMS-normalized,
+fp32) followed by the RMS-normalized partial block.
+
+Call sites: a layer's attention input (Q = 1, or Q = 3 for the query, key and
+value of a full-attention layer; bf16 partial), its MLP input (Q = 1; fp32
+partial) and the final mix before the LM head (Q = 1; bf16 partial). The
+queries are fp32 parameters.
+
+Dims: T tokens (dynamic), Q queries (1 or 3, by call site), B block snapshots
+(dynamic: 1 to 8 in Inkling 2 2-small, one per block of 6 layers so far),
+D model dim. ``MODEL_DIMS`` lists the fixed dims of each model that runs the op.
+
+Backends:
+    - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+"""
+
+import enum
+
+import torch
+
+from torchtitan_kernels.interfaces.numerics import Numerics
+
+# Fixed dims per model flavor, unsharded (TP 1).
+MODEL_DIMS: dict[str, dict[str, int]] = {
+    "Inkling 2 2-small": {"D": 4608},
+}
+
+
+class Backend(enum.Enum):
+    NATIVE = "native"
+
+
+_DEFAULT_BACKEND: str = Backend.NATIVE.value
+
+# Not batch invariant: with a few tokens (2), eager's fp32 reductions over D
+# schedule differently and change the scores' bits.
+_NUMERICS: dict[str, Numerics] = {
+    Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+}
+
+
+def get_numerics(backend: str) -> Numerics:
+    """The numerics ``backend`` declares; its tests check each claim."""
+    return _NUMERICS[backend]
+
+
+def native_inkling2_block_mix(
+    query: torch.Tensor,
+    partial_TD: torch.Tensor,
+    *blocks_TD: torch.Tensor,
+    eps: float,
+) -> torch.Tensor:
+    """Reference implementation: the same ops as torchtitan's region."""
+    with torch.autocast(partial_TD.device.type, enabled=False):
+        query_QD = query.reshape(-1, partial_TD.size(-1))
+        partial_float_TD = partial_TD.float()
+        normed_TD = partial_float_TD * torch.rsqrt(
+            partial_float_TD.square().mean(dim=-1, keepdim=True) + eps
+        )
+        states = [*blocks_TD, normed_TD]
+        scores_TQB = torch.stack(
+            [(s_TD.unsqueeze(1) * query_QD).sum(-1) for s_TD in states], -1
+        )
+        probs_TQB = (scores_TQB * query_QD.size(-1) ** -0.5).softmax(-1)
+        out_TQD = probs_TQB[..., 0, None] * states[0].unsqueeze(1)
+        for b, s_TD in enumerate(states[1:], 1):
+            out_TQD = out_TQD + probs_TQB[..., b, None] * s_TD.unsqueeze(1)
+        return out_TQD
+
+
+def inkling2_block_mix(
+    query: torch.Tensor,
+    partial_TD: torch.Tensor,
+    *blocks_TD: torch.Tensor,
+    eps: float,
+    backend: str = _DEFAULT_BACKEND,
+) -> torch.Tensor:
+    """Mix the block snapshots and the current partial block at each token.
+
+    Args:
+        query: The learned queries, ``[Q, D]``, or ``[D]`` for Q = 1.
+        partial_TD: The current partial block, ``[T, D]``, not yet normalized.
+        *blocks_TD: The block snapshots, each ``[T, D]``, RMS-normalized.
+        eps: The RMS normalization's eps for the partial block.
+        backend: ``"native"``.
+
+    Returns:
+        The mix for each query, ``[T, Q, D]``, fp32, forward and backward,
+        with the numerics ``get_numerics(backend)`` declares.
+
+    Raises:
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
+    """
+    if backend not in _NUMERICS:
+        raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
+    return native_inkling2_block_mix(query, partial_TD, *blocks_TD, eps=eps)
