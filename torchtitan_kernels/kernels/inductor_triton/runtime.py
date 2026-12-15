@@ -25,12 +25,19 @@ recomputed inside these functions from their inputs, so one specialization
 covers every value of them, as a hand-written kernel that takes them as
 runtime arguments would. Metadata:
 
-- ``INPUTS``: the ``(sizes, strides, dtype)`` pattern each input must match.
-  An entry is an int, or a string naming a symbolic expression (``"s47"``,
-  ``"4*s86"``).
+- ``INPUTS``: the ``(sizes, strides, storage_offset, dtype)`` pattern each
+  input must match. An entry is an int, or a string naming a symbolic
+  expression (``"s47"``, ``"4*s86"``). ``storage_offset`` is None unless the
+  compile made it symbolic (a view into a larger tensor), when guards may use
+  it; kernels take each input's data pointer, so any offset works otherwise.
 - ``OUTPUTS``: for each function output, its index in ``forward``'s outputs.
 - ``GRADS``: for each input, its gradient's index in ``backward``'s outputs, or
   ``None``.
+- ``GUARDS``: Python expressions of the symbols that must hold for the
+  kernels to be correct: the guards Inductor and Dynamo recorded while
+  compiling, such as int32 indexing (``"s47*s50*s77 <= 2147483647"``) or a
+  divisibility (``"(s2 % 4) == 0"``). Inputs that fail one don't fit the
+  specialization.
 
 Nothing here runs Dynamo, AOTAutograd, or Inductor; the only compiler at run
 time is Triton, building the frozen kernel source.
@@ -50,6 +57,7 @@ import triton
 from torch._subclasses.fake_tensor import is_fake
 
 _GENERATE = "torchtitan_kernels.kernels.inductor_triton.generate"
+_MAX_Y_GRID = 65535  # torch._inductor.runtime.runtime_utils.get_max_y_grid
 
 # One namespace per backend, so two backends can each implement an op.
 _OP_NAMESPACE = "torchtitan_kernels_inductor_triton"
@@ -125,7 +133,7 @@ class FrozenTritonKernel:
         options: dict[str, Any],
         constexprs: dict[str, int],
     ) -> None:
-        if grid not in ("Grid1D", "Grid2D"):
+        if grid not in ("Grid1D", "Grid2D", "Grid2DWithYZOverflow"):
             raise ValueError(f"Unsupported Inductor grid type {grid!r}.")
         self.fn = fn
         self.grid = grid
@@ -147,11 +155,18 @@ class FrozenTritonKernel:
         }
 
     def _grid(self, args: Sequence[Any]) -> tuple[int, ...]:
+        # As torch._inductor.runtime.triton_heuristics' grid types.
         x = triton.cdiv(args[self._numel_index["xnumel"]], self.constexprs["XBLOCK"])
         if self.grid == "Grid1D":
             return (x,)
         y = triton.cdiv(args[self._numel_index["ynumel"]], self.constexprs["YBLOCK"])
-        return (x, y)
+        if self.grid == "Grid2D":
+            return (x, y)
+        # Grid2DWithYZOverflow: y blocks beyond the CUDA y-grid limit spill
+        # into z; the kernel recombines them as program_id(1) + program_id(2) *
+        # num_programs(1).
+        z = triton.cdiv(y, _MAX_Y_GRID)
+        return (x, 0 if z == 0 else triton.cdiv(y, z), z)
 
     def run(self, *args: Any) -> None:
         if any(isinstance(a, torch.Tensor) and is_fake(a) for a in args):
@@ -196,77 +211,104 @@ def _is_symbol(entry: Any) -> bool:
 _Entry = int | str | Callable[..., int]
 
 
-def _compile_inputs(
-    inputs: Sequence[tuple[tuple[Any, ...], tuple[Any, ...], torch.dtype]],
-) -> list[tuple[list[_Entry], int, torch.dtype]]:
-    """Compile an ``INPUTS`` pattern's expressions once, at load time.
-
-    Matching then runs no ``eval``, so it traces under ``torch.compile``.
-    """
-    symbols = sorted(
-        {e for sizes, strides, _ in inputs for e in (*sizes, *strides) if _is_symbol(e)}
-    )
-    compiled = []
-    for sizes, strides, dtype in inputs:
-        entries: list[_Entry] = []
-        for entry in (*sizes, *strides):
-            if isinstance(entry, int) or _is_symbol(entry):
-                entries.append(entry)
-                continue
-            names = {
-                node.id
-                for node in ast.walk(ast.parse(entry, mode="eval"))
-                if isinstance(node, ast.Name)
-            }
-            if not names <= set(symbols):
-                raise ValueError(
-                    f"INPUTS expression {entry!r} uses sizes no input binds: "
-                    f"{sorted(names - set(symbols))}"
-                )
-            entries.append(
-                eval(
-                    f"lambda {', '.join(symbols)}: {entry}", {"__builtins__": {}}
-                )  # noqa: S307
-            )
-        compiled.append((entries, len(sizes), dtype))
-    return compiled
+# Names a symbolic expression may call (sympy's Max and Min, as printed).
+_EXPRESSION_GLOBALS = {"__builtins__": {}, "max": max, "min": min}
 
 
-def _matches(
-    pattern: list[tuple[list[_Entry], int, torch.dtype]],
-    tensors: Sequence[torch.Tensor],
-) -> bool:
-    """Whether ``tensors`` fit a compiled ``INPUTS`` pattern, binding its symbols."""
-    if len(pattern) != len(tensors):
-        return False
-    pairs = []
-    for (entries, ndim, dtype), t in zip(pattern, tensors):
-        if t.dtype != dtype or t.dim() != ndim:
-            return False
-        pairs += zip(entries, (*t.shape, *t.stride()))
-    symbols: dict[str, int] = {}
-    for want, got in pairs:
-        if isinstance(want, str) and symbols.setdefault(want, got) != got:
-            return False
-    # Dynamo compiles a symbol on the assumption that it is not 0 or 1.
-    if any(value < 2 for value in symbols.values()):
-        return False
-    return all(
-        (want if isinstance(want, int) else want(**symbols)) == got
-        for want, got in pairs
-        if not isinstance(want, str)
-    )
+# An ``INPUTS`` entry: sizes, strides, storage offset (or None), dtype.
+_Input = tuple[tuple[Any, ...], tuple[Any, ...], Any, torch.dtype]
 
 
-def _num_symbols(module: ModuleType) -> int:
-    return len(
+def _symbols(inputs: Sequence[_Input]) -> list[str]:
+    """The symbols an ``INPUTS`` pattern binds, sorted."""
+    return sorted(
         {
             e
-            for sizes, strides, _ in module.INPUTS
-            for e in (*sizes, *strides)
+            for sizes, strides, offset, _ in inputs
+            for e in (*sizes, *strides, offset)
             if _is_symbol(e)
         }
     )
+
+
+def _compile_expression(expr: str, symbols: list[str]) -> Callable[..., Any]:
+    """``expr`` as a function of ``symbols``, compiled once, at load time.
+
+    Matching then runs no ``eval``, so it traces under ``torch.compile``.
+    """
+    names = {
+        node.id
+        for node in ast.walk(ast.parse(expr, mode="eval"))
+        if isinstance(node, ast.Name)
+    } - set(_EXPRESSION_GLOBALS)
+    if not names <= set(symbols):
+        raise ValueError(
+            f"Expression {expr!r} uses sizes no input binds: "
+            f"{sorted(names - set(symbols))}"
+        )
+    return eval(  # noqa: S307
+        f"lambda {', '.join(symbols)}: {expr}", dict(_EXPRESSION_GLOBALS)
+    )
+
+
+def _compile_entry(entry: Any, symbols: list[str]) -> _Entry:
+    if isinstance(entry, int) or _is_symbol(entry):
+        return entry
+    return _compile_expression(entry, symbols)
+
+
+def _compile_inputs(
+    inputs: Sequence[_Input],
+) -> list[tuple[list[_Entry], _Entry | None, torch.dtype]]:
+    """Compile an ``INPUTS`` pattern's expressions once, at load time."""
+    symbols = _symbols(inputs)
+    return [
+        (
+            [_compile_entry(e, symbols) for e in (*sizes, *strides)],
+            None if offset is None else _compile_entry(offset, symbols),
+            dtype,
+        )
+        for sizes, strides, offset, dtype in inputs
+    ]
+
+
+def _match(
+    pattern: list[tuple[list[_Entry], _Entry | None, torch.dtype]],
+    tensors: Sequence[torch.Tensor],
+) -> dict[str, int] | None:
+    """The symbols ``tensors`` bind if they fit a compiled ``INPUTS`` pattern."""
+    if len(pattern) != len(tensors):
+        return None
+    pairs, offsets = [], []
+    for (entries, offset, dtype), t in zip(pattern, tensors):
+        if t.dtype != dtype or 2 * t.dim() != len(entries):
+            return None
+        pairs += zip(entries, (*t.shape, *t.stride()))
+        if offset is not None:
+            offsets.append((offset, t.storage_offset()))
+    symbols: dict[str, int] = {}
+    for want, got in pairs:
+        if isinstance(want, str) and symbols.setdefault(want, got) != got:
+            return None
+    # Dynamo compiles a size or stride symbol on the assumption that it is not
+    # 0 or 1 (an offset symbol's assumptions are among the guards).
+    if any(value < 2 for value in symbols.values()):
+        return None
+    for want, got in offsets:
+        if isinstance(want, str) and symbols.setdefault(want, got) != got:
+            return None
+    pairs += offsets
+    if all(
+        (want if isinstance(want, int) else want(**symbols)) == got
+        for want, got in pairs
+        if not isinstance(want, str)
+    ):
+        return symbols
+    return None
+
+
+def _num_symbols(module: ModuleType) -> int:
+    return len(_symbols(module.INPUTS))
 
 
 class _FrozenRegionFunction(torch.autograd.Function):
@@ -384,6 +426,13 @@ class FrozenRegion:
             spec: _compile_inputs(module.INPUTS)
             for spec, module in self.specializations.items()
         }
+        self._guards = {
+            spec: [
+                (guard, _compile_expression(guard, _symbols(module.INPUTS)))
+                for guard in module.GUARDS
+            ]
+            for spec, module in self.specializations.items()
+        }
         # Most specific first, so a static specialization beats a dynamic one.
         self._search_order = sorted(
             self.specializations, key=lambda s: _num_symbols(self.specializations[s])
@@ -412,12 +461,26 @@ class FrozenRegion:
             raise ValueError(
                 f"{self.package} has no generated specializations; run {_GENERATE}."
             )
+        failed = []
         for spec in self._search_order:
-            if _matches(self._patterns[spec], primals):
+            symbols = _match(self._patterns[spec], primals)
+            if symbols is None:
+                continue
+            guard = next(
+                (guard for guard, holds in self._guards[spec] if not holds(**symbols)),
+                None,
+            )
+            if guard is None:
                 return spec
-        found = [(tuple(t.shape), tuple(t.stride()), t.dtype) for t in primals]
+            failed.append(f"{spec} fits but needs {guard}")
+        found = [
+            (tuple(t.shape), tuple(t.stride()), t.storage_offset(), t.dtype)
+            for t in primals
+        ]
         raise ValueError(
-            f"No frozen specialization fits inputs {found}; available: "
+            f"No frozen specialization fits inputs {found}"
+            + (f" ({'; '.join(failed)})" if failed else "")
+            + "; available: "
             + "; ".join(
                 f"{s}: {self.specializations[s].INPUTS}" for s in self._search_order
             )
