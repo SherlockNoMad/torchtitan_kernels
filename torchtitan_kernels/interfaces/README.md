@@ -39,3 +39,22 @@ ref_TD = attn_output_gate(out_THV, gate_THV, backend="native")  # same bits
 | `inductor_triton` (default) | yes | yes | yes | bf16, any `T, H >= 2`, any head dim and gate head stride ([details](../kernels/inductor_triton/attn_output_gate/README.md#specializations)) |
 
 **Location:** `torchtitan_kernels/interfaces/attn_output_gate.py`
+
+### `attn_output_gate_flat`
+
+`out_THV.flatten(-2) * sigmoid(gate_TD)`, `[T, H * V]`, forward and backward:
+the attention output gate with a dense (not per-head) gate. Copies torchtitan's
+`attn_output_gate` region in Kimi K3 (`KimiMLAAttention._apply_output_gate`).
+
+```python
+from torchtitan_kernels.interfaces.attn_output_gate_flat import attn_output_gate_flat
+
+out_TD = attn_output_gate_flat(out_THV, gate_TD)
+```
+
+| Backend | Deterministic | Bitwise with native | Batch invariant | Inputs |
+|---|---|---|---|---|
+| `native` | yes | -- | yes | any |
+| `inductor_triton` (default) | yes | yes | yes | bf16, any `T, H >= 2` and head dim; `out_THV` token-major or head-major ([details](../kernels/inductor_triton/attn_output_gate_flat/README.md#specializations)) |
+
+**Location:** `torchtitan_kernels/interfaces/attn_output_gate_flat.py`

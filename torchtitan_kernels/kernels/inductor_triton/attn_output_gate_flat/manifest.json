@@ -1,0 +1,29 @@
+{
+  "reference": "torchtitan_kernels.interfaces.attn_output_gate_flat.native_attn_output_gate_flat",
+  "inductor_config": {
+    "strict_pointwise": true,
+    "triton.prefer_nd_tiling": true
+  },
+  "decompositions": [
+    "aten.sigmoid_backward.default"
+  ],
+  "target": {
+    "gpu": "NVIDIA GB300",
+    "compute_capability": [
+      10,
+      3
+    ],
+    "triton": "3.8.0",
+    "torch": "2.16.0a0+git3c53c6f"
+  },
+  "specializations": {
+    "bf16": {
+      "file": "generated/bf16.py",
+      "sha256": "31502aba4320fb229c8bfe1d6004f58467739835e7dacab6127925f5304bfa9d"
+    },
+    "bf16_head_major": {
+      "file": "generated/bf16_head_major.py",
+      "sha256": "6aca11258dfd7a09fa6d3410e12cdde51aae2b2a8ddb96b9fd44e218b438a9e4"
+    }
+  }
+}

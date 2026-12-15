@@ -14,30 +14,17 @@ from torchtitan_kernels.interfaces.attn_output_gate import (
     native_attn_output_gate,
 )
 
+from torchtitan_kernels.kernels.inductor_triton.decompositions import SIGMOID_BACKWARD
+
 REFERENCE = native_attn_output_gate
 NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 
 # strict_pointwise makes Inductor round and compute as CUDA eager does (bf16
-# rounding between ops, accurate exp and division).
+# rounding between ops, accurate exp and division); 2D tiling (heads x head
+# dim) keeps the index math free of division by the symbolic head dim.
 INDUCTOR_CONFIG = {"strict_pointwise": True, "triton.prefer_nd_tiling": True}
-
-
-def _sigmoid_backward_as_eager(grad_out: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
-    """``sigmoid_backward`` rounded as ATen's CUDA kernel rounds it.
-
-    ATen computes ``grad_out * (1 - y) * y`` in the input dtype, rounding each
-    step; Inductor's decomposition computes ``grad_out * (y * (1 - y))`` in fp32
-    and rounds once, even with ``strict_pointwise``.
-    """
-    # TODO: upstream to Inductor's strict_pointwise mode.
-    dtype = grad_out.dtype
-    one_minus_y = (1 - y.float()).to(dtype)
-    return ((grad_out.float() * one_minus_y.float()).to(dtype).float() * y.float()).to(
-        dtype
-    )
-
-
-DECOMPOSITIONS = {torch.ops.aten.sigmoid_backward.default: _sigmoid_backward_as_eager}
+# sigmoid_backward rounded as ATen rounds it.
+DECOMPOSITIONS = SIGMOID_BACKWARD
 
 # Every dim is symbolic, so one specialization per dtype covers every token
 # count, head count, head dim, and gate head stride. Its sizes are the hints

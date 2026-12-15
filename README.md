@@ -8,6 +8,7 @@ runs the op instead, forward and backward. Nothing here runs unless asked for.
 | Op | Replaces (`@kernel_override` name) | Backends (default first) |
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/README.md#attn_output_gate) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
+| [`attn_output_gate_flat`](torchtitan_kernels/interfaces/README.md#attn_output_gate_flat) | none yet (Kimi K3's `attn_output_gate` local_compile region, `KimiMLAAttention._apply_output_gate`) | `inductor_triton`, `native` |
 
 ## Use
 
@@ -89,6 +90,7 @@ torchtitan_kernels/
       attn_output_gate/       recipe.py, manifest.json, generated/, README.md
     <backend>/                later: triton (hand-written), inductor_helion,
                               ROCm or TPU kernels
+tests/contract.py             the checks every op's tests run (OpContract)
 tests/test_<op>.py            every backend of the op against native
 ```
 
