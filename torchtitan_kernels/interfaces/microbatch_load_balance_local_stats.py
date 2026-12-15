@@ -1,0 +1,102 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""MoE load-balance statistics: per-expert routing counts and score sums.
+
+``counts_E = sum_t routing_map_TE.float()`` and
+``prob_sums_E = sum_t (scores_TE / max(sum_e |scores_TE|, 1e-12)) * ~padding_mask_T``
+(no mask when ``padding_mask_T`` is None).
+
+Copies torchtitan's ``moe_aux_loss`` local_compile region
+(``torchtitan.models.common.moe.moe._microbatch_load_balance_local_stats``):
+the local token sums of ``MicrobatchWiseLoadBalanceLoss`` (DeepSeek-V3 Sec
+2.1.2, Eqs 18-19), before they are all-reduced over the axes that shard tokens.
+The counts take no gradient; the score sums carry the router gradient.
+
+Dims: T tokens (dynamic), E routed experts. ``MODEL_DIMS`` lists the fixed dims
+of each model that runs the op.
+
+Backends:
+    - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+"""
+
+import enum
+
+import torch
+
+from torchtitan_kernels.interfaces.numerics import Numerics
+
+# Fixed dims per model flavor, unsharded (TP 1): the flavors whose MoE layers
+# use the micro-batch-wise auxiliary loss.
+MODEL_DIMS: dict[str, dict[str, int]] = {
+    "DeepSeek-V3 16B": {"E": 64},
+    "DeepSeek-V3 236B": {"E": 160},
+    "DeepSeek-V3 671B": {"E": 256},
+}
+
+
+class Backend(enum.Enum):
+    NATIVE = "native"
+
+
+_DEFAULT_BACKEND: str = Backend.NATIVE.value
+
+_NUMERICS: dict[str, Numerics] = {
+    # Both statistics sum over tokens, so they are not batch invariant.
+    Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+}
+
+
+def get_numerics(backend: str) -> Numerics:
+    """The numerics ``backend`` declares; its tests check each claim."""
+    return _NUMERICS[backend]
+
+
+def native_microbatch_load_balance_local_stats(
+    scores_TE: torch.Tensor,
+    routing_map_TE: torch.Tensor,
+    padding_mask_T: torch.Tensor | None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Reference implementation: the same ops as torchtitan's region."""
+    counts_E = routing_map_TE.to(scores_TE.dtype).sum(dim=0)
+    probs_TE = torch.nn.functional.normalize(scores_TE, p=1, dim=-1)
+    if padding_mask_T is not None:
+        probs_TE = probs_TE * ~padding_mask_T.unsqueeze(-1)
+    return counts_E, probs_TE.sum(dim=0)
+
+
+def microbatch_load_balance_local_stats(
+    scores_TE: torch.Tensor,
+    routing_map_TE: torch.Tensor,
+    padding_mask_T: torch.Tensor | None,
+    *,
+    backend: str = _DEFAULT_BACKEND,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Per-expert routing counts and L1-normalized score sums over tokens.
+
+    Args:
+        scores_TE: The router scores, ``[T, E]`` fp32, non-negative.
+        routing_map_TE: The routing map with padding masked out, ``[T, E]``
+            bool.
+        padding_mask_T: True for padding tokens, ``[T]`` bool, or None.
+        backend: ``"native"``.
+
+    Returns:
+        ``(counts_E, prob_sums_E)``, ``[E]`` each in the scores' dtype, forward
+        and backward (``counts_E`` takes no gradient), with the numerics
+        ``get_numerics(backend)`` declares.
+
+    Raises:
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
+    """
+    if backend not in _NUMERICS:
+        raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
+    return native_microbatch_load_balance_local_stats(
+        scores_TE, routing_map_TE, padding_mask_T
+    )

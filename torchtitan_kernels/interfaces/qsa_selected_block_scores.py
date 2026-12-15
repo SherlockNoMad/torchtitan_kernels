@@ -1,0 +1,111 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""QSA indexer scores of the selected blocks; -inf marks unused slots.
+
+``scores_QG = sum_h relu(query_QHK @ key_GK.T) * scale``, then
+``scores_QB = scores_QG.gather(-1, blocks_QB.clamp_min(0))`` with -inf where
+``blocks_QB < 0``.
+
+Copies torchtitan's ``indexer_scores`` local_compile region in Qwen3.8 Flash
+Next (``torchtitan.models.qwen3_8_flash_next.attention._selected_block_scores``):
+for one query chunk, the Qwen Sparse Attention indexer's differentiable scores
+of the complete blocks each query selected, the student of the indexer KL
+(``qsa_block_kl``). One dense Q x G GEMM, then a gather. Qwen4 reuses the
+Flash-Next modules and so runs it too.
+
+Dims: Q queries of the chunk (dynamic, at most the indexer's ``chunk_size``,
+1024), H indexer heads, K indexer head dim, G candidate blocks (dynamic: the
+microbatch's complete blocks, or the chunk's window of them, 1280 at 4K
+context), B selected blocks per query: ``min(token_budget // compress_ratio,
+num complete blocks)``. ``MODEL_DIMS`` lists each flavor's ``token_budget //
+compress_ratio``; B is smaller only for a microbatch of fewer than
+``token_budget`` tokens.
+
+Backends:
+    - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+"""
+
+import enum
+
+import torch
+
+from torchtitan_kernels.interfaces.numerics import Numerics
+
+# Fixed dims per model flavor, unsharded (TP 1).
+MODEL_DIMS: dict[str, dict[str, int]] = {
+    "Qwen3.8 Flash Next 125B-A6B": {"H": 4, "K": 128, "B": 512},
+    "Qwen4 35B-A3B": {"H": 4, "K": 128, "B": 512},
+}
+
+
+class Backend(enum.Enum):
+    NATIVE = "native"
+
+
+_DEFAULT_BACKEND: str = Backend.NATIVE.value
+
+_NUMERICS: dict[str, Numerics] = {
+    # The gather's backward scatter-adds only into distinct blocks (the -1
+    # slots all add exact zeros), so it is deterministic. It is per query in
+    # math (the block keys are shared, like a weight), but eager's fp32 GEMMs
+    # pick their kernel by the query count, so a query's scores and gradient
+    # change with the chunk size: not batch invariant.
+    Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+}
+
+
+def get_numerics(backend: str) -> Numerics:
+    """The numerics ``backend`` declares; its tests check each claim."""
+    return _NUMERICS[backend]
+
+
+def native_qsa_selected_block_scores(
+    query_QHK: torch.Tensor,
+    key_GK: torch.Tensor,
+    blocks_QB: torch.Tensor,
+    *,
+    scale: float,
+) -> torch.Tensor:
+    """Reference implementation: the same ops as torchtitan's region."""
+    scores_QHG = torch.einsum("qhk,gk->qhg", query_QHK, key_GK)
+    scores_QG = scores_QHG.relu().sum(1) * scale
+    return scores_QG.gather(-1, blocks_QB.clamp_min(0)).masked_fill(
+        blocks_QB < 0, -torch.inf
+    )
+
+
+def qsa_selected_block_scores(
+    query_QHK: torch.Tensor,
+    key_GK: torch.Tensor,
+    blocks_QB: torch.Tensor,
+    *,
+    scale: float,
+    backend: str = _DEFAULT_BACKEND,
+) -> torch.Tensor:
+    """Head-summed ReLU indexer logits of each query's selected blocks.
+
+    Args:
+        query_QHK: The indexer queries, ``[Q, H, K]`` fp32.
+        key_GK: The pooled, normalized block keys, ``[G, K]`` fp32.
+        blocks_QB: Each query's selected blocks, ``[Q, B]`` int64, ascending
+            distinct ids in ``[0, G)`` followed by -1.
+        scale: The score scale, ``1 / sqrt(K)``.
+        backend: ``"native"``.
+
+    Returns:
+        The scores, ``[Q, B]`` fp32, -inf in unused slots, forward and
+        backward, with the numerics ``get_numerics(backend)`` declares.
+
+    Raises:
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
+    """
+    if backend not in _NUMERICS:
+        raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
+    return native_qsa_selected_block_scores(query_QHK, key_GK, blocks_QB, scale=scale)

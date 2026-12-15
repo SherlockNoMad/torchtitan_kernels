@@ -1,0 +1,86 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""MSE loss: ``sum((pred_BLC.float() - labels_BLC.float()) ** 2)``.
+
+Copies torchtitan's ``loss`` local_compile region
+(``torchtitan.components.loss.mse_loss``): the squared error of the fp32-upcast
+prediction against the detached target, summed over every element. Flux's
+``MSELoss`` runs it on the predicted flow-matching velocity of the packed image
+latents; the target takes no gradient.
+
+Dims: B images (dynamic), L latent patches per image (dynamic: ``(img_size //
+16) ** 2``, 256 for the 256-pixel images of the Flux recipes), C channels per
+patch (16 latent channels x a 2 x 2 patch). ``MODEL_DIMS`` lists the fixed dims
+of each model that runs the op.
+
+Backends:
+    - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+"""
+
+import enum
+
+import torch
+
+from torchtitan_kernels.interfaces.numerics import Numerics
+
+# Fixed dims per model flavor, unsharded (TP 1).
+MODEL_DIMS: dict[str, dict[str, int]] = {
+    "Flux flux-dev": {"C": 64},
+    "Flux flux-schnell": {"C": 64},
+}
+
+
+class Backend(enum.Enum):
+    NATIVE = "native"
+
+
+_DEFAULT_BACKEND: str = Backend.NATIVE.value
+
+_NUMERICS: dict[str, Numerics] = {
+    # The loss sums over images and patches, so it is not batch invariant.
+    Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+}
+
+
+def get_numerics(backend: str) -> Numerics:
+    """The numerics ``backend`` declares; its tests check each claim."""
+    return _NUMERICS[backend]
+
+
+def native_mse_loss(pred_BLC: torch.Tensor, labels_BLC: torch.Tensor) -> torch.Tensor:
+    """Reference implementation: the same ops as torchtitan's region."""
+    return torch.nn.functional.mse_loss(
+        pred_BLC.float(), labels_BLC.float().detach(), reduction="sum"
+    )
+
+
+def mse_loss(
+    pred_BLC: torch.Tensor,
+    labels_BLC: torch.Tensor,
+    *,
+    backend: str = _DEFAULT_BACKEND,
+) -> torch.Tensor:
+    """Summed squared error of the fp32-upcast prediction and target.
+
+    Args:
+        pred_BLC: The prediction, ``[B, L, C]`` bf16.
+        labels_BLC: The target, ``[B, L, C]`` bf16; it takes no gradient.
+        backend: ``"native"``.
+
+    Returns:
+        The summed squared error, a fp32 scalar, forward and backward, with the
+        numerics ``get_numerics(backend)`` declares.
+
+    Raises:
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
+    """
+    if backend not in _NUMERICS:
+        raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
+    return native_mse_loss(pred_BLC, labels_BLC)
