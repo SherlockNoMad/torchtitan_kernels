@@ -18,6 +18,10 @@ the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/grouped_offset_rmsnorm``), for each
+      model's S and D.
 """
 
 import enum
@@ -25,6 +29,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.grouped_offset_rmsnorm import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1). Every use has the same dims: the
 # gated residuals' hc_norm and the PLE layer's norm_key, norm_query and
@@ -41,6 +48,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -48,6 +56,9 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=True
     ),
 }
 
@@ -81,7 +92,7 @@ def grouped_offset_rmsnorm(
         weight_C: The offset weight, ``[C]``.
         group_size: The channels each RMSNorm reduces over (D).
         eps: Added to the mean square before the reciprocal square root.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         ``rms_norm(x_TSD).flatten(-2) * (1 + weight_C)``, ``[T, C]`` in
@@ -94,4 +105,10 @@ def grouped_offset_rmsnorm(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_grouped_offset_rmsnorm(x_TC, weight_C, group_size=group_size, eps=eps)
+    if backend == Backend.NATIVE.value:
+        return native_grouped_offset_rmsnorm(
+            x_TC, weight_C, group_size=group_size, eps=eps
+        )
+    _NUMERICS[backend].check()
+    (out_TC,) = _INDUCTOR_TRITON_REGION(x_TC, weight_C, group_size=group_size, eps=eps)
+    return out_TC
