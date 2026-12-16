@@ -42,11 +42,25 @@ optionally ``STATIC_DIMS`` (``(input index, dim)`` pairs to compile as
 constants, indexing the tensor arguments; default none),
 ``SPECIALIZATION_STATIC_DIMS`` (specialization name -> more such pairs for that
 specialization alone, e.g. a dim every model fixes, next to a dynamic
-specialization for the rest; default none) and ``DECOMPOSITIONS`` (aten op ->
+specialization for the rest; default none), ``SPECIALIZATION_MIN_SIZES``
+(specialization name -> ``{(input index, dim): size}``: that specialization
+runs only inputs at least this large there; default none) and
+``DECOMPOSITIONS`` (aten op ->
 decomposition, on top of Inductor's and ``_SCALAR_DECOMPOSITIONS``, e.g. to
 round as an eager kernel does; default none). A case is ``make_primals``
 kwargs, plus ``scalars``, the reference's keyword arguments, if it takes any
 (e.g. ``scalars={"alpha": 1.702, "limit": 7.0}``).
+
+Inductor splits a reduction with few outputs over many rows (a weight
+gradient's sum over tokens) into partial sums, as many as suit the
+specialization's size hint, and the frozen kernels keep that count at every
+size. For large token counts a recipe can add a copy compiled at one, with
+``SPECIALIZATION_MIN_SIZES`` on the token dim, listed before the
+specialization it takes those inputs from: of the fitting specializations
+with the fewest symbols, the runtime runs the first listed. Its sums over
+tokens add in another order, so they change across the boundary; each
+token's outputs must not if the backend claims batch invariance, which the
+op's batch-invariance test checks given a case above the boundary.
 """
 
 import argparse
@@ -74,6 +88,7 @@ from typing import Any
 import sympy
 import torch
 import torch._functorch.config
+import torch._inductor.config
 import torch.fx.experimental._config
 import triton
 import triton.language as tl
@@ -852,6 +867,16 @@ def _render(
         for e in (*sizes, *strides, offset)
         if isinstance(e, str) and e.isidentifier()
     }
+    guards = _guards(shape_env, symbols)
+    min_sizes = getattr(recipe, "SPECIALIZATION_MIN_SIZES", {}).get(spec, {})
+    for (index, dim), size in min_sizes.items():
+        entry = inputs[index][0][dim]
+        if not isinstance(entry, str):
+            raise SystemExit(
+                f"{spec}: SPECIALIZATION_MIN_SIZES sets input {index} dim {dim}, "
+                f"which compiled static ({entry})"
+            )
+        guards.append(f"{entry} >= {size}")
     scalars = runtime.call_scalars(args, kwargs)
     if not all(_is_constant(v) for v in scalars.values()):
         raise _Unsupported(
@@ -863,7 +888,7 @@ def _render(
         "OUTPUTS": outputs,
         "TANGENTS": tangents,
         "GRADS": grads,
-        "GUARDS": _guards(shape_env, symbols),
+        "GUARDS": guards,
         "SCALARS": scalars,
     }
     meta_src = "\n".join(
@@ -1737,13 +1762,10 @@ def main() -> None:
             stale.unlink()
     (out_dir / "__init__.py").touch()
     recipe = importlib.import_module(f"{args.package}.recipe")
-    unknown = set(getattr(recipe, "SPECIALIZATION_STATIC_DIMS", {})) - set(
-        recipe.SPECIALIZATIONS
-    )
-    if unknown:
-        raise SystemExit(
-            f"SPECIALIZATION_STATIC_DIMS names no specialization: {unknown}"
-        )
+    for field in ("SPECIALIZATION_STATIC_DIMS", "SPECIALIZATION_MIN_SIZES"):
+        unknown = set(getattr(recipe, field, {})) - set(recipe.SPECIALIZATIONS)
+        if unknown:
+            raise SystemExit(f"{field} names no specialization: {unknown}")
     tune_cases_sha256 = hashlib.sha256(repr(recipe.TUNE_CASES).encode()).hexdigest()
     target = {
         "gpu": torch.cuda.get_device_name(),
@@ -1785,6 +1807,10 @@ def main() -> None:
     # custom op's inputs, needed again under retain_graph. AOTAutograd's
     # donated buffers would let Inductor write a gradient into one in place.
     torch._functorch.config.donated_buffer = False
+    # The FX graph cache keys a graph by its guards, not its size hints, so a
+    # specialization compiled at a larger token count would get the first's
+    # split reductions.
+    torch._inductor.config.fx_graph_cache = False
     recipe_decompositions = getattr(recipe, "DECOMPOSITIONS", {})
     decompositions = {
         **select_decomp_table(),
@@ -1831,9 +1857,11 @@ def main() -> None:
         },
     }
     (package_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    # The runtime runs the fitting specialization with the fewest symbols, so
-    # one compiled at sizes another covers (an int64 copy within the int32
-    # guards) would never run. Stop now, not after tuning.
+    # The runtime runs the fitting specialization with the fewest symbols
+    # (the first listed among equals), so one compiled at sizes another covers
+    # (an int64 copy within the int32 guards, a SPECIALIZATION_MIN_SIZES copy
+    # listed after the one it narrows) would never run. Stop now, not after
+    # tuning.
     region = importlib.import_module(args.package).REGION
     region.load()
     for spec, r in results.items():
@@ -1841,7 +1869,8 @@ def main() -> None:
         if runs != spec:
             raise SystemExit(
                 f"{spec}'s compile case {r['case']} dispatches to {runs}; "
-                f"compile it at a size {runs} doesn't cover"
+                f"compile it at a size {runs} doesn't cover (with "
+                f"SPECIALIZATION_MIN_SIZES, list it before {runs})"
             )
     print("tuning launch configs")
     out_of_memory = _tune(args.package, recipe, results, previous, compile_cases)
