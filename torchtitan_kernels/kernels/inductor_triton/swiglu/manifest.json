@@ -1,0 +1,30 @@
+{
+  "reference": "torchtitan_kernels.interfaces.swiglu.native_swiglu",
+  "inductor_config": {
+    "strict_pointwise": true,
+    "triton.prefer_nd_tiling": true,
+    "max_pointwise_cat_inputs": 0,
+    "max_complex_pointwise_cat_inputs": 0
+  },
+  "decompositions": [],
+  "target": {
+    "gpu": "NVIDIA GB300",
+    "compute_capability": [
+      10,
+      3
+    ],
+    "triton": "3.9.0",
+    "torch": "2.17.0.dev20261215+cu132"
+  },
+  "specializations": {
+    "bf16": {
+      "file": "generated/bf16.py",
+      "sha256": "579594b9b9f70886c8fa43672a5a62937e73c69253cd9e8c5b53333cc0af262d"
+    },
+    "bf16_int64_indexing": {
+      "file": "generated/bf16_int64_indexing.py",
+      "sha256": "54ce0f1a22496f434389904d0ab25917d85fe90ce521fde43699aa93a264b2b4"
+    }
+  },
+  "tune_cases_sha256": "f0e291be970e286ae09bf04e019e7a657e08d59a4d24b843c60cb583a1b036ed"
+}

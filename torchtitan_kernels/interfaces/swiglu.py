@@ -18,6 +18,9 @@ experts``, or ``experts`` (every expert FFN, routed and shared if any).
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/swiglu``).
 """
 
 import enum
@@ -25,6 +28,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.swiglu import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor and observed tensor parallelism.
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -83,12 +89,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -120,9 +130,9 @@ def swiglu(
         gate_up_T2F: ``w13``'s output, ``[T, 2, F]``: ``[:, 0]`` is the gate,
             ``[:, 1]`` the up projection.
         offsets: For routed experts, where each expert's rows end; rows past
-            ``offsets[-1]`` are padding. Native, like torchtitan's region,
-            computes every row and never reads it.
-        backend: ``"native"``.
+            ``offsets[-1]`` are padding. Every backend, like torchtitan's
+            region, computes every row and never reads it.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         ``silu(gate_TF) * up_TF``, ``[T, F]``, forward and backward, with the
@@ -134,4 +144,8 @@ def swiglu(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_swiglu(gate_up_T2F, offsets=offsets)
+    if backend == Backend.NATIVE.value:
+        return native_swiglu(gate_up_T2F, offsets=offsets)
+    _NUMERICS[backend].check()
+    (hidden_TF,) = _INDUCTOR_TRITON_REGION(gate_up_T2F)
+    return hidden_TF

@@ -19,6 +19,16 @@ dims of each model that runs the op; ``experts``: the routed experts.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/clamped_swiglu``), compiled for
+      gpt-oss's ``alpha`` and ``limit``.
+
+Example:
+    >>> kw = dict(alpha=1.702, limit=7.0)
+    >>> out_TF = clamped_swiglu(gate_up_T2F, **kw, backend="inductor_triton")
+    >>> ref_TF = clamped_swiglu(gate_up_T2F, **kw)  # native, the default
+    >>> assert torch.equal(out_TF, ref_TF)  # INDUCTOR_TRITON declares is_bitwise
 """
 
 import enum
@@ -26,6 +36,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.clamped_swiglu import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -36,12 +49,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -82,11 +99,12 @@ def clamped_swiglu(
         gate_up_T2F: ``w13``'s output, ``[T, 2, F]``: ``[:, 0]`` is the gate,
             ``[:, 1]`` the up projection.
         offsets: For routed experts, where each expert's rows end; rows past
-            ``offsets[-1]`` are padding. Native, like torchtitan's region,
-            computes every row and never reads it.
+            ``offsets[-1]`` are padding. Every backend, like torchtitan's
+            region, computes every row and never reads it.
         alpha: The sigmoid's scale.
         limit: The gate's upper bound and the up projection's bound.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"`` (gpt-oss's
+            ``alpha=1.702``, ``limit=7.0`` only).
 
     Returns:
         ``s + s * up_TF.clamp(-limit, limit)`` with
@@ -96,8 +114,15 @@ def clamped_swiglu(
 
     Raises:
         ValueError: An unknown backend, a mode the backend doesn't support
-            (deterministic, batch invariant), or inputs it doesn't support.
+            (deterministic, batch invariant), or inputs or scalars it doesn't
+            support.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_clamped_swiglu(gate_up_T2F, offsets=offsets, alpha=alpha, limit=limit)
+    if backend == Backend.NATIVE.value:
+        return native_clamped_swiglu(
+            gate_up_T2F, offsets=offsets, alpha=alpha, limit=limit
+        )
+    _NUMERICS[backend].check()
+    (out_TF,) = _INDUCTOR_TRITON_REGION(gate_up_T2F, alpha=alpha, limit=limit)
+    return out_TF

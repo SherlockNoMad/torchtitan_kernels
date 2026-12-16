@@ -104,6 +104,7 @@ from torch._inductor.runtime.triton_heuristics import CachingAutotuner
 from torch._inductor.utils import run_and_get_code
 from torch.fx.experimental.symbolic_shapes import ShapeEnv
 from torch.utils._sympy.printers import PythonPrinter
+from triton.language.extra import libdevice
 
 from torchtitan_kernels.kernels.inductor_triton import runtime
 
@@ -687,7 +688,8 @@ def _copy_triton_helpers(names: set[str]) -> list[str]:
 
     Generated modules hold these copies instead of importing
     ``torch._inductor``, so their kernels don't change with the installed
-    PyTorch. A helper that uses another global (a constant, ``libdevice``)
+    PyTorch. They may use ``tl``, ``libdevice`` and ``math`` (Triton's, which
+    generated modules call ``tl_math``); a helper that uses another global
     raises ``_Unsupported``.
     """
     module = vars(triton_helpers)
@@ -709,21 +711,26 @@ def _copy_triton_helpers(names: set[str]) -> list[str]:
             for n in ast.walk(node)
             if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
         }
-        uses = []  # (line, column) of each name of another helper
+        uses = []  # (line, column, prefix) of each name to rename
         for n in ast.walk(node):
-            if not isinstance(n, ast.Name) or n.id in local or module.get(n.id) is tl:
+            if not isinstance(n, ast.Name) or n.id in local:
                 continue
-            if isinstance(module.get(n.id), triton.runtime.JITFunction):
-                uses.append((n.lineno, n.col_offset))
+            value = module.get(n.id)
+            if value is tl or (n.id == "libdevice" and value is libdevice):
+                continue
+            if value is tl.math:
+                uses.append((n.lineno, n.col_offset, "tl_"))
+            elif isinstance(value, triton.runtime.JITFunction):
+                uses.append((n.lineno, n.col_offset, "triton_helpers_"))
                 pending.append(n.id)
             elif n.id in module or not hasattr(builtins, n.id):
                 raise _Unsupported(
                     f"triton_helpers.{name} uses {n.id}, which generate doesn't copy"
                 )
         lines = fn.src.splitlines(keepends=True)
-        for line, column in sorted(uses, reverse=True):
+        for line, column, prefix in sorted(uses, reverse=True):
             text = lines[line - 1]
-            lines[line - 1] = text[:column] + "triton_helpers_" + text[column:]
+            lines[line - 1] = text[:column] + prefix + text[column:]
         src = re.sub(rf"\bdef {name}\(", f"def triton_helpers_{name}(", "".join(lines))
         copies[name] = (
             f"# torch._inductor.runtime.triton_helpers.{name}, copied.\n"
