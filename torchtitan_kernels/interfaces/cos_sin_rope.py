@@ -30,6 +30,13 @@ length). ``MODEL_DIMS`` lists the fixed dims of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/cos_sin_rope``). Needs
+      ``key_TKR`` and ``positions_T``, which torchtitan's models pass.
+
+Example:
+    >>> query_TNR, key_TKR = cos_sin_rope(query_TNR, key_TKR, positions_T, cache_PC)
 """
 
 import enum
@@ -37,6 +44,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.cos_sin_rope import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, including observed TP cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -73,12 +83,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -146,7 +160,7 @@ def cos_sin_rope(
             then sin, of its angles (each frequency twice).
         inverse: Must be False: like torchtitan's ``CosSinRoPE``, the op has
             no inverse rotation.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         The rotated query ``[T, N, R]`` if ``key_TKR`` is ``None``, else the
@@ -156,11 +170,25 @@ def cos_sin_rope(
 
     Raises:
         ValueError: An unknown backend, a mode the backend doesn't support
-            (deterministic, batch invariant), or inputs it doesn't support.
+            (deterministic, batch invariant), or inputs it doesn't support
+            (``inductor_triton``: no ``key_TKR`` or ``positions_T``).
         NotImplementedError: ``inverse``, as torchtitan raises.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_cos_sin_rope(
-        query_TNR, key_TKR, positions_T, cache_PC, inverse=inverse
+    if backend == Backend.NATIVE.value:
+        return native_cos_sin_rope(
+            query_TNR, key_TKR, positions_T, cache_PC, inverse=inverse
+        )
+    _NUMERICS[backend].check()
+    if inverse:
+        raise NotImplementedError("CosSinRoPE does not support inverse rotation.")
+    if key_TKR is None or positions_T is None:
+        raise ValueError(
+            f"The {backend} backend needs key_TKR and positions_T; torchtitan's "
+            "models pass both."
+        )
+    query_out_TNR, key_out_TKR = _INDUCTOR_TRITON_REGION(
+        query_TNR, key_TKR, positions_T, cache_PC
     )
+    return query_out_TNR, key_out_TKR
