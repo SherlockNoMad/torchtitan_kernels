@@ -1,0 +1,34 @@
+{
+  "reference": "torchtitan_kernels.interfaces.silu_gated_rmsnorm.native_silu_gated_rmsnorm",
+  "inductor_config": {
+    "strict_pointwise": true,
+    "triton.mix_order_reduction": true,
+    "triton.mix_order_reduction_non_strict_mode": true
+  },
+  "decompositions": [],
+  "target": {
+    "gpu": "NVIDIA GB300",
+    "compute_capability": [
+      10,
+      3
+    ],
+    "triton": "3.9.0",
+    "torch": "2.17.0.dev20261215+cu132"
+  },
+  "specializations": {
+    "bf16_token_minor_x_128": {
+      "file": "generated/bf16_token_minor_x_128.py",
+      "sha256": "7908664717532ea52dcdeb4630ff44e5c2a65b350d0a23b8f6fde0216215ebe9"
+    },
+    "bf16_token_minor_x_128_int64_indexing": {
+      "file": "generated/bf16_token_minor_x_128_int64_indexing.py",
+      "sha256": "55d6116f1ac15df4be262257fe03978bda3f8d09c6e1b02bad8b84f0d82d3971"
+    },
+    "bf16_token_minor_x": {
+      "file": "generated/bf16_token_minor_x.py",
+      "sha256": "9fd41b6746bf64f52ea7e0b93e7cb847ea03e235bff81fb295e19fc20a77a3f4",
+      "compile_case_sha256": "0cc408d67b2531a0b8932a8cd76b301c64abb523e3786409ebb247105973c6d7"
+    }
+  },
+  "tune_cases_sha256": "3a022cdbbf12441bc7b0431182e5ba01be88f1b5640f32bdf82d9206cd3896d7"
+}

@@ -18,6 +18,10 @@ Dims: T tokens (dynamic), H value heads, V value head dim (normalized).
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/silu_gated_rmsnorm``), for the
+      token-minor ``x_THV`` GatedDeltaNet passes.
 """
 
 import enum
@@ -25,6 +29,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.silu_gated_rmsnorm import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, including observed TP cases: GatedDeltaNet's norm. Qwen3.6
 # 27B and 35B-A3B, and Qwen3.8 27B, reuse Qwen3.5's 27B and 35B-A3B configs.
@@ -50,6 +57,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -57,6 +65,9 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=True
     ),
 }
 
@@ -96,7 +107,7 @@ def silu_gated_rmsnorm(
         gate_THV: The gate logits, ``[T, H, V]``.
         weight_V: The norm weight, ``[V]``; Qwen3.5 keeps it in fp32.
         eps: The RMSNorm epsilon.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         ``rms_norm(x_THV, weight_V) * silu(gate_THV)``, ``[T, H, V]`` in
@@ -109,4 +120,8 @@ def silu_gated_rmsnorm(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_silu_gated_rmsnorm(x_THV, gate_THV, weight_V, eps=eps)
+    if backend == Backend.NATIVE.value:
+        return native_silu_gated_rmsnorm(x_THV, gate_THV, weight_V, eps=eps)
+    _NUMERICS[backend].check()
+    (out_THV,) = _INDUCTOR_TRITON_REGION(x_THV, gate_THV, weight_V, eps=eps)
+    return out_THV
