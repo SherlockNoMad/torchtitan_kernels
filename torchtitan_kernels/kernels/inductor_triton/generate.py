@@ -138,6 +138,10 @@ def _launch_config(autotuner: CachingAutotuner) -> dict[str, Any]:
     constants = meta.get("constants", {}).values()
     if any(v != 1 for v in constants) or getattr(config, "num_ctas", 1) != 1:
         raise _Unsupported(f"{autotuner.fn.__name__}: constants or num_ctas")
+    # The runtime launches a mix-order reduction's grid of one program per
+    # RSPLIT_SIZE rows, not the one over row groups.
+    if autotuner.inductor_meta.get("mix_order_row_groups"):
+        raise _Unsupported(f"{autotuner.fn.__name__}: mix-order row groups")
     options = {
         "enable_fp_fusion": meta.get("enable_fp_fusion", True),
         "launch_pdl": meta.get("launch_pdl", False),
@@ -512,12 +516,15 @@ def _parse(
             if isinstance(node, ast.Call):
                 func = ast.unparse(node.func)
                 # max: sympy's Max in a size, such as max(1, s0 // 2) for a
-                # dim halved by view_as_complex.
+                # dim halved by view_as_complex; math.floor: sympy's floor, such
+                # as a mix-order reduction's number of row splits.
                 if not (
                     func.split(".")[0] in _HELPERS | kernel_names | {"max"}
                     or func.startswith("torch.")
+                    or func == "math.floor"
                     # The zero-filled scratch of a split scan.
                     or re.fullmatch(r"workspace_\d+\.zero_", func)
+                    or _is_workspace_sum(node.func)
                 ):
                     raise _Unsupported(f"call to {func} in Inductor wrapper")
 
@@ -536,6 +543,20 @@ def _parse(
     return _Graph(
         kernels, arg_names, tensor_args, layouts, derivations, kept, returns, helpers
     )
+
+
+def _is_workspace_sum(func: ast.expr) -> bool:
+    """Whether ``func`` is a view or sum of a workspace buffer: a mix-order
+    reduction's wrapper adds the kernel's per-split partial sums with
+    ``workspace_0[a:b].view(n, d).sum(dim=0).view([1, d])``, an eager ATen
+    sum, deterministic for a given shape."""
+    while isinstance(func, ast.Attribute) and func.attr in ("view", "sum"):
+        func = func.value
+        if isinstance(func, ast.Call):
+            func = func.func
+        elif isinstance(func, ast.Subscript):
+            func = func.value
+    return isinstance(func, ast.Name) and bool(re.fullmatch(r"workspace_\d+", func.id))
 
 
 def _is_alias(symbol: str, body: list[ast.stmt]) -> bool:
@@ -818,6 +839,8 @@ def _render(
         ]
     )
     imports = ["import torch", "import triton", "import triton.language as tl"]
+    if "math.floor(" in "\n".join(fwd + bwd):
+        imports.insert(0, "import math")
     if "libdevice." in body:
         imports.append("from triton.language.extra import libdevice")
     helpers = sorted(_HELPERS | {"frozen_kernel"})
