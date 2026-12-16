@@ -13,6 +13,7 @@ import torch
 
 from contract import OpContract
 from torchtitan_kernels.interfaces import mask_padded_routes as op
+from torchtitan_kernels.kernels.inductor_triton.mask_padded_routes import REGION
 
 # (num_tokens, top_k, score dtype): every model's dims at a few token counts,
 # with fp32 scores (the routers score in fp32) and bf16, then top-1 and a top-k
@@ -30,6 +31,7 @@ class TestMaskPaddedRoutes(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_mask_padded_routes)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
 
     def model_case(self, model, dims, num_tokens):
@@ -45,6 +47,17 @@ class TestMaskPaddedRoutes(OpContract, unittest.TestCase):
         grad_scores = torch.randn(num_tokens, top_k, device="cuda").to(dtype)
         primals = [ids_TK, scores_TK.requires_grad_(True), padding_mask_T]
         return primals, [None, grad_scores]  # the ids take no gradient
+
+    def unsupported_inputs(self, backend):
+        ids_TK, scores_TK, padding_mask_T = self.make_inputs(CASES[0])[0]
+        return [
+            [ids_TK.int(), scores_TK, padding_mask_T],
+            [ids_TK, scores_TK.half(), padding_mask_T],
+            [ids_TK, scores_TK, padding_mask_T.int()],
+            [ids_TK.t().contiguous().t(), scores_TK, padding_mask_T],  # column-major
+            # Inductor compiles each symbolic size as >= 2.
+            [ids_TK[:1], scores_TK[:1], padding_mask_T[:1]],
+        ]
 
     def torchtitan_reference(self):
         from torchtitan.models.common.dist_moe.routed_experts import _mask_padded_routes

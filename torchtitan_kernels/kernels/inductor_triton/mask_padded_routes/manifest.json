@@ -1,0 +1,33 @@
+{
+  "reference": "torchtitan_kernels.interfaces.mask_padded_routes.native_mask_padded_routes",
+  "inductor_config": {
+    "strict_pointwise": true
+  },
+  "decompositions": [],
+  "target": {
+    "gpu": "NVIDIA GB300",
+    "compute_capability": [
+      10,
+      3
+    ],
+    "triton": "3.9.0",
+    "torch": "2.17.0.dev20261215+cu132"
+  },
+  "specializations": {
+    "fp32": {
+      "file": "generated/fp32.py",
+      "sha256": "065ce69b7519b2efcc33e614a71e03957a77efa8eaef00153e196d617079f9c3"
+    },
+    "bf16": {
+      "file": "generated/bf16.py",
+      "sha256": "a3cf465a70ed1cb73ff45c7593c20a079c987a99a37eeb416bffbf89d5fccaf1",
+      "compile_case_sha256": "f1aa2918d0e5c3999159b2908cbaf1ee6ac7c634c3c150e9feaa4b167c236edc"
+    },
+    "fp32_top_1": {
+      "file": "generated/fp32_top_1.py",
+      "sha256": "8d2be04716e1adcefda95fafa95656d67b8a2d445c93d4344d2e978b4f3275ca",
+      "compile_case_sha256": "bb6da45f85b6a9cd12efe4d2cd033458d0688d28e597f037af554ff52fcf16b4"
+    }
+  },
+  "tune_cases_sha256": "ae183016bb3f2f073cb2019757333fe51b50a455dacaf188e354cfae477f79fa"
+}

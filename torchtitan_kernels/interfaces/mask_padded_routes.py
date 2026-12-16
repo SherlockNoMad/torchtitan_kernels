@@ -16,6 +16,9 @@ fixed dims of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/mask_padded_routes``).
 """
 
 import enum
@@ -23,6 +26,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.mask_padded_routes import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1). DeepSeek V4 and GPT-OSS are
 # absent: Dist-MoE rejects their experts (LimitedSwiGLU; non-stock projections).
@@ -51,12 +57,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -93,7 +103,7 @@ def mask_padded_routes(
         topk_expert_ids_TK: Each token's top-k expert ids, ``[T, K]``.
         topk_scores_TK: Their scores, ``[T, K]``; may require grad.
         padding_mask_T: True for padding tokens, ``[T]`` bool.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         ``(ids, scores)``, masked; the scores' gradient is masked the same
@@ -105,4 +115,12 @@ def mask_padded_routes(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_mask_padded_routes(topk_expert_ids_TK, topk_scores_TK, padding_mask_T)
+    if backend == Backend.NATIVE.value:
+        return native_mask_padded_routes(
+            topk_expert_ids_TK, topk_scores_TK, padding_mask_T
+        )
+    _NUMERICS[backend].check()
+    ids_TK, scores_TK = _INDUCTOR_TRITON_REGION(
+        topk_expert_ids_TK, topk_scores_TK, padding_mask_T
+    )
+    return ids_TK, scores_TK
