@@ -95,6 +95,8 @@ _HELPERS = {
     "reinterpret_tensor",
 }
 _SYMBOL = re.compile(r"^[su]\d+$")
+# How Inductor's wrapper reads a complex input (see "Complex tensors").
+_VIEW_AS_REAL = "torch.ops.aten.view_as_real.default"
 
 
 class _Unsupported(Exception):
@@ -181,6 +183,91 @@ def _jit_options(autotuner: CachingAutotuner) -> dict[str, list[str]]:
 
 
 # ---------------------------------------------------------------------------
+# Complex tensors.
+# ---------------------------------------------------------------------------
+
+# Inductor generates no code for complex tensors: every op on one, views
+# included, runs as an ATen fallback. These decompositions rewrite the complex
+# ops the references use as the same op on the tensor's float view
+# (``view_as_real``, a trailing dim of 2), and _cancel_complex_views then
+# drops the ``view_as_complex`` / ``view_as_real`` pairs they leave between
+# ops, so the graph computes on float tensors only. A complex input is read
+# through its ``view_as_real``, the one ATen call left in the wrapper.
+# TODO: Inductor should lower complex ops to Triton itself (upstream); then
+# drop these.
+
+
+def _complex_mul(a: torch.Tensor, b: Any) -> Any:
+    if not (a.is_complex() and isinstance(b, torch.Tensor) and b.is_complex()):
+        return NotImplemented
+    a_real, b_real = torch.view_as_real(a), torch.view_as_real(b)
+    ar, ai = a_real[..., 0], a_real[..., 1]
+    br, bi = b_real[..., 0], b_real[..., 1]
+    # c10::complex's (ar*br - ai*bi) + (ar*bi + ai*br)i, contracted as nvcc
+    # compiles it for eager CUDA: fma(ar, br, -(ai*bi)) and fma(ai, br, ar*bi);
+    # any other rounding differs from eager. Written as addcmul, which Inductor
+    # lowers to that FMA and, unlike its fma prim, its partitioner can
+    # recompute in the backward instead of saving.
+    real = torch.ops.aten.addcmul(-(ai * bi), ar, br)
+    imag = torch.ops.aten.addcmul(ar * bi, ai, br)
+    return torch.view_as_complex(torch.stack([real, imag], dim=-1))
+
+
+def _complex_conj(c: torch.Tensor) -> Any:
+    # Also in the backward of a complex mul (grad * other.conj()).
+    if not c.is_complex():
+        return NotImplemented
+    c_real = torch.view_as_real(c)
+    return torch.view_as_complex(torch.stack([c_real[..., 0], -c_real[..., 1]], -1))
+
+
+def _complex_index(c: torch.Tensor, indices: list[Any]) -> Any:
+    if not c.is_complex():
+        return NotImplemented
+    c_real = torch.view_as_real(c)
+    return torch.view_as_complex(torch.ops.aten.index.Tensor(c_real, indices))
+
+
+def _complex_view(c: torch.Tensor, size: list[Any]) -> Any:
+    if not c.is_complex():
+        return NotImplemented
+    return torch.view_as_complex(torch.view_as_real(c).view(*size, 2))
+
+
+def _complex_slice(
+    c: torch.Tensor, dim: int = 0, start: Any = None, end: Any = None, step: int = 1
+) -> Any:
+    if not c.is_complex():
+        return NotImplemented
+    c_real = torch.view_as_real(c)
+    return torch.view_as_complex(
+        torch.ops.aten.slice.Tensor(c_real, dim % c.dim(), start, end, step)
+    )
+
+
+_COMPLEX_DECOMPOSITIONS = {
+    torch.ops.aten.mul.Tensor: _complex_mul,
+    torch.ops.aten._conj.default: _complex_conj,
+    torch.ops.aten.index.Tensor: _complex_index,
+    torch.ops.aten.view.default: _complex_view,
+    torch.ops.aten.slice.Tensor: _complex_slice,
+}
+
+
+def _cancel_complex_views(graph: torch.fx.Graph) -> None:
+    """Replace ``view_as_real(view_as_complex(x))`` by ``x`` (same sizes and
+    strides). Runs on the joint graph, so the partitioner saves no complex
+    tensor for backward."""
+    for node in graph.find_nodes(
+        op="call_function", target=torch.ops.aten.view_as_real.default
+    ):
+        (source,) = node.args
+        if source.target is torch.ops.aten.view_as_complex.default:
+            node.replace_all_uses_with(source.args[0])
+    graph.eliminate_dead_code()
+
+
+# ---------------------------------------------------------------------------
 # Parsing Inductor's wrapper code.
 # ---------------------------------------------------------------------------
 
@@ -209,6 +296,12 @@ class _CallRewriter(ast.NodeTransformer):
         if isinstance(node.value, ast.Call):
             func = ast.unparse(node.value.func)
             if func in ("torch.cuda.set_device", "args.clear"):
+                return None
+            # Inductor's checks on a complex input's float view: its layout
+            # follows from the input's, and Triton specializes on alignment.
+            if func in ("assert_tensor_metadata", "assert_alignment") and ast.unparse(
+                node.value.args[-1]
+            ) == repr(_VIEW_AS_REAL):
                 return None
             if func.endswith(".run"):
                 node.value.keywords = [
@@ -295,7 +388,13 @@ def _derive(
     return None
 
 
-def _parse(code: str, autotuners: dict[str, CachingAutotuner]) -> _Graph:
+def _parse(
+    code: str,
+    autotuners: dict[str, CachingAutotuner],
+    bound: frozenset[str] = frozenset(),
+) -> _Graph:
+    """``bound``: symbols set before the graph runs (for the backward, those
+    the forward derives from the inputs)."""
     tree = ast.parse(code)
     lines = code.splitlines()
     kernels = []
@@ -382,7 +481,9 @@ def _parse(code: str, autotuners: dict[str, CachingAutotuner]) -> _Graph:
         kept.append(stmt)
     used = {n.id for stmt in kept for n in ast.walk(stmt) if isinstance(n, ast.Name)}
     missing = sorted(
-        s for s in used & symbols if s not in derivations and not _is_alias(s, kept)
+        s
+        for s in used & symbols
+        if s not in derivations and s not in bound and not _is_alias(s, kept)
     )
     if missing:
         raise _Unsupported(
@@ -394,13 +495,25 @@ def _parse(code: str, autotuners: dict[str, CachingAutotuner]) -> _Graph:
         for node in ast.walk(stmt):
             if isinstance(node, ast.Call):
                 func = ast.unparse(node.func)
+                # max: sympy's Max in a size, such as max(1, s0 // 2) for a
+                # dim halved by view_as_complex.
                 if not (
-                    func.split(".")[0] in _HELPERS | kernel_names
+                    func.split(".")[0] in _HELPERS | kernel_names | {"max"}
                     or func.startswith("torch.")
                 ):
                     raise _Unsupported(f"call to {func} in Inductor wrapper")
 
     elts = ret.value.elts if isinstance(ret.value, ast.Tuple) else [ret.value]
+    # A complex input's float view, saved for backward: returned, it would
+    # alias the input, so the backward rebuilds it from the input instead.
+    input_views = {
+        stmt.targets[0].id: stmt.value
+        for stmt in kept
+        if isinstance(stmt, ast.Assign)
+        and isinstance(stmt.value, ast.Call)
+        and ast.unparse(stmt.value.func) == _VIEW_AS_REAL
+    }
+    elts = [input_views.get(e.id, e) if isinstance(e, ast.Name) else e for e in elts]
     returns = [_return_entry(e, tensor_args, symbols) for e in elts]
     return _Graph(kernels, arg_names, tensor_args, layouts, derivations, kept, returns)
 
@@ -424,7 +537,10 @@ def _return_entry(node: ast.expr, tensor_args: list[str], symbols: set[str]) -> 
     if names and all(n in symbols or _SYMBOL.match(n) for n in names):
         return ("sym",)
     base = node
-    if isinstance(node, ast.Call) and ast.unparse(node.func) == "reinterpret_tensor":
+    if isinstance(node, ast.Call) and ast.unparse(node.func) in (
+        "reinterpret_tensor",
+        _VIEW_AS_REAL,
+    ):
         base = node.args[0]
     if isinstance(base, ast.Name) and base.id in tensor_args:
         return ("arg", base.id, ast.unparse(node))
@@ -901,7 +1017,11 @@ def _generate_specialization(
     forward = _parse(by_kind["forward"], autotuners)
     backward = None
     if "backward" in by_kind:
-        backward = _parse(by_kind["backward"], autotuners)
+        # The backward may use a size only the forward's inputs show (R where
+        # its tangent's layout has 2 * (R // 2)); it binds the forward's first.
+        backward = _parse(
+            by_kind["backward"], autotuners, frozenset(forward.derivations)
+        )
         _rename_kernels(backward, {k["name"] for k in forward.kernels}, "_bwd")
 
     forward_inputs = graph_inputs[0]
@@ -1356,6 +1476,14 @@ _SCALAR_DECOMPOSITIONS = {
 }
 
 
+def _mul_decomposition(a: torch.Tensor, b: Any) -> Any:
+    """``aten.mul.Tensor``, which both _COMPLEX_DECOMPOSITIONS (complex x
+    complex) and _SCALAR_DECOMPOSITIONS (bf16/fp16 tensor x Python scalar)
+    decompose, for disjoint inputs: merged as dicts, one would drop the other."""
+    result = _complex_mul(a, b)
+    return _mul_by_scalar_in_fp32(a, b) if result is NotImplemented else result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
@@ -1434,7 +1562,9 @@ def main() -> None:
     recipe_decompositions = getattr(recipe, "DECOMPOSITIONS", {})
     decompositions = {
         **select_decomp_table(),
+        **_COMPLEX_DECOMPOSITIONS,
         **_SCALAR_DECOMPOSITIONS,
+        torch.ops.aten.mul.Tensor: _mul_decomposition,
         **recipe_decompositions,
     }
     shape_envs: list[ShapeEnv] = []
@@ -1446,7 +1576,10 @@ def main() -> None:
         return compile_fx(
             gm,
             example_inputs,
-            config_patches=recipe.INDUCTOR_CONFIG,
+            config_patches={
+                **recipe.INDUCTOR_CONFIG,
+                "joint_custom_pre_pass": _cancel_complex_views,
+            },
             decompositions=decompositions,
         )
 
