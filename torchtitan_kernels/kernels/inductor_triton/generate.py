@@ -1053,9 +1053,11 @@ def _tensors(args: list[Any]) -> list[torch.Tensor]:
 def _assuming_multiples(recipe: ModuleType, spec: str) -> Any:
     """``recipe.REFERENCE``, first checking that each size or stride
     ``SPECIALIZATION_MULTIPLE_OF`` lists for ``spec`` is a multiple of its
-    value. The check becomes a guard of the compile, so Inductor knows those
-    values are multiples: it marks a multiple of 16 divisible for Triton, which
-    then vectorizes the loads along a row of that length or stride."""
+    value. Dynamo resolves the branch with a guard of the compile, so Inductor
+    knows those values are multiples: it marks a multiple of 16 divisible for
+    Triton, which then vectorizes the loads along a row of that length or
+    stride. (``torch._check`` would also leave a runtime assert in Inductor's
+    wrapper, which a generated module can't hold.)"""
     multiples = getattr(recipe, "SPECIALIZATION_MULTIPLE_OF", {}).get(spec, {})
     if not multiples:
         return recipe.REFERENCE
@@ -1070,7 +1072,8 @@ def _assuming_multiples(recipe: ModuleType, spec: str) -> Any:
                     value = tensors[index].stride(dim)
                 case _:
                     raise SystemExit(f"{spec}: SPECIALIZATION_MULTIPLE_OF key {key}")
-            torch._check(value % multiple == 0)
+            if value % multiple != 0:
+                raise ValueError(f"{spec}: {key} must be a multiple of {multiple}")
         return recipe.REFERENCE(*args, **kwargs)
 
     return reference
