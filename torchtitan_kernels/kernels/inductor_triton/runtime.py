@@ -146,7 +146,7 @@ class FrozenTritonKernel:
         options: dict[str, Any],
         constexprs: dict[str, int],
     ) -> None:
-        if grid not in ("Grid1D", "Grid2D", "Grid2DWithYZOverflow"):
+        if grid not in ("Grid1D", "Grid2D", "Grid2DWithYZOverflow", "SplitScanGrid"):
             raise ValueError(f"Unsupported Inductor grid type {grid!r}.")
         self.fn = fn
         self.grid = grid
@@ -164,12 +164,19 @@ class FrozenTritonKernel:
         }
         self._numel_index = {
             name: fn.arg_names.index(name)
-            for name in ("xnumel", "ynumel")
+            for name in ("xnumel", "ynumel", "r0_numel")
             if name in fn.arg_names
         }
 
     def _grid(self, args: Sequence[Any]) -> tuple[int, ...]:
         # As torch._inductor.runtime.triton_heuristics' grid types.
+        if self.grid == "SplitScanGrid":
+            # A program per R0_BLOCK of the scanned dim, per scanned row.
+            r = args[self._numel_index["r0_numel"]]
+            return (
+                triton.cdiv(r, self.constexprs["R0_BLOCK"]),
+                args[self._numel_index["xnumel"]],
+            )
         x = triton.cdiv(args[self._numel_index["xnumel"]], self.constexprs["XBLOCK"])
         if self.grid == "Grid1D":
             return (x,)

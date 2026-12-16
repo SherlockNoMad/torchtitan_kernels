@@ -119,10 +119,13 @@ kernels call, such as `div_floor_integer`, so the module doesn't import
 extra decompositions; `attn_output_gate` uses `strict_pointwise`, which
 makes Inductor round and compute as eager does. For every recipe, `generate`
 also multiplies and divides a bf16 or fp16 tensor by a Python scalar in fp32,
-as eager does (`strict_pointwise` alone rounds the scalar to bf16 first), and
-computes the fp32 `tanh`, `sigmoid` and `silu` backward with eager's
-formulas, fma included (`strict_pointwise` alone orders and rounds them
-differently). The tool then checks the frozen module bitwise against
+as eager does (`strict_pointwise` alone rounds the scalar to bf16 first),
+computes the fp32 `tanh`, `sigmoid` and `silu` backward with eager's formulas,
+fma included (`strict_pointwise` alone orders and rounds them differently),
+and decomposes an
+integer `cummax` into max scans, which Inductor splits across programs (it
+can't split cummax's scan of values and indices, so it would call ATen's
+serial cummax kernel at large sizes). The tool then checks the frozen module bitwise against
 the compiled reference on the same inputs, checks the backend's `is_bitwise`
 claim against native at several token counts, and records the
 target, the Inductor config, the decompositions, and file hashes in
@@ -224,10 +227,10 @@ sha256 in `manifest.json` when the kernel loads.
 - Each rank still builds the frozen Triton source with Triton on its first
   launch. Shipping the compiled binaries would remove that step.
 - The `inductor_triton` backend supports references whose Inductor output is Triton
-  kernels only (no extern calls such as matmuls), with 1D or 2D grids, and whose
-  outputs do not alias their inputs, and whose gradients do not alias the
-  backward's inputs, except a gradient that is a tangent itself (`x`'s in
-  `x + f(y)`), which is passed on as eager autograd does.
+  kernels only (no extern calls such as matmuls), with 1D or 2D grids or split
+  scans, and whose outputs do not alias their inputs, and whose gradients do
+  not alias the backward's inputs, except a gradient that is a tangent itself
+  (`x`'s in `x + f(y)`), which is passed on as eager autograd does.
 - Inductor runs every op on a complex tensor as an ATen call, so `generate`
   rewrites complex `mul` (rounded as eager's, with the same FMAs), `conj`,
   `index`, `view` and `slice` as float ops on `view_as_real` views; a complex

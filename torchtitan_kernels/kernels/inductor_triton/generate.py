@@ -77,6 +77,7 @@ import triton
 import triton.language as tl
 from torch._decomp import decompositions as aten_decompositions
 from torch._guards import TracingContext
+from torch._higher_order_ops.associative_scan import associative_scan_op
 from torch._inductor.codecache import PyCodeCache
 from torch._inductor.compile_fx import compile_fx
 from torch._inductor.decomposition import select_decomp_table
@@ -332,6 +333,7 @@ class _Graph:
     derivations: dict[str, str]  # symbol -> expression on a tensor argument
     body: list[ast.stmt]
     returns: list[Any]  # ("sym",), None, ("arg", name, expr), or ("out", expr)
+    helpers: dict[str, str]  # name -> source of a function a kernel calls
 
 
 def _tensor_args(tree: ast.Module) -> set[str]:
@@ -401,13 +403,22 @@ def _parse(
     tree = ast.parse(code)
     lines = code.splitlines()
     kernels = []
+    helpers = {}
     call = None
     for node in tree.body:
         if isinstance(node, ast.FunctionDef) and any(
             ast.unparse(d) == "triton.jit" for d in node.decorator_list
         ):
             src = ast.get_source_segment(code, node).strip()
-            autotuner = autotuners.get(src)
+            if node.name.startswith("_triton_helper_fn"):
+                # A function Inductor lifted out of a kernel (a scan's
+                # combine function); the kernel calls it.
+                helpers[node.name] = src
+                continue
+            # Inductor's wrapper suffixes a kernel's helpers with the kernel's
+            # name; the loaded kernel calls them by their own names.
+            key = re.sub(rf"\b(_triton_helper_fn\w*)_{node.name}\b", r"\1", src)
+            autotuner = autotuners.get(key)
             if autotuner is None:
                 raise _Unsupported(f"no loaded kernel matches {node.name}")
             # Inductor's heuristic for the kernel: pointwise, reduction,
@@ -503,6 +514,8 @@ def _parse(
                 if not (
                     func.split(".")[0] in _HELPERS | kernel_names | {"max"}
                     or func.startswith("torch.")
+                    # The zero-filled scratch of a split scan.
+                    or re.fullmatch(r"workspace_\d+\.zero_", func)
                 ):
                     raise _Unsupported(f"call to {func} in Inductor wrapper")
 
@@ -518,7 +531,9 @@ def _parse(
     }
     elts = [input_views.get(e.id, e) if isinstance(e, ast.Name) else e for e in elts]
     returns = [_return_entry(e, tensor_args, symbols) for e in elts]
-    return _Graph(kernels, arg_names, tensor_args, layouts, derivations, kept, returns)
+    return _Graph(
+        kernels, arg_names, tensor_args, layouts, derivations, kept, returns, helpers
+    )
 
 
 def _is_alias(symbol: str, body: list[ast.stmt]) -> bool:
@@ -784,9 +799,14 @@ def _render(
             )
         )
 
+    helpers = dict(forward.helpers)
+    for name, src in ({} if backward is None else backward.helpers).items():
+        if helpers.setdefault(name, src) != src:
+            raise _Unsupported(f"forward and backward define different {name}")
     kernels = [_render_kernel(k) for k in kernels]
     body = "\n\n\n".join(
         [
+            *(f"@triton.jit\n{src}" for src in helpers.values()),
             *_copy_triton_helpers(
                 {n for k in kernels for n in _TRITON_HELPER.findall(k)}
             ),
@@ -1496,6 +1516,36 @@ def _mul_decomposition(a: torch.Tensor, b: Any) -> Any:
     return _mul_by_scalar_in_fp32(a, b) if result is NotImplemented else result
 
 
+def _cummax(x: torch.Tensor, dim: int) -> Any:
+    """``aten.cummax`` of an integer tensor as max scans of one output each.
+
+    Inductor lowers cummax to one scan over (value, index) pairs, which it
+    can't split across programs (SplitScan takes one output): at a large size
+    hint it calls ATen's cummax instead (one thread block for a 1-D input, 2 ms
+    at 2^20 elements on a GB300), and at a small one it scans serially. A max
+    scan splits, and when the indices are unused (document starts) dead code
+    elimination drops their scan.
+    """
+    # TODO: drop once Inductor drops cummax's unused indices before lowering,
+    # or splits scans of several outputs.
+    if x.dim() == 0 or x.dtype.is_floating_point or x.dtype == torch.bool:
+        return NotImplemented
+    dim = dim % x.dim()
+
+    def max_scan(t: torch.Tensor) -> torch.Tensor:
+        (out,) = associative_scan_op(
+            lambda a, b: (torch.maximum(a, b),), [t.movedim(dim, 0)], ()
+        )
+        return out.movedim(0, dim)
+
+    values = max_scan(x)
+    # cummax's index at i is the last j <= i with x[j] == values[i]; for
+    # integers, that is the last j <= i with x[j] == values[j].
+    positions = torch.arange(x.shape[dim], device=x.device)
+    positions = positions.view(-1, *[1] * (x.dim() - 1 - dim))
+    return values, max_scan(torch.where(x == values, positions, 0))
+
+
 # Eager's CUDA kernels compute these fp32 backward ops in a fixed order, with
 # nvcc contracting a * b + c into an fma; under strict_pointwise, Inductor's
 # decompositions use another order and its Triton doesn't contract, so 18% to
@@ -1624,6 +1674,7 @@ def main() -> None:
         **_SCALAR_DECOMPOSITIONS,
         **_EAGER_BACKWARD_DECOMPOSITIONS,
         torch.ops.aten.mul.Tensor: _mul_decomposition,
+        torch.ops.aten.cummax.default: _cummax,
         **recipe_decompositions,
     }
     shape_envs: list[ShapeEnv] = []
