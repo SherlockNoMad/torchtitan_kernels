@@ -206,6 +206,26 @@ def _jit_options(autotuner: CachingAutotuner) -> dict[str, list[str]]:
     return {k: v for k, v in options.items() if v}
 
 
+def _with_int64_args(src: str, autotuner: CachingAutotuner) -> str:
+    """``src`` with each int argument Inductor compiled as int64 annotated
+    ``tl.int64``.
+
+    At launch, Triton types an unannotated int argument by its value: int32
+    below 2^31. An int64-indexed kernel's index math then wraps where
+    Inductor's int64 size didn't: ple_gate's ``(r0_2 + 2560*x3) % (10240*ks0)``
+    with ``ks0`` 209716 tokens.
+    """
+    names = [n for n, ty in autotuner.triton_meta["signature"].items() if ty == "i64"]
+    header, sep, body = src.partition("\n")
+    if not header.endswith("):"):
+        raise _Unsupported(f"{autotuner.fn.__name__}: a multi-line def")
+    for name in names:
+        header, found = re.subn(rf"\b{name}(?=[,)])", f"{name}: tl.int64", header)
+        if found != 1:
+            raise _Unsupported(f"{autotuner.fn.__name__}: no argument {name}")
+    return header + sep + body
+
+
 # ---------------------------------------------------------------------------
 # Complex tensors.
 # ---------------------------------------------------------------------------
@@ -459,7 +479,7 @@ def _parse(
             kernels.append(
                 {
                     "name": node.name,
-                    "src": src,
+                    "src": _with_int64_args(src, autotuner),
                     "comment": comments[-1] if comments else None,
                     "kind": kind,
                     "launch": _launch_config(autotuner),
