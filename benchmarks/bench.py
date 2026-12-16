@@ -137,6 +137,8 @@ def _backward_only(
         p.detach().requires_grad_(p.requires_grad) if isinstance(p, torch.Tensor) else p
         for p in primals
     ]
+    # The inputs and tangents may still be being written on the current stream.
+    _stream().wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(_stream()):
         outputs = as_tuple(fn(*leaves, **kwargs))
     inputs = [p for p in leaves if isinstance(p, torch.Tensor) and p.requires_grad]

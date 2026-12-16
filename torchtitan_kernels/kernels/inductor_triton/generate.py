@@ -71,9 +71,11 @@ from typing import Any
 
 import sympy
 import torch
+import torch._functorch.config
 import torch.fx.experimental._config
 import triton
 import triton.language as tl
+from torch._decomp import decompositions as aten_decompositions
 from torch._guards import TracingContext
 from torch._higher_order_ops.associative_scan import associative_scan_op
 from torch._inductor.codecache import PyCodeCache
@@ -696,13 +698,25 @@ def _render(
         None if backward is None else backward.returns[forward.arg_names.index(name)]
         for name in primal_names
     ]
-    if any(e is not None and e[0] != "out" for e in grad_entries):
+    # A gradient that is a tangent itself (x's in x + f(y)) can't be a custom
+    # op's output; the runtime passes the tangent on, as eager autograd does.
+    for i, e in enumerate(grad_entries):
+        if e is not None and e[0] == "arg" and e[1] in tangent_names:
+            if e[2] != e[1]:
+                raise _Unsupported(f"a gradient that is a view of a tangent: {e[2]}")
+            grad_entries[i] = ("tangent", tangent_names.index(e[1]))
+    if any(e is not None and e[0] not in ("out", "tangent") for e in grad_entries):
         raise _Unsupported("gradients that alias the backward's inputs")
-    grad_outs, grad_index = _unique([e[1] for e in grad_entries if e is not None])
+    grad_outs, grad_index = _unique(
+        [e[1] for e in grad_entries if e is not None and e[0] == "out"]
+    )
     grads, k = [], 0
     for e in grad_entries:
-        grads.append(None if e is None else grad_index[k])
-        k += e is not None
+        if e is None or e[0] == "tangent":
+            grads.append(e)
+        else:
+            grads.append(grad_index[k])
+            k += 1
 
     def derivation_lines(graph: _Graph) -> list[str]:
         return [f"{s} = {e}" for s, e in graph.derivations.items()]
@@ -956,14 +970,21 @@ def _frozen_forward_backward(
         else []
     )
     return [outputs[i] for i in module.OUTPUTS] + [
-        grad_outs[i] for i in module.GRADS if i is not None
+        tangents[g[1]] if isinstance(g, tuple) else grad_outs[g]
+        for g in module.GRADS
+        if g is not None
     ]
 
 
-def _check_unaliased(tensors: list[torch.Tensor], what: str) -> None:
+def _check_unaliased(
+    tensors: list[torch.Tensor], what: str, inputs: list[torch.Tensor]
+) -> None:
+    """A custom op's outputs share no storage with each other or its inputs."""
     ptrs = [t.untyped_storage().data_ptr() for t in tensors]
     if len(set(ptrs)) != len(ptrs):
         raise _Unsupported(f"{what} returns tensors that share storage")
+    if set(ptrs) & {t.untyped_storage().data_ptr() for t in inputs}:
+        raise _Unsupported(f"{what} returns tensors that share storage with its inputs")
 
 
 def _generate_specialization(
@@ -1069,7 +1090,13 @@ def _generate_specialization(
     path.write_text(source)
     module = _run_module(path)
     frozen = _frozen_forward_backward(module, primals, tangents)
-    _check_unaliased(module.forward(list(primals)), "forward")
+    forward_outputs = module.forward(list(primals))
+    _check_unaliased(forward_outputs, "forward", primals)
+    if module.TANGENTS:  # not a forward-only op
+        grad_outputs = module.backward(list(primals), forward_outputs, list(tangents))
+        _check_unaliased(
+            grad_outputs, "backward", [*primals, *forward_outputs, *tangents]
+        )
     want = list(outputs) + grads
     if not all(torch.equal(f, w) for f, w in zip(frozen, want, strict=True)):
         raise SystemExit(
@@ -1520,6 +1547,48 @@ def _cummax(x: torch.Tensor, dim: int) -> Any:
     return values, max_scan(torch.where(x == values, positions, 0))
 
 
+# Eager's CUDA kernels compute these fp32 backward ops in a fixed order, with
+# nvcc contracting a * b + c into an fma; under strict_pointwise, Inductor's
+# decompositions use another order and its Triton doesn't contract, so 18% to
+# 73% of fp32 gradients of random inputs differ from eager. These follow
+# eager's formulas, for every recipe; a recipe's DECOMPOSITIONS go on top. Other
+# dtypes keep Inductor's decompositions (its bf16 gradients already match).
+# Inductor lowers addcmul(c, a, b) to fma(a, b, c). (Not inductor_prims.fma:
+# the partitioner only recomputes aten ops, so it would save the fma's output
+# for the backward instead of recomputing it.)
+# TODO: Inductor's strict_pointwise should compute these as eager does; drop
+# these then.
+
+
+def _tanh_backward(grad: torch.Tensor, y: torch.Tensor) -> Any:
+    # Eager: grad * (1 - y * y).
+    if y.dtype != torch.float32:
+        return aten_decompositions.tanh_backward(grad, y)
+    return grad * torch.addcmul(torch.ones_like(y), -y, y)
+
+
+def _sigmoid_backward(grad: torch.Tensor, y: torch.Tensor) -> Any:
+    # Eager: grad * (1 - y) * y.
+    if y.dtype != torch.float32:
+        return aten_decompositions.sigmoid_backward(grad, y)
+    return grad * (1 - y) * y
+
+
+def _silu_backward(grad: torch.Tensor, x: torch.Tensor) -> Any:
+    # Eager: grad * s * (1 + x * (1 - s)), s = sigmoid(x).
+    if x.dtype != torch.float32:
+        return aten_decompositions.silu_backward(grad, x)
+    s = torch.sigmoid(x)
+    return grad * s * torch.addcmul(torch.ones_like(x), x, 1 - s)
+
+
+_EAGER_BACKWARD_DECOMPOSITIONS = {
+    torch.ops.aten.tanh_backward.default: _tanh_backward,
+    torch.ops.aten.sigmoid_backward.default: _sigmoid_backward,
+    torch.ops.aten.silu_backward.default: _silu_backward,
+}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
@@ -1595,11 +1664,16 @@ def main() -> None:
     # separate symbols.
     torch._dynamo.config.automatic_dynamic_shapes = False
     torch.fx.experimental._config.use_duck_shape = False
+    # The backward doesn't own what the forward saved: those are the backward
+    # custom op's inputs, needed again under retain_graph. AOTAutograd's
+    # donated buffers would let Inductor write a gradient into one in place.
+    torch._functorch.config.donated_buffer = False
     recipe_decompositions = getattr(recipe, "DECOMPOSITIONS", {})
     decompositions = {
         **select_decomp_table(),
         **_COMPLEX_DECOMPOSITIONS,
         **_SCALAR_DECOMPOSITIONS,
+        **_EAGER_BACKWARD_DECOMPOSITIONS,
         torch.ops.aten.mul.Tensor: _mul_decomposition,
         torch.ops.aten.cummax.default: _cummax,
         **recipe_decompositions,
