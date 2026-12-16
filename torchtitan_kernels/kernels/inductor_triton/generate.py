@@ -1222,24 +1222,35 @@ def _same_bits(a: torch.Tensor, b: torch.Tensor) -> bool:
     )
 
 
-def _launches(module: ModuleType, primals: list[torch.Tensor]) -> list[Any]:
-    """Every kernel launch of ``module``'s forward and backward on ``primals``:
-    the kernel, copies of its arguments before the launch, and of its outputs
-    after."""
-    launches = []
-    original_run = runtime.FrozenTritonKernel.run
+def _time_launches(
+    module: ModuleType,
+    primals: list[torch.Tensor],
+    kernels: dict[str, dict[str, Any]],
+) -> dict[str, list[dict[tuple, float]]]:
+    """Run ``module``'s forward and backward on ``primals``, timing each launch
+    of a kernel in ``kernels`` (name -> kernel) just before it runs; returns
+    per kernel, per launch, ``_time_configs``. Tuning holds copies of one
+    launch's arguments at a time, on top of the live tensors: at 2^31-element
+    shapes, copies of every launch's don't fit in GPU memory."""
+    times: dict[str, list[dict[tuple, float]]] = {}
+    frozen = [
+        k for k in vars(module).values() if isinstance(k, runtime.FrozenTritonKernel)
+    ]
 
-    def recording_run(self: runtime.FrozenTritonKernel, *args: Any) -> None:
-        before = [_exact_copy(a) if isinstance(a, torch.Tensor) else a for a in args]
-        original_run(self, *args)
-        outputs = {
-            i: _exact_copy(args[i])
-            for i, name in enumerate(self.fn.arg_names[: len(args)])
-            if name.startswith(("out_ptr", "in_out_ptr"))
-        }
-        launches.append((self, before, outputs))
+    def timed(kernel: runtime.FrozenTritonKernel) -> Any:
+        def run(*args: Any) -> None:
+            name = kernel.fn.__name__
+            if name in kernels:
+                found = _time_configs(kernel, kernels[name], args)
+                times.setdefault(name, []).append(found)
+            runtime.FrozenTritonKernel.run(kernel, *args)
 
-    runtime.FrozenTritonKernel.run = recording_run
+        return run
+
+    # An instance attribute shadows the method: this module's kernels are
+    # timed, _time_configs' trial kernels just run.
+    for kernel in frozen:
+        kernel.run = timed(kernel)
     try:
         outputs = module.forward(list(primals))
         if module.TANGENTS:
@@ -1248,8 +1259,9 @@ def _launches(module: ModuleType, primals: list[torch.Tensor]) -> list[Any]:
             ]
             module.backward(list(primals), outputs, tangents)
     finally:
-        runtime.FrozenTritonKernel.run = original_run
-    return launches
+        for kernel in frozen:
+            del kernel.run
+    return times
 
 
 def _launch_config_of(launch: dict[str, Any]) -> dict[str, int]:
@@ -1270,12 +1282,18 @@ def _set_launch_config(launch: dict[str, Any], config: dict[str, int]) -> None:
 def _time_configs(
     frozen: runtime.FrozenTritonKernel,
     kernel: dict[str, Any],
-    args: list[Any],
-    outputs: dict[int, torch.Tensor],
+    args: tuple[Any, ...],
 ) -> dict[tuple, float]:
-    """Milliseconds per launch on ``args``, for each candidate config of
-    ``kernel`` (``frozen`` as loaded) that reproduces ``outputs`` bit for
-    bit."""
+    """Milliseconds per launch on copies of ``args`` (a launch's arguments,
+    before it runs), for each candidate config of ``kernel`` that writes what
+    ``frozen`` (as loaded) writes there, bit for bit."""
+    expected = [_exact_copy(a) if isinstance(a, torch.Tensor) else a for a in args]
+    runtime.FrozenTritonKernel.run(frozen, *expected)
+    expected = {
+        i: expected[i]
+        for i, name in enumerate(frozen.fn.arg_names[: len(args)])
+        if name.startswith(("out_ptr", "in_out_ptr"))
+    }
     times = {}
     flush = torch.empty(_L2_FLUSH_BYTES, dtype=torch.uint8, device="cuda")
     launch = kernel["launch"]
@@ -1294,9 +1312,12 @@ def _time_configs(
             _exact_copy(a) if isinstance(a, torch.Tensor) else a for a in args
         ]
         trial.run(*trial_args)
-        if not all(_same_bits(trial_args[i], out) for i, out in outputs.items()):
-            continue
-        times[tuple(config.items())] = _gpu_ms(lambda: trial.run(*trial_args), flush)
+        if all(_same_bits(trial_args[i], out) for i, out in expected.items()):
+            times[tuple(config.items())] = _gpu_ms(
+                lambda args=trial_args: trial.run(*args), flush
+            )
+        # Free this config's copies before the next config makes its own.
+        del trial_args
     return times
 
 
@@ -1343,13 +1364,11 @@ def _case_samples(
     except ValueError as e:
         print(f"  {case}: not tuned, no specialization fits ({str(e)[:60]}...)")
         return None
-    primals = _tensors(ref_args)
-    per_kernel: dict[str, list[dict[tuple, float]]] = {}
-    for kernel, args, outputs in _launches(region.specializations[spec], primals):
-        key = (spec, kernel.fn.__name__)
-        if key in to_tune:
-            times = _time_configs(kernel, kernels[key], args, outputs)
-            per_kernel.setdefault(kernel.fn.__name__, []).append(times)
+    per_kernel = _time_launches(
+        region.specializations[spec],
+        _tensors(ref_args),
+        {name: kernels[(s, name)] for s, name in to_tune if s == spec},
+    )
     return spec, {
         name: {
             config: sum(times[config] for times in runs)

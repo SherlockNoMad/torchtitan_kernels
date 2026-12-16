@@ -193,10 +193,10 @@ target GPU. It runs the module at every shape in the recipe's `TUNE_CASES`
 (each model's dims at the token counts it runs), and each specialization at its
 own compile case unless `TUNE_CASES` lists it (no model case reaches an
 int64-indexed specialization below 2^31 elements, and Inductor's config for
-one ran up to 15x slower than the tuned one), and for each kernel launch
-times a grid of tile sizes and `num_warps` (the trimmed mean of CUDA-graph
-replays with L2 flushed), keeping only configs whose output is bitwise
-identical to Inductor's config's. The kernel gets the config whose worst
+one ran up to 15x slower than the tuned one), and for each kernel launch,
+just before it runs, times a grid of tile sizes and `num_warps` on copies of
+its arguments (the trimmed mean of CUDA-graph replays with L2 flushed),
+keeping only configs whose output is bitwise identical to Inductor's config's. The kernel gets the config whose worst
 slowdown against the fastest at any tuned shape is smallest; for
 `attn_output_gate`'s kernels, 0-3.6% from 4k to 256k tokens, so per-size
 configs wouldn't pay for themselves. Looped reductions are tuned the same way,
