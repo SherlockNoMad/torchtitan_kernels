@@ -18,6 +18,9 @@ fixed dims of each use in each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/offset_rmsnorm``).
 """
 
 import enum
@@ -25,6 +28,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.offset_rmsnorm import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor and use, including observed TP cases. attention_norm,
 # ffn_norm and the final norm normalize the residual stream; q_norm and k_norm
@@ -89,6 +95,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -100,6 +107,11 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Inductor's reductions add in their own order, but each row alone, with
+    # launch configs fixed for every row count.
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=True
     ),
 }
 
@@ -133,7 +145,7 @@ def offset_rmsnorm(
         x_TD: The input, ``[T, D]`` or ``[T, H, D]``.
         weight_D: The offset weight, ``[D]``.
         eps: Added to the mean square before the reciprocal square root.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"`` (``eps=1e-6`` only).
 
     Returns:
         ``(1 + weight_D) * x_TD * rsqrt(mean(x_TD^2, -1) + eps)`` in ``x_TD``'s
@@ -146,4 +158,8 @@ def offset_rmsnorm(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_offset_rmsnorm(x_TD, weight_D, eps=eps)
+    if backend == Backend.NATIVE.value:
+        return native_offset_rmsnorm(x_TD, weight_D, eps=eps)
+    _NUMERICS[backend].check()
+    (out_TD,) = _INDUCTOR_TRITON_REGION(x_TD, weight_D, eps=eps)
+    return out_TD
