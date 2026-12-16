@@ -41,8 +41,8 @@ runtime arguments would. Metadata:
 - ``GUARDS``: Python expressions of the symbols that must hold for the
   kernels to be correct: the guards Inductor and Dynamo recorded while
   compiling, such as int32 indexing (``"s47*s50*s77 <= 2147483647"``) or a
-  divisibility (``"(s2 % 4) == 0"``). Inputs that fail one don't fit the
-  specialization.
+  divisibility (``"(s2 % 4) == 0"``), then the recipe's minimum sizes
+  (``"s14 >= 32768"``). Inputs that fail one don't fit the specialization.
 - ``SCALARS``: the function's non-tensor arguments (None, ints, floats,
   bools, and lists or tuples of them), positional ones by index and keyword
   ones by name, e.g. ``{"alpha": 1.702, "limit": 7.0}``. They were
@@ -540,7 +540,8 @@ class FrozenRegion:
     arguments it was compiled with) raise ``ValueError``, as does running on
     a GPU or Triton version other than the manifest's target: the kernel's
     numerics were verified only there. When several specializations fit, the
-    one with the fewest symbolic sizes runs.
+    one with the fewest symbolic sizes runs, and of those the first in the
+    manifest (the recipe's order).
 
     Calls go through the custom ops wherever something observes them
     (torch.compile, export, fake tensors, dispatch modes, tensor subclasses);
@@ -637,7 +638,8 @@ class FrozenRegion:
             ]
             for spec, module in self.specializations.items()
         }
-        # Most specific first, so a static specialization beats a dynamic one.
+        # Most specific first, so a static specialization beats a dynamic one;
+        # the sort is stable, so the manifest's order breaks ties.
         self._search_order = sorted(
             self.specializations, key=lambda s: _num_symbols(self.specializations[s])
         )
