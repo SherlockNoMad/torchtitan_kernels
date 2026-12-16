@@ -170,7 +170,16 @@ math would divide by a symbolic size can ask Inductor for 2D tiling
 (`triton.prefer_nd_tiling`) to avoid it. A reduction over a dim every model
 fixes runs faster compiled with that dim static (Inductor can keep a row in
 registers), so a recipe can pin it in one specialization and keep a dynamic one
-for inputs where it differs.
+for inputs where it differs. Inductor also splits a reduction with few outputs
+over many tokens (a weight gradient) into as many partial sums as suit the
+compile's token count, and the frozen kernel keeps that count at every size:
+a per-head parameter gradient gets 32 compiled at 4k tokens, where
+`torch.compile` picks 2048 at 256k. A recipe can add a copy compiled at a large
+token count that runs only inputs at least that large there
+(`SPECIALIZATION_MIN_SIZES`), listed before the specialization it takes them
+from (of the fitting specializations with the fewest symbols, the first listed
+runs). Its sums over tokens add in another order, so they change at the
+boundary.
 
 ### Scalar arguments
 
