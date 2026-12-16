@@ -159,7 +159,10 @@ Inductor picks a kernel's launch config by trying two or three at one size
 hint: for `attn_output_gate` with a contiguous gate, its forward config ran up
 to 1.95x slower than the best one. So `generate` tunes instead, offline, on the
 target GPU. It runs the module at every shape in the recipe's `TUNE_CASES`
-(each model's dims at the token counts it runs), and for each kernel launch
+(each model's dims at the token counts it runs), and each specialization at its
+own compile case unless `TUNE_CASES` lists it (no model case reaches an
+int64-indexed specialization below 2^31 elements, and Inductor's config for
+one ran up to 15x slower than the tuned one), and for each kernel launch
 times a grid of tile sizes and `num_warps` (the trimmed mean of CUDA-graph
 replays with L2 flushed), keeping only configs whose output is bitwise
 identical to Inductor's config's. The kernel gets the config whose worst
@@ -173,7 +176,8 @@ Timing noise decides between near-equal configs, so tuning twice can pick
 different ones. Regenerating therefore keeps the config of every tuned kernel
 whose code is unchanged, and tunes only new or changed kernels. Changing
 `TUNE_CASES`, the GPU or the Triton version retunes every kernel, and so does
-`--retune` (after changing how `generate` tunes).
+`--retune` (after changing how `generate` tunes); changing a compile case that
+`TUNE_CASES` doesn't list retunes that specialization's kernels.
 
 ```bash
 # On the target GPU, with torchtitan importable:
