@@ -22,8 +22,10 @@ from torchtitan_kernels.kernels.inductor_triton.runtime import (
 
 INPUTS = [(('s39', 2, 's6'), ('2 * s6', 's6', 1), None, torch.bfloat16)]
 OUTPUTS = [0]
+TANGENTS = [0]
 GRADS = [0]
 GUARDS = ['s39*s6 <= 2147483647', '2*s39*s6 <= 2147483647', '2*s39*s6 <= 2147483647 + s6']
+SCALARS = {}
 
 
 # Topologically Sorted Source Nodes: [unbind, silu, mul], Original ATen: [aten.unbind, aten.silu, aten.mul]
