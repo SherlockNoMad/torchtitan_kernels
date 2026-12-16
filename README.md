@@ -113,7 +113,9 @@ The reference is the op's native backend. `generate` compiles it with `torch.com
 generator: for each specialization in a kernel's `recipe.py`, it compiles the
 reference with every input dim dynamic, captures Inductor's forward and
 backward wrapper code and Triton kernels, writes them as one standalone module
-in `generated/`, and tunes each kernel's launch configs (below). The recipe sets the Inductor config and any
+in `generated/` (with a copy of each `torch._inductor` Triton helper the
+kernels call, such as `div_floor_integer`, so the module doesn't import
+`torch._inductor`), and tunes each kernel's launch configs (below). The recipe sets the Inductor config and any
 extra decompositions; `attn_output_gate` uses `strict_pointwise`, which
 makes Inductor round and compute as eager does, and a `sigmoid_backward` that
 rounds as ATen's does. For every recipe, `generate` also multiplies and
