@@ -25,6 +25,7 @@ INPUTS = [(('s47', 's77', 's50'), ('s50', 's47 * s50', 1), None, torch.bfloat16)
 OUTPUTS = [0]
 GRADS = [0, 1]
 GUARDS = []
+SCALARS = {}
 
 
 # Topologically Sorted Source Nodes: [sigmoid, mul, reshape], Original ATen: [aten.sigmoid, aten.mul, aten.clone]

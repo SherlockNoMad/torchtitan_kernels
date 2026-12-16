@@ -38,6 +38,14 @@ runtime arguments would. Metadata:
   compiling, such as int32 indexing (``"s47*s50*s77 <= 2147483647"``) or a
   divisibility (``"(s2 % 4) == 0"``). Inputs that fail one don't fit the
   specialization.
+- ``SCALARS``: the function's non-tensor arguments (None, ints, floats,
+  bools, and lists or tuples of them), positional ones by index and keyword
+  ones by name, e.g. ``{"alpha": 1.702, "limit": 7.0}``. They were
+  compile-time constants, as Inductor compiles Python scalars, so the kernels
+  hold their values: a call fits the specialization only if it passes exactly
+  these arguments, each of the same type and equal value. An optional tensor
+  argument is None in a specialization compiled without it, and a call that
+  passes a tensor there needs a specialization compiled with one.
 
 Nothing here runs Dynamo, AOTAutograd, or Inductor; the only compiler at run
 time is Triton, building the frozen kernel source.
@@ -311,6 +319,34 @@ def _num_symbols(module: ModuleType) -> int:
     return len(_symbols(module.INPUTS))
 
 
+def call_scalars(args: Sequence[Any], kwargs: dict[str, Any]) -> dict[int | str, Any]:
+    """A call's non-tensor arguments, as ``SCALARS`` records them."""
+    scalars: dict[int | str, Any] = {
+        i: a for i, a in enumerate(args) if not isinstance(a, torch.Tensor)
+    }
+    scalars.update(kwargs)
+    return scalars
+
+
+def _same_scalar(recorded: Any, given: Any) -> bool:
+    """Whether ``given`` is ``recorded`` exactly, types included, at every
+    level: Inductor compiles 7 and 7.0, or [7] and [7.0], as different
+    constants. (Not by ``repr``: a symbolic int has none under Dynamo.)"""
+    if type(given) is not type(recorded):
+        return False
+    if isinstance(recorded, (list, tuple)):
+        return len(given) == len(recorded) and all(
+            _same_scalar(r, g) for r, g in zip(recorded, given)
+        )
+    return given == recorded
+
+
+def _same_scalars(recorded: dict[int | str, Any], given: dict[int | str, Any]) -> bool:
+    return set(recorded) == set(given) and all(
+        _same_scalar(v, given[k]) for k, v in recorded.items()
+    )
+
+
 class _FrozenRegionFunction(torch.autograd.Function):
     @staticmethod
     def forward(  # pyrefly: ignore [bad-override]
@@ -342,7 +378,8 @@ class FrozenRegion:
     ``..._backward``, and loads every specialization listed in the kernel's
     ``manifest.json``, checking each generated file against its recorded
     sha256. With no manifest (while ``generate`` rebuilds it), it loads none.
-    Inputs that fit no specialization raise ``ValueError``, as does running on
+    Inputs that fit no specialization (tensor layouts, or the non-tensor
+    arguments it was compiled with) raise ``ValueError``, as does running on
     a GPU or Triton version other than the manifest's target: the kernel's
     numerics were verified only there. When several specializations fit, the
     one with the fewest symbolic sizes runs.
@@ -455,14 +492,33 @@ class FrozenRegion:
                 )
         self._target_checked = True
 
-    def specialization(self, primals: Sequence[torch.Tensor]) -> str:
-        """Name of the specialization that runs ``primals``; raises if none fits."""
+    def specialization(self, args: Sequence[Any], **kwargs: Any) -> str:
+        """Name of the specialization that runs the function's arguments
+        ``args`` and ``kwargs``; raises if none fits."""
         if not self.specializations:
             raise ValueError(
                 f"{self.package} has no generated specializations; run {_GENERATE}."
             )
+        scalars = call_scalars(args, kwargs)
+        search_order = [
+            spec
+            for spec in self._search_order
+            if _same_scalars(self.specializations[spec].SCALARS, scalars)
+        ]
+        if not search_order:
+            compiled = list(
+                dict.fromkeys(
+                    repr(self.specializations[s].SCALARS) for s in self._search_order
+                )
+            )
+            raise ValueError(
+                f"No frozen specialization was compiled for the scalar arguments "
+                f"{scalars}; available: {'; '.join(compiled)}. Add one to the "
+                f"kernel's recipe.py and run {_GENERATE}."
+            )
+        primals = [a for a in args if isinstance(a, torch.Tensor)]
         failed = []
-        for spec in self._search_order:
+        for spec in search_order:
             symbols = _match(self._patterns[spec], primals)
             if symbols is None:
                 continue
@@ -481,12 +537,12 @@ class FrozenRegion:
             f"No frozen specialization fits inputs {found}"
             + (f" ({'; '.join(failed)})" if failed else "")
             + "; available: "
-            + "; ".join(
-                f"{s}: {self.specializations[s].INPUTS}" for s in self._search_order
-            )
+            + "; ".join(f"{s}: {self.specializations[s].INPUTS}" for s in search_order)
             + f". Add one to the kernel's recipe.py and run {_GENERATE}."
         )
 
-    def __call__(self, *primals: torch.Tensor) -> tuple[torch.Tensor, ...]:
-        """Run the frozen function on its tensor inputs."""
-        return _FrozenRegionFunction.apply(self, self.specialization(primals), *primals)
+    def __call__(self, *args: Any, **kwargs: Any) -> tuple[torch.Tensor, ...]:
+        """Run the frozen function on the reference's arguments."""
+        spec = self.specialization(args, **kwargs)
+        primals = [a for a in args if isinstance(a, torch.Tensor)]
+        return _FrozenRegionFunction.apply(self, spec, *primals)

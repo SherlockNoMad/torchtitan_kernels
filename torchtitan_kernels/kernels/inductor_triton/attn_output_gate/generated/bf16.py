@@ -28,6 +28,7 @@ GUARDS = ['s37 != 0',
  's86 != s50',
  's47*s50*s77 <= 2147483647',
  's50 + s47*s77*s86 <= 2147483647 + s86']
+SCALARS = {}
 
 
 # Topologically Sorted Source Nodes: [sigmoid, mul], Original ATen: [aten.sigmoid, aten.mul]
