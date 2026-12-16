@@ -116,7 +116,10 @@ backward wrapper code and Triton kernels, writes them as one standalone module
 in `generated/`, and tunes each kernel's launch configs (below). The recipe sets the Inductor config and any
 extra decompositions; `attn_output_gate` uses `strict_pointwise`, which
 makes Inductor round and compute as eager does, and a `sigmoid_backward` that
-rounds as ATen's does. The tool then checks the frozen module bitwise against
+rounds as ATen's does. `generate` itself decomposes an integer `cummax`
+into max scans, which Inductor splits across programs (it can't split
+cummax's scan of values and indices, so it would call ATen's serial cummax
+kernel at large sizes). The tool then checks the frozen module bitwise against
 the compiled reference on the same inputs, checks the backend's `is_bitwise`
 claim against native at several token counts, and records the
 target, the Inductor config, the decompositions, and file hashes in
@@ -192,7 +195,8 @@ sha256 in `manifest.json` when the kernel loads.
 - Each rank still builds the frozen Triton source with Triton on its first
   launch. Shipping the compiled binaries would remove that step.
 - The `inductor_triton` backend supports references whose Inductor output is Triton
-  kernels only (no extern calls such as matmuls), with 1D or 2D grids, and whose
+  kernels only (no extern calls such as matmuls), with 1D or 2D grids or split
+  scans, and whose
   outputs and gradients do not alias their inputs.
 - Inductor's caches key on the graph, not on custom decompositions, so
   `generate` compiles into an empty cache directory.
