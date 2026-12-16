@@ -243,10 +243,14 @@ class OpContract:
         spec = region.specialization(primals)
         primals = [p.detach() for p in primals]
         forward_outputs = region.forward_op(spec, primals)
-        for op, args in [
-            (region.forward_op, (spec, primals)),
-            (region.backward_op, (spec, primals, forward_outputs, tangents)),
-        ]:
+        checks = [(region.forward_op, (spec, primals))]
+        tangent_outputs = region.specializations[spec].TANGENTS
+        if tangent_outputs:  # not a forward-only op
+            tangents = [tangents[i] for i in tangent_outputs]
+            checks.append(
+                (region.backward_op, (spec, primals, forward_outputs, tangents))
+            )
+        for op, args in checks:
             torch.library.opcheck(
                 op, args, test_utils=("test_schema", "test_faketensor")
             )
@@ -307,3 +311,13 @@ class OpContract:
                 with self.subTest(backend=backend, case=i):
                     with self.assertRaises(ValueError):
                         self._op(*bad, backend=backend, **kw)
+        # A float input generated without a gradient must not drop one.
+        for i, p in enumerate(primals if type(self).REGION else ()):
+            if not (isinstance(p, torch.Tensor) and p.is_floating_point()):
+                continue
+            if not p.requires_grad:
+                bad = list(primals)
+                bad[i] = p.detach().requires_grad_(True)
+                with self.subTest(input=i):
+                    with self.assertRaisesRegex(ValueError, "without a gradient"):
+                        self._op(*bad, backend="inductor_triton", **kw)
