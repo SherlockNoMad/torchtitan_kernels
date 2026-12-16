@@ -189,9 +189,11 @@ replays with L2 flushed), keeping only configs whose output is bitwise
 identical to Inductor's config's. The kernel gets the config whose worst
 slowdown against the fastest at any tuned shape is smallest; for
 `attn_output_gate`'s kernels, 0-3.6% from 4k to 256k tokens, so per-size
-configs wouldn't pay for themselves. Pointwise kernels are tuned; a reduction
-or scan keeps Inductor's config, since its block sizes, such as `R0_BLOCK`, set
-its summation order.
+configs wouldn't pay for themselves. Looped reductions are tuned the same way,
+but their tile sizes and `num_warps` can change the order in which Triton adds,
+so the bitwise check does more work there: it keeps only the configs that add
+in Inductor's order at every tuned shape.
+Persistent reductions and scans keep Inductor's config.
 
 Timing noise decides between near-equal configs, so tuning twice can pick
 different ones. Regenerating therefore keeps the config of every tuned kernel
