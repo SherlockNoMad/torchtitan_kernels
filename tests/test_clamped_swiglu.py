@@ -13,6 +13,7 @@ import torch
 
 from contract import OpContract
 from torchtitan_kernels.interfaces import clamped_swiglu as op
+from torchtitan_kernels.kernels.inductor_triton.clamped_swiglu import REGION
 
 # gpt-oss's activation config.
 ALPHA = 1.702
@@ -27,6 +28,7 @@ class TestClampedSwiglu(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_clamped_swiglu)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
 
     def make_inputs(self, case, seed=0):
@@ -40,6 +42,26 @@ class TestClampedSwiglu(OpContract, unittest.TestCase):
 
     def scalars(self, case):
         return {"alpha": ALPHA, "limit": LIMIT}
+
+    def unsupported_inputs(self, backend):
+        kw = dict(device="cuda", dtype=torch.bfloat16)
+        return [
+            [torch.randn(64, 2, 128, **kw).half()],
+            [torch.randn(64, 128, 2, **kw).transpose(1, 2)],  # gate and up interleaved
+            # Inductor compiles each symbolic size as >= 2.
+            [torch.randn(1, 2, 128, **kw)],
+        ]
+
+    def test_other_scalars_raise(self):
+        # The kernel holds gpt-oss's alpha and limit as constants: another
+        # value, or an int for a float, must not run it.
+        primals, _ = self.make_inputs(CASES[0])
+        for alpha, limit in [(1.0, LIMIT), (ALPHA, 7)]:
+            with self.subTest(alpha=alpha, limit=limit):
+                with self.assertRaisesRegex(ValueError, "scalar arguments"):
+                    op.clamped_swiglu(
+                        *primals, alpha=alpha, limit=limit, backend="inductor_triton"
+                    )
 
     def torchtitan_reference(self):
         from torchtitan.models.common.activation import (
