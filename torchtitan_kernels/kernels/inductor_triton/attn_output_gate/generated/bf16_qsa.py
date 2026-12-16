@@ -30,9 +30,9 @@ SCALARS = {}
 
 
 # Topologically Sorted Source Nodes: [sigmoid, mul, reshape], Original ATen: [aten.sigmoid, aten.mul, aten.clone]
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=256, YBLOCK=4)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128, YBLOCK=8)
 @triton.jit
-def triton_poi_fused_clone_mul_sigmoid_0(in_ptr0, in_ptr1, out_ptr0, ks0, ks1, ks2, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
+def triton_poi_fused_clone_mul_sigmoid_0(in_ptr0, in_ptr1, out_ptr0, ks0: tl.int64, ks1: tl.int64, ks2: tl.int64, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)) * YBLOCK
     yindex = yoffset + tl.arange(0, YBLOCK)[:, None]
     ymask = yindex < ynumel
@@ -59,9 +59,9 @@ def triton_poi_fused_clone_mul_sigmoid_0(in_ptr0, in_ptr1, out_ptr0, ks0, ks1, k
 
 
 # Topologically Sorted Source Nodes: [view_1, mul_15, sigmoid, mul_16, convert_element_type, convert_element_type_1, sub, mul_17, mul_18, convert_element_type_2], Original ATen: [aten.view, aten.mul, aten.sigmoid, aten.sigmoid_backward]
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=256, YBLOCK=8)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=256, YBLOCK=2)
 @triton.jit
-def triton_poi_fused_mul_sigmoid_sigmoid_backward_view_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, out_ptr1, ks0, ks1, ks2, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
+def triton_poi_fused_mul_sigmoid_sigmoid_backward_view_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, out_ptr1, ks0: tl.int64, ks1: tl.int64, ks2: tl.int64, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)) * YBLOCK
     yindex = yoffset + tl.arange(0, YBLOCK)[:, None]
     ymask = yindex < ynumel

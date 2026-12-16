@@ -159,7 +159,9 @@ compiled with exactly the argument specializations Inductor used
 would otherwise specialize a size on its value (a multiple of 16) at launch,
 which can change the order in which the reduction adds, and so its bits, with
 the token count. Pointwise kernels keep Triton's specializations, which change
-only their speed.
+only their speed. Every kernel's int arguments that Inductor compiled as int64
+are annotated `tl.int64`: Triton would type one int32 below 2^31, and an
+int64-indexed kernel's `10240*ks0` would wrap.
 
 ### Shapes
 
