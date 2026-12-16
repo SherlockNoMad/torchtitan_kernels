@@ -47,7 +47,8 @@ specialization for the rest; default none), ``SPECIALIZATION_MIN_SIZES``
 compiles knowing those dims are at least this large, and runs only such
 inputs; default none), ``SPECIALIZATION_MULTIPLE_OF`` (the same, for dims
 that are multiples of a size, e.g. 16 so that Triton vectorizes the loads
-along a symbolic row; default none) and
+along a symbolic row; a key ``(input index, "stride", dim)`` makes it a
+stride, e.g. a view's row stride; default none) and
 ``DECOMPOSITIONS`` (aten op ->
 decomposition, on top of Inductor's and ``_SCALAR_DECOMPOSITIONS``, e.g. to
 round as an eager kernel does; default none). A case is ``make_primals``
@@ -1050,19 +1051,26 @@ def _tensors(args: list[Any]) -> list[torch.Tensor]:
 
 
 def _assuming_multiples(recipe: ModuleType, spec: str) -> Any:
-    """``recipe.REFERENCE``, first checking that each dim
+    """``recipe.REFERENCE``, first checking that each size or stride
     ``SPECIALIZATION_MULTIPLE_OF`` lists for ``spec`` is a multiple of its
     value. The check becomes a guard of the compile, so Inductor knows those
-    sizes are multiples: it marks a multiple of 16 divisible for Triton, which
-    then vectorizes the loads along that dim."""
+    values are multiples: it marks a multiple of 16 divisible for Triton, which
+    then vectorizes the loads along a row of that length or stride."""
     multiples = getattr(recipe, "SPECIALIZATION_MULTIPLE_OF", {}).get(spec, {})
     if not multiples:
         return recipe.REFERENCE
 
     def reference(*args: Any, **kwargs: Any) -> Any:
         tensors = _tensors(list(args))
-        for (index, dim), multiple in multiples.items():
-            torch._check(tensors[index].size(dim) % multiple == 0)
+        for key, multiple in multiples.items():
+            match key:
+                case (index, dim):
+                    value = tensors[index].size(dim)
+                case (index, "stride", dim):
+                    value = tensors[index].stride(dim)
+                case _:
+                    raise SystemExit(f"{spec}: SPECIALIZATION_MULTIPLE_OF key {key}")
+            torch._check(value % multiple == 0)
         return recipe.REFERENCE(*args, **kwargs)
 
     return reference
