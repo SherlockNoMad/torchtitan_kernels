@@ -154,7 +154,13 @@ class FrozenTritonKernel:
         options: dict[str, Any],
         constexprs: dict[str, int],
     ) -> None:
-        if grid not in ("Grid1D", "Grid2D", "Grid2DWithYZOverflow", "SplitScanGrid"):
+        if grid not in (
+            "Grid1D",
+            "Grid2D",
+            "Grid2DWithYZOverflow",
+            "SplitScanGrid",
+            "MixOrderReductionGrid",
+        ):
             raise ValueError(f"Unsupported Inductor grid type {grid!r}.")
         self.fn = fn
         self.grid = grid
@@ -187,6 +193,14 @@ class FrozenTritonKernel:
             return (
                 triton.cdiv(r, self.constexprs["R0_BLOCK"]),
                 args[self._numel_index["xnumel"]],
+            )
+        if self.grid == "MixOrderReductionGrid":
+            # A program per RSPLIT_SIZE rows; it adds their column partial sums
+            # into its row of the wrapper's workspace.
+            return (
+                triton.cdiv(
+                    args[self._numel_index["xnumel"]], self.constexprs["RSPLIT_SIZE"]
+                ),
             )
         x = triton.cdiv(args[self._numel_index["xnumel"]], self.constexprs["XBLOCK"])
         if self.grid == "Grid1D":
