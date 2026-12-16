@@ -23,8 +23,10 @@ from torchtitan_kernels.kernels.inductor_triton.runtime import (
 INPUTS = [(('s47', 's77', 's50'), ('s50 * s77', 's50', 1), None, torch.bfloat16),
  (('s47', 's77', 's50'), ('s77 * s86', 's86', 1), 's37', torch.bfloat16)]
 OUTPUTS = [0]
+TANGENTS = [0]
 GRADS = [0, 1]
 GUARDS = ['s37 != 0', 's86 != s50']
+SCALARS = {}
 
 
 # Topologically Sorted Source Nodes: [sigmoid, mul], Original ATen: [aten.sigmoid, aten.mul]
