@@ -24,6 +24,10 @@ compress_ratio``.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/sparse_indexer_scores``), for 64 or
+      32 indexer heads.
 """
 
 import enum
@@ -31,6 +35,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.sparse_indexer_scores import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -42,6 +49,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -49,6 +57,9 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=True
     ),
 }
 
@@ -80,7 +91,7 @@ def sparse_indexer_scores(
             ``[T, H, K]`` bf16.
         idx_w_TH: The per-head indexer weights, ``[T, H]`` bf16.
         valid_TK: True for a usable slot, ``[T, K]`` bool.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         The scores, ``[T, K]`` in the logits' dtype, -inf in unusable slots,
@@ -93,4 +104,8 @@ def sparse_indexer_scores(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_sparse_indexer_scores(logits_THK, idx_w_TH, valid_TK)
+    if backend == Backend.NATIVE.value:
+        return native_sparse_indexer_scores(logits_THK, idx_w_TH, valid_TK)
+    _NUMERICS[backend].check()
+    (scores_TK,) = _INDUCTOR_TRITON_REGION(logits_THK, idx_w_TH, valid_TK)
+    return scores_TK
