@@ -147,7 +147,8 @@ only their speed.
 ### Shapes
 
 `generate` compiles every input dim symbolic (a recipe can pin some with
-`STATIC_DIMS`), so a specialization covers every value of them, as a
+`STATIC_DIMS`, or for one specialization with `SPECIALIZATION_STATIC_DIMS`), so
+a specialization covers every value of them, as a
 hand-written kernel that takes sizes as runtime arguments does; in practice
 an op needs one specialization per dtype and input layout, plus one compiled
 at 2^31 elements, where Inductor indexes with int64, for inputs that big
@@ -161,7 +162,10 @@ Inductor assumes, and must satisfy the guards the compile recorded, which the
 runtime checks at each call: int32 indexing (`s47*s50*s77 <= 2147483647`),
 divisibility of a size Inductor splits, and the like. A kernel whose index
 math would divide by a symbolic size can ask Inductor for 2D tiling
-(`triton.prefer_nd_tiling`) to avoid it.
+(`triton.prefer_nd_tiling`) to avoid it. A reduction over a dim every model
+fixes runs faster compiled with that dim static (Inductor can keep a row in
+registers), so a recipe can pin it in one specialization and keep a dynamic one
+for inputs where it differs.
 
 ### Scalar arguments
 
