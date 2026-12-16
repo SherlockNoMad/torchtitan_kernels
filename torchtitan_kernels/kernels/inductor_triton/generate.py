@@ -61,6 +61,7 @@ import sympy
 import torch
 import torch.fx.experimental._config
 import triton
+from torch._decomp import decompositions as aten_decompositions
 from torch._guards import TracingContext
 from torch._inductor.codecache import PyCodeCache
 from torch._inductor.compile_fx import compile_fx
@@ -1059,6 +1060,48 @@ def _verify(
         )
 
 
+# Eager's CUDA kernels compute these fp32 backward ops in a fixed order, with
+# nvcc contracting a * b + c into an fma; under strict_pointwise, Inductor's
+# decompositions use another order and its Triton doesn't contract, so 18% to
+# 73% of fp32 gradients of random inputs differ from eager. These follow
+# eager's formulas, for every recipe; a recipe's DECOMPOSITIONS go on top. Other
+# dtypes keep Inductor's decompositions (its bf16 gradients already match).
+# Inductor lowers addcmul(c, a, b) to fma(a, b, c). (Not inductor_prims.fma:
+# the partitioner only recomputes aten ops, so it would save the fma's output
+# for the backward instead of recomputing it.)
+# TODO: Inductor's strict_pointwise should compute these as eager does; drop
+# these then.
+
+
+def _tanh_backward(grad: torch.Tensor, y: torch.Tensor) -> Any:
+    # Eager: grad * (1 - y * y).
+    if y.dtype != torch.float32:
+        return aten_decompositions.tanh_backward(grad, y)
+    return grad * torch.addcmul(torch.ones_like(y), -y, y)
+
+
+def _sigmoid_backward(grad: torch.Tensor, y: torch.Tensor) -> Any:
+    # Eager: grad * (1 - y) * y.
+    if y.dtype != torch.float32:
+        return aten_decompositions.sigmoid_backward(grad, y)
+    return grad * (1 - y) * y
+
+
+def _silu_backward(grad: torch.Tensor, x: torch.Tensor) -> Any:
+    # Eager: grad * s * (1 + x * (1 - s)), s = sigmoid(x).
+    if x.dtype != torch.float32:
+        return aten_decompositions.silu_backward(grad, x)
+    s = torch.sigmoid(x)
+    return grad * s * torch.addcmul(torch.ones_like(x), x, 1 - s)
+
+
+_EAGER_BACKWARD_DECOMPOSITIONS = {
+    torch.ops.aten.tanh_backward.default: _tanh_backward,
+    torch.ops.aten.sigmoid_backward.default: _sigmoid_backward,
+    torch.ops.aten.silu_backward.default: _silu_backward,
+}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument(
@@ -1128,7 +1171,11 @@ def main() -> None:
     torch._dynamo.config.automatic_dynamic_shapes = False
     torch.fx.experimental._config.use_duck_shape = False
     recipe_decompositions = getattr(recipe, "DECOMPOSITIONS", {})
-    decompositions = {**select_decomp_table(), **recipe_decompositions}
+    decompositions = {
+        **select_decomp_table(),
+        **_EAGER_BACKWARD_DECOMPOSITIONS,
+        **recipe_decompositions,
+    }
     shape_envs: list[ShapeEnv] = []
 
     def backend(gm: torch.fx.GraphModule, example_inputs: list[Any]) -> Any:
