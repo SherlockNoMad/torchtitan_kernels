@@ -31,8 +31,10 @@ runtime arguments would. Metadata:
   compile made it symbolic (a view into a larger tensor), when guards may use
   it; kernels take each input's data pointer, so any offset works otherwise.
 - ``OUTPUTS``: for each function output, its index in ``forward``'s outputs.
-- ``GRADS``: for each input, its gradient's index in ``backward``'s outputs, or
-  ``None``.
+- ``GRADS``: for each input, its gradient's index in ``backward``'s outputs,
+  ``("tangent", i)`` if the gradient is ``backward``'s tangent ``i`` itself
+  (``x``'s in ``x + f(y)``; passed on without a copy, as eager autograd does),
+  or ``None``.
 - ``GUARDS``: Python expressions of the symbols that must hold for the
   kernels to be correct: the guards Inductor and Dynamo recorded while
   compiling, such as int32 indexing (``"s47*s50*s77 <= 2147483647"``) or a
@@ -332,7 +334,18 @@ class _FrozenRegionFunction(torch.autograd.Function):
         grads = ctx.region.backward_op(
             ctx.specialization, list(primals), list(outputs), list(tangents)
         )
-        return (None, None, *(None if i is None else grads[i] for i in module.GRADS))
+        return (
+            None,
+            None,
+            *(
+                None
+                if g is None
+                else tangents[g[1]]
+                if isinstance(g, tuple)
+                else grads[g]
+                for g in module.GRADS
+            ),
+        )
 
 
 class FrozenRegion:

@@ -193,7 +193,9 @@ sha256 in `manifest.json` when the kernel loads.
   launch. Shipping the compiled binaries would remove that step.
 - The `inductor_triton` backend supports references whose Inductor output is Triton
   kernels only (no extern calls such as matmuls), with 1D or 2D grids, and whose
-  outputs and gradients do not alias their inputs.
+  outputs do not alias their inputs, and whose gradients do not alias the
+  backward's inputs, except a gradient that is a tangent itself (`x`'s in
+  `x + f(y)`), which is passed on as eager autograd does.
 - Inductor's caches key on the graph, not on custom decompositions, so
   `generate` compiles into an empty cache directory.
 

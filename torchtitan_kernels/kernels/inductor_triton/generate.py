@@ -432,13 +432,25 @@ def _render(
     grad_entries = [
         backward.returns[forward.arg_names.index(name)] for name in primal_names
     ]
-    if any(e is not None and e[0] != "out" for e in grad_entries):
+    # A gradient that is a tangent itself (x's in x + f(y)) can't be a custom
+    # op's output; the runtime passes the tangent on, as eager autograd does.
+    for i, e in enumerate(grad_entries):
+        if e is not None and e[0] == "arg" and e[1] in tangent_names:
+            if e[2] != e[1]:
+                raise _Unsupported(f"a gradient that is a view of a tangent: {e[2]}")
+            grad_entries[i] = ("tangent", tangent_names.index(e[1]))
+    if any(e is not None and e[0] not in ("out", "tangent") for e in grad_entries):
         raise _Unsupported("gradients that alias the backward's inputs")
-    grad_outs, grad_index = _unique([e[1] for e in grad_entries if e is not None])
+    grad_outs, grad_index = _unique(
+        [e[1] for e in grad_entries if e is not None and e[0] == "out"]
+    )
     grads, k = [], 0
     for e in grad_entries:
-        grads.append(None if e is None else grad_index[k])
-        k += e is not None
+        if e is None or e[0] == "tangent":
+            grads.append(e)
+        else:
+            grads.append(grad_index[k])
+            k += 1
 
     def derivation_lines(graph: _Graph) -> list[str]:
         return [f"{s} = {e}" for s, e in graph.derivations.items()]
@@ -622,7 +634,9 @@ def _frozen_forward_backward(
     outputs = module.forward(list(primals))
     grad_outs = module.backward(list(primals), outputs, list(tangents))
     return [outputs[i] for i in module.OUTPUTS] + [
-        grad_outs[i] for i in module.GRADS if i is not None
+        tangents[g[1]] if isinstance(g, tuple) else grad_outs[g]
+        for g in module.GRADS
+        if g is not None
     ]
 
 
