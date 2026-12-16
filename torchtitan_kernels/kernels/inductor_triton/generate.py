@@ -40,6 +40,7 @@ top of Inductor's, e.g. to round as an eager kernel does; default none).
 
 import argparse
 import ast
+import builtins
 import hashlib
 import importlib
 import importlib.util
@@ -61,11 +62,13 @@ import sympy
 import torch
 import torch.fx.experimental._config
 import triton
+import triton.language as tl
 from torch._guards import TracingContext
 from torch._inductor.codecache import PyCodeCache
 from torch._inductor.compile_fx import compile_fx
 from torch._inductor.decomposition import select_decomp_table
 from torch._inductor.output_code import CompiledFxGraph
+from torch._inductor.runtime import triton_helpers
 from torch._inductor.runtime.triton_heuristics import CachingAutotuner
 from torch._inductor.utils import run_and_get_code
 from torch.fx.experimental.symbolic_shapes import ShapeEnv
@@ -399,6 +402,62 @@ def _int_or_expr(expr: str) -> int | str:
         return expr
 
 
+# A use in Inductor's kernels of a helper from triton_helpers.
+_TRITON_HELPER = re.compile(r"\btriton_helpers\.(\w+)")
+
+
+def _copy_triton_helpers(names: set[str]) -> list[str]:
+    """The source of the ``@triton.jit`` helpers ``names`` from Inductor's
+    ``triton_helpers``, and of the helpers they use, each renamed
+    ``triton_helpers_<name>``.
+
+    Generated modules hold these copies instead of importing
+    ``torch._inductor``, so their kernels don't change with the installed
+    PyTorch. A helper that uses another global (a constant, ``libdevice``)
+    raises ``_Unsupported``.
+    """
+    module = vars(triton_helpers)
+    copies = {}
+    pending = sorted(names)
+    while pending:
+        name = pending.pop()
+        if name in copies:
+            continue
+        fn = module.get(name)
+        if (
+            not isinstance(fn, triton.runtime.JITFunction)
+            or fn.__globals__ is not module
+        ):
+            raise _Unsupported(f"triton_helpers.{name} is not a @triton.jit function")
+        node = ast.parse(fn.src).body[0]
+        local = {n.arg for n in ast.walk(node) if isinstance(n, ast.arg)} | {
+            n.id
+            for n in ast.walk(node)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+        }
+        uses = []  # (line, column) of each name of another helper
+        for n in ast.walk(node):
+            if not isinstance(n, ast.Name) or n.id in local or module.get(n.id) is tl:
+                continue
+            if isinstance(module.get(n.id), triton.runtime.JITFunction):
+                uses.append((n.lineno, n.col_offset))
+                pending.append(n.id)
+            elif n.id in module or not hasattr(builtins, n.id):
+                raise _Unsupported(
+                    f"triton_helpers.{name} uses {n.id}, which generate doesn't copy"
+                )
+        lines = fn.src.splitlines(keepends=True)
+        for line, column in sorted(uses, reverse=True):
+            text = lines[line - 1]
+            lines[line - 1] = text[:column] + "triton_helpers_" + text[column:]
+        src = re.sub(rf"\bdef {name}\(", f"def triton_helpers_{name}(", "".join(lines))
+        copies[name] = (
+            f"# torch._inductor.runtime.triton_helpers.{name}, copied.\n"
+            f"@triton.jit\n{src.strip()}"
+        )
+    return [copies[name] for name in sorted(copies)]
+
+
 def _render(
     recipe: ModuleType,
     spec: str,
@@ -504,15 +563,17 @@ def _render(
             )
         )
 
+    kernels = [_render_kernel(k) for k in forward.kernels + backward.kernels]
     body = "\n\n\n".join(
         [
-            *(_render_kernel(k) for k in forward.kernels + backward.kernels),
+            *_copy_triton_helpers(
+                {n for k in kernels for n in _TRITON_HELPER.findall(k)}
+            ),
+            *(_TRITON_HELPER.sub(r"triton_helpers_\1", k) for k in kernels),
             "\n".join(fwd),
             "\n".join(bwd),
         ]
     )
-    if "triton_helpers." in body:
-        raise _Unsupported("kernels use torch._inductor triton_helpers")
     imports = ["import torch", "import triton", "import triton.language as tl"]
     if "libdevice." in body:
         imports.append("from triton.language.extra import libdevice")
