@@ -131,6 +131,18 @@ claim against native at several token counts, and records the
 target, the Inductor config, the decompositions, and file hashes in
 `manifest.json`.
 
+A norm's backward reduces over each row (the input gradient) and over the rows
+(the weight gradient). With the row size static, Inductor can fuse both into
+one mix-order reduction kernel, which writes one column partial sum per
+`RSPLIT_SIZE` rows into a workspace; the wrapper adds the partials with an
+eager `.sum(dim=0)`, which the generated wrapper keeps. That sum is
+deterministic for a given row count; the number of partials grows with it, so
+the weight gradient's order of addition depends on the row count, as any sum
+over rows does. Inductor fuses only above size
+thresholds that it records as guards on the row count (at least 4096 rows), so
+a recipe that wants the fusion sets `triton.mix_order_reduction_non_strict_mode`,
+which fuses at any size without a guard.
+
 This is how a function moves off torchtitan's `local_compile`: drop its
 `@local_compile` region for a `@kernel_override` point, add the op here with
 a native reference that matches it, and generate the compiled kernel ahead of
@@ -232,8 +244,8 @@ sha256 in `manifest.json` when the kernel loads.
 - Each rank still builds the frozen Triton source with Triton on its first
   launch. Shipping the compiled binaries would remove that step.
 - The `inductor_triton` backend supports references whose Inductor output is Triton
-  kernels only (no extern calls such as matmuls), with 1D or 2D grids or split
-  scans, and whose outputs do not alias their inputs, and whose gradients do
+  kernels only (no extern calls such as matmuls), with 1D or 2D grids, split
+  scans or mix-order reductions, and whose outputs do not alias their inputs, and whose gradients do
   not alias the backward's inputs, except a gradient that is a tangent itself
   (`x`'s in `x + f(y)`), which is passed on as eager autograd does.
 - Inductor runs every op on a complex tensor as an ATen call, so `generate`
