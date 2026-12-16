@@ -34,7 +34,10 @@ specialization compiles at), ``TUNE_CASES`` (``make_primals`` kwargs to tune
 launch configs at: the models' shapes, at the token counts they run),
 ``VERIFY_CASES`` (``make_primals`` kwargs to check at), ``make_primals(**kwargs)`` (the reference's tensor inputs, in order), and
 optionally ``STATIC_DIMS`` (``(input index, dim)`` pairs to compile as
-constants; default none) and ``DECOMPOSITIONS`` (aten op -> decomposition, on
+constants; default none), ``SPECIALIZATION_STATIC_DIMS`` (specialization name
+-> more such pairs for that specialization alone, e.g. a dim every model fixes,
+next to a dynamic specialization for the rest; default none) and
+``DECOMPOSITIONS`` (aten op -> decomposition, on
 top of Inductor's, e.g. to round as an eager kernel does; default none).
 """
 
@@ -757,7 +760,9 @@ def _generate_specialization(
     primals = recipe.make_primals(**kwargs)
     # Every dim dynamic unless the recipe pins it; maybe_mark_dynamic lets
     # Dynamo keep a dim static where the code needs its value.
-    static = set(getattr(recipe, "STATIC_DIMS", ()))
+    static = set(getattr(recipe, "STATIC_DIMS", ())) | set(
+        getattr(recipe, "SPECIALIZATION_STATIC_DIMS", {}).get(spec, ())
+    )
     for index, primal in enumerate(primals):
         for dim in range(primal.dim()):
             if (index, dim) not in static:
@@ -1162,6 +1167,14 @@ def _verify(
     kernel.REGION.load()  # the manifest this run wrote
     for spec, result in results.items():
         ref = result["reference"]
+        # The runtime picks the specialization with the fewest symbols, so a
+        # dynamic one compiled at the sizes a pinned one has would never run.
+        runs = kernel.REGION.specialization(ref["primals"])
+        if runs != spec:
+            raise SystemExit(
+                f"{spec}: inputs of its SPECIALIZATIONS sizes run {runs}; compile "
+                "it at sizes only it fits"
+            )
         frozen = _forward_backward(kernel.REGION, ref["primals"], ref["tangents"])
         if not all(
             torch.equal(f, w) for f, w in zip(frozen, ref["values"], strict=True)
@@ -1233,6 +1246,13 @@ def main() -> None:
             stale.unlink()
     (out_dir / "__init__.py").touch()
     recipe = importlib.import_module(f"{args.package}.recipe")
+    unknown = set(getattr(recipe, "SPECIALIZATION_STATIC_DIMS", {})) - set(
+        recipe.SPECIALIZATIONS
+    )
+    if unknown:
+        raise SystemExit(
+            f"SPECIALIZATION_STATIC_DIMS names no specialization: {unknown}"
+        )
     tune_cases_sha256 = hashlib.sha256(repr(recipe.TUNE_CASES).encode()).hexdigest()
     target = {
         "gpu": torch.cuda.get_device_name(),
