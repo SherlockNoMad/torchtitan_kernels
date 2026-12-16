@@ -19,55 +19,76 @@ NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 
 # strict_pointwise makes Inductor round and compute as CUDA eager does (bf16
 # rounding between ops, accurate exp and division).
-INDUCTOR_CONFIG = {"strict_pointwise": True}
+INDUCTOR_CONFIG = {"strict_pointwise": True, "triton.prefer_nd_tiling": True}
 
+# Input layouts torchtitan's attentions produce (see make_primals).
+LAYOUTS = ("packed", "contiguous_gate", "qsa")
 
-def _sigmoid_backward_as_eager(grad_out: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
-    """``sigmoid_backward`` rounded as ATen's CUDA kernel rounds it.
-
-    ATen computes ``grad_out * (1 - y) * y`` in the input dtype, rounding each
-    step; Inductor's decomposition computes ``grad_out * (y * (1 - y))`` in fp32
-    and rounds once, even with ``strict_pointwise``.
-    """
-    # TODO: upstream to Inductor's strict_pointwise mode.
-    dtype = grad_out.dtype
-    one_minus_y = (1 - y.float()).to(dtype)
-    return ((grad_out.float() * one_minus_y.float()).to(dtype).float() * y.float()).to(
-        dtype
-    )
-
-
-DECOMPOSITIONS = {torch.ops.aten.sigmoid_backward.default: _sigmoid_backward_as_eager}
-
-# Both inputs' token dim is symbolic, so one specialization covers any token count.
-DYNAMIC_DIMS = [(0, 0), (1, 0)]
-
+# Every dim is symbolic, so one specialization per layout covers every token
+# count, head count, head dim, and gate head stride up to 2^31 - 1 elements,
+# and one compiled at 2^31 elements (int64 indexing) covers the rest. Their
+# sizes are the hints Inductor picks launch configs for.
 SPECIALIZATIONS = {
-    # Qwen3.5 debugmodel: 4 heads of 64.
-    "h4_v64_bf16": dict(
-        num_tokens=2048, num_heads=4, head_dim=64, dtype=torch.bfloat16
-    ),
-    # Qwen3.5 flavors with 16 heads of 256 (per rank, without TP).
-    "h16_v256_bf16": dict(
-        num_tokens=4096, num_heads=16, head_dim=256, dtype=torch.bfloat16
-    ),
+    ("bf16" if layout == "packed" else f"bf16_{layout}")
+    + suffix: dict(
+        num_tokens=num_tokens,
+        num_heads=16,
+        head_dim=256,
+        dtype=torch.bfloat16,
+        layout=layout,
+    )
+    for layout in LAYOUTS
+    for suffix, num_tokens in (("", 4096), ("_int64_indexing", 2**19))
 }
 
-# Token counts each specialization is checked at, besides the one it compiles at.
-VERIFY_NUM_TOKENS = (2, 7, 1000, 8192)
+VERIFY_CASES = [
+    dict(
+        num_tokens=t,
+        num_heads=h,
+        head_dim=v,
+        dtype=torch.bfloat16,
+        layout=layout,
+    )
+    for t, h, v in [
+        (2, 4, 64),
+        (7, 8, 128),
+        (1000, 32, 128),
+        (2048, 4, 64),
+        (8192, 16, 256),
+        (5, 3, 40),
+        (129, 2, 8),
+    ]
+    for layout in LAYOUTS
+]
 
 
 def make_primals(
-    *, num_tokens: int, num_heads: int, head_dim: int, dtype: torch.dtype
+    *,
+    num_tokens: int,
+    num_heads: int,
+    head_dim: int,
+    dtype: torch.dtype,
+    layout: str,
 ) -> list[torch.Tensor]:
-    """``out_THV`` and ``gate_THV``, laid out as torchtitan's ``Qwen35Attention`` makes them.
+    """``out_THV`` and ``gate_THV`` in one of ``LAYOUTS``.
 
-    ``out_THV`` is the inner attention output (contiguous); ``gate_THV`` is the
-    second half of the ``[T, H, 2V]`` query/gate projection, a strided view.
+    - ``packed``: ``out_THV`` contiguous; ``gate_THV`` the second half of the
+      ``[T, H, 2V]`` query/gate projection, a strided view (torchtitan's
+      ``Qwen35Attention``).
+    - ``contiguous_gate``: both contiguous (a separate gate projection, or a
+      dense copy of the packed one).
+    - ``qsa``: ``out_THV`` head-major, a ``[H, T, V]`` attention output
+      transposed; ``gate_THV`` contiguous (Qwen3.8 Flash Next, Qwen4-MoE).
     """
-    out_THV = torch.randn(num_tokens, num_heads, head_dim, device="cuda", dtype=dtype)
-    xq_gate_THC = torch.randn(
-        num_tokens, num_heads, 2 * head_dim, device="cuda", dtype=dtype
-    )
-    _, gate_THV = xq_gate_THC.chunk(2, dim=-1)
-    return [out_THV.requires_grad_(True), gate_THV.detach().requires_grad_(True)]
+    kw = dict(device="cuda", dtype=dtype)
+    if layout == "qsa":
+        out_THV = torch.randn(num_heads, num_tokens, head_dim, **kw).transpose(0, 1)
+    else:
+        out_THV = torch.randn(num_tokens, num_heads, head_dim, **kw)
+    if layout == "packed":
+        xq_gate_THC = torch.randn(num_tokens, num_heads, 2 * head_dim, **kw)
+        _, gate_THV = xq_gate_THC.chunk(2, dim=-1)
+    else:
+        gate_THV = torch.randn(num_tokens, num_heads, head_dim, **kw)
+    # detach: views (of the projection, or transposed) become leaves.
+    return [t.detach().requires_grad_(True) for t in (out_THV, gate_THV)]
