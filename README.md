@@ -115,8 +115,10 @@ reference with every input dim dynamic, captures Inductor's forward and
 backward wrapper code and Triton kernels, writes them as one standalone module
 in `generated/`, and tunes each kernel's launch configs (below). The recipe sets the Inductor config and any
 extra decompositions; `attn_output_gate` uses `strict_pointwise`, which
-makes Inductor round and compute as eager does, and a `sigmoid_backward` that
-rounds as ATen's does. The tool then checks the frozen module bitwise against
+makes Inductor round and compute as eager does. For every recipe, `generate`
+also computes the fp32 `tanh`, `sigmoid` and `silu` backward with eager's
+formulas, fma included (`strict_pointwise` alone orders and rounds them
+differently). The tool then checks the frozen module bitwise against
 the compiled reference on the same inputs, checks the backend's `is_bitwise`
 claim against native at several token counts, and records the
 target, the Inductor config, the decompositions, and file hashes in
