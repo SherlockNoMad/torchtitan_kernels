@@ -301,7 +301,7 @@ def _parse(code: str, autotuners: dict[str, CachingAutotuner]) -> _Graph:
                 if isinstance(d, ast.Call)
                 and ast.unparse(d.func).startswith("triton_heuristics.")
             ]
-            pointwise = heuristic == "triton_heuristics.pointwise"
+            kind = heuristic.removeprefix("triton_heuristics.")
             first = min(d.lineno for d in node.decorator_list)
             comments = [
                 line[2:]
@@ -313,13 +313,13 @@ def _parse(code: str, autotuners: dict[str, CachingAutotuner]) -> _Graph:
                     "name": node.name,
                     "src": src,
                     "comment": comments[-1] if comments else None,
-                    "pointwise": pointwise,
+                    "kind": kind,
                     "launch": _launch_config(autotuner),
                     # A pointwise kernel computes each element alone, so
                     # Triton's extra specializations change only its vector
                     # width, not its bits; Inductor's (none for a dynamic size)
                     # made attn_output_gate's kernels 1.3-1.4x slower.
-                    "jit": {} if pointwise else _jit_options(autotuner),
+                    "jit": {} if kind == "pointwise" else _jit_options(autotuner),
                 }
             )
         elif isinstance(node, ast.ClassDef) and node.name == "Runner":
@@ -854,8 +854,7 @@ def _generate_specialization(
 # ---------------------------------------------------------------------------
 
 # Tiles tried for pointwise kernels, whose elements are each computed alone, so
-# a config changes only speed (each is checked bitwise anyway). Other kernels
-# keep Inductor's config: a reduction's R0_BLOCK sets its summation order.
+# a config changes only speed (each is checked bitwise anyway).
 _BLOCKS_1D = (128, 256, 512, 1024, 2048, 4096)
 _TILES_2D = [
     {"XBLOCK": x, "YBLOCK": y}
@@ -865,26 +864,40 @@ _TILES_2D = [
 ]
 _NUM_WARPS_1D = (1, 2, 4, 8, 16)
 _NUM_WARPS_2D = (2, 4, 8)
+# Tiles tried for looped reductions (R0_BLOCK around Inductor's). XBLOCK,
+# R0_BLOCK and num_warps can each change the order in which Triton adds, so
+# only the configs bitwise with Inductor's at every tuned shape are kept: in
+# practice those that keep its order. Persistent reductions and scans keep
+# Inductor's config.
+_REDUCTION_XBLOCKS = (1, 2, 4, 8, 16, 32, 64)
+_REDUCTION_R0_SCALES = (0.25, 0.5, 1, 2, 4)
 
 
 def _candidates(kernel: dict[str, Any]) -> list[dict[str, int]]:
     """Launch configs to try for ``kernel``, Inductor's first."""
     config = _launch_config_of(kernel["launch"])
-    if not kernel["pointwise"]:
-        return [config]
     blocks = set(config) - {"num_warps", "num_stages"}
-    if blocks == {"XBLOCK"}:
+    # Elements per thread: 1 to 32, or 64 for a reduction's accumulators.
+    per_thread = 32
+    if kernel["kind"] == "pointwise" and blocks == {"XBLOCK"}:
         tiles, warps = [{"XBLOCK": x} for x in _BLOCKS_1D], _NUM_WARPS_1D
-    elif blocks == {"XBLOCK", "YBLOCK"}:
+    elif kernel["kind"] == "pointwise" and blocks == {"XBLOCK", "YBLOCK"}:
         tiles, warps = _TILES_2D, _NUM_WARPS_2D
+    elif kernel["kind"] == "reduction" and blocks == {"XBLOCK", "R0_BLOCK"}:
+        tiles = [
+            {"XBLOCK": x, "R0_BLOCK": int(config["R0_BLOCK"] * scale)}
+            for x in _REDUCTION_XBLOCKS
+            for scale in _REDUCTION_R0_SCALES
+            if config["R0_BLOCK"] * scale >= 1
+        ]
+        warps, per_thread = _NUM_WARPS_1D, 64
     else:
         return [config]
     found = [config]
     for tile in tiles:
         elements = math.prod(tile.values())
         for num_warps in warps:
-            # 1 to 32 elements per thread.
-            if 32 * num_warps <= elements <= 1024 * num_warps:
+            if 32 * num_warps <= elements <= 32 * per_thread * num_warps:
                 candidate = {"num_warps": num_warps, "num_stages": 1, **tile}
                 if candidate != config:
                     found.append(candidate)
@@ -934,9 +947,11 @@ def _exact_copy(t: torch.Tensor) -> torch.Tensor:
 
 
 def _same_bits(a: torch.Tensor, b: torch.Tensor) -> bool:
+    # reshape first: a reduction's [N, 1] output can have strides (1, N),
+    # which contiguous() keeps and a byte view rejects.
     return torch.equal(
-        a.contiguous().view(torch.uint8).reshape(-1),
-        b.contiguous().view(torch.uint8).reshape(-1),
+        a.reshape(-1).contiguous().view(torch.uint8),
+        b.reshape(-1).contiguous().view(torch.uint8),
     )
 
 
