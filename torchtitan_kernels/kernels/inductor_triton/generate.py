@@ -10,14 +10,16 @@ The reference is an op's native backend (``interfaces/<op>.py``). For each
 specialization in ``<kernel package>/recipe.py``, this compiles the reference
 with ``torch.compile`` and Inductor (with the recipe's ``INDUCTOR_CONFIG`` and
 ``DECOMPOSITIONS``), with every input dim dynamic (except ``STATIC_DIMS``), and
-runs its forward and backward once. It captures Inductor's output -- the
+runs its forward and backward once (forward only if no output requires grad,
+e.g. no input does). It captures Inductor's output -- the
 forward and backward wrapper code, its Triton kernels, and the shape guards the
 compile recorded -- and writes one standalone module per specialization (format
-in ``runtime.py``). It then tunes each pointwise kernel's launch config: at
-every shape in ``TUNE_CASES``, and at each specialization's own compile
-case if ``TUNE_CASES`` doesn't list it, it times the configs that give the
-kernel's exact output, and writes the one closest to the fastest at every
-shape into the module. It checks the frozen module bitwise
+in ``runtime.py``). The reference's non-tensor arguments compile as
+constants, so a specialization holds one set of their values. It then tunes
+each pointwise kernel's launch config: at every shape in ``TUNE_CASES``, and
+at each specialization's own compile case if ``TUNE_CASES`` doesn't list it,
+it times the configs that give the kernel's exact output, and writes the one
+closest to the fastest at every shape into the module. It checks the frozen module bitwise
 against the compiled reference on the same inputs, checks that every shape in
 ``VERIFY_CASES`` dispatches to a specialization and (if the backend declares
 ``is_bitwise``) is bitwise identical to the native reference, and records the
@@ -30,17 +32,26 @@ Usage, on the GPU the kernel is for::
 
 ``recipe.py`` defines ``REFERENCE`` (the op's native reference), ``NUMERICS``
 (what the interface declares for this backend), ``INDUCTOR_CONFIG``,
-``SPECIALIZATIONS`` (name -> ``make_primals`` kwargs: the size hints a
-specialization compiles at), ``TUNE_CASES`` (``make_primals`` kwargs to tune
+``SPECIALIZATIONS`` (name -> case: the size hints and scalar values a
+specialization compiles at), ``TUNE_CASES`` (cases to tune
 launch configs at: the models' shapes, at the token counts they run),
-``VERIFY_CASES`` (``make_primals`` kwargs to check at), ``make_primals(**kwargs)`` (the reference's tensor inputs, in order), and
+``VERIFY_CASES`` (cases to check at), ``make_primals(**kwargs)`` (the reference's
+positional arguments, in order: tensors, and any non-tensor ones; tensors that
+take a gradient require grad), and
 optionally ``STATIC_DIMS`` (``(input index, dim)`` pairs to compile as
-constants; default none) and ``DECOMPOSITIONS`` (aten op -> decomposition, on
-top of Inductor's, e.g. to round as an eager kernel does; default none).
+constants, indexing the tensor arguments; default none),
+``SPECIALIZATION_STATIC_DIMS`` (specialization name -> more such pairs for that
+specialization alone, e.g. a dim every model fixes, next to a dynamic
+specialization for the rest; default none) and ``DECOMPOSITIONS`` (aten op ->
+decomposition, on top of Inductor's and ``_SCALAR_DECOMPOSITIONS``, e.g. to
+round as an eager kernel does; default none). A case is ``make_primals``
+kwargs, plus ``scalars``, the reference's keyword arguments, if it takes any
+(e.g. ``scalars={"alpha": 1.702, "limit": 7.0}``).
 """
 
 import argparse
 import ast
+import builtins
 import gc
 import hashlib
 import importlib
@@ -52,6 +63,7 @@ import os
 import pprint
 import re
 import statistics
+import struct
 import sys
 import tempfile
 from dataclasses import dataclass
@@ -63,11 +75,13 @@ import sympy
 import torch
 import torch.fx.experimental._config
 import triton
+import triton.language as tl
 from torch._guards import TracingContext
 from torch._inductor.codecache import PyCodeCache
 from torch._inductor.compile_fx import compile_fx
 from torch._inductor.decomposition import select_decomp_table
 from torch._inductor.output_code import CompiledFxGraph
+from torch._inductor.runtime import triton_helpers
 from torch._inductor.runtime.triton_heuristics import CachingAutotuner
 from torch._inductor.utils import run_and_get_code
 from torch.fx.experimental.symbolic_shapes import ShapeEnv
@@ -113,7 +127,10 @@ def _launch_config(autotuner: CachingAutotuner) -> dict[str, Any]:
         )
     config = autotuner.launchers[0].config
     meta = autotuner.triton_meta
-    if meta.get("constants") or getattr(config, "num_ctas", 1) != 1:
+    # Triton's launch specializes an int argument equal to 1 as a constant, as
+    # Inductor does for a full reduction's xnumel; other constants it doesn't.
+    constants = meta.get("constants", {}).values()
+    if any(v != 1 for v in constants) or getattr(config, "num_ctas", 1) != 1:
         raise _Unsupported(f"{autotuner.fn.__name__}: constants or num_ctas")
     options = {
         "enable_fp_fusion": meta.get("enable_fp_fusion", True),
@@ -123,6 +140,10 @@ def _launch_config(autotuner: CachingAutotuner) -> dict[str, Any]:
         options["enable_reflect_ftz"] = False
     if getattr(config, "maxnreg", None) is not None:
         options["maxnreg"] = config.maxnreg
+    if "tl.device_assert(" in autotuner.fn.src:
+        # Inductor's bounds checks on indices loaded from an input. Triton
+        # compiles them only with debug on, as Inductor does.
+        options["debug"] = True
     return {
         "grid": autotuner.inductor_meta["grid_type"],
         "num_warps": config.num_warps,
@@ -130,6 +151,35 @@ def _launch_config(autotuner: CachingAutotuner) -> dict[str, Any]:
         "options": options,
         "constexprs": dict(config.kwargs),
     }
+
+
+def _jit_options(autotuner: CachingAutotuner) -> dict[str, list[str]]:
+    """``@triton.jit`` options that make Triton specialize the kernel's
+    arguments as Inductor compiled them.
+
+    At launch, Triton specializes an int argument on its value (a multiple of
+    16, or 1) and a pointer on its alignment, unless told not to; Inductor
+    compiled only the specializations its ``triton_meta`` lists. Another
+    specialization can change the kernel's layout, and with it the order in
+    which a reduction adds.
+    """
+    meta = autotuner.triton_meta
+    specialized = set(meta.get("constants", {}))
+    names = list(meta["signature"])
+    for path, attrs in meta["configs"][0].items():
+        if len(path) != 1 or attrs != [["tt.divisibility", 16]]:
+            raise _Unsupported(f"{autotuner.fn.__name__}: argument attributes {attrs}")
+        specialized.add(names[path[0]])
+    unspecialized = [n for n in names if n not in specialized]
+    options = {
+        "do_not_specialize": [
+            n for n in unspecialized if meta["signature"][n][0] in "iu"
+        ],
+        "do_not_specialize_on_alignment": [
+            n for n in unspecialized if meta["signature"][n].startswith("*")
+        ],
+    }
+    return {k: v for k, v in options.items() if v}
 
 
 # ---------------------------------------------------------------------------
@@ -260,6 +310,15 @@ def _parse(code: str, autotuners: dict[str, CachingAutotuner]) -> _Graph:
             autotuner = autotuners.get(src)
             if autotuner is None:
                 raise _Unsupported(f"no loaded kernel matches {node.name}")
+            # Inductor's heuristic for the kernel: pointwise, reduction,
+            # persistent_reduction, ...
+            (heuristic,) = [
+                ast.unparse(d.func)
+                for d in node.decorator_list
+                if isinstance(d, ast.Call)
+                and ast.unparse(d.func).startswith("triton_heuristics.")
+            ]
+            kind = heuristic.removeprefix("triton_heuristics.")
             first = min(d.lineno for d in node.decorator_list)
             comments = [
                 line[2:]
@@ -271,7 +330,13 @@ def _parse(code: str, autotuners: dict[str, CachingAutotuner]) -> _Graph:
                     "name": node.name,
                     "src": src,
                     "comment": comments[-1] if comments else None,
+                    "kind": kind,
                     "launch": _launch_config(autotuner),
+                    # A pointwise kernel computes each element alone, so
+                    # Triton's extra specializations change only its vector
+                    # width, not its bits; Inductor's (none for a dynamic size)
+                    # made attn_output_gate's kernels 1.3-1.4x slower.
+                    "jit": {} if kind == "pointwise" else _jit_options(autotuner),
                 }
             )
         elif isinstance(node, ast.ClassDef) and node.name == "Runner":
@@ -354,7 +419,11 @@ def _is_alias(symbol: str, body: list[ast.stmt]) -> bool:
 def _return_entry(node: ast.expr, tensor_args: list[str], symbols: set[str]) -> Any:
     if isinstance(node, ast.Constant) and node.value is None:
         return None
-    if isinstance(node, ast.Name) and (node.id in symbols or _SYMBOL.match(node.id)):
+    # A symbolic size, or an expression of them (``s2 // 2``) saved for
+    # backward. Neither is passed on: the backward recomputes what it uses from
+    # tensor shapes, and _parse rejects a saved size it would read instead.
+    names = [n.id for n in ast.walk(node) if isinstance(n, ast.Name)]
+    if names and all(n in symbols or _SYMBOL.match(n) for n in names):
         return ("sym",)
     base = node
     if isinstance(node, ast.Call) and ast.unparse(node.func) == "reinterpret_tensor":
@@ -401,23 +470,86 @@ def _int_or_expr(expr: str) -> int | str:
         return expr
 
 
+# A use in Inductor's kernels of a helper from triton_helpers.
+_TRITON_HELPER = re.compile(r"\btriton_helpers\.(\w+)")
+
+
+def _copy_triton_helpers(names: set[str]) -> list[str]:
+    """The source of the ``@triton.jit`` helpers ``names`` from Inductor's
+    ``triton_helpers``, and of the helpers they use, each renamed
+    ``triton_helpers_<name>``.
+
+    Generated modules hold these copies instead of importing
+    ``torch._inductor``, so their kernels don't change with the installed
+    PyTorch. A helper that uses another global (a constant, ``libdevice``)
+    raises ``_Unsupported``.
+    """
+    module = vars(triton_helpers)
+    copies = {}
+    pending = sorted(names)
+    while pending:
+        name = pending.pop()
+        if name in copies:
+            continue
+        fn = module.get(name)
+        if (
+            not isinstance(fn, triton.runtime.JITFunction)
+            or fn.__globals__ is not module
+        ):
+            raise _Unsupported(f"triton_helpers.{name} is not a @triton.jit function")
+        node = ast.parse(fn.src).body[0]
+        local = {n.arg for n in ast.walk(node) if isinstance(n, ast.arg)} | {
+            n.id
+            for n in ast.walk(node)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+        }
+        uses = []  # (line, column) of each name of another helper
+        for n in ast.walk(node):
+            if not isinstance(n, ast.Name) or n.id in local or module.get(n.id) is tl:
+                continue
+            if isinstance(module.get(n.id), triton.runtime.JITFunction):
+                uses.append((n.lineno, n.col_offset))
+                pending.append(n.id)
+            elif n.id in module or not hasattr(builtins, n.id):
+                raise _Unsupported(
+                    f"triton_helpers.{name} uses {n.id}, which generate doesn't copy"
+                )
+        lines = fn.src.splitlines(keepends=True)
+        for line, column in sorted(uses, reverse=True):
+            text = lines[line - 1]
+            lines[line - 1] = text[:column] + "triton_helpers_" + text[column:]
+        src = re.sub(rf"\bdef {name}\(", f"def triton_helpers_{name}(", "".join(lines))
+        copies[name] = (
+            f"# torch._inductor.runtime.triton_helpers.{name}, copied.\n"
+            f"@triton.jit\n{src.strip()}"
+        )
+    return [copies[name] for name in sorted(copies)]
+
+
 def _render(
     recipe: ModuleType,
     spec: str,
     forward: _Graph,
-    backward: _Graph,
+    backward: _Graph | None,
     primal_names: list[str],
-    primals: list[torch.Tensor],
+    args: list[Any],
+    kwargs: dict[str, Any],
+    outputs_require_grad: list[bool],
     shape_env: ShapeEnv,
 ) -> str:
     """Render a generated module; ``primal_names`` are the forward's tensor
-    arguments in the order the kernel passes the inputs."""
+    arguments in the order the kernel passes the inputs, ``args`` and
+    ``kwargs`` the reference's arguments, and ``backward`` is None if no output
+    requires grad."""
     entries = [e for e in forward.returns if e != ("sym",)]
-    saved_names = [a for a in backward.tensor_args if not a.startswith("tangents_")]
-    tangent_names = [a for a in backward.tensor_args if a.startswith("tangents_")]
-    num_outputs = len(entries) - len(saved_names)
-    if num_outputs != len(tangent_names):
-        raise _Unsupported("reference outputs without a gradient")
+    backward_args = [] if backward is None else backward.tensor_args
+    saved_names = [a for a in backward_args if not a.startswith("tangents_")]
+    tangent_names = [a for a in backward_args if a.startswith("tangents_")]
+    num_outputs = len(outputs_require_grad)
+    # The backward takes a tangent for each output that requires grad, in order.
+    tangents = [i for i, requires in enumerate(outputs_require_grad) if requires]
+    if len(tangents) != len(tangent_names):
+        raise _Unsupported("a backward without one tangent per output requiring grad")
     if any(e is None or e[0] != "out" for e in entries[:num_outputs]):
         raise _Unsupported("reference outputs that alias inputs")
     forward_outs, forward_index = _unique(
@@ -432,7 +564,8 @@ def _render(
     outputs = [out_position[i] for i in range(num_outputs)]
 
     grad_entries = [
-        backward.returns[forward.arg_names.index(name)] for name in primal_names
+        None if backward is None else backward.returns[forward.arg_names.index(name)]
+        for name in primal_names
     ]
     if any(e is not None and e[0] != "out" for e in grad_entries):
         raise _Unsupported("gradients that alias the backward's inputs")
@@ -454,32 +587,37 @@ def _render(
     ]
     fwd.append(f"    return [{', '.join(forward_outs)}]")
 
-    saved_exprs = []
-    for i, e in enumerate(entries[num_outputs:], start=num_outputs):
-        saved_exprs.append(
-            e[2] if e[0] == "arg" else f"forward_outputs[{out_position[i]}]"
-        )
-    bwd = [
-        "def backward(primals, forward_outputs, tangents):",
-        f"    {', '.join(primal_names)}, = primals",
-    ]
-    bwd += [f"    {line}" for line in derivation_lines(forward)]
-    if saved_names:
-        bwd.append(f"    {', '.join(saved_names)}, = [{', '.join(saved_exprs)}]")
-    bwd.append(f"    {', '.join(tangent_names)}, = tangents")
-    bwd += [f"    {line}" for line in derivation_lines(backward)]
-    for name in tangent_names:
-        if name in backward.layouts:
-            sizes, strides = backward.layouts[name]
-            bwd.append(
-                f"    {name} = as_layout({name}, ({', '.join(sizes)},), ({', '.join(strides)},))"
+    # A forward-only op (no output requires grad) has no backward.
+    kernels = forward.kernels + ([] if backward is None else backward.kernels)
+    bwd = []
+    if backward is not None:
+        saved_exprs = []
+        for i, e in enumerate(entries[num_outputs:], start=num_outputs):
+            saved_exprs.append(
+                e[2] if e[0] == "arg" else f"forward_outputs[{out_position[i]}]"
             )
-    bwd += [
-        f"    {line}"
-        for stmt in backward.body
-        for line in ast.unparse(stmt).splitlines()
-    ]
-    bwd.append(f"    return [{', '.join(grad_outs)}]")
+        bwd += [
+            "def backward(primals, forward_outputs, tangents):",
+            f"    {', '.join(primal_names)}, = primals",
+        ]
+        bwd += [f"    {line}" for line in derivation_lines(forward)]
+        if saved_names:
+            bwd.append(f"    {', '.join(saved_names)}, = [{', '.join(saved_exprs)}]")
+        bwd.append(f"    {', '.join(tangent_names)}, = tangents")
+        bwd += [f"    {line}" for line in derivation_lines(backward)]
+        for name in tangent_names:
+            # A 0-d tangent (of a scalar output) has no layout to fix.
+            if name in backward.layouts and backward.layouts[name][0]:
+                sizes, strides = backward.layouts[name]
+                bwd.append(
+                    f"    {name} = as_layout({name}, ({', '.join(sizes)},), ({', '.join(strides)},))"
+                )
+        bwd += [
+            f"    {line}"
+            for stmt in backward.body
+            for line in ast.unparse(stmt).splitlines()
+        ]
+        bwd.append(f"    return [{', '.join(grad_outs)}]")
 
     # A storage offset Dynamo made symbolic (a view into a larger tensor, such
     # as the second half of a projection), by the reference's argument it
@@ -490,7 +628,12 @@ def _render(
         for source in sources
         if source.name.endswith(".storage_offset()")
     }
-    params = list(inspect.signature(recipe.REFERENCE).parameters)
+    params = [
+        param
+        for param, a in zip(inspect.signature(recipe.REFERENCE).parameters, args)
+        if isinstance(a, torch.Tensor)
+    ]
+    primals = _tensors(args)
     inputs = []
     for param, name, p in zip(params, primal_names, primals):
         sizes, strides = forward.layouts.get(
@@ -506,15 +649,17 @@ def _render(
             )
         )
 
+    kernels = [_render_kernel(k) for k in kernels]
     body = "\n\n\n".join(
         [
-            *(_render_kernel(k) for k in forward.kernels + backward.kernels),
+            *_copy_triton_helpers(
+                {n for k in kernels for n in _TRITON_HELPER.findall(k)}
+            ),
+            *(_TRITON_HELPER.sub(r"triton_helpers_\1", k) for k in kernels),
             "\n".join(fwd),
-            "\n".join(bwd),
+            *(["\n".join(bwd)] if bwd else []),
         ]
     )
-    if "triton_helpers." in body:
-        raise _Unsupported("kernels use torch._inductor triton_helpers")
     imports = ["import torch", "import triton", "import triton.language as tl"]
     if "libdevice." in body:
         imports.append("from triton.language.extra import libdevice")
@@ -527,14 +672,23 @@ def _render(
         for e in (*sizes, *strides, offset)
         if isinstance(e, str) and e.isidentifier()
     }
+    scalars = runtime.call_scalars(args, kwargs)
+    if not all(_is_constant(v) for v in scalars.values()):
+        raise _Unsupported(
+            f"non-tensor arguments {scalars}: each must be None, an int, a finite "
+            "float, a bool, or a list or tuple of them"
+        )
     meta = {
         "INPUTS": inputs,
         "OUTPUTS": outputs,
+        "TANGENTS": tangents,
         "GRADS": grads,
         "GUARDS": _guards(shape_env, symbols),
+        "SCALARS": scalars,
     }
     meta_src = "\n".join(
-        f"{k} = {pprint.pformat(v, width=88)}" for k, v in meta.items()
+        f"{k} = {pprint.pformat(v, width=88, sort_dicts=False)}"
+        for k, v in meta.items()
     )
     header = f"""# @generated by torchtitan_kernels.kernels.inductor_triton.generate; regenerate instead of editing.
 #
@@ -558,6 +712,17 @@ def _render(
         + "\n\n\n"
         + body
         + "\n"
+    )
+
+
+def _is_constant(value: Any) -> bool:
+    """Whether a generated module can record ``value`` as a literal."""
+    if isinstance(value, (list, tuple)):
+        return all(_is_constant(v) for v in value)
+    return (
+        value is None
+        or isinstance(value, (bool, int))
+        or (isinstance(value, float) and math.isfinite(value))
     )
 
 
@@ -593,8 +758,10 @@ def _render_kernel(kernel: dict[str, Any]) -> str:
             *(f"{k}={v!r}" for k, v in launch["constexprs"].items()),
         ]
     )
+    jit = ", ".join(f"{k}={v!r}" for k, v in kernel["jit"].items())
+    jit = f"({jit})" if jit else ""
     comment = f"# {kernel['comment']}\n" if kernel["comment"] else ""
-    return f"{comment}@frozen_kernel({args})\n@triton.jit\n{kernel['src']}"
+    return f"{comment}@frozen_kernel({args})\n@triton.jit{jit}\n{kernel['src']}"
 
 
 # ---------------------------------------------------------------------------
@@ -610,6 +777,19 @@ def _as_tuple(outputs: Any) -> tuple[torch.Tensor, ...]:
     return (outputs,) if isinstance(outputs, torch.Tensor) else tuple(outputs)
 
 
+def _reference_args(
+    recipe: ModuleType, case: dict[str, Any]
+) -> tuple[list[Any], dict[str, Any]]:
+    """The reference's positional and keyword arguments at ``case``."""
+    case = dict(case)
+    kwargs = case.pop("scalars", {})
+    return recipe.make_primals(**case), kwargs
+
+
+def _tensors(args: list[Any]) -> list[torch.Tensor]:
+    return [a for a in args if isinstance(a, torch.Tensor)]
+
+
 def _run_module(path: Path) -> ModuleType:
     # @triton.jit reads the kernel source back from the defining file.
     spec = importlib.util.spec_from_file_location(f"_draft_{path.stem}", path)
@@ -618,11 +798,29 @@ def _run_module(path: Path) -> ModuleType:
     return module
 
 
+def _grads(
+    outputs: tuple[torch.Tensor, ...],
+    primals: list[torch.Tensor],
+    tangents: list[torch.Tensor],
+) -> list[torch.Tensor]:
+    """The gradients of the primals that require grad, given a tangent per
+    output that does; none for a forward-only op (no output requires grad)."""
+    differentiable = [o for o in outputs if o.requires_grad]
+    if not differentiable:
+        return []
+    inputs = [p for p in primals if p.requires_grad]
+    return list(torch.autograd.grad(differentiable, inputs, tangents))
+
+
 def _frozen_forward_backward(
     module: ModuleType, primals: list[torch.Tensor], tangents: list[torch.Tensor]
 ) -> list[torch.Tensor]:
     outputs = module.forward(list(primals))
-    grad_outs = module.backward(list(primals), outputs, list(tangents))
+    grad_outs = (
+        module.backward(list(primals), outputs, list(tangents))
+        if module.TANGENTS
+        else []
+    )
     return [outputs[i] for i in module.OUTPUTS] + [
         grad_outs[i] for i in module.GRADS if i is not None
     ]
@@ -639,16 +837,19 @@ def _generate_specialization(
     compiled: Any,
     shape_envs: list[ShapeEnv],
     spec: str,
-    kwargs: dict[str, Any],
+    case: dict[str, Any],
     out_dir: Path,
 ) -> dict[str, Any]:
     torch._dynamo.reset()
     shape_envs.clear()
     torch.manual_seed(0)
-    primals = recipe.make_primals(**kwargs)
+    args, kwargs = _reference_args(recipe, case)
+    primals = _tensors(args)
     # Every dim dynamic unless the recipe pins it; maybe_mark_dynamic lets
     # Dynamo keep a dim static where the code needs its value.
-    static = set(getattr(recipe, "STATIC_DIMS", ()))
+    static = set(getattr(recipe, "STATIC_DIMS", ())) | set(
+        getattr(recipe, "SPECIALIZATION_STATIC_DIMS", {}).get(spec, ())
+    )
     for index, primal in enumerate(primals):
         for dim in range(primal.dim()):
             if (index, dim) not in static:
@@ -665,10 +866,9 @@ def _generate_specialization(
         return original_call(self, inputs)
 
     def run() -> Any:
-        outputs = _as_tuple(compiled(*primals))
-        tangents = [torch.randn_like(o) for o in outputs]
-        grads = torch.autograd.grad(outputs, primals, tangents)
-        return outputs, tangents, grads
+        outputs = _as_tuple(compiled(*args, **kwargs))
+        tangents = [torch.randn_like(o) for o in outputs if o.requires_grad]
+        return outputs, tangents, _grads(outputs, primals, tangents)
 
     CompiledFxGraph.__call__ = recording_call
     try:
@@ -680,14 +880,17 @@ def _generate_specialization(
         raise _Unsupported(f"{len(shape_envs)} Dynamo compiles; expected one")
     by_kind = {}
     for code in codes:
-        kind = "forward" if "_forward']" in code.splitlines()[0] else "backward"
+        # A forward-only op compiles one graph, an inference graph.
+        kind = "backward" if "_backward']" in code.splitlines()[0] else "forward"
         if kind in by_kind:
             raise _Unsupported(f"more than one {kind} graph; the reference graph-broke")
         by_kind[kind] = code
     autotuners = _new_autotuners(known)
     forward = _parse(by_kind["forward"], autotuners)
-    backward = _parse(by_kind["backward"], autotuners)
-    _rename_kernels(backward, {k["name"] for k in forward.kernels}, "_bwd")
+    backward = None
+    if "backward" in by_kind:
+        backward = _parse(by_kind["backward"], autotuners)
+        _rename_kernels(backward, {k["name"] for k in forward.kernels}, "_bwd")
 
     forward_inputs = graph_inputs[0]
     primal_names = []
@@ -713,7 +916,15 @@ def _generate_specialization(
 
     def render() -> str:
         return _render(
-            recipe, spec, forward, backward, primal_names, primals, shape_env
+            recipe,
+            spec,
+            forward,
+            backward,
+            primal_names,
+            args,
+            kwargs,
+            [o.requires_grad for o in outputs],
+            shape_env,
         )
 
     source = render()
@@ -721,7 +932,7 @@ def _generate_specialization(
     module = _run_module(path)
     frozen = _frozen_forward_backward(module, primals, tangents)
     _check_unaliased(module.forward(list(primals)), "forward")
-    want = list(outputs) + [g for g in grads if g is not None]
+    want = list(outputs) + grads
     if not all(torch.equal(f, w) for f, w in zip(frozen, want, strict=True)):
         raise SystemExit(
             f"{spec}: generated module differs from the compiled reference"
@@ -729,11 +940,12 @@ def _generate_specialization(
     return {
         "file": f"generated/{spec}.py",
         "sha256": hashlib.sha256(source.encode()).hexdigest(),
-        "kwargs": kwargs,
-        "kernels": forward.kernels + backward.kernels,
+        "case": case,
+        "kernels": forward.kernels + ([] if backward is None else backward.kernels),
         "render": render,
         "reference": {
-            "primals": [p.detach() for p in primals],
+            "args": args,
+            "kwargs": kwargs,
             "tangents": tangents,
             "values": [w.detach().clone() for w in want],
         },
@@ -745,9 +957,7 @@ def _generate_specialization(
 # ---------------------------------------------------------------------------
 
 # Tiles tried for pointwise kernels, whose elements are each computed alone, so
-# a config changes only speed (each is checked bitwise anyway). A kernel with
-# other constexprs keeps Inductor's config: a reduction's R0_BLOCK sets its
-# summation order.
+# a config changes only speed (each is checked bitwise anyway).
 _BLOCKS_1D = (128, 256, 512, 1024, 2048, 4096)
 _TILES_2D = [
     {"XBLOCK": x, "YBLOCK": y}
@@ -757,23 +967,40 @@ _TILES_2D = [
 ]
 _NUM_WARPS_1D = (1, 2, 4, 8, 16)
 _NUM_WARPS_2D = (2, 4, 8)
+# Tiles tried for looped reductions (R0_BLOCK around Inductor's). XBLOCK,
+# R0_BLOCK and num_warps can each change the order in which Triton adds, so
+# only the configs bitwise with Inductor's at every tuned shape are kept: in
+# practice those that keep its order. Persistent reductions and scans keep
+# Inductor's config.
+_REDUCTION_XBLOCKS = (1, 2, 4, 8, 16, 32, 64)
+_REDUCTION_R0_SCALES = (0.25, 0.5, 1, 2, 4)
 
 
-def _candidates(config: dict[str, int]) -> list[dict[str, int]]:
-    """Launch configs to try for a kernel Inductor launched with ``config``."""
+def _candidates(kernel: dict[str, Any]) -> list[dict[str, int]]:
+    """Launch configs to try for ``kernel``, Inductor's first."""
+    config = _launch_config_of(kernel["launch"])
     blocks = set(config) - {"num_warps", "num_stages"}
-    if blocks == {"XBLOCK"}:
+    # Elements per thread: 1 to 32, or 64 for a reduction's accumulators.
+    per_thread = 32
+    if kernel["kind"] == "pointwise" and blocks == {"XBLOCK"}:
         tiles, warps = [{"XBLOCK": x} for x in _BLOCKS_1D], _NUM_WARPS_1D
-    elif blocks == {"XBLOCK", "YBLOCK"}:
+    elif kernel["kind"] == "pointwise" and blocks == {"XBLOCK", "YBLOCK"}:
         tiles, warps = _TILES_2D, _NUM_WARPS_2D
+    elif kernel["kind"] == "reduction" and blocks == {"XBLOCK", "R0_BLOCK"}:
+        tiles = [
+            {"XBLOCK": x, "R0_BLOCK": int(config["R0_BLOCK"] * scale)}
+            for x in _REDUCTION_XBLOCKS
+            for scale in _REDUCTION_R0_SCALES
+            if config["R0_BLOCK"] * scale >= 1
+        ]
+        warps, per_thread = _NUM_WARPS_1D, 64
     else:
         return [config]
     found = [config]
     for tile in tiles:
         elements = math.prod(tile.values())
         for num_warps in warps:
-            # 1 to 32 elements per thread.
-            if 32 * num_warps <= elements <= 1024 * num_warps:
+            if 32 * num_warps <= elements <= 32 * per_thread * num_warps:
                 candidate = {"num_warps": num_warps, "num_stages": 1, **tile}
                 if candidate != config:
                     found.append(candidate)
@@ -823,9 +1050,11 @@ def _exact_copy(t: torch.Tensor) -> torch.Tensor:
 
 
 def _same_bits(a: torch.Tensor, b: torch.Tensor) -> bool:
+    # reshape first: a reduction's [N, 1] output can have strides (1, N),
+    # which contiguous() keeps and a byte view rejects.
     return torch.equal(
-        a.contiguous().view(torch.uint8).reshape(-1),
-        b.contiguous().view(torch.uint8).reshape(-1),
+        a.reshape(-1).contiguous().view(torch.uint8),
+        b.reshape(-1).contiguous().view(torch.uint8),
     )
 
 
@@ -849,8 +1078,11 @@ def _launches(module: ModuleType, primals: list[torch.Tensor]) -> list[Any]:
     runtime.FrozenTritonKernel.run = recording_run
     try:
         outputs = module.forward(list(primals))
-        tangents = [torch.randn_like(outputs[i]) for i in module.OUTPUTS]
-        module.backward(list(primals), outputs, tangents)
+        if module.TANGENTS:
+            tangents = [
+                torch.randn_like(outputs[module.OUTPUTS[i]]) for i in module.TANGENTS
+            ]
+            module.backward(list(primals), outputs, tangents)
     finally:
         runtime.FrozenTritonKernel.run = original_run
     return launches
@@ -872,21 +1104,22 @@ def _set_launch_config(launch: dict[str, Any], config: dict[str, int]) -> None:
 
 
 def _time_configs(
-    kernel: runtime.FrozenTritonKernel,
-    launch: dict[str, Any],
+    frozen: runtime.FrozenTritonKernel,
+    kernel: dict[str, Any],
     args: list[Any],
     outputs: dict[int, torch.Tensor],
 ) -> dict[tuple, float]:
-    """Milliseconds per launch on ``args``, for each candidate config of the
-    kernel Inductor launched as ``launch`` that reproduces ``outputs`` bit for
+    """Milliseconds per launch on ``args``, for each candidate config of
+    ``kernel`` (``frozen`` as loaded) that reproduces ``outputs`` bit for
     bit."""
     times = {}
     flush = torch.empty(_L2_FLUSH_BYTES, dtype=torch.uint8, device="cuda")
-    for config in _candidates(_launch_config_of(launch)):
+    launch = kernel["launch"]
+    for config in _candidates(kernel):
         trial_launch = dict(launch)
         _set_launch_config(trial_launch, config)
         trial = runtime.FrozenTritonKernel(
-            kernel.fn,
+            frozen.fn,
             grid=launch["grid"],
             num_warps=trial_launch["num_warps"],
             num_stages=trial_launch["num_stages"],
@@ -933,24 +1166,25 @@ def _case_samples(
     case: dict[str, Any],
     spec: str | None,
     to_tune: set[tuple[str, str]],
-    launches: dict[tuple[str, str], dict[str, Any]],
+    kernels: dict[tuple[str, str], dict[str, Any]],
 ) -> tuple[str, dict[str, dict[tuple, float]]] | None:
     """Milliseconds of each config of the kernels in ``to_tune`` at ``case``,
     summed over each kernel's launches there (configs bitwise at every
     launch), on ``spec`` (None: whichever specialization fits; None is
     returned if none does)."""
     torch.manual_seed(0)
-    primals = recipe.make_primals(**case)
+    ref_args, ref_kwargs = _reference_args(recipe, case)
     try:
-        spec = spec or region.specialization(primals)
+        spec = spec or region.specialization(ref_args, **ref_kwargs)
     except ValueError as e:
         print(f"  {case}: not tuned, no specialization fits ({str(e)[:60]}...)")
         return None
+    primals = _tensors(ref_args)
     per_kernel: dict[str, list[dict[tuple, float]]] = {}
     for kernel, args, outputs in _launches(region.specializations[spec], primals):
         key = (spec, kernel.fn.__name__)
         if key in to_tune:
-            times = _time_configs(kernel, launches[key], args, outputs)
+            times = _time_configs(kernel, kernels[key], args, outputs)
             per_kernel.setdefault(kernel.fn.__name__, []).append(times)
     return spec, {
         name: {
@@ -985,8 +1219,8 @@ def _tune(
     """
     region = importlib.import_module(package).REGION
     region.load()
-    launches = {
-        (spec, kernel["name"]): kernel["launch"]
+    kernels = {
+        (spec, kernel["name"]): kernel
         for spec, result in results.items()
         for kernel in result["kernels"]
     }
@@ -995,7 +1229,7 @@ def _tune(
     for spec, result in results.items():
         current = _kernel_configs(result["render"]())
         for kernel in result["kernels"]:
-            if len(_candidates(_launch_config_of(kernel["launch"]))) == 1:
+            if len(_candidates(kernel)) == 1:
                 continue
             code, _ = current[kernel["name"]]
             old = previous.get(spec, {}).get(kernel["name"])
@@ -1019,7 +1253,7 @@ def _tune(
     for case, spec in cases if to_tune else ():
         oom = False
         try:
-            found = _case_samples(recipe, region, case, spec, to_tune, launches)
+            found = _case_samples(recipe, region, case, spec, to_tune, kernels)
         except torch.OutOfMemoryError:
             oom = True
         if oom:
@@ -1038,7 +1272,7 @@ def _tune(
     for spec, name in sorted(to_tune - set(samples)):
         print(f"  {spec} {name}: no tuned case, Inductor's config kept")
     for (spec, name), shapes in sorted(samples.items()):
-        launch = launches[(spec, name)]
+        launch = kernels[(spec, name)]["launch"]
         inductor = tuple(_launch_config_of(launch).items())
 
         def worst(config: tuple) -> float:
@@ -1065,16 +1299,21 @@ def _tune(
 
 
 def _forward_backward(
-    fn: Any, primals: list[torch.Tensor], tangents: list[torch.Tensor] | None = None
+    fn: Any,
+    args: list[Any],
+    kwargs: dict[str, Any],
+    tangents: list[torch.Tensor] | None = None,
 ) -> list[torch.Tensor]:
     # detach, not clone: a clone of a strided view (a chunked gate) is contiguous.
-    primals = [p.detach().requires_grad_(True) for p in primals]
-    outputs = _as_tuple(fn(*primals))
+    args = [
+        a.detach().requires_grad_(a.requires_grad) if isinstance(a, torch.Tensor) else a
+        for a in args
+    ]
+    primals = _tensors(args)
+    outputs = _as_tuple(fn(*args, **kwargs))
     if tangents is None:
-        tangents = [torch.randn_like(o) for o in outputs]
-    return [o.detach() for o in outputs] + list(
-        torch.autograd.grad(outputs, primals, tangents)
-    )
+        tangents = [torch.randn_like(o) for o in outputs if o.requires_grad]
+    return [o.detach() for o in outputs] + _grads(outputs, primals, tangents)
 
 
 def _verify(
@@ -1085,22 +1324,32 @@ def _verify(
     kernel.REGION.load()  # the manifest this run wrote
     for spec, result in results.items():
         ref = result["reference"]
-        frozen = _forward_backward(kernel.REGION, ref["primals"], ref["tangents"])
+        # The runtime picks the specialization with the fewest symbols, so a
+        # dynamic one compiled at the sizes a pinned one has would never run.
+        runs = kernel.REGION.specialization(ref["args"], **ref["kwargs"])
+        if runs != spec:
+            raise SystemExit(
+                f"{spec}: inputs of its SPECIALIZATIONS sizes run {runs}; compile "
+                "it at sizes only it fits"
+            )
+        frozen = _forward_backward(
+            kernel.REGION, ref["args"], ref["kwargs"], ref["tangents"]
+        )
         if not all(
             torch.equal(f, w) for f, w in zip(frozen, ref["values"], strict=True)
         ):
             raise SystemExit(f"{spec}: kernel differs from the compiled reference")
         print(f"  {spec}: bitwise with the compiled reference")
-    cases = [r["kwargs"] for r in results.values()] + list(recipe.VERIFY_CASES)
+    cases = [r["case"] for r in results.values()] + list(recipe.VERIFY_CASES)
     mismatches = []
     for i, case in enumerate(cases):
         torch.manual_seed(i)
-        primals = recipe.make_primals(**case)
-        spec = kernel.REGION.specialization(primals)  # raises if none fits
+        args, kwargs = _reference_args(recipe, case)
+        spec = kernel.REGION.specialization(args, **kwargs)  # raises if none fits
         torch.manual_seed(1)
-        got = _forward_backward(kernel.REGION, primals)
+        got = _forward_backward(kernel.REGION, args, kwargs)
         torch.manual_seed(1)
-        want = _forward_backward(recipe.REFERENCE, primals)
+        want = _forward_backward(recipe.REFERENCE, args, kwargs)
         bitwise = all(torch.equal(g, w) for g, w in zip(got, want, strict=True))
         print(f"  {case} -> {spec}: {'bitwise' if bitwise else 'DIFFERS'} with native")
         if not bitwise:
@@ -1109,6 +1358,40 @@ def _verify(
         raise SystemExit(
             f"the interface declares is_bitwise, but these differ: {mismatches}"
         )
+
+
+# Eager CUDA multiplies or divides a bf16 or fp16 tensor by a Python scalar in
+# fp32 (ATen's opmath) and rounds once; under strict_pointwise, Inductor rounds
+# the scalar to the tensor's dtype first (alpha = 1.702 to 1.703125 in bf16), so
+# 13% of ``x * 1.702`` and 51% of ``x / 1.702`` differ from eager. These
+# decompositions compute in fp32, as eager does, for every recipe; a recipe's
+# DECOMPOSITIONS go on top.
+# TODO: Inductor should keep scalar operands in opmath under strict_pointwise:
+# its add and sub lowerings do (preserve_scalar_precision), but mul's, which
+# division by a constant also takes, doesn't. Drop these then.
+
+
+def _fp32(value: float) -> float:
+    return struct.unpack("f", struct.pack("f", value))[0]
+
+
+def _mul_by_scalar_in_fp32(a: torch.Tensor, b: Any) -> Any:
+    if isinstance(b, (int, float)) and a.dtype in (torch.bfloat16, torch.float16):
+        return (a.float() * b).to(a.dtype)
+    return NotImplemented
+
+
+def _div_by_scalar_in_fp32(a: torch.Tensor, b: Any) -> Any:
+    # ATen multiplies by the scalar's fp32 reciprocal.
+    if isinstance(b, (int, float)) and a.dtype in (torch.bfloat16, torch.float16):
+        return (a.float() * _fp32(1.0 / _fp32(b))).to(a.dtype)
+    return NotImplemented
+
+
+_SCALAR_DECOMPOSITIONS = {
+    torch.ops.aten.mul.Tensor: _mul_by_scalar_in_fp32,
+    torch.ops.aten.div.Tensor: _div_by_scalar_in_fp32,
+}
 
 
 def main() -> None:
@@ -1156,6 +1439,13 @@ def main() -> None:
             stale.unlink()
     (out_dir / "__init__.py").touch()
     recipe = importlib.import_module(f"{args.package}.recipe")
+    unknown = set(getattr(recipe, "SPECIALIZATION_STATIC_DIMS", {})) - set(
+        recipe.SPECIALIZATIONS
+    )
+    if unknown:
+        raise SystemExit(
+            f"SPECIALIZATION_STATIC_DIMS names no specialization: {unknown}"
+        )
     tune_cases_sha256 = hashlib.sha256(repr(recipe.TUNE_CASES).encode()).hexdigest()
     target = {
         "gpu": torch.cuda.get_device_name(),
@@ -1194,7 +1484,11 @@ def main() -> None:
     torch._dynamo.config.automatic_dynamic_shapes = False
     torch.fx.experimental._config.use_duck_shape = False
     recipe_decompositions = getattr(recipe, "DECOMPOSITIONS", {})
-    decompositions = {**select_decomp_table(), **recipe_decompositions}
+    decompositions = {
+        **select_decomp_table(),
+        **_SCALAR_DECOMPOSITIONS,
+        **recipe_decompositions,
+    }
     shape_envs: list[ShapeEnv] = []
 
     def backend(gm: torch.fx.GraphModule, example_inputs: list[Any]) -> Any:

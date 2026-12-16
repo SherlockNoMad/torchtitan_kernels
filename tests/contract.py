@@ -20,8 +20,8 @@ An op's test case subclasses ``OpContract`` and ``unittest.TestCase`` and sets:
 - optionally ``model_case(model, dims, num_tokens)`` (the case a model runs,
   for benchmarks; the default is ``(num_tokens, dims)``), ``scalars(case)``
   (the non-tensor arguments the op takes by
-  keyword, such as an epsilon; passed to ``OP``, ``NATIVE`` and the torchtitan
-  reference), ``torchtitan_reference()`` (the torchtitan function the native
+  keyword, such as an epsilon; passed to ``OP``, ``NATIVE``, ``REGION`` and
+  the torchtitan reference), ``torchtitan_reference()`` (the torchtitan function the native
   reference copies, or None if torchtitan isn't installed), and
   ``unsupported_inputs(backend)`` (primals that backend must reject).
 
@@ -240,13 +240,18 @@ class OpContract:
         if region is None:
             self.skipTest("no inductor_triton backend")
         primals, tangents = self.make_inputs(self.CASES[0])
-        spec = region.specialization(primals)
-        primals = [p.detach() for p in primals]
+        spec = region.specialization(primals, **self.scalars(self.CASES[0]))
+        # The custom ops take the tensors; the specialization holds the rest.
+        primals = [p.detach() for p in primals if isinstance(p, torch.Tensor)]
         forward_outputs = region.forward_op(spec, primals)
-        for op, args in [
-            (region.forward_op, (spec, primals)),
-            (region.backward_op, (spec, primals, forward_outputs, tangents)),
-        ]:
+        checks = [(region.forward_op, (spec, primals))]
+        tangent_outputs = region.specializations[spec].TANGENTS
+        if tangent_outputs:  # not a forward-only op
+            tangents = [tangents[i] for i in tangent_outputs]
+            checks.append(
+                (region.backward_op, (spec, primals, forward_outputs, tangents))
+            )
+        for op, args in checks:
             torch.library.opcheck(
                 op, args, test_utils=("test_schema", "test_faketensor")
             )
@@ -307,3 +312,13 @@ class OpContract:
                 with self.subTest(backend=backend, case=i):
                     with self.assertRaises(ValueError):
                         self._op(*bad, backend=backend, **kw)
+        # A float input generated without a gradient must not drop one.
+        for i, p in enumerate(primals if type(self).REGION else ()):
+            if not (isinstance(p, torch.Tensor) and p.is_floating_point()):
+                continue
+            if not p.requires_grad:
+                bad = list(primals)
+                bad[i] = p.detach().requires_grad_(True)
+                with self.subTest(input=i):
+                    with self.assertRaisesRegex(ValueError, "without a gradient"):
+                        self._op(*bad, backend="inductor_triton", **kw)
