@@ -43,9 +43,7 @@ SPECIALIZATIONS = {
 }
 
 # Shapes the launch configs are tuned at: every model's head shape, in every
-# layout, at 4k to 256k tokens, up to 2^31 elements. Tuning a shape holds
-# copies of every launch's arguments and outputs (2^32 elements ran out of a
-# 277 GiB GPU).
+# layout, at 4k to 256k tokens, up to 2^31 elements.
 # TODO: add 512k and 1M tokens.
 TUNE_CASES = [
     dict(
