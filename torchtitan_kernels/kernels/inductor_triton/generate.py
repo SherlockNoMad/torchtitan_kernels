@@ -855,7 +855,9 @@ def _render(
     )
     imports = ["import torch", "import triton", "import triton.language as tl"]
     if "math.floor(" in "\n".join(fwd + bwd):
-        imports.insert(0, "import math")
+        # Its own group: usort sorts the standard library before torch (and
+        # ignores "# fmt: off").
+        imports.insert(0, "import math\n")
     if "libdevice." in body:
         imports.append("from triton.language.extra import libdevice")
     helpers = sorted(_HELPERS | {"frozen_kernel"})
