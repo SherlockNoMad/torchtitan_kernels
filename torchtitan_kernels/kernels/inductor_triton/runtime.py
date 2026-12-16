@@ -18,7 +18,8 @@ wrapper code:
   another output, as custom ops require.
 - ``backward(primals, forward_outputs, tangents) -> grads``: rebuilds what
   forward saved (views of the inputs included), runs the backward, and returns
-  the distinct gradient tensors.
+  the distinct gradient tensors. A forward-only op (no output requires grad)
+  has none.
 
 Sizes Inductor compiled as symbolic (a dynamic token count, a stride) are
 recomputed inside these functions from their inputs, so one specialization
@@ -31,6 +32,8 @@ runtime arguments would. Metadata:
   compile made it symbolic (a view into a larger tensor), when guards may use
   it; kernels take each input's data pointer, so any offset works otherwise.
 - ``OUTPUTS``: for each function output, its index in ``forward``'s outputs.
+- ``TANGENTS``: the function outputs that take a gradient, by index, in the
+  order ``backward`` takes their tangents; empty for a forward-only op.
 - ``GRADS``: for each input, its gradient's index in ``backward``'s outputs, or
   ``None``.
 - ``GUARDS``: Python expressions of the symbols that must hold for the
@@ -322,7 +325,11 @@ class _FrozenRegionFunction(torch.autograd.Function):
         ctx.specialization = specialization
         ctx.num_primals = len(primals)
         ctx.save_for_backward(*primals, *outputs)
-        return tuple(outputs[i] for i in module.OUTPUTS)
+        results = tuple(outputs[i] for i in module.OUTPUTS)
+        ctx.mark_non_differentiable(
+            *(r for i, r in enumerate(results) if i not in module.TANGENTS)
+        )
+        return results
 
     @staticmethod
     def backward(ctx: Any, *tangents: torch.Tensor) -> tuple[torch.Tensor | None, ...]:
@@ -330,7 +337,10 @@ class _FrozenRegionFunction(torch.autograd.Function):
         saved = ctx.saved_tensors
         primals, outputs = saved[: ctx.num_primals], saved[ctx.num_primals :]
         grads = ctx.region.backward_op(
-            ctx.specialization, list(primals), list(outputs), list(tangents)
+            ctx.specialization,
+            list(primals),
+            list(outputs),
+            [tangents[i] for i in module.TANGENTS],
         )
         return (None, None, *(None if i is None else grads[i] for i in module.GRADS))
 
@@ -488,5 +498,23 @@ class FrozenRegion:
         )
 
     def __call__(self, *primals: torch.Tensor) -> tuple[torch.Tensor, ...]:
-        """Run the frozen function on its tensor inputs."""
-        return _FrozenRegionFunction.apply(self, self.specialization(primals), *primals)
+        """Run the frozen function on its tensor inputs.
+
+        With grad enabled, an input that requires grad but that the
+        specialization was generated without a gradient for (any input of a
+        forward-only op) raises ``ValueError``: its gradient would be lost. A
+        forward-only op runs without autograd.
+        """
+        spec = self.specialization(primals)
+        module = self.specializations[spec]
+        if torch.is_grad_enabled():
+            for i, (p, grad) in enumerate(zip(primals, module.GRADS)):
+                if p.requires_grad and grad is None:
+                    raise ValueError(
+                        f"{self.package} specialization {spec!r} was generated "
+                        f"without a gradient for input {i}, which requires grad."
+                    )
+        if not module.TANGENTS:
+            outputs = self.forward_op(spec, list(primals))
+            return tuple(outputs[i] for i in module.OUTPUTS)
+        return _FrozenRegionFunction.apply(self, spec, *primals)
