@@ -18,6 +18,8 @@ On the GPU to measure (an idle one), with torchtitan importable:
 python benchmarks/bench.py attn_output_gate --tokens 16384 --csv out.csv
 ```
 
+Without `--tokens` it runs 4k, 16k, 64k and 256k tokens.
+
 ```
 NVIDIA GB300, torch 2.16.0a0+git3c53c6f; DRAM roofline 7928 GB/s; an elementwise kernel reaches 6964 GB/s (88%)
 
@@ -36,13 +38,14 @@ token count. Models that run the same case share a row, shown as `(+N)`. The
 backends are `native`, then `torch.compile` (the native reference compiled by
 Inductor for the case's exact shapes, `dynamic=False`: the bar a generated
 kernel aims for), then the op's other backends. A
-backend that rejects the inputs shows its error instead of numbers.
+backend that rejects the inputs shows its error instead of numbers, and a case
+that doesn't fit in GPU memory shows `out of memory`.
 
 ## What it measures
 
 | Column | Meaning |
 |---|---|
-| `fwd_us`, `bwd_us` | Median GPU time over 50 CUDA-graph replays of the forward, and of the backward alone: the forward runs once, and the graph replays `autograd.grad(..., retain_graph=True)`. A CUDA graph removes host launch overhead; L2 is flushed before each replay, so inputs come from DRAM. Forward-only ops have no backward columns. |
+| `fwd_us`, `bwd_us` | Mean GPU time over 50 CUDA-graph replays of the forward, and of the backward alone, the fastest and slowest 10% left out: the forward runs once, and the graph replays `autograd.grad(..., retain_graph=True)`. A CUDA graph removes host launch overhead; L2 is flushed before each replay, so inputs come from DRAM. Not the median: a launch after a flush takes one of a few times about 2 us apart, and the median jumps between them from run to run. Forward-only ops have no backward columns. |
 | `fwd_%roofline`, `bwd_%roofline` | The minimum bytes moved over GPU time, as a percentage of the DRAM roofline in the header: the device's theoretical bandwidth, memory clock x 2 x bus width. The forward reads every tensor input and writes the outputs; the backward reads the tangents and every input and writes the gradients. The header also gives what an elementwise kernel reading and writing 1 GiB reaches, the practical ceiling for a memory-bound op (88% of the roofline on GB300). |
 | `host_fwd_us` | Host time per forward call, launches queued without syncs: what a step without CUDA graphs pays per call. |
 
