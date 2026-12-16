@@ -17,7 +17,7 @@
   "specializations": {
     "bf16": {
       "file": "generated/bf16.py",
-      "sha256": "377d44e33e4e9437efcf0286e2d3239b2a645dd2714f506f6fe76231c8ca8305"
+      "sha256": "5ff78d0a3760698381fc0f0f57e3bcb245c808aee5ca2cc77891fae3c438c1f1"
     },
     "bf16_int64_indexing": {
       "file": "generated/bf16_int64_indexing.py",
@@ -35,7 +35,7 @@
     },
     "bf16_qsa": {
       "file": "generated/bf16_qsa.py",
-      "sha256": "de6084bc4a51c58e2d15ee84a277bf6f87fe9271934247fc75b3c5fbca965ede"
+      "sha256": "31f6a29314f92b4c50a6b719937763aab216519fe29612a8dc95b6fd0e2472c1"
     },
     "bf16_qsa_int64_indexing": {
       "file": "generated/bf16_qsa_int64_indexing.py",
