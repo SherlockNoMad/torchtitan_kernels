@@ -18,7 +18,7 @@ On the GPU to measure (an idle one), with torchtitan importable:
 python benchmarks/bench.py attn_output_gate --tokens 16384 --csv out.csv
 ```
 
-Without `--tokens` it runs 4k, 8k, ... 1M tokens.
+Without `--tokens` it runs 4k, 16k, 64k and 256k tokens.
 
 ```
 NVIDIA GB300, torch 2.16.0a0+git3c53c6f; DRAM roofline 7928 GB/s; an elementwise kernel reaches 6964 GB/s (88%)

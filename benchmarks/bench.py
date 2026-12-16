@@ -32,7 +32,7 @@ _L2_FLUSH_BYTES = 512 * 2**20
 # Fraction of the fastest and of the slowest replays left out of the mean.
 _TRIM = 0.1
 # The token counts models run at, from a short sequence to a long one.
-_TOKENS = [2**i for i in range(12, 21)]  # 4k to 1M
+_TOKENS = [4096, 16384, 65536, 262144]  # 4k, 16k, 64k, 256k
 
 
 # The stream every measured function is warmed up and captured on. A
@@ -321,7 +321,7 @@ def main() -> None:
         type=int,
         nargs="+",
         default=_TOKENS,
-        help="token counts to run each model's case at (default: 4k to 1M)",
+        help="token counts to run each model's case at (default: 4k, 16k, 64k, 256k)",
     )
     parser.add_argument(
         "--backends",
