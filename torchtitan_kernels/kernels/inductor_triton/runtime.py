@@ -37,7 +37,11 @@ runtime arguments would. Metadata:
 - ``GRADS``: for each input, its gradient's index in ``backward``'s outputs,
   ``("tangent", i)`` if the gradient is ``backward``'s tangent ``i`` itself
   (``x``'s in ``x + f(y)``; passed on without a copy, as eager autograd does),
-  or ``None``.
+  ``("view", i, sizes, strides, storage_offset)`` if it is a view of
+  ``backward``'s output ``i`` that other gradients also view (cat's backward
+  slices one buffer into each input's gradient; a custom op can't return
+  aliasing tensors, so ``backward`` returns the buffer once), with entries as
+  in ``INPUTS``, or ``None``.
 - ``GUARDS``: Python expressions of the symbols that must hold for the
   kernels to be correct: the guards Inductor and Dynamo recorded while
   compiling, such as int32 indexing (``"s47*s50*s77 <= 2147483647"``) or a
@@ -406,6 +410,53 @@ def _match(
     return None
 
 
+def compile_views(module: ModuleType) -> tuple[Any, dict[int, Any]] | None:
+    """A module's ``("view", ...)`` ``GRADS`` entries, compiled, with the
+    ``INPUTS`` pattern that binds their symbols; None if it has none."""
+    symbols = _symbols(module.INPUTS)
+    views = {
+        j: (g[1], [_compile_entry(e, symbols) for e in (*g[2], *g[3], g[4])])
+        for j, g in enumerate(module.GRADS)
+        if isinstance(g, tuple) and g[0] == "view"
+    }
+    return (_compile_inputs(module.INPUTS), views) if views else None
+
+
+def gradients(
+    module: ModuleType,
+    views: tuple[Any, dict[int, Any]] | None,
+    primals: Sequence[torch.Tensor],
+    grads: Sequence[torch.Tensor],
+    tangents: Sequence[torch.Tensor],
+) -> list[torch.Tensor | None]:
+    """Each input's gradient, as ``GRADS`` says, from ``backward``'s outputs
+    ``grads`` and its tangents; ``views`` is ``compile_views(module)``."""
+    symbols = _match(views[0], primals) if views else {}
+    result: list[torch.Tensor | None] = []
+    for j, g in enumerate(module.GRADS):
+        if g is None or isinstance(g, int):
+            result.append(None if g is None else grads[g])
+        elif g[0] == "tangent":
+            result.append(tangents[g[1]])
+        else:
+            i, entries = views[1][j]
+            values = [
+                e
+                if isinstance(e, int)
+                else symbols[e]
+                if isinstance(e, str)
+                else e(**symbols)
+                for e in entries
+            ]
+            n = len(g[2])
+            # The buffer is a whole allocation (generate checks), so the view's
+            # storage offset is its offset from the buffer's start.
+            result.append(
+                grads[i].as_strided(values[:n], values[n : 2 * n], values[-1])
+            )
+    return result
+
+
 def _num_symbols(module: ModuleType) -> int:
     return len(_symbols(module.INPUTS))
 
@@ -522,17 +573,11 @@ class _FrozenRegionFunction(torch.autograd.Function):
         grads = backward(
             ctx.specialization, list(primals), list(outputs), backward_tangents
         )
+        views = ctx.region._views[ctx.specialization]
         return (
             None,
             None,
-            *(
-                None
-                if g is None
-                else backward_tangents[g[1]]
-                if isinstance(g, tuple)
-                else grads[g]
-                for g in module.GRADS
-            ),
+            *gradients(module, views, primals, grads, backward_tangents),
         )
 
 
@@ -637,6 +682,9 @@ class FrozenRegion:
         self._patterns = {
             spec: _compile_inputs(module.INPUTS)
             for spec, module in self.specializations.items()
+        }
+        self._views = {
+            spec: compile_views(module) for spec, module in self.specializations.items()
         }
         self._guards = {
             spec: [
