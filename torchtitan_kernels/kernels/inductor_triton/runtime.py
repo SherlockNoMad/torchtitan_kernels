@@ -68,6 +68,8 @@ from typing import Any
 import torch
 import triton
 from torch._subclasses.fake_tensor import is_fake
+from triton import knobs
+from triton.runtime.driver import driver
 
 _GENERATE = "torchtitan_kernels.kernels.inductor_triton.generate"
 _MAX_Y_GRID = 65535  # torch._inductor.runtime.runtime_utils.get_max_y_grid
@@ -134,6 +136,12 @@ class FrozenTritonKernel:
     ``run(*args)`` takes the kernel's non-constexpr arguments, as Inductor's
     launcher does, and launches on the current stream. With fake tensors (a
     custom op's fake implementation, tracing) it launches nothing.
+
+    The first launch for each Triton specialization of the arguments (dtypes,
+    pointer alignment, integer ranges and divisibility, which Triton's binder
+    computes) goes through ``JITFunction.run``, which compiles the kernel; later
+    ones launch that compiled kernel directly, as ``JITFunction.run`` would,
+    without its per-call overhead (about 10 us).
     """
 
     def __init__(
@@ -167,6 +175,9 @@ class FrozenTritonKernel:
             for name in ("xnumel", "ynumel", "r0_numel")
             if name in fn.arg_names
         }
+        # Compiled kernels, by device, argument specialization and the knobs
+        # JITFunction.run adds to the compile options.
+        self._compiled: dict[tuple[Any, ...], Any] = {}
 
     def _grid(self, args: Sequence[Any]) -> tuple[int, ...]:
         # As torch._inductor.runtime.triton_heuristics' grid types.
@@ -190,9 +201,55 @@ class FrozenTritonKernel:
         return (x, 0 if z == 0 else triton.cdiv(y, z), z)
 
     def run(self, *args: Any) -> None:
-        if any(isinstance(a, torch.Tensor) and is_fake(a) for a in args):
+        # The arguments are all fake or all real (under fake mode the wrapper
+        # code allocates fake buffers), so the first tensor decides.
+        if is_fake(next(a for a in args if isinstance(a, torch.Tensor))):
             return
-        self.fn[self._grid(args)](*args, **self.launch_kwargs)
+        grid = self._grid(args)
+        # What JITFunction.run does per launch (Triton is pinned by the
+        # manifest's target): bind and specialize the arguments, then look the
+        # compiled kernel up by the specialization and compile options.
+        # TODO: this reaches into Triton internals (JITFunction.device_caches,
+        # its binder, CompiledKernel's launcher signature); a public
+        # low-overhead launch API in Triton would replace it.
+        device = driver.active.get_current_device()
+        binder = self.fn.device_caches[device][-1]
+        params, specialization, _ = binder(*args, **self.constexprs)
+        key = (
+            device,
+            *specialization,
+            knobs.runtime.debug,
+            knobs.compilation.instrumentation_mode,
+            knobs.compilation.fpsan_homomorphic_casts,
+        )
+        kernel = self._compiled.get(key)
+        # Hooks that change JITFunction.run's behavior take its path.
+        if (
+            kernel is None
+            or self.fn.pre_run_hooks
+            or knobs.runtime.add_stages_inspection_hook is not None
+        ):
+            self._compiled[key] = self.fn[grid](*args, **self.launch_kwargs)
+            return
+        stream = driver.active.get_current_stream(device)
+        launch_args = params.values()
+        enter_hook = knobs.runtime.launch_enter_hook
+        grid_x, grid_y, grid_z = (*grid, 1, 1)[:3]
+        kernel.run(
+            grid_x,
+            grid_y,
+            grid_z,
+            stream,
+            kernel.function,
+            kernel.packed_metadata,
+            # As CompiledKernel.launch_metadata: None without a hook to read it.
+            None
+            if enter_hook is None
+            else kernel.launch_metadata(grid, stream, *launch_args),
+            enter_hook,
+            knobs.runtime.launch_exit_hook,
+            *launch_args,
+        )
 
 
 def frozen_kernel(
@@ -360,13 +417,64 @@ def _same_scalars(recorded: dict[int | str, Any], given: dict[int | str, Any]) -
     )
 
 
+def _scalar_key(value: Any) -> Any:
+    """``value`` as ``_same_scalar`` tells it apart: its type and value, at
+    every level."""
+    if isinstance(value, (list, tuple)):
+        return (type(value), tuple(_scalar_key(v) for v in value))
+    if value is None or type(value) in (bool, int, float):
+        return (type(value), value)
+    # No SCALARS entry holds this type, so the call fits no specialization;
+    # by identity, as the value may be unhashable.
+    return (type(value), id(value))
+
+
+def _call_key(args: Sequence[Any], kwargs: dict[str, Any]) -> tuple[Any, ...]:
+    """Everything ``FrozenRegion.specialization`` reads from a call: each
+    tensor argument's dtype, sizes, strides and storage offset, and each other
+    argument's position or name, type and value."""
+    return (
+        *(
+            (a.dtype, a.shape, a.stride(), a.storage_offset())
+            if isinstance(a, torch.Tensor)
+            else _scalar_key(a)
+            for a in args
+        ),
+        *((k, _scalar_key(v)) for k, v in kwargs.items()),
+    )
+
+
+# Calls whose specialization a FrozenRegion remembers. A model calls a region
+# with a few layouts, at a few token counts; the bound only stops shapes that
+# change every call from growing the cache without limit.
+_MAX_CACHED_CALLS = 256
+
+
+def _plain_eager(tensors: Sequence[torch.Tensor]) -> bool:
+    """Whether a custom op call on ``tensors`` would only run its CUDA
+    implementation: no torch.compile or torch.export tracing, no dispatch or
+    function mode (fake tensors, make_fx, functionalization, selective
+    activation checkpointing), no functorch transform, and plain CUDA tensors
+    (no subclass such as FakeTensor or DTensor). Calling the implementation
+    directly then skips the dispatch, about 15 us per call."""
+    # TODO: private PyTorch APIs; a public check of whether a custom op call
+    # would run only its backend implementation would replace them.
+    return (
+        not torch.compiler.is_compiling()
+        and torch._C._len_torch_dispatch_stack() == 0
+        and not torch._C._is_torch_function_mode_enabled()
+        and torch._C._functorch.peek_interpreter_stack() is None
+        and all(type(t) is torch.Tensor and t.is_cuda for t in tensors)
+    )
+
+
 class _FrozenRegionFunction(torch.autograd.Function):
     @staticmethod
     def forward(  # pyrefly: ignore [bad-override]
         ctx: Any, region: "FrozenRegion", specialization: str, *primals: torch.Tensor
     ) -> tuple[torch.Tensor, ...]:
         module = region.specializations[specialization]
-        outputs = region.forward_op(specialization, list(primals))
+        outputs = region._forward(specialization, list(primals))
         ctx.region = region
         ctx.specialization = specialization
         ctx.num_primals = len(primals)
@@ -385,7 +493,12 @@ class _FrozenRegionFunction(torch.autograd.Function):
         # backward's tangents: those of the outputs in TANGENTS, which a
         # ("tangent", i) gradient indexes.
         backward_tangents = [tangents[i] for i in module.TANGENTS]
-        grads = ctx.region.backward_op(
+        backward = (
+            ctx.region._backward_impl
+            if _plain_eager((*primals, *outputs, *backward_tangents))
+            else ctx.region.backward_op
+        )
+        grads = backward(
             ctx.specialization, list(primals), list(outputs), backward_tangents
         )
         return (
@@ -414,6 +527,11 @@ class FrozenRegion:
     a GPU or Triton version other than the manifest's target: the kernel's
     numerics were verified only there. When several specializations fit, the
     one with the fewest symbolic sizes runs.
+
+    Calls go through the custom ops wherever something observes them
+    (torch.compile, export, fake tensors, dispatch modes, tensor subclasses);
+    a plain eager call runs their implementations directly, the same
+    generated code.
 
     Args:
         name: Op name prefix, unique in ``torchtitan_kernels_inductor_triton``.
@@ -469,6 +587,10 @@ class FrozenRegion:
             device_types="cuda",
         )
         self.backward_op.register_fake(backward_fake)
+        # The custom ops' implementations, which a call runs directly where
+        # dispatching to them would change nothing (_plain_eager).
+        self._forward_impl = forward
+        self._backward_impl = backward
 
     def load(self) -> None:
         """(Re)load the specializations in the kernel's ``manifest.json``."""
@@ -506,6 +628,7 @@ class FrozenRegion:
             self.specializations, key=lambda s: _num_symbols(self.specializations[s])
         )
         self._target_checked = False
+        self._specialization_cache: dict[tuple[Any, ...], str] = {}
 
     def _check_target(self) -> None:
         if self._target_checked:
@@ -525,7 +648,25 @@ class FrozenRegion:
 
     def specialization(self, args: Sequence[Any], **kwargs: Any) -> str:
         """Name of the specialization that runs the function's arguments
-        ``args`` and ``kwargs``; raises if none fits."""
+        ``args`` and ``kwargs``; raises if none fits.
+
+        Remembers the answer for each call layout (``_call_key``), so
+        matching patterns and checking guards runs once per layout. Not while
+        compiling: there sizes and scalars may be symbolic, and Dynamo traces
+        the matching itself.
+        """
+        if torch.compiler.is_compiling():
+            return self._find_specialization(args, kwargs)
+        key = _call_key(args, kwargs)
+        spec = self._specialization_cache.get(key)
+        if spec is None:
+            spec = self._find_specialization(args, kwargs)
+            if len(self._specialization_cache) >= _MAX_CACHED_CALLS:
+                del self._specialization_cache[next(iter(self._specialization_cache))]
+            self._specialization_cache[key] = spec
+        return spec
+
+    def _find_specialization(self, args: Sequence[Any], kwargs: dict[str, Any]) -> str:
         if not self.specializations:
             raise ValueError(
                 f"{self.package} has no generated specializations; run {_GENERATE}."
@@ -578,19 +719,26 @@ class FrozenRegion:
         With grad enabled, a tensor input that requires grad but that the
         specialization was generated without a gradient for (any input of a
         forward-only op) raises ``ValueError``: its gradient would be lost. A
-        forward-only op runs without autograd.
+        forward-only op, or a call that needs no gradient, runs without
+        autograd.
         """
         spec = self.specialization(args, **kwargs)
         primals = [a for a in args if isinstance(a, torch.Tensor)]
         module = self.specializations[spec]
-        if torch.is_grad_enabled():
+        needs_grad = torch.is_grad_enabled() and any(p.requires_grad for p in primals)
+        if needs_grad:
             for i, (p, grad) in enumerate(zip(primals, module.GRADS)):
                 if p.requires_grad and grad is None:
                     raise ValueError(
                         f"{self.package} specialization {spec!r} was generated "
                         f"without a gradient for input {i}, which requires grad."
                     )
-        if not module.TANGENTS:
-            outputs = self.forward_op(spec, list(primals))
+        if not (needs_grad and module.TANGENTS):
+            outputs = self._forward(spec, primals)
             return tuple(outputs[i] for i in module.OUTPUTS)
         return _FrozenRegionFunction.apply(self, spec, *primals)
+
+    def _forward(self, spec: str, primals: list[torch.Tensor]) -> list[torch.Tensor]:
+        if _plain_eager(primals):
+            return self._forward_impl(spec, primals)
+        return self.forward_op(spec, primals)
