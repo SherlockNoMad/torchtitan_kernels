@@ -1624,6 +1624,9 @@ def _cummax(x: torch.Tensor, dim: int) -> Any:
 # 73% of fp32 gradients of random inputs differ from eager. These follow
 # eager's formulas, for every recipe; a recipe's DECOMPOSITIONS go on top. Other
 # dtypes keep Inductor's decompositions (its bf16 gradients already match).
+# Inductor lowers addcmul(c, a, b) to fma(a, b, c). (Not inductor_prims.fma:
+# the partitioner only recomputes aten ops, so it would save the fma's output
+# for the backward instead of recomputing it.)
 # TODO: Inductor's strict_pointwise should compute these as eager does; drop
 # these then.
 
@@ -1632,7 +1635,7 @@ def _tanh_backward(grad: torch.Tensor, y: torch.Tensor) -> Any:
     # Eager: grad * (1 - y * y).
     if y.dtype != torch.float32:
         return aten_decompositions.tanh_backward(grad, y)
-    return grad * inductor_prims.fma(-y, y, torch.ones_like(y))
+    return grad * torch.addcmul(torch.ones_like(y), -y, y)
 
 
 def _sigmoid_backward(grad: torch.Tensor, y: torch.Tensor) -> Any:
@@ -1647,7 +1650,7 @@ def _silu_backward(grad: torch.Tensor, x: torch.Tensor) -> Any:
     if x.dtype != torch.float32:
         return aten_decompositions.silu_backward(grad, x)
     s = torch.sigmoid(x)
-    return grad * s * inductor_prims.fma(x, 1 - s, torch.ones_like(x))
+    return grad * s * torch.addcmul(torch.ones_like(x), x, 1 - s)
 
 
 _EAGER_BACKWARD_DECOMPOSITIONS = {
