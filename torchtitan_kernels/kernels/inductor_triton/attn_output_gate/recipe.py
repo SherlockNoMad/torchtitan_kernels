@@ -11,6 +11,7 @@ import torch
 from torchtitan_kernels.interfaces.attn_output_gate import (
     Backend,
     get_numerics,
+    MODEL_DIMS,
     native_attn_output_gate,
 )
 
@@ -40,6 +41,25 @@ SPECIALIZATIONS = {
     for layout in LAYOUTS
     for suffix, num_tokens in (("", 4096), ("_int64_indexing", 2**19))
 }
+
+# Shapes the launch configs are tuned at: every model's head shape, in every
+# layout, at 4k to 256k tokens, up to 2^31 elements. Tuning a shape holds
+# copies of every launch's arguments and outputs (2^32 elements ran out of a
+# 277 GiB GPU).
+# TODO: add 512k and 1M tokens.
+TUNE_CASES = [
+    dict(
+        num_tokens=t,
+        num_heads=h,
+        head_dim=v,
+        dtype=torch.bfloat16,
+        layout=layout,
+    )
+    for h, v in sorted({(d["H"], d["V"]) for d in MODEL_DIMS.values()})
+    for layout in LAYOUTS
+    for t in (2**i for i in range(12, 19))
+    if t * h * v <= 2**31
+]
 
 VERIFY_CASES = [
     dict(
