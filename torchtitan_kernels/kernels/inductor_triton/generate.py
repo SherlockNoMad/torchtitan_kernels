@@ -928,10 +928,12 @@ def _render(
         if names - symbols:
             raise _Unsupported(f"a gradient view uses sizes no input binds: {names}")
     guards = _guards(shape_env, symbols)
-    # Dynamo compiled these dims symbolic (mark_dynamic), bounded below.
+    # Also guarded by the compile (_with_size_facts), unless Dynamo found it
+    # implied; the specialization runs only these inputs either way.
     min_sizes = getattr(recipe, "SPECIALIZATION_MIN_SIZES", {}).get(spec, {})
     for (index, dim), size in min_sizes.items():
-        guards.append(f"{inputs[index][0][dim]} >= {size}")
+        if (guard := f"{inputs[index][0][dim]} >= {size}") not in guards:
+            guards.append(guard)
     scalars = runtime.call_scalars(args, kwargs)
     if not all(_is_constant(v) for v in scalars.values()):
         raise _Unsupported(
@@ -1050,20 +1052,29 @@ def _tensors(args: list[Any]) -> list[torch.Tensor]:
     return [a for a in args if isinstance(a, torch.Tensor)]
 
 
-def _assuming_multiples(recipe: ModuleType, spec: str) -> Any:
-    """``recipe.REFERENCE``, first checking that each size or stride
-    ``SPECIALIZATION_MULTIPLE_OF`` lists for ``spec`` is a multiple of its
-    value. Dynamo resolves the branch with a guard of the compile, so Inductor
-    knows those values are multiples: it marks a multiple of 16 divisible for
-    Triton, which then vectorizes the loads along a row of that length or
-    stride. (``torch._check`` would also leave a runtime assert in Inductor's
-    wrapper, which a generated module can't hold.)"""
+def _with_size_facts(recipe: ModuleType, spec: str) -> Any:
+    """``recipe.REFERENCE``, first checking each minimum size
+    (``SPECIALIZATION_MIN_SIZES``) and each multiple of a size or stride
+    (``SPECIALIZATION_MULTIPLE_OF``) the recipe declares for ``spec``.
+
+    Dynamo resolves each branch with a guard of the compile, and Inductor
+    compiles knowing the fact: a softmax over a row it knows is at least
+    ``unroll_reductions_threshold`` long takes one pass, and a size or stride
+    it knows is a multiple of 16 is divisible for Triton, which then
+    vectorizes the loads along that row. (``torch._check`` would also leave a
+    runtime assert in Inductor's wrapper, which a generated module can't hold;
+    ``mark_dynamic(min=...)`` would reject the multiple's guard as narrowing
+    the dim's range.)"""
+    min_sizes = getattr(recipe, "SPECIALIZATION_MIN_SIZES", {}).get(spec, {})
     multiples = getattr(recipe, "SPECIALIZATION_MULTIPLE_OF", {}).get(spec, {})
-    if not multiples:
+    if not min_sizes and not multiples:
         return recipe.REFERENCE
 
     def reference(*args: Any, **kwargs: Any) -> Any:
         tensors = _tensors(list(args))
+        for (index, dim), size in min_sizes.items():
+            if tensors[index].size(dim) < size:
+                raise ValueError(f"{spec}: input {index} dim {dim} must be >= {size}")
         for key, multiple in multiples.items():
             match key:
                 case (index, dim):
@@ -1141,9 +1152,7 @@ def _generate_specialization(
     args, kwargs = _reference_args(recipe, case)
     primals = _tensors(args)
     # Every dim dynamic unless the recipe pins it; maybe_mark_dynamic lets
-    # Dynamo keep a dim static where the code needs its value. A dim with a
-    # minimum size compiles knowing it (e.g. Inductor computes a softmax's max
-    # and sum in one pass only over a reduction it can prove long enough).
+    # Dynamo keep a dim static where the code needs its value.
     static = set(getattr(recipe, "STATIC_DIMS", ())) | set(
         getattr(recipe, "SPECIALIZATION_STATIC_DIMS", {}).get(spec, ())
     )
@@ -1153,9 +1162,7 @@ def _generate_specialization(
         raise SystemExit(f"{spec}: a minimum size or multiple for static dims {both}")
     for index, primal in enumerate(primals):
         for dim in range(primal.dim()):
-            if (index, dim) in min_sizes:
-                torch._dynamo.mark_dynamic(primal, dim, min=min_sizes[index, dim])
-            elif (index, dim) not in static:
+            if (index, dim) not in static:
                 torch._dynamo.maybe_mark_dynamic(primal, dim)
     known = {id(m) for m in PyCodeCache.modules}
 
@@ -1962,7 +1969,7 @@ def main() -> None:
     for spec, kwargs in recipe.SPECIALIZATIONS.items():
         print(f"generating {spec}")
         compiled = torch.compile(
-            _assuming_multiples(recipe, spec), fullgraph=True, backend=backend
+            _with_size_facts(recipe, spec), fullgraph=True, backend=backend
         )
         results[spec] = _generate_specialization(
             recipe, compiled, shape_envs, spec, kwargs, out_dir
