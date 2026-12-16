@@ -1162,6 +1162,18 @@ def main() -> None:
         },
     }
     (package_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    # The runtime runs the fitting specialization with the fewest symbols, so
+    # one compiled at sizes another covers (an int64 copy within the int32
+    # guards) would never run. Stop now, not after tuning.
+    region = importlib.import_module(args.package).REGION
+    region.load()
+    for spec, r in results.items():
+        runs = region.specialization(r["reference"]["primals"])
+        if runs != spec:
+            raise SystemExit(
+                f"{spec}'s compile case {r['kwargs']} dispatches to {runs}; "
+                f"compile it at a size {runs} doesn't cover"
+            )
     print("tuning launch configs")
     _tune(args.package, recipe, results, previous)
     for spec, r in results.items():
