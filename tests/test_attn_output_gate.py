@@ -98,6 +98,16 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
             dense = [p.contiguous() for p in primals]
             self.assertEqual(REGION.specialization(dense), "bf16_contiguous_gate")
 
+    def test_cached_specialization_checks_offset(self):
+        # specialization() remembers its answer per call layout. A gate that
+        # differs from a remembered call only in its storage offset fails the
+        # packed specialization's offset guard, so the answer isn't reused.
+        (out_THV, gate_THV), _ = self.make_inputs((2048, 4, 64, "packed"))
+        self.assertEqual(REGION.specialization([out_THV, gate_THV]), "bf16")
+        at_offset_0 = gate_THV.as_strided(gate_THV.shape, gate_THV.stride(), 0)
+        with self.assertRaises(ValueError):
+            REGION.specialization([out_THV, at_offset_0])
+
     def test_int64_indexing(self):
         # Shapes only: meta tensors. 2**31 elements overflow the int32
         # specializations' indexing, a guard they check, so the int64 ones run.
@@ -126,19 +136,19 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
     def test_override_kernels_routes_to_kernel(self):
         # torchtitan's _apply_output_gate runs the kernel inside
         # override_kernels and its own body outside it. Both give the same
-        # bits, so count the op calls.
+        # bits, so count the region's calls.
         from torchtitan.distributed.kernel_override import override_kernels
         from torchtitan.models.qwen3_5.model import Qwen35Attention
 
         primals, tangents = self.make_inputs((2048, 4, 64, "packed"))
         fn = Qwen35Attention._apply_output_gate
         with mock.patch.object(
-            REGION, "forward_op", wraps=REGION.forward_op
-        ) as forward_op:
+            REGION, "specialization", wraps=REGION.specialization
+        ) as specialization:
             with override_kernels({"qwen3_5_attn_output_gate": KERNEL}):
                 got = forward_backward(fn, primals, tangents)
             forward_backward(fn, primals, tangents)
-        forward_op.assert_called_once()
+        specialization.assert_called_once()
         self.assert_bitwise(
             got, forward_backward(op.attn_output_gate, primals, tangents)
         )
