@@ -223,7 +223,9 @@ sha256 in `manifest.json` when the kernel loads.
   launch. Shipping the compiled binaries would remove that step.
 - The `inductor_triton` backend supports references whose Inductor output is Triton
   kernels only (no extern calls such as matmuls), with 1D or 2D grids, and whose
-  outputs and gradients do not alias their inputs.
+  outputs do not alias their inputs, and whose gradients do not alias the
+  backward's inputs, except a gradient that is a tangent itself (`x`'s in
+  `x + f(y)`), which is passed on as eager autograd does.
 - Inductor runs every op on a complex tensor as an ATen call, so `generate`
   rewrites complex `mul` (rounded as eager's, with the same FMAs), `conj`,
   `index`, `view` and `slice` as float ops on `view_as_real` views; a complex

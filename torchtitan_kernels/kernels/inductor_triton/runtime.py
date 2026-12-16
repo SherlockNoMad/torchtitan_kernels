@@ -34,8 +34,10 @@ runtime arguments would. Metadata:
 - ``OUTPUTS``: for each function output, its index in ``forward``'s outputs.
 - ``TANGENTS``: the function outputs that take a gradient, by index, in the
   order ``backward`` takes their tangents; empty for a forward-only op.
-- ``GRADS``: for each input, its gradient's index in ``backward``'s outputs, or
-  ``None``.
+- ``GRADS``: for each input, its gradient's index in ``backward``'s outputs,
+  ``("tangent", i)`` if the gradient is ``backward``'s tangent ``i`` itself
+  (``x``'s in ``x + f(y)``; passed on without a copy, as eager autograd does),
+  or ``None``.
 - ``GUARDS``: Python expressions of the symbols that must hold for the
   kernels to be correct: the guards Inductor and Dynamo recorded while
   compiling, such as int32 indexing (``"s47*s50*s77 <= 2147483647"``) or a
@@ -373,13 +375,24 @@ class _FrozenRegionFunction(torch.autograd.Function):
         module = ctx.region.specializations[ctx.specialization]
         saved = ctx.saved_tensors
         primals, outputs = saved[: ctx.num_primals], saved[ctx.num_primals :]
+        # backward's tangents: those of the outputs in TANGENTS, which a
+        # ("tangent", i) gradient indexes.
+        backward_tangents = [tangents[i] for i in module.TANGENTS]
         grads = ctx.region.backward_op(
-            ctx.specialization,
-            list(primals),
-            list(outputs),
-            [tangents[i] for i in module.TANGENTS],
+            ctx.specialization, list(primals), list(outputs), backward_tangents
         )
-        return (None, None, *(None if i is None else grads[i] for i in module.GRADS))
+        return (
+            None,
+            None,
+            *(
+                None
+                if g is None
+                else backward_tangents[g[1]]
+                if isinstance(g, tuple)
+                else grads[g]
+                for g in module.GRADS
+            ),
+        )
 
 
 class FrozenRegion:
