@@ -123,6 +123,10 @@ def _launch_config(autotuner: CachingAutotuner) -> dict[str, Any]:
         options["enable_reflect_ftz"] = False
     if getattr(config, "maxnreg", None) is not None:
         options["maxnreg"] = config.maxnreg
+    if "tl.device_assert(" in autotuner.fn.src:
+        # Inductor's bounds checks on indices loaded from an input. Triton
+        # compiles them only with debug on, as Inductor does.
+        options["debug"] = True
     return {
         "grid": autotuner.inductor_meta["grid_type"],
         "num_warps": config.num_warps,
@@ -354,7 +358,11 @@ def _is_alias(symbol: str, body: list[ast.stmt]) -> bool:
 def _return_entry(node: ast.expr, tensor_args: list[str], symbols: set[str]) -> Any:
     if isinstance(node, ast.Constant) and node.value is None:
         return None
-    if isinstance(node, ast.Name) and (node.id in symbols or _SYMBOL.match(node.id)):
+    # A symbolic size, or an expression of them (``s2 // 2``) saved for
+    # backward. Neither is passed on: the backward recomputes what it uses from
+    # tensor shapes, and _parse rejects a saved size it would read instead.
+    names = [n.id for n in ast.walk(node) if isinstance(n, ast.Name)]
+    if names and all(n in symbols or _SYMBOL.match(n) for n in names):
         return ("sym",)
     base = node
     if isinstance(node, ast.Call) and ast.unparse(node.func) == "reinterpret_tensor":

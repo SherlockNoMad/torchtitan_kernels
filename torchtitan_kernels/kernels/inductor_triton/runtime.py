@@ -142,7 +142,8 @@ class FrozenTritonKernel:
         self.grid = grid
         self.constexprs = constexprs
         # Match the options Inductor compiles with (triton_heuristics
-        # _create_compile_options): no debug asserts, no overflow sanitizer.
+        # _create_compile_options): no overflow sanitizer, and debug asserts
+        # only where ``options`` turns them on (bounds checks on indices).
         self.launch_kwargs = {
             **constexprs,
             "num_warps": num_warps,
