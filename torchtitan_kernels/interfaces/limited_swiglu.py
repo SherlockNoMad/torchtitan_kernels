@@ -19,6 +19,10 @@ routed and shared.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/limited_swiglu``), compiled for
+      DeepSeek-V4's ``limit``.
 """
 
 import enum
@@ -26,6 +30,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.limited_swiglu import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -36,12 +43,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -79,10 +90,11 @@ def limited_swiglu(
         gate_up_T2F: ``w13``'s output, ``[T, 2, F]``: ``[:, 0]`` is the gate,
             ``[:, 1]`` the up projection.
         offsets: For routed experts, where each expert's rows end; rows past
-            ``offsets[-1]`` are padding. Native, like torchtitan's region,
-            computes every row and never reads it.
+            ``offsets[-1]`` are padding. Every backend, like torchtitan's
+            region, computes every row and never reads it.
         limit: The gate's upper bound and the up projection's bound.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"`` (DeepSeek-V4's
+            ``limit=10.0`` only).
 
     Returns:
         ``silu(gate_TF.clamp(max=limit)) * up_TF.clamp(-limit, limit)``,
@@ -91,8 +103,13 @@ def limited_swiglu(
 
     Raises:
         ValueError: An unknown backend, a mode the backend doesn't support
-            (deterministic, batch invariant), or inputs it doesn't support.
+            (deterministic, batch invariant), or inputs or scalars it doesn't
+            support.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_limited_swiglu(gate_up_T2F, offsets=offsets, limit=limit)
+    if backend == Backend.NATIVE.value:
+        return native_limited_swiglu(gate_up_T2F, offsets=offsets, limit=limit)
+    _NUMERICS[backend].check()
+    (out_TF,) = _INDUCTOR_TRITON_REGION(gate_up_T2F, limit=limit)
+    return out_TF
