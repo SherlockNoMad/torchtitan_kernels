@@ -74,6 +74,13 @@ from triton.runtime.driver import driver
 _GENERATE = "torchtitan_kernels.kernels.inductor_triton.generate"
 _MAX_Y_GRID = 65535  # torch._inductor.runtime.runtime_utils.get_max_y_grid
 
+
+def _cdiv(a: int, b: int) -> int:
+    # Not triton.cdiv: a ConstexprFunction, about 1 us per call from Python,
+    # and a launch grid takes up to 4.
+    return -(-a // b)
+
+
 # One namespace per backend, so two backends can each implement an op.
 _OP_NAMESPACE = "torchtitan_kernels_inductor_triton"
 
@@ -191,28 +198,28 @@ class FrozenTritonKernel:
             # A program per R0_BLOCK of the scanned dim, per scanned row.
             r = args[self._numel_index["r0_numel"]]
             return (
-                triton.cdiv(r, self.constexprs["R0_BLOCK"]),
+                _cdiv(r, self.constexprs["R0_BLOCK"]),
                 args[self._numel_index["xnumel"]],
             )
         if self.grid == "MixOrderReductionGrid":
             # A program per RSPLIT_SIZE rows; it adds their column partial sums
             # into its row of the wrapper's workspace.
             return (
-                triton.cdiv(
+                _cdiv(
                     args[self._numel_index["xnumel"]], self.constexprs["RSPLIT_SIZE"]
                 ),
             )
-        x = triton.cdiv(args[self._numel_index["xnumel"]], self.constexprs["XBLOCK"])
+        x = _cdiv(args[self._numel_index["xnumel"]], self.constexprs["XBLOCK"])
         if self.grid == "Grid1D":
             return (x,)
-        y = triton.cdiv(args[self._numel_index["ynumel"]], self.constexprs["YBLOCK"])
+        y = _cdiv(args[self._numel_index["ynumel"]], self.constexprs["YBLOCK"])
         if self.grid == "Grid2D":
             return (x, y)
         # Grid2DWithYZOverflow: y blocks beyond the CUDA y-grid limit spill
         # into z; the kernel recombines them as program_id(1) + program_id(2) *
         # num_programs(1).
-        z = triton.cdiv(y, _MAX_Y_GRID)
-        return (x, 0 if z == 0 else triton.cdiv(y, z), z)
+        z = _cdiv(y, _MAX_Y_GRID)
+        return (x, 0 if z == 0 else _cdiv(y, z), z)
 
     def run(self, *args: Any) -> None:
         # The arguments are all fake or all real (under fake mode the wrapper
