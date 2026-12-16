@@ -28,6 +28,10 @@ compress_ratio``.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/sparse_indexer_kl``). Its loss sums in
+      Inductor's order, so it isn't bitwise with native.
 """
 
 import enum
@@ -35,6 +39,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.sparse_indexer_kl import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -46,6 +53,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -54,6 +62,9 @@ _NUMERICS: dict[str, Numerics] = {
     # The loss sums over tokens, so it is not batch invariant.
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=False
     ),
 }
 
@@ -102,7 +113,7 @@ def sparse_indexer_kl(
         logits_TK: The indexer scores, ``[T, K]`` fp32, -inf in unusable slots.
         slot_valid_TK: True for a usable, non-padding slot, ``[T, K]`` bool.
         mass_weighted: Weight the KL by ``p_TK`` instead of ``t_TK``.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         The summed KL, a fp32 scalar, forward and backward, with the numerics
@@ -114,6 +125,17 @@ def sparse_indexer_kl(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_sparse_indexer_kl(
-        p_TK, t_TK, logits_TK, slot_valid_TK, mass_weighted=mass_weighted
+    if backend == Backend.NATIVE.value:
+        return native_sparse_indexer_kl(
+            p_TK, t_TK, logits_TK, slot_valid_TK, mass_weighted=mass_weighted
+        )
+    _NUMERICS[backend].check()
+    # The unweighted KL doesn't read p_TK, so its kernels don't take it.
+    (kl,) = _INDUCTOR_TRITON_REGION(
+        p_TK if mass_weighted else None,
+        t_TK,
+        logits_TK,
+        slot_valid_TK,
+        mass_weighted=mass_weighted,
     )
+    return kl

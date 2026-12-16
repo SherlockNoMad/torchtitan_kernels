@@ -11,8 +11,9 @@ import unittest
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import sparse_indexer_kl as op
+from torchtitan_kernels.kernels.inductor_triton.sparse_indexer_kl import REGION
 
 # (num_tokens, dims, mass_weighted): every model's dims at a few token counts,
 # with the default (unweighted) KL, and once mass weighted.
@@ -28,13 +29,14 @@ class TestSparseIndexerKl(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_sparse_indexer_kl)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
 
     def model_case(self, model, dims, num_tokens):
         return (num_tokens, dims, False)
 
     def make_inputs(self, case, seed=0):
-        num_tokens, dims, _ = case
+        num_tokens, dims, mass_weighted = case
         num_slots = dims["K"]
         torch.manual_seed(seed)
         # Usable slots first: early tokens of a document have fewer candidates.
@@ -62,11 +64,55 @@ class TestSparseIndexerKl(OpContract, unittest.TestCase):
         t_TK = p_TK / p_TK.sum(dim=-1, keepdim=True).clamp_min(tiny)
         # The summed loss is divided by the step's token count.
         grad_loss = torch.rand((), device="cuda") / num_tokens
+        # The unweighted KL doesn't read p_TK; the kernels take None for it.
+        p_TK = p_TK if mass_weighted else None
         return [p_TK, t_TK, logits_TK, slot_valid_TK], [grad_loss]
 
     def scalars(self, case):
         _, _, mass_weighted = case
         return dict(mass_weighted=mass_weighted)
+
+    def unsupported_inputs(self, backend):
+        p_TK, t_TK, logits_TK, slot_valid_TK = self.make_inputs(CASES[0])[0]
+        return [
+            [p_TK, t_TK.double(), logits_TK.double(), slot_valid_TK],
+            [p_TK, t_TK, logits_TK, slot_valid_TK.int()],
+            [p_TK, t_TK, logits_TK.t().contiguous().t(), slot_valid_TK],
+            # Inductor compiles each symbolic size as >= 2.
+            [p_TK, t_TK[:1], logits_TK[:1], slot_valid_TK[:1]],
+        ]
+
+    def test_int64_indexing(self):
+        # Shapes only: meta tensors. At 1M tokens Kimi K3.1's 2048 slots
+        # span 2^31 elements, past the int32 guards.
+        num_tokens, num_slots = 2**20, 2048
+        # The unweighted KL doesn't read p_TK: the interface passes None.
+        primals = [None] + [
+            torch.empty(num_tokens, num_slots, device="meta") for _ in range(2)
+        ]
+        primals.append(
+            torch.empty(num_tokens, num_slots, device="meta", dtype=torch.bool)
+        )
+        spec = REGION.specialization(primals, mass_weighted=False)
+        self.assertEqual(spec, "fp32_int64_indexing")
+
+    def test_inductor_triton_close_to_native(self):
+        # Not bitwise: Inductor's sums (each token's softmax, the loss over
+        # every slot) add in their own order. The loss agrees to fp32
+        # rounding; the gradient, relative to its largest entry.
+        for case in self.CASES:
+            with self.subTest(case=case):
+                primals, tangents = self.make_inputs(case)
+                kw = self.scalars(case)
+                got_kl, got_grad = forward_backward(
+                    self._op, primals, tangents, backend="inductor_triton", **kw
+                )
+                want_kl, want_grad = forward_backward(
+                    self.NATIVE, primals, tangents, **kw
+                )
+                torch.testing.assert_close(got_kl, want_kl, rtol=1e-5, atol=0)
+                atol = 1e-6 * want_grad.abs().max().item()
+                torch.testing.assert_close(got_grad, want_grad, rtol=1.3e-6, atol=atol)
 
     def torchtitan_reference(self):
         from torchtitan.models.deepseek_v4.compressor import SparseIndexerLoss
