@@ -20,8 +20,8 @@ An op's test case subclasses ``OpContract`` and ``unittest.TestCase`` and sets:
 - optionally ``model_case(model, dims, num_tokens)`` (the case a model runs,
   for benchmarks; the default is ``(num_tokens, dims)``), ``scalars(case)``
   (the non-tensor arguments the op takes by
-  keyword, such as an epsilon; passed to ``OP``, ``NATIVE`` and the torchtitan
-  reference), ``torchtitan_reference()`` (the torchtitan function the native
+  keyword, such as an epsilon; passed to ``OP``, ``NATIVE``, ``REGION`` and
+  the torchtitan reference), ``torchtitan_reference()`` (the torchtitan function the native
   reference copies, or None if torchtitan isn't installed), and
   ``unsupported_inputs(backend)`` (primals that backend must reject).
 
@@ -240,8 +240,9 @@ class OpContract:
         if region is None:
             self.skipTest("no inductor_triton backend")
         primals, tangents = self.make_inputs(self.CASES[0])
-        spec = region.specialization(primals)
-        primals = [p.detach() for p in primals]
+        spec = region.specialization(primals, **self.scalars(self.CASES[0]))
+        # The custom ops take the tensors; the specialization holds the rest.
+        primals = [p.detach() for p in primals if isinstance(p, torch.Tensor)]
         forward_outputs = region.forward_op(spec, primals)
         checks = [(region.forward_op, (spec, primals))]
         tangent_outputs = region.specializations[spec].TANGENTS

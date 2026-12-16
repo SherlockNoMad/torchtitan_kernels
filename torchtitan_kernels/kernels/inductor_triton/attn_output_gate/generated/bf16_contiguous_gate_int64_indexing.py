@@ -26,6 +26,7 @@ OUTPUTS = [0]
 TANGENTS = [0]
 GRADS = [0, 1]
 GUARDS = []
+SCALARS = {}
 
 
 # Topologically Sorted Source Nodes: [sigmoid, mul], Original ATen: [aten.sigmoid, aten.mul]

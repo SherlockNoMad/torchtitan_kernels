@@ -113,10 +113,16 @@ The reference is the op's native backend. `generate` compiles it with `torch.com
 generator: for each specialization in a kernel's `recipe.py`, it compiles the
 reference with every input dim dynamic, captures Inductor's forward and
 backward wrapper code and Triton kernels, writes them as one standalone module
-in `generated/`, and tunes each kernel's launch configs (below). The recipe sets the Inductor config and any
+in `generated/` (with a copy of each `torch._inductor` Triton helper the
+kernels call, such as `div_floor_integer`, so the module doesn't import
+`torch._inductor`), and tunes each kernel's launch configs (below). The recipe sets the Inductor config and any
 extra decompositions; `attn_output_gate` uses `strict_pointwise`, which
-makes Inductor round and compute as eager does, and a `sigmoid_backward` that
-rounds as ATen's does. The tool then checks the frozen module bitwise against
+makes Inductor round and compute as eager does. For every recipe, `generate`
+also multiplies and divides a bf16 or fp16 tensor by a Python scalar in fp32,
+as eager does (`strict_pointwise` alone rounds the scalar to bf16 first), and
+computes the fp32 `tanh`, `sigmoid` and `silu` backward with eager's
+formulas, fma included (`strict_pointwise` alone orders and rounds them
+differently). The tool then checks the frozen module bitwise against
 the compiled reference on the same inputs, checks the backend's `is_bitwise`
 claim against native at several token counts, and records the
 target, the Inductor config, the decompositions, and file hashes in
@@ -132,12 +138,19 @@ At run time no Dynamo, AOTAutograd, or Inductor runs: the op's forward
 and backward are two custom ops that launch the frozen Triton kernels with
 configs fixed at generation time; nothing tunes at load or run time. That makes the kernel deterministic, identical on every rank,
 and stable across PyTorch upgrades; only a Triton or GPU change can change its
-numerics, which is why `manifest.json` pins both.
+numerics, which is why `manifest.json` pins both. A reduction kernel is also
+compiled with exactly the argument specializations Inductor used
+(`do_not_specialize` for the sizes and strides it left unspecialized): Triton
+would otherwise specialize a size on its value (a multiple of 16) at launch,
+which can change the order in which the reduction adds, and so its bits, with
+the token count. Pointwise kernels keep Triton's specializations, which change
+only their speed.
 
 ### Shapes
 
 `generate` compiles every input dim symbolic (a recipe can pin some with
-`STATIC_DIMS`), so a specialization covers every value of them, as a
+`STATIC_DIMS`, or for one specialization with `SPECIALIZATION_STATIC_DIMS`), so
+a specialization covers every value of them, as a
 hand-written kernel that takes sizes as runtime arguments does; in practice
 an op needs one specialization per dtype and input layout, plus one compiled
 at 2^31 elements, where Inductor indexes with int64, for inputs that big
@@ -151,7 +164,24 @@ Inductor assumes, and must satisfy the guards the compile recorded, which the
 runtime checks at each call: int32 indexing (`s47*s50*s77 <= 2147483647`),
 divisibility of a size Inductor splits, and the like. A kernel whose index
 math would divide by a symbolic size can ask Inductor for 2D tiling
-(`triton.prefer_nd_tiling`) to avoid it.
+(`triton.prefer_nd_tiling`) to avoid it. A reduction over a dim every model
+fixes runs faster compiled with that dim static (Inductor can keep a row in
+registers), so a recipe can pin it in one specialization and keep a dynamic one
+for inputs where it differs.
+
+### Scalar arguments
+
+A reference's non-tensor arguments (an `eps`, `alpha` and `limit`, a list of
+split sizes) compile as constants, as Inductor compiles Python scalars, so the
+kernels hold their values. A recipe case passes them as the op's tests do:
+positional ones among what `make_primals` returns, keyword ones as the case's
+`scalars` (`scalars={"alpha": 1.702, "limit": 7.0}`). Each generated module
+records them (`SCALARS`). The interface calls the region with the arguments it
+passes native, and a specialization runs only a call with exactly its scalars
+(same type, equal value); any other value raises `ValueError`. A recipe
+therefore has one specialization per set of values its models use. An
+optional tensor argument passed as None is such a constant too: a call with
+a tensor there needs a specialization compiled with one.
 
 ### Launch configs
 
@@ -165,9 +195,11 @@ replays with L2 flushed), keeping only configs whose output is bitwise
 identical to Inductor's config's. The kernel gets the config whose worst
 slowdown against the fastest at any tuned shape is smallest; for
 `attn_output_gate`'s kernels, 0-3.6% from 4k to 256k tokens, so per-size
-configs wouldn't pay for themselves. Pointwise kernels are tuned; a kernel with other
-block-size constexprs, such as a reduction's `R0_BLOCK`, keeps Inductor's
-config, since those set its summation order.
+configs wouldn't pay for themselves. Looped reductions are tuned the same way,
+but their tile sizes and `num_warps` can change the order in which Triton adds,
+so the bitwise check does more work there: it keeps only the configs that add
+in Inductor's order at every tuned shape.
+Persistent reductions and scans keep Inductor's config.
 
 Timing noise decides between near-equal configs, so tuning twice can pick
 different ones. Regenerating therefore keeps the config of every tuned kernel
@@ -193,7 +225,14 @@ sha256 in `manifest.json` when the kernel loads.
   launch. Shipping the compiled binaries would remove that step.
 - The `inductor_triton` backend supports references whose Inductor output is Triton
   kernels only (no extern calls such as matmuls), with 1D or 2D grids, and whose
-  outputs and gradients do not alias their inputs.
+  outputs do not alias their inputs, and whose gradients do not alias the
+  backward's inputs, except a gradient that is a tangent itself (`x`'s in
+  `x + f(y)`), which is passed on as eager autograd does.
+- Inductor runs every op on a complex tensor as an ATen call, so `generate`
+  rewrites complex `mul` (rounded as eager's, with the same FMAs), `conj`,
+  `index`, `view` and `slice` as float ops on `view_as_real` views; a complex
+  input is passed to the kernels as its `view_as_real`. Other complex ops, and
+  complex outputs or gradients, are unsupported.
 - Inductor's caches key on the graph, not on custom decompositions, so
   `generate` compiles into an empty cache directory.
 
