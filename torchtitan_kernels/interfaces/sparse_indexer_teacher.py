@@ -27,6 +27,8 @@ compress_ratio``.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/sparse_indexer_teacher``).
 """
 
 import enum
@@ -34,6 +36,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.sparse_indexer_teacher import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -45,6 +50,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -52,6 +58,9 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=True
     ),
 }
 
@@ -94,7 +103,7 @@ def sparse_indexer_teacher(
         valid_TK: True for a usable, non-padding slot, ``[T, K]`` bool.
         softmax_scale: The main attention's softmax scale.
         num_heads: The number of attention heads over all TP ranks.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         The target weights, ``[T, K]`` fp32, 0 in unusable slots, with the
@@ -106,10 +115,10 @@ def sparse_indexer_teacher(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_sparse_indexer_teacher(
-        logits_THK,
-        attn_lse_TH,
-        valid_TK,
-        softmax_scale=softmax_scale,
-        num_heads=num_heads,
-    )
+    args = (logits_THK, attn_lse_TH, valid_TK)
+    scalars = dict(softmax_scale=softmax_scale, num_heads=num_heads)
+    if backend == Backend.NATIVE.value:
+        return native_sparse_indexer_teacher(*args, **scalars)
+    _NUMERICS[backend].check()
+    (p_TK,) = _INDUCTOR_TRITON_REGION(*args, **scalars)
+    return p_TK

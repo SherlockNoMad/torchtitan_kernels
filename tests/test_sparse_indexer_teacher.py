@@ -13,6 +13,7 @@ import torch
 
 from contract import OpContract
 from torchtitan_kernels.interfaces import sparse_indexer_teacher as op
+from torchtitan_kernels.kernels.inductor_triton.sparse_indexer_teacher import REGION
 
 # Each flavor's softmax_scale: the main attention's, 1 / sqrt(query-key head
 # dim) (DeepSeek-V4's 512-wide heads; Kimi's 128 + 64 MLA query-key dims).
@@ -39,6 +40,7 @@ class TestSparseIndexerTeacher(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_sparse_indexer_teacher)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
 
     def model_case(self, model, dims, num_tokens):
@@ -70,6 +72,20 @@ class TestSparseIndexerTeacher(OpContract, unittest.TestCase):
         return dict(
             softmax_scale=SOFTMAX_SCALES[model], num_heads=op.MODEL_DIMS[model]["H"]
         )
+
+    def test_inductor_triton_close_to_native(self):
+        # Not bitwise: the sum over heads adds in Inductor's order. Every term
+        # is positive, so each order is within H * 2^-24 (H <= 128) of the
+        # exact sum, relative.
+        for case in self.CASES:
+            with self.subTest(case=case):
+                primals, _ = self.make_inputs(case)
+                kw = self.scalars(case)
+                got = op.sparse_indexer_teacher(
+                    *primals, backend="inductor_triton", **kw
+                )
+                want = op.native_sparse_indexer_teacher(*primals, **kw)
+                torch.testing.assert_close(got, want, rtol=2**-16, atol=0)
 
     def torchtitan_reference(self):
         from torchtitan.models.deepseek_v4.compressor import (
