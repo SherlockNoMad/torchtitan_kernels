@@ -44,7 +44,8 @@ constants, indexing the tensor arguments; default none),
 specialization alone, e.g. a dim every model fixes, next to a dynamic
 specialization for the rest; default none), ``SPECIALIZATION_MIN_SIZES``
 (specialization name -> ``{(input index, dim): size}``: that specialization
-runs only inputs at least this large there; default none) and
+compiles knowing those dims are at least this large, and runs only such
+inputs; default none) and
 ``DECOMPOSITIONS`` (aten op ->
 decomposition, on top of Inductor's and ``_SCALAR_DECOMPOSITIONS``, e.g. to
 round as an eager kernel does; default none). A case is ``make_primals``
@@ -924,15 +925,10 @@ def _render(
         if names - symbols:
             raise _Unsupported(f"a gradient view uses sizes no input binds: {names}")
     guards = _guards(shape_env, symbols)
+    # Dynamo compiled these dims symbolic (mark_dynamic), bounded below.
     min_sizes = getattr(recipe, "SPECIALIZATION_MIN_SIZES", {}).get(spec, {})
     for (index, dim), size in min_sizes.items():
-        entry = inputs[index][0][dim]
-        if not isinstance(entry, str):
-            raise SystemExit(
-                f"{spec}: SPECIALIZATION_MIN_SIZES sets input {index} dim {dim}, "
-                f"which compiled static ({entry})"
-            )
-        guards.append(f"{entry} >= {size}")
+        guards.append(f"{inputs[index][0][dim]} >= {size}")
     scalars = runtime.call_scalars(args, kwargs)
     if not all(_is_constant(v) for v in scalars.values()):
         raise _Unsupported(
@@ -1113,13 +1109,20 @@ def _generate_specialization(
     args, kwargs = _reference_args(recipe, case)
     primals = _tensors(args)
     # Every dim dynamic unless the recipe pins it; maybe_mark_dynamic lets
-    # Dynamo keep a dim static where the code needs its value.
+    # Dynamo keep a dim static where the code needs its value. A dim with a
+    # minimum size compiles knowing it (e.g. Inductor computes a softmax's max
+    # and sum in one pass only over a reduction it can prove long enough).
     static = set(getattr(recipe, "STATIC_DIMS", ())) | set(
         getattr(recipe, "SPECIALIZATION_STATIC_DIMS", {}).get(spec, ())
     )
+    min_sizes = getattr(recipe, "SPECIALIZATION_MIN_SIZES", {}).get(spec, {})
+    if both := static & set(min_sizes):
+        raise SystemExit(f"{spec}: SPECIALIZATION_MIN_SIZES sets static dims {both}")
     for index, primal in enumerate(primals):
         for dim in range(primal.dim()):
-            if (index, dim) not in static:
+            if (index, dim) in min_sizes:
+                torch._dynamo.mark_dynamic(primal, dim, min=min_sizes[index, dim])
+            elif (index, dim) not in static:
                 torch._dynamo.maybe_mark_dynamic(primal, dim)
     known = {id(m) for m in PyCodeCache.modules}
 
