@@ -11,18 +11,21 @@ import unittest
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import gdn_gate as op
-
-# Models that keep A_log and dt_bias in bf16 (the others keep them in fp32).
-_BF16_PARAMS = {"Qwen3.8-Flash-Next 125B-A6B-text", "Qwen4 35B-A3B"}
+from torchtitan_kernels.kernels.inductor_triton.gdn_gate import recipe, REGION
 
 # (num_tokens, dims, A_log and dt_bias dtype): every model's dims at a few
 # token counts.
 CASES = [
-    (t, dims, torch.bfloat16 if model in _BF16_PARAMS else torch.float32)
+    (t, dims, op.PARAM_DTYPES[model])
     for model, dims in op.MODEL_DIMS.items()
     for t in (256, 129, 2)
+] + [
+    # Above the large-token specializations' boundary, so the batch-invariance
+    # test compares token outputs across it.
+    (recipe.LARGE_TOKENS + 4, {"H": 16}, dtype)
+    for dtype in (torch.float32, torch.bfloat16)
 ]
 
 
@@ -31,37 +34,53 @@ class TestGdnGate(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_gdn_gate)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
     NON_TOKEN_PRIMALS = (2, 3)  # A_log_H, dt_bias_H
 
     def model_case(self, model, dims, num_tokens):
-        return (
-            num_tokens,
-            dims,
-            torch.bfloat16 if model in _BF16_PARAMS else torch.float32,
-        )
+        return (num_tokens, dims, op.PARAM_DTYPES[model])
 
     def make_inputs(self, case, seed=0):
         num_tokens, dims, param_dtype = case
         num_heads = dims["H"]
         torch.manual_seed(seed)
         kw = dict(device="cuda", dtype=torch.bfloat16)
-        a_TH = torch.randn(num_tokens, num_heads, **kw).requires_grad_(True)
-        b_TH = torch.randn(num_tokens, num_heads, **kw).requires_grad_(True)
-        # torchtitan's A_log init: log(uniform(0.01, 16)); dt_bias starts at 1.
-        A_log_H = torch.empty(num_heads, device="cuda").uniform_(0.01, 16.0).log_()
-        dt_bias_H = 1.0 + 0.5 * torch.randn(num_heads, device="cuda")
-        primals = [
-            a_TH,
-            b_TH,
-            A_log_H.to(param_dtype).requires_grad_(True),
-            dt_bias_H.to(param_dtype).requires_grad_(True),
-        ]
+        primals = recipe.make_primals(
+            num_tokens=num_tokens, num_heads=num_heads, param_dtype=param_dtype
+        )
         tangents = [
             torch.randn(num_tokens, num_heads, device="cuda"),  # g_TH is fp32
             torch.randn(num_tokens, num_heads, **kw),
         ]
         return primals, tangents
+
+    def unsupported_inputs(self, backend):
+        a_TH, b_TH, A_log_H, dt_bias_H = self.make_inputs(CASES[0])[0]
+        return [
+            [a_TH.float(), b_TH, A_log_H, dt_bias_H],
+            [a_TH, b_TH, A_log_H.half(), dt_bias_H.half()],
+            # Mixed parameter dtypes: no model has them.
+            [a_TH, b_TH, A_log_H, dt_bias_H.bfloat16()],
+            [a_TH.t().contiguous().t(), b_TH, A_log_H, dt_bias_H],
+        ]
+
+    def test_inductor_triton_close_to_native(self):
+        # The outputs and a_TH's and b_TH's gradients are per token and match
+        # native bit for bit. The parameter gradients sum over tokens in
+        # Inductor's order: they agree to fp32 rounding, relative to each
+        # one's largest entry (sums near 0 cancel).
+        for case in self.CASES:
+            with self.subTest(case=case):
+                primals, tangents = self.make_inputs(case)
+                got = forward_backward(
+                    op.gdn_gate, primals, tangents, backend="inductor_triton"
+                )
+                want = forward_backward(op.native_gdn_gate, primals, tangents)
+                self.assert_bitwise(got[:4], want[:4])
+                for g, w in zip(got[4:], want[4:], strict=True):
+                    atol = 1e-5 * w.abs().max().item()
+                    torch.testing.assert_close(g, w, rtol=1.3e-6, atol=atol)
 
     def torchtitan_reference(self):
         from torchtitan.models.common.attention.gdn import InnerGDN

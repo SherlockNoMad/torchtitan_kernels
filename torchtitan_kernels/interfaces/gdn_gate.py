@@ -20,6 +20,9 @@ of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/gdn_gate``).
 """
 
 import enum
@@ -27,6 +30,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.gdn_gate import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, including observed tensor-parallel cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -50,9 +56,18 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
     "Qwen4 35B-A3B": {"H": 32},
 }
 
+# The dtype each model keeps A_log_H and dt_bias_H in.
+PARAM_DTYPES: dict[str, torch.dtype] = {
+    model: torch.bfloat16
+    if model in ("Qwen3.8-Flash-Next 125B-A6B-text", "Qwen4 35B-A3B")
+    else torch.float32
+    for model in MODEL_DIMS
+}
+
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -60,6 +75,11 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # The parameter gradients' sums over tokens add in Inductor's order; the
+    # outputs and the gradients of a_TH and b_TH are per token.
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=True
     ),
 }
 
@@ -98,7 +118,7 @@ def gdn_gate(
         b_TH: The update-gate projection, ``[T, H]``.
         A_log_H: The log decay rate per head, ``[H]``.
         dt_bias_H: The decay bias per head, ``[H]``.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         ``(g_TH, beta_TH)``: ``-exp(A_log_H) * softplus(a_TH + dt_bias_H)`` in
@@ -111,4 +131,8 @@ def gdn_gate(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_gdn_gate(a_TH, b_TH, A_log_H, dt_bias_H)
+    if backend == Backend.NATIVE.value:
+        return native_gdn_gate(a_TH, b_TH, A_log_H, dt_bias_H)
+    _NUMERICS[backend].check()
+    g_TH, beta_TH = _INDUCTOR_TRITON_REGION(a_TH, b_TH, A_log_H, dt_bias_H)
+    return g_TH, beta_TH
