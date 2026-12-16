@@ -745,16 +745,57 @@ def _render(
             grad_entries[i] = ("tangent", tangent_names.index(e[1]))
     if any(e is not None and e[0] not in ("out", "tangent") for e in grad_entries):
         raise _Unsupported("gradients that alias the backward's inputs")
+    # Gradients that are views of one buffer (cat's backward writes one
+    # gradient and slices it into each input's) can't each be a custom op's
+    # output: the backward returns the buffer once, and the runtime rebuilds
+    # each view from it, so they alias as eager's do.
+    views = {}  # input index -> (buffer, sizes, strides, storage offset)
+    for i, e in enumerate(grad_entries):
+        node = ast.parse(e[1], mode="eval").body if e and e[0] == "out" else None
+        if (
+            isinstance(node, ast.Call)
+            and ast.unparse(node.func) == "reinterpret_tensor"
+        ):
+            base, sizes, strides, offset = node.args
+            views[i] = (
+                ast.unparse(base),
+                tuple(_int_or_expr(ast.unparse(s)) for s in sizes.elts),
+                tuple(_int_or_expr(ast.unparse(s)) for s in strides.elts),
+                _int_or_expr(ast.unparse(offset)),
+            )
+    # Buffers another gradient also reads, as a view or whole.
+    bases = [view[0] for view in views.values()] + [
+        e[1]
+        for i, e in enumerate(grad_entries)
+        if e and e[0] == "out" and i not in views
+    ]
+    views = {i: view for i, view in views.items() if bases.count(view[0]) > 1}
+    # The runtime takes a view's storage offset from the buffer's start.
+    allocated = {
+        s.targets[0].id
+        for s in ([] if backward is None else backward.body)
+        if isinstance(s, ast.Assign)
+        and isinstance(s.value, ast.Call)
+        and ast.unparse(s.value.func) == "empty_strided_cuda"
+    }
+    if any(view[0] not in allocated for view in views.values()):
+        raise _Unsupported("gradients that are views of a buffer's view")
     grad_outs, grad_index = _unique(
-        [e[1] for e in grad_entries if e is not None and e[0] == "out"]
+        [
+            views[i][0] if i in views else e[1]
+            for i, e in enumerate(grad_entries)
+            if e is not None and e[0] == "out"
+        ]
     )
     grads, k = [], 0
-    for e in grad_entries:
+    for i, e in enumerate(grad_entries):
         if e is None or e[0] == "tangent":
             grads.append(e)
-        else:
-            grads.append(grad_index[k])
-            k += 1
+            continue
+        grads.append(
+            ("view", grad_index[k], *views[i][1:]) if i in views else grad_index[k]
+        )
+        k += 1
 
     def derivation_lines(graph: _Graph) -> list[str]:
         return [f"{s} = {e}" for s, e in graph.derivations.items()]
@@ -862,6 +903,19 @@ def _render(
         for e in (*sizes, *strides, offset)
         if isinstance(e, str) and e.isidentifier()
     }
+    for g in grads:
+        entries = (
+            (*g[2], *g[3], g[4]) if isinstance(g, tuple) and g[0] == "view" else ()
+        )
+        names = {
+            n.id
+            for e in entries
+            if isinstance(e, str)
+            for n in ast.walk(ast.parse(e, mode="eval"))
+            if isinstance(n, ast.Name)
+        }
+        if names - symbols:
+            raise _Unsupported(f"a gradient view uses sizes no input binds: {names}")
     guards = _guards(shape_env, symbols)
     min_sizes = getattr(recipe, "SPECIALIZATION_MIN_SIZES", {}).get(spec, {})
     for (index, dim), size in min_sizes.items():
@@ -1021,11 +1075,10 @@ def _frozen_forward_backward(
         if module.TANGENTS
         else []
     )
-    return [outputs[i] for i in module.OUTPUTS] + [
-        tangents[g[1]] if isinstance(g, tuple) else grad_outs[g]
-        for g in module.GRADS
-        if g is not None
-    ]
+    grads = runtime.gradients(
+        module, runtime.compile_views(module), primals, grad_outs, tangents
+    )
+    return [outputs[i] for i in module.OUTPUTS] + [g for g in grads if g is not None]
 
 
 def _check_unaliased(
