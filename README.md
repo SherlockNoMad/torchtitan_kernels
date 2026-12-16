@@ -116,7 +116,9 @@ backward wrapper code and Triton kernels, writes them as one standalone module
 in `generated/`, and tunes each kernel's launch configs (below). The recipe sets the Inductor config and any
 extra decompositions; `attn_output_gate` uses `strict_pointwise`, which
 makes Inductor round and compute as eager does, and a `sigmoid_backward` that
-rounds as ATen's does. The tool then checks the frozen module bitwise against
+rounds as ATen's does. For every recipe, `generate` also multiplies and
+divides a bf16 or fp16 tensor by a Python scalar in fp32, as eager does
+(`strict_pointwise` alone rounds the scalar to bf16 first). The tool then checks the frozen module bitwise against
 the compiled reference on the same inputs, checks the backend's `is_bitwise`
 claim against native at several token counts, and records the
 target, the Inductor config, the decompositions, and file hashes in
@@ -152,6 +154,20 @@ runtime checks at each call: int32 indexing (`s47*s50*s77 <= 2147483647`),
 divisibility of a size Inductor splits, and the like. A kernel whose index
 math would divide by a symbolic size can ask Inductor for 2D tiling
 (`triton.prefer_nd_tiling`) to avoid it.
+
+### Scalar arguments
+
+A reference's non-tensor arguments (an `eps`, `alpha` and `limit`, a list of
+split sizes) compile as constants, as Inductor compiles Python scalars, so the
+kernels hold their values. A recipe case passes them as the op's tests do:
+positional ones among what `make_primals` returns, keyword ones as the case's
+`scalars` (`scalars={"alpha": 1.702, "limit": 7.0}`). Each generated module
+records them (`SCALARS`). The interface calls the region with the arguments it
+passes native, and a specialization runs only a call with exactly its scalars
+(same type, equal value); any other value raises `ValueError`. A recipe
+therefore has one specialization per set of values its models use. An
+optional tensor argument passed as None is such a constant too: a call with
+a tensor there needs a specialization compiled with one.
 
 ### Launch configs
 
