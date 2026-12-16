@@ -117,10 +117,12 @@ in `generated/` (with a copy of each `torch._inductor` Triton helper the
 kernels call, such as `div_floor_integer`, so the module doesn't import
 `torch._inductor`), and tunes each kernel's launch configs (below). The recipe sets the Inductor config and any
 extra decompositions; `attn_output_gate` uses `strict_pointwise`, which
-makes Inductor round and compute as eager does, and a `sigmoid_backward` that
-rounds as ATen's does. For every recipe, `generate` also multiplies and
-divides a bf16 or fp16 tensor by a Python scalar in fp32, as eager does
-(`strict_pointwise` alone rounds the scalar to bf16 first), and decomposes an
+makes Inductor round and compute as eager does. For every recipe, `generate`
+also multiplies and divides a bf16 or fp16 tensor by a Python scalar in fp32,
+as eager does (`strict_pointwise` alone rounds the scalar to bf16 first),
+computes the fp32 `tanh`, `sigmoid` and `silu` backward with eager's formulas,
+fma included (`strict_pointwise` alone orders and rounds them differently),
+and decomposes an
 integer `cummax` into max scans, which Inductor splits across programs (it
 can't split cummax's scan of values and indices, so it would call ATen's
 serial cummax kernel at large sizes). The tool then checks the frozen module bitwise against
