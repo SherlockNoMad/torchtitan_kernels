@@ -17,6 +17,9 @@ dims of each use in each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/muse_spark_rmsnorm``).
 """
 
 import enum
@@ -24,6 +27,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.muse_spark_rmsnorm import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor and use, unsharded (TP 1). attention_norm and
 # ffn_norm read the fp32 residual stream; the others take bf16 inputs.
@@ -40,6 +46,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -47,6 +54,11 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Inductor's reductions sum in another order than eager's; each row's
+    # output and input gradient still come from that row alone.
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=True
     ),
 }
 
@@ -90,7 +102,7 @@ def muse_spark_rmsnorm(
             norm without one.
         gain_center: Added to the weight; unused without a weight.
         eps: The RMSNorm epsilon.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         ``rms_norm(x_TD, (weight_D + gain_center).to(x_TD.dtype))``, ``[T, D]``
@@ -103,4 +115,12 @@ def muse_spark_rmsnorm(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_muse_spark_rmsnorm(x_TD, weight_D, gain_center=gain_center, eps=eps)
+    if backend == Backend.NATIVE.value:
+        return native_muse_spark_rmsnorm(
+            x_TD, weight_D, gain_center=gain_center, eps=eps
+        )
+    _NUMERICS[backend].check()
+    (output_TD,) = _INDUCTOR_TRITON_REGION(
+        x_TD, weight_D, gain_center=gain_center, eps=eps
+    )
+    return output_TD

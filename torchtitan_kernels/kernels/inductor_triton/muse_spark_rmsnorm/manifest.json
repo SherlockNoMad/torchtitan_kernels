@@ -1,0 +1,92 @@
+{
+  "reference": "torchtitan_kernels.interfaces.muse_spark_rmsnorm.native_muse_spark_rmsnorm",
+  "inductor_config": {
+    "strict_pointwise": true,
+    "triton.mix_order_reduction": true,
+    "triton.mix_order_reduction_non_strict_mode": true,
+    "triton.mix_order_reduction_split_size": 64
+  },
+  "decompositions": [],
+  "target": {
+    "gpu": "NVIDIA GB300",
+    "compute_capability": [
+      10,
+      3
+    ],
+    "triton": "3.9.0",
+    "torch": "2.17.0.dev20261215+cu132"
+  },
+  "specializations": {
+    "bf16_no_weight_8192": {
+      "file": "generated/bf16_no_weight_8192.py",
+      "sha256": "16e11a7910ce211df9c79bbd6bf5aa716e62272b592f563ed422e38859d18cba"
+    },
+    "bf16_no_weight_8192_int64_indexing": {
+      "file": "generated/bf16_no_weight_8192_int64_indexing.py",
+      "sha256": "83265f2f14a4aff2d76f1c1373c69616a4cd0ae3b978063d7007c3e51ae5064a",
+      "compile_case_sha256": "4201e758bca6deb5d2288de889160f4d5f8cf1ded1e23da9350d0bdc8dbc6ddc"
+    },
+    "bf16_no_weight": {
+      "file": "generated/bf16_no_weight.py",
+      "sha256": "17208383f3de5e9ad055301265ea1191d7937dcc058f4aa1bf3d8c683a9042ad",
+      "compile_case_sha256": "a461930fedc3a5ab150ebf0b84a1b6d1fa673236e6f1da62ac14342393f7e862"
+    },
+    "fp32_8192": {
+      "file": "generated/fp32_8192.py",
+      "sha256": "ffea345795d06fb7dc8c026fcd3854e24f201ca33317e126cba6b748a0c8a2e7"
+    },
+    "fp32_8192_int64_indexing": {
+      "file": "generated/fp32_8192_int64_indexing.py",
+      "sha256": "41add74a33a44bd1023896653651a7125a4758f2a001a9b4a6db894defa3996d",
+      "compile_case_sha256": "5bca1a0fa26112b4839937e72ce26ab21686b329bdf73ee8a5b5bda1309bdc47"
+    },
+    "fp32": {
+      "file": "generated/fp32.py",
+      "sha256": "8dba609d365b922c4ed245b620a3f599c8892907d293fc6570ab66acacdcf6ae",
+      "compile_case_sha256": "ade9e95899200bf4c69b88e699cca48f0f5a60c5d6202db46186e6b881f53343"
+    },
+    "bf16_no_weight_eps_1e-8_8192": {
+      "file": "generated/bf16_no_weight_eps_1e-8_8192.py",
+      "sha256": "18c4bd552d1082ff000048e6bc4e20881a4a66cbf19f5f2d7e29f8d3b2978a18"
+    },
+    "bf16_no_weight_eps_1e-8_8192_int64_indexing": {
+      "file": "generated/bf16_no_weight_eps_1e-8_8192_int64_indexing.py",
+      "sha256": "10fbe91b2140bb34dafbdaf577cbf0e6320653935c1d3be06f5ed567e8afb727",
+      "compile_case_sha256": "385ce768cd98f2c22e9ea538aa5fc68e6b8515a263e208651800a2d527a322f0"
+    },
+    "bf16_no_weight_eps_1e-8": {
+      "file": "generated/bf16_no_weight_eps_1e-8.py",
+      "sha256": "54c984146806d7c5405add848806352ed30353d21f2960926dd0e4631e2ba18c",
+      "compile_case_sha256": "a09d9b4eb6abccc331d1cbd8caf8f4965c6e686cb2d9c296cdc2645f1537ec81"
+    },
+    "bf16_4096": {
+      "file": "generated/bf16_4096.py",
+      "sha256": "5f44357866c46e557cb0d08218501b12b75372e5e37dcc1157f36c521835f3d0"
+    },
+    "bf16_4096_int64_indexing": {
+      "file": "generated/bf16_4096_int64_indexing.py",
+      "sha256": "e46b0589ecfd257f5f003303738b523ae7c47f17a9bf8b27546a9a75745b733d",
+      "compile_case_sha256": "9107d8e07aee615b813c76ebfb046599cdc461c0e3216fab40d1a1133bcdbce5"
+    },
+    "bf16": {
+      "file": "generated/bf16.py",
+      "sha256": "2523a39ea3ea3a95e5a2bee0a2e05d878e5ce6c5bb94fe69cf8519695be8d177",
+      "compile_case_sha256": "ad0e6a3ed3b1c28c0a86603b8cd8f6d60a0cb79135c253b6406011d0d29b2fe8"
+    },
+    "bf16_gain_center_0_8192": {
+      "file": "generated/bf16_gain_center_0_8192.py",
+      "sha256": "dbc6e6abe130514aae9651497e98fb2c3eabcb385ded23dd237053f0b3d50e1e"
+    },
+    "bf16_gain_center_0_8192_int64_indexing": {
+      "file": "generated/bf16_gain_center_0_8192_int64_indexing.py",
+      "sha256": "9063aa44902f21ea13ea4abbb24cdf2c60a0cc4ad2888868e3b2dcc4af6b4570",
+      "compile_case_sha256": "40b44f80dea0ce96f391c749dede28406f219651b8e412bcd8d62a5998fda9bc"
+    },
+    "bf16_gain_center_0": {
+      "file": "generated/bf16_gain_center_0.py",
+      "sha256": "daf366c9931773daa45a9cb6fcd5aeffc8058741f8a563c0a1f78bf7cf913bc0",
+      "compile_case_sha256": "f85270e9e3a08af5020628d164bf205374b0e51e47bc9d613096377672fb0a6e"
+    }
+  },
+  "tune_cases_sha256": "7e1ca6c8469ee5087354d61e6e8ddc49654b2e32970f283ba7a90a211ffc3f44"
+}

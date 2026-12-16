@@ -12,22 +12,18 @@ import unittest
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import muse_spark_rmsnorm as op
+from torchtitan_kernels.kernels.inductor_triton.muse_spark_rmsnorm import recipe, REGION
 
-# (num_tokens, use): every use's dims at a few token counts.
-CASES = [(t, use) for use in op.MODEL_DIMS for t in (256, 129, 2)]
-
-# Each use's input dtype, whether it has a weight, its gain_center and its eps, as
-# torchtitan builds them: attention_norm and ffn_norm read the fp32 residual
-# stream, the final norm reads it cast to bf16.
-_USES = {
-    "Muse Spark 816B-A42B tok_embeddings.norm": (torch.bfloat16, False, 1.0, 1e-5),
-    "Muse Spark 816B-A42B attention_norm/ffn_norm": (torch.float32, True, 1.0, 1e-5),
-    "Muse Spark 816B-A42B post_attention_norm": (torch.bfloat16, False, 1.0, 1e-8),
-    "Muse Spark 816B-A42B pre_expert_norm": (torch.bfloat16, True, 1.0, 1e-5),
-    "Muse Spark 816B-A42B norm": (torch.bfloat16, True, 0.0, 1e-5),
-}
+# (num_tokens, use, D or None for the use's own): every use's dims at a few
+# token counts, then a D no model uses (the dynamic specializations). Each
+# use's input dtype, weight, gain_center and eps are in recipe.USES:
+# attention_norm and ffn_norm read the fp32 residual stream, the final norm
+# reads it cast to bf16.
+CASES = [(t, use, None) for use in op.MODEL_DIMS for t in (256, 129, 2)] + [
+    (7, use, 40) for use in op.MODEL_DIMS
+]
 
 
 class TestMuseSparkRMSNorm(OpContract, unittest.TestCase):
@@ -35,33 +31,23 @@ class TestMuseSparkRMSNorm(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_muse_spark_rmsnorm)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
     NON_TOKEN_PRIMALS = (1,)  # weight_D
 
     def model_case(self, model, dims, num_tokens):
-        return (num_tokens, model)
+        return (num_tokens, model, None)
 
     def make_inputs(self, case, seed=0):
-        num_tokens, use = case
-        dim = op.MODEL_DIMS[use]["D"]
-        dtype, has_weight, gain_center, _ = _USES[use]
+        num_tokens, use, dim = case
+        dim = op.MODEL_DIMS[use]["D"] if dim is None else dim
         torch.manual_seed(seed)
-        x_TD = torch.randn(num_tokens, dim, device="cuda", dtype=dtype)
-        x_TD.requires_grad_(True)
-        weight_D = None
-        if has_weight:
-            # FSDP mixed precision hands the fp32 weight to forward in bf16. The
-            # effective weight, weight + gain_center, starts at one.
-            weight_D = (1.0 - gain_center) + 0.1 * torch.randn(
-                dim, device="cuda", dtype=torch.bfloat16
-            )
-            weight_D.requires_grad_(True)
-        tangent_TD = torch.randn(num_tokens, dim, device="cuda", dtype=dtype)
-        return [x_TD, weight_D], [tangent_TD]
+        primals = recipe.make_primals(num_tokens=num_tokens, use=use, dim=dim)
+        tangent_TD = torch.randn_like(primals[0])
+        return primals, [tangent_TD]
 
     def scalars(self, case):
-        _, _, gain_center, eps = _USES[case[1]]
-        return {"gain_center": gain_center, "eps": eps}
+        return recipe.case(case[0], case[1])["scalars"]
 
     def torchtitan_reference(self):
         from torchtitan.models.muse_spark.model import MuseSparkRMSNorm
@@ -81,6 +67,67 @@ class TestMuseSparkRMSNorm(OpContract, unittest.TestCase):
             return torch.func.functional_call(norm, params, (x_TD,))
 
         return reference
+
+    def unsupported_inputs(self, backend):
+        use = "Muse Spark 816B-A42B pre_expert_norm"
+        x_TD, weight_D = self.make_inputs((64, use, None))[0]
+        return [
+            [x_TD.half(), weight_D],
+            [x_TD, weight_D.float()],
+            [x_TD.t().contiguous().t(), weight_D],  # column-major x
+            # Inductor compiles each symbolic size as >= 2.
+            [x_TD[:1], weight_D],
+        ]
+
+    def test_int64_indexing(self):
+        # Shapes only: meta tensors. 2^31 elements fail the int32
+        # specializations' guards, so the use's int64 one runs, up to 1M
+        # tokens; at another D (the dynamic one, int32 only) they raise.
+        for use, (prefix, dtype, has_weight, _, _) in recipe.USES.items():
+            use_dim = op.MODEL_DIMS[use]["D"]
+            for num_tokens, dim, name in [
+                (2**31 // use_dim - 1, use_dim, f"{prefix}_{use_dim}"),
+                (2**31 // use_dim, use_dim, f"{prefix}_{use_dim}_int64_indexing"),
+                (2**20, use_dim, f"{prefix}_{use_dim}_int64_indexing"),
+                (2**19, 2048, prefix),
+                (2**20, 2048, None),
+            ]:
+                with self.subTest(use=use, num_tokens=num_tokens, dim=dim):
+                    primals = [
+                        torch.empty(num_tokens, dim, device="meta", dtype=dtype),
+                        torch.empty(dim, device="meta", dtype=torch.bfloat16)
+                        if has_weight
+                        else None,
+                    ]
+                    scalars = self.scalars((num_tokens, use, None))
+                    if name is None:
+                        with self.assertRaises(ValueError):
+                            REGION.specialization(primals, **scalars)
+                    else:
+                        self.assertEqual(
+                            REGION.specialization(primals, **scalars), name
+                        )
+
+    def test_inductor_triton_close_to_native(self):
+        # Not bitwise: Inductor's reductions (each row's mean square, the
+        # weight gradient over rows) add in their own order. bf16 results
+        # round the same fp32 values, so a few differ by one bf16 step.
+        for case in self.CASES:
+            with self.subTest(case=case):
+                primals, tangents = self.make_inputs(case)
+                kw = self.scalars(case)
+                got = forward_backward(
+                    op.muse_spark_rmsnorm,
+                    primals,
+                    tangents,
+                    backend="inductor_triton",
+                    **kw,
+                )
+                want = forward_backward(
+                    op.native_muse_spark_rmsnorm, primals, tangents, **kw
+                )
+                for g, w in zip(got, want, strict=True):
+                    torch.testing.assert_close(g, w)
 
 
 if __name__ == "__main__":
