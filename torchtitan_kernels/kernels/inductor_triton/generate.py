@@ -59,6 +59,7 @@ from typing import Any
 
 import sympy
 import torch
+import torch._functorch.config
 import torch.fx.experimental._config
 import triton
 from torch._guards import TracingContext
@@ -626,10 +627,15 @@ def _frozen_forward_backward(
     ]
 
 
-def _check_unaliased(tensors: list[torch.Tensor], what: str) -> None:
+def _check_unaliased(
+    tensors: list[torch.Tensor], what: str, inputs: list[torch.Tensor]
+) -> None:
+    """A custom op's outputs share no storage with each other or its inputs."""
     ptrs = [t.untyped_storage().data_ptr() for t in tensors]
     if len(set(ptrs)) != len(ptrs):
         raise _Unsupported(f"{what} returns tensors that share storage")
+    if set(ptrs) & {t.untyped_storage().data_ptr() for t in inputs}:
+        raise _Unsupported(f"{what} returns tensors that share storage with its inputs")
 
 
 def _generate_specialization(
@@ -718,7 +724,10 @@ def _generate_specialization(
     path.write_text(source)
     module = _run_module(path)
     frozen = _frozen_forward_backward(module, primals, tangents)
-    _check_unaliased(module.forward(list(primals)), "forward")
+    forward_outputs = module.forward(list(primals))
+    _check_unaliased(forward_outputs, "forward", primals)
+    grad_outputs = module.backward(list(primals), forward_outputs, list(tangents))
+    _check_unaliased(grad_outputs, "backward", [*primals, *forward_outputs, *tangents])
     want = list(outputs) + [g for g in grads if g is not None]
     if not all(torch.equal(f, w) for f, w in zip(frozen, want, strict=True)):
         raise SystemExit(
@@ -1127,6 +1136,10 @@ def main() -> None:
     # separate symbols.
     torch._dynamo.config.automatic_dynamic_shapes = False
     torch.fx.experimental._config.use_duck_shape = False
+    # The backward doesn't own what the forward saved: those are the backward
+    # custom op's inputs, needed again under retain_graph. AOTAutograd's
+    # donated buffers would let Inductor write a gradient into one in place.
+    torch._functorch.config.donated_buffer = False
     recipe_decompositions = getattr(recipe, "DECOMPOSITIONS", {})
     decompositions = {**select_decomp_table(), **recipe_decompositions}
     shape_envs: list[ShapeEnv] = []
