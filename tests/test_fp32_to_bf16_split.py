@@ -13,6 +13,7 @@ import torch
 
 from contract import OpContract
 from torchtitan_kernels.interfaces import fp32_to_bf16_split as op
+from torchtitan_kernels.kernels.inductor_triton.fp32_to_bf16_split import recipe, REGION
 
 # (num_tokens, dims): every model's dims at a few token counts; fewer and
 # smaller for a vocab-wide LM head.
@@ -28,21 +29,22 @@ class TestFp32ToBf16Split(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_fp32_to_bf16_split)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
 
     def make_inputs(self, case, seed=0):
         num_tokens, dims = case
         torch.manual_seed(seed)
-        num_features = dims["O"]
-        # A gradient of fp32 logits, magnitudes spread over 2^-40 .. 2^-10.
-        scale_TO = torch.exp2(
-            torch.empty(num_tokens, num_features, device="cuda").uniform_(-40, -10)
-        )
-        x_TO = torch.randn(num_tokens, num_features, device="cuda") * scale_TO
         # HiMidLoLinear stacks along the smaller of tokens and out_features.
-        dim = 0 if num_features > num_tokens else 1
+        dim = recipe.stack_dim(num_tokens, dims["O"])
         self._layout = (num_tokens, dims["P"], dim)
-        return [x_TO, dims["P"], dim], [None]  # backward only: no gradient
+        primals = recipe.make_primals(
+            num_tokens=num_tokens,
+            num_features=dims["O"],
+            num_pieces=dims["P"],
+            dim=dim,
+        )
+        return primals, [None]  # backward only: no gradient
 
     def slice_tokens(self, tensors, k):
         # With dim 0 the output is [P * T, O], tokens within each piece: take the
@@ -60,6 +62,30 @@ class TestFp32ToBf16Split(OpContract, unittest.TestCase):
             else:
                 sliced += super().slice_tokens([t], k)
         return sliced
+
+    def unsupported_inputs(self, backend):
+        x_TO = torch.randn(64, 256, device="cuda")
+        return [
+            [x_TO.bfloat16(), 3, 1],
+            [x_TO.t().contiguous().t(), 3, 1],
+            [x_TO, 4, 1],
+            [x_TO, 3, -1],
+        ]
+
+    def test_int64_indexing(self):
+        # Shapes only: meta tensors. 2^31 elements or more overflow the int32
+        # specializations' indexing, a guard they check, so the int64 ones run.
+        for (num_tokens, num_features, num_pieces), name in [
+            ((2**14, 202048, 2), "hi_mid_rows_int64_indexing"),
+            ((2**20, 202048, 2), "hi_mid_columns_int64_indexing"),
+            ((2**20, 25256, 2), "hi_mid_columns_int64_indexing"),
+            ((2**20, 896, 3), "hi_mid_lo_columns_int64_indexing"),
+            ((2**20, 512, 3), "hi_mid_lo_columns"),
+        ]:
+            x_TO = torch.empty(num_tokens, num_features, device="meta")
+            dim = recipe.stack_dim(num_tokens, num_features)
+            with self.subTest(name=name, num_features=num_features):
+                self.assertEqual(REGION.specialization([x_TO, num_pieces, dim]), name)
 
     def torchtitan_reference(self):
         from torchtitan.models.common.linear.hi_mid_lo_linear import (
