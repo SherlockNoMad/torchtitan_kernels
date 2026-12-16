@@ -99,6 +99,8 @@ _HELPERS = {
     "reinterpret_tensor",
 }
 _SYMBOL = re.compile(r"^[su]\d+$")
+# How Inductor's wrapper reads a complex input (see "Complex tensors").
+_VIEW_AS_REAL = "torch.ops.aten.view_as_real.default"
 
 
 class _Unsupported(Exception):
@@ -300,7 +302,7 @@ class _CallRewriter(ast.NodeTransformer):
             # follows from the input's, and Triton specializes on alignment.
             if func in ("assert_tensor_metadata", "assert_alignment") and ast.unparse(
                 node.value.args[-1]
-            ) == repr("torch.ops.aten.view_as_real.default"):
+            ) == repr(_VIEW_AS_REAL):
                 return None
             if func.endswith(".run"):
                 node.value.keywords = [
@@ -515,6 +517,16 @@ def _parse(
                     raise _Unsupported(f"call to {func} in Inductor wrapper")
 
     elts = ret.value.elts if isinstance(ret.value, ast.Tuple) else [ret.value]
+    # A complex input's float view, saved for backward: returned, it would
+    # alias the input, so the backward rebuilds it from the input instead.
+    input_views = {
+        stmt.targets[0].id: stmt.value
+        for stmt in kept
+        if isinstance(stmt, ast.Assign)
+        and isinstance(stmt.value, ast.Call)
+        and ast.unparse(stmt.value.func) == _VIEW_AS_REAL
+    }
+    elts = [input_views.get(e.id, e) if isinstance(e, ast.Name) else e for e in elts]
     returns = [_return_entry(e, tensor_args, symbols) for e in elts]
     return _Graph(
         kernels, arg_names, tensor_args, layouts, derivations, kept, returns, helpers
@@ -540,7 +552,10 @@ def _return_entry(node: ast.expr, tensor_args: list[str], symbols: set[str]) -> 
     if names and all(n in symbols or _SYMBOL.match(n) for n in names):
         return ("sym",)
     base = node
-    if isinstance(node, ast.Call) and ast.unparse(node.func) == "reinterpret_tensor":
+    if isinstance(node, ast.Call) and ast.unparse(node.func) in (
+        "reinterpret_tensor",
+        _VIEW_AS_REAL,
+    ):
         base = node.args[0]
     if isinstance(base, ast.Name) and base.id in tensor_args:
         return ("arg", base.id, ast.unparse(node))
