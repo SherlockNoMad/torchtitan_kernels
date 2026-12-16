@@ -1135,10 +1135,12 @@ _NUM_WARPS_2D = (2, 4, 8)
 # Tiles tried for looped reductions (R0_BLOCK around Inductor's). XBLOCK,
 # R0_BLOCK and num_warps can each change the order in which Triton adds, so
 # only the configs bitwise with Inductor's at every tuned shape are kept: in
-# practice those that keep its order. Persistent reductions and scans keep
-# Inductor's config.
+# practice those that keep its order. Persistent reductions, which hold each
+# row whole (R0_BLOCK fixed in their code), try XBLOCK and num_warps the same
+# way. Scans keep Inductor's config.
 _REDUCTION_XBLOCKS = (1, 2, 4, 8, 16, 32, 64)
 _REDUCTION_R0_SCALES = (0.25, 0.5, 1, 2, 4)
+_PERSISTENT_R0_BLOCK = re.compile(r"^\s*R0_BLOCK: tl.constexpr = (\d+)$", re.M)
 
 
 def _candidates(kernel: dict[str, Any]) -> list[dict[str, int]]:
@@ -1147,6 +1149,8 @@ def _candidates(kernel: dict[str, Any]) -> list[dict[str, int]]:
     blocks = set(config) - {"num_warps", "num_stages"}
     # Elements per thread: 1 to 32, or 64 for a reduction's accumulators.
     per_thread = 32
+    # Elements of a tile not in its launch config (a persistent R0_BLOCK).
+    fixed = 1
     if kernel["kind"] == "pointwise" and blocks == {"XBLOCK"}:
         tiles, warps = [{"XBLOCK": x} for x in _BLOCKS_1D], _NUM_WARPS_1D
     elif kernel["kind"] == "pointwise" and blocks == {"XBLOCK", "YBLOCK"}:
@@ -1159,11 +1163,17 @@ def _candidates(kernel: dict[str, Any]) -> list[dict[str, int]]:
             if config["R0_BLOCK"] * scale >= 1
         ]
         warps, per_thread = _NUM_WARPS_1D, 64
+    elif kernel["kind"] == "persistent_reduction" and blocks == {"XBLOCK"}:
+        r0_blocks = _PERSISTENT_R0_BLOCK.findall(kernel["src"])
+        if len(r0_blocks) != 1 or "R1_BLOCK" in kernel["src"]:
+            return [config]
+        tiles = [{"XBLOCK": x} for x in _REDUCTION_XBLOCKS]
+        warps, per_thread, fixed = _NUM_WARPS_1D, 64, int(r0_blocks[0])
     else:
         return [config]
     found = [config]
     for tile in tiles:
-        elements = math.prod(tile.values())
+        elements = math.prod(tile.values()) * fixed
         for num_warps in warps:
             if 32 * num_warps <= elements <= 32 * per_thread * num_warps:
                 candidate = {"num_warps": num_warps, "num_stages": 1, **tile}

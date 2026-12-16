@@ -204,8 +204,9 @@ slowdown against the fastest at any tuned shape is smallest; for
 configs wouldn't pay for themselves. Looped reductions are tuned the same way,
 but their tile sizes and `num_warps` can change the order in which Triton adds,
 so the bitwise check does more work there: it keeps only the configs that add
-in Inductor's order at every tuned shape.
-Persistent reductions and scans keep Inductor's config.
+in Inductor's order at every tuned shape. Persistent reductions (each row held
+whole, so `R0_BLOCK` is fixed in the code) are tuned over `XBLOCK` and
+`num_warps` with the same check. Scans keep Inductor's config.
 
 Timing noise decides between near-equal configs, so tuning twice can pick
 different ones. Regenerating therefore keeps the config of every tuned kernel
