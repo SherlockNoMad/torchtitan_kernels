@@ -52,6 +52,7 @@ GUARDS = ['s84 != s2',
  's12 <= 2147483647',
  '2*s2*s8 <= 2147483647',
  's12*s2*s33 <= 2147483647']
+SCALARS = {}
 
 
 @frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=64, YBLOCK=16)
