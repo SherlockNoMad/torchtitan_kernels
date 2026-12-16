@@ -28,6 +28,9 @@ runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/ple_gate``), for each model's S and D.
 """
 
 import enum
@@ -35,6 +38,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.ple_gate import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -45,6 +51,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -52,6 +59,13 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Not batch invariant: the int64-indexed specializations (from 209,716
+    # tokens at D = 2560, 262,145 at D = 2048) sum each token's rows in another
+    # order than the int32 ones, so a token's results change when the batch
+    # crosses that size.
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=False
     ),
 }
 
@@ -118,7 +132,7 @@ def ple_gate(
             ``[C]``.
         norm_conv_weight_C: The output norm's weight, ``[C]``.
         eps: The three norms' eps.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         ``(gated_TC, normed_TC)``, each ``[T, C]`` in the inputs' dtype,
@@ -131,12 +145,16 @@ def ple_gate(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_ple_gate(
+    args = (
         key_TC,
         x_TC,
         value_TD,
         norm_key_weight_C,
         norm_query_weight_C,
         norm_conv_weight_C,
-        eps=eps,
     )
+    if backend == Backend.NATIVE.value:
+        return native_ple_gate(*args, eps=eps)
+    _NUMERICS[backend].check()
+    gated_TC, normed_TC = _INDUCTOR_TRITON_REGION(*args, eps=eps)
+    return gated_TC, normed_TC

@@ -14,6 +14,7 @@ import torch
 
 from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import ple_gate as op
+from torchtitan_kernels.kernels.inductor_triton.ple_gate import REGION
 
 # The PLE norms' eps.
 EPS = 1e-6
@@ -58,6 +59,7 @@ class TestPLEGate(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_ple_gate)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
     # The three norm weights.
     NON_TOKEN_PRIMALS = (3, 4, 5)
@@ -79,6 +81,54 @@ class TestPLEGate(OpContract, unittest.TestCase):
         ]
         tangents = [torch.randn(num_tokens, channels, **kw) for _ in range(2)]
         return [key_TC, x_TC, value_TD, *weights_C], tangents
+
+    def unsupported_inputs(self, backend):
+        primals = self.make_inputs(CASES[0])[0]
+        key_TC, x_TC, value_TD, *weights_C = primals
+        other_dim = self.make_inputs((64, {"S": 4, "D": 1024}))[0]
+        return [
+            [p.float() for p in primals],
+            [key_TC.t().contiguous().t(), x_TC, value_TD, *weights_C],
+            other_dim,  # no model's D
+            # Inductor compiles each symbolic size as >= 2.
+            [key_TC[:1], x_TC[:1], value_TD[:1], *weights_C],
+        ]
+
+    def test_int64_indexing(self):
+        # Shapes only: meta tensors. Past 2^31 / C tokens the [T, C] tensors
+        # span 2^31 elements, past the int32 guards; the int64 copies run from
+        # there to 1M tokens.
+        kw = dict(device="meta", dtype=torch.bfloat16)
+        for dims in op.MODEL_DIMS.values():
+            channels = dims["S"] * dims["D"]
+            for num_tokens in (2**31 // channels + 1, 2**20):
+                primals = [
+                    torch.empty(num_tokens, channels, **kw),
+                    torch.empty(num_tokens, channels, **kw),
+                    torch.empty(num_tokens, dims["D"], **kw),
+                    *[torch.empty(channels, **kw) for _ in range(3)],
+                ]
+                with self.subTest(dims=dims, num_tokens=num_tokens):
+                    self.assertEqual(
+                        REGION.specialization(primals, eps=EPS),
+                        f"bf16_{dims['D']}_int64_indexing",
+                    )
+
+    def test_inductor_triton_close_to_native(self):
+        # Not bitwise: Inductor's sums (the norms' over D, the score's, the
+        # weight gradients' over tokens) add in their own order. Outputs and
+        # gradients agree within two bf16 ulps of each tensor's largest entry
+        # (entries near 0 come from sums that cancel).
+        for case in self.CASES:
+            with self.subTest(case=case):
+                primals, tangents = self.make_inputs(case)
+                got = forward_backward(
+                    op.ple_gate, primals, tangents, backend="inductor_triton", eps=EPS
+                )
+                want = forward_backward(op.native_ple_gate, primals, tangents, eps=EPS)
+                for g, w in zip(got, want, strict=True):
+                    atol = 2**-6 * w.abs().max().item()
+                    torch.testing.assert_close(g, w, rtol=2**-7, atol=atol)
 
     def _reference(self, method):
         """``method(ple_layer, key_TC, x_TC, value_TD)`` with native's signature."""
