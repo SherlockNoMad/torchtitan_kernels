@@ -113,7 +113,9 @@ The reference is the op's native backend. `generate` compiles it with `torch.com
 generator: for each specialization in a kernel's `recipe.py`, it compiles the
 reference with every input dim dynamic, captures Inductor's forward and
 backward wrapper code and Triton kernels, writes them as one standalone module
-in `generated/`, and tunes each kernel's launch configs (below). The recipe sets the Inductor config and any
+in `generated/` (with a copy of each `torch._inductor` Triton helper the
+kernels call, such as `div_floor_integer`, so the module doesn't import
+`torch._inductor`), and tunes each kernel's launch configs (below). The recipe sets the Inductor config and any
 extra decompositions; `attn_output_gate` uses `strict_pointwise`, which
 makes Inductor round and compute as eager does, and a `sigmoid_backward` that
 rounds as ATen's does. For every recipe, `generate` also multiplies and
@@ -134,7 +136,13 @@ At run time no Dynamo, AOTAutograd, or Inductor runs: the op's forward
 and backward are two custom ops that launch the frozen Triton kernels with
 configs fixed at generation time; nothing tunes at load or run time. That makes the kernel deterministic, identical on every rank,
 and stable across PyTorch upgrades; only a Triton or GPU change can change its
-numerics, which is why `manifest.json` pins both.
+numerics, which is why `manifest.json` pins both. A reduction kernel is also
+compiled with exactly the argument specializations Inductor used
+(`do_not_specialize` for the sizes and strides it left unspecialized): Triton
+would otherwise specialize a size on its value (a multiple of 16) at launch,
+which can change the order in which the reduction adds, and so its bits, with
+the token count. Pointwise kernels keep Triton's specializations, which change
+only their speed.
 
 ### Shapes
 
@@ -181,9 +189,9 @@ replays with L2 flushed), keeping only configs whose output is bitwise
 identical to Inductor's config's. The kernel gets the config whose worst
 slowdown against the fastest at any tuned shape is smallest; for
 `attn_output_gate`'s kernels, 0-3.6% from 4k to 256k tokens, so per-size
-configs wouldn't pay for themselves. Pointwise kernels are tuned; a kernel with other
-block-size constexprs, such as a reduction's `R0_BLOCK`, keeps Inductor's
-config, since those set its summation order.
+configs wouldn't pay for themselves. Pointwise kernels are tuned; a reduction
+or scan keeps Inductor's config, since its block sizes, such as `R0_BLOCK`, set
+its summation order.
 
 Timing noise decides between near-equal configs, so tuning twice can pick
 different ones. Regenerating therefore keeps the config of every tuned kernel

@@ -47,6 +47,7 @@ e.g. to round as an eager kernel does; default none). A case is ``make_primals``
 
 import argparse
 import ast
+import builtins
 import hashlib
 import importlib
 import importlib.util
@@ -69,11 +70,13 @@ import sympy
 import torch
 import torch.fx.experimental._config
 import triton
+import triton.language as tl
 from torch._guards import TracingContext
 from torch._inductor.codecache import PyCodeCache
 from torch._inductor.compile_fx import compile_fx
 from torch._inductor.decomposition import select_decomp_table
 from torch._inductor.output_code import CompiledFxGraph
+from torch._inductor.runtime import triton_helpers
 from torch._inductor.runtime.triton_heuristics import CachingAutotuner
 from torch._inductor.utils import run_and_get_code
 from torch.fx.experimental.symbolic_shapes import ShapeEnv
@@ -119,7 +122,10 @@ def _launch_config(autotuner: CachingAutotuner) -> dict[str, Any]:
         )
     config = autotuner.launchers[0].config
     meta = autotuner.triton_meta
-    if meta.get("constants") or getattr(config, "num_ctas", 1) != 1:
+    # Triton's launch specializes an int argument equal to 1 as a constant, as
+    # Inductor does for a full reduction's xnumel; other constants it doesn't.
+    constants = meta.get("constants", {}).values()
+    if any(v != 1 for v in constants) or getattr(config, "num_ctas", 1) != 1:
         raise _Unsupported(f"{autotuner.fn.__name__}: constants or num_ctas")
     options = {
         "enable_fp_fusion": meta.get("enable_fp_fusion", True),
@@ -140,6 +146,35 @@ def _launch_config(autotuner: CachingAutotuner) -> dict[str, Any]:
         "options": options,
         "constexprs": dict(config.kwargs),
     }
+
+
+def _jit_options(autotuner: CachingAutotuner) -> dict[str, list[str]]:
+    """``@triton.jit`` options that make Triton specialize the kernel's
+    arguments as Inductor compiled them.
+
+    At launch, Triton specializes an int argument on its value (a multiple of
+    16, or 1) and a pointer on its alignment, unless told not to; Inductor
+    compiled only the specializations its ``triton_meta`` lists. Another
+    specialization can change the kernel's layout, and with it the order in
+    which a reduction adds.
+    """
+    meta = autotuner.triton_meta
+    specialized = set(meta.get("constants", {}))
+    names = list(meta["signature"])
+    for path, attrs in meta["configs"][0].items():
+        if len(path) != 1 or attrs != [["tt.divisibility", 16]]:
+            raise _Unsupported(f"{autotuner.fn.__name__}: argument attributes {attrs}")
+        specialized.add(names[path[0]])
+    unspecialized = [n for n in names if n not in specialized]
+    options = {
+        "do_not_specialize": [
+            n for n in unspecialized if meta["signature"][n][0] in "iu"
+        ],
+        "do_not_specialize_on_alignment": [
+            n for n in unspecialized if meta["signature"][n].startswith("*")
+        ],
+    }
+    return {k: v for k, v in options.items() if v}
 
 
 # ---------------------------------------------------------------------------
@@ -270,6 +305,15 @@ def _parse(code: str, autotuners: dict[str, CachingAutotuner]) -> _Graph:
             autotuner = autotuners.get(src)
             if autotuner is None:
                 raise _Unsupported(f"no loaded kernel matches {node.name}")
+            # Inductor's heuristic for the kernel: pointwise, reduction,
+            # persistent_reduction, ...
+            (heuristic,) = [
+                ast.unparse(d.func)
+                for d in node.decorator_list
+                if isinstance(d, ast.Call)
+                and ast.unparse(d.func).startswith("triton_heuristics.")
+            ]
+            pointwise = heuristic == "triton_heuristics.pointwise"
             first = min(d.lineno for d in node.decorator_list)
             comments = [
                 line[2:]
@@ -281,7 +325,13 @@ def _parse(code: str, autotuners: dict[str, CachingAutotuner]) -> _Graph:
                     "name": node.name,
                     "src": src,
                     "comment": comments[-1] if comments else None,
+                    "pointwise": pointwise,
                     "launch": _launch_config(autotuner),
+                    # A pointwise kernel computes each element alone, so
+                    # Triton's extra specializations change only its vector
+                    # width, not its bits; Inductor's (none for a dynamic size)
+                    # made attn_output_gate's kernels 1.3-1.4x slower.
+                    "jit": {} if pointwise else _jit_options(autotuner),
                 }
             )
         elif isinstance(node, ast.ClassDef) and node.name == "Runner":
@@ -415,6 +465,62 @@ def _int_or_expr(expr: str) -> int | str:
         return expr
 
 
+# A use in Inductor's kernels of a helper from triton_helpers.
+_TRITON_HELPER = re.compile(r"\btriton_helpers\.(\w+)")
+
+
+def _copy_triton_helpers(names: set[str]) -> list[str]:
+    """The source of the ``@triton.jit`` helpers ``names`` from Inductor's
+    ``triton_helpers``, and of the helpers they use, each renamed
+    ``triton_helpers_<name>``.
+
+    Generated modules hold these copies instead of importing
+    ``torch._inductor``, so their kernels don't change with the installed
+    PyTorch. A helper that uses another global (a constant, ``libdevice``)
+    raises ``_Unsupported``.
+    """
+    module = vars(triton_helpers)
+    copies = {}
+    pending = sorted(names)
+    while pending:
+        name = pending.pop()
+        if name in copies:
+            continue
+        fn = module.get(name)
+        if (
+            not isinstance(fn, triton.runtime.JITFunction)
+            or fn.__globals__ is not module
+        ):
+            raise _Unsupported(f"triton_helpers.{name} is not a @triton.jit function")
+        node = ast.parse(fn.src).body[0]
+        local = {n.arg for n in ast.walk(node) if isinstance(n, ast.arg)} | {
+            n.id
+            for n in ast.walk(node)
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+        }
+        uses = []  # (line, column) of each name of another helper
+        for n in ast.walk(node):
+            if not isinstance(n, ast.Name) or n.id in local or module.get(n.id) is tl:
+                continue
+            if isinstance(module.get(n.id), triton.runtime.JITFunction):
+                uses.append((n.lineno, n.col_offset))
+                pending.append(n.id)
+            elif n.id in module or not hasattr(builtins, n.id):
+                raise _Unsupported(
+                    f"triton_helpers.{name} uses {n.id}, which generate doesn't copy"
+                )
+        lines = fn.src.splitlines(keepends=True)
+        for line, column in sorted(uses, reverse=True):
+            text = lines[line - 1]
+            lines[line - 1] = text[:column] + "triton_helpers_" + text[column:]
+        src = re.sub(rf"\bdef {name}\(", f"def triton_helpers_{name}(", "".join(lines))
+        copies[name] = (
+            f"# torch._inductor.runtime.triton_helpers.{name}, copied.\n"
+            f"@triton.jit\n{src.strip()}"
+        )
+    return [copies[name] for name in sorted(copies)]
+
+
 def _render(
     recipe: ModuleType,
     spec: str,
@@ -495,7 +601,8 @@ def _render(
         bwd.append(f"    {', '.join(tangent_names)}, = tangents")
         bwd += [f"    {line}" for line in derivation_lines(backward)]
         for name in tangent_names:
-            if name in backward.layouts:
+            # A 0-d tangent (of a scalar output) has no layout to fix.
+            if name in backward.layouts and backward.layouts[name][0]:
                 sizes, strides = backward.layouts[name]
                 bwd.append(
                     f"    {name} = as_layout({name}, ({', '.join(sizes)},), ({', '.join(strides)},))"
@@ -537,15 +644,17 @@ def _render(
             )
         )
 
+    kernels = [_render_kernel(k) for k in kernels]
     body = "\n\n\n".join(
         [
-            *(_render_kernel(k) for k in kernels),
+            *_copy_triton_helpers(
+                {n for k in kernels for n in _TRITON_HELPER.findall(k)}
+            ),
+            *(_TRITON_HELPER.sub(r"triton_helpers_\1", k) for k in kernels),
             "\n".join(fwd),
             *(["\n".join(bwd)] if bwd else []),
         ]
     )
-    if "triton_helpers." in body:
-        raise _Unsupported("kernels use torch._inductor triton_helpers")
     imports = ["import torch", "import triton", "import triton.language as tl"]
     if "libdevice." in body:
         imports.append("from triton.language.extra import libdevice")
@@ -644,8 +753,10 @@ def _render_kernel(kernel: dict[str, Any]) -> str:
             *(f"{k}={v!r}" for k, v in launch["constexprs"].items()),
         ]
     )
+    jit = ", ".join(f"{k}={v!r}" for k, v in kernel["jit"].items())
+    jit = f"({jit})" if jit else ""
     comment = f"# {kernel['comment']}\n" if kernel["comment"] else ""
-    return f"{comment}@frozen_kernel({args})\n@triton.jit\n{kernel['src']}"
+    return f"{comment}@frozen_kernel({args})\n@triton.jit{jit}\n{kernel['src']}"
 
 
 # ---------------------------------------------------------------------------
@@ -839,9 +950,8 @@ def _generate_specialization(
 # ---------------------------------------------------------------------------
 
 # Tiles tried for pointwise kernels, whose elements are each computed alone, so
-# a config changes only speed (each is checked bitwise anyway). A kernel with
-# other constexprs keeps Inductor's config: a reduction's R0_BLOCK sets its
-# summation order.
+# a config changes only speed (each is checked bitwise anyway). Other kernels
+# keep Inductor's config: a reduction's R0_BLOCK sets its summation order.
 _BLOCKS_1D = (128, 256, 512, 1024, 2048, 4096)
 _TILES_2D = [
     {"XBLOCK": x, "YBLOCK": y}
@@ -853,8 +963,11 @@ _NUM_WARPS_1D = (1, 2, 4, 8, 16)
 _NUM_WARPS_2D = (2, 4, 8)
 
 
-def _candidates(config: dict[str, int]) -> list[dict[str, int]]:
-    """Launch configs to try for a kernel Inductor launched with ``config``."""
+def _candidates(kernel: dict[str, Any]) -> list[dict[str, int]]:
+    """Launch configs to try for ``kernel``, Inductor's first."""
+    config = _launch_config_of(kernel["launch"])
+    if not kernel["pointwise"]:
+        return [config]
     blocks = set(config) - {"num_warps", "num_stages"}
     if blocks == {"XBLOCK"}:
         tiles, warps = [{"XBLOCK": x} for x in _BLOCKS_1D], _NUM_WARPS_1D
@@ -969,21 +1082,22 @@ def _set_launch_config(launch: dict[str, Any], config: dict[str, int]) -> None:
 
 
 def _time_configs(
-    kernel: runtime.FrozenTritonKernel,
-    launch: dict[str, Any],
+    frozen: runtime.FrozenTritonKernel,
+    kernel: dict[str, Any],
     args: list[Any],
     outputs: dict[int, torch.Tensor],
 ) -> dict[tuple, float]:
-    """Milliseconds per launch on ``args``, for each candidate config of the
-    kernel Inductor launched as ``launch`` that reproduces ``outputs`` bit for
+    """Milliseconds per launch on ``args``, for each candidate config of
+    ``kernel`` (``frozen`` as loaded) that reproduces ``outputs`` bit for
     bit."""
     times = {}
     flush = torch.empty(_L2_FLUSH_BYTES, dtype=torch.uint8, device="cuda")
-    for config in _candidates(_launch_config_of(launch)):
+    launch = kernel["launch"]
+    for config in _candidates(kernel):
         trial_launch = dict(launch)
         _set_launch_config(trial_launch, config)
         trial = runtime.FrozenTritonKernel(
-            kernel.fn,
+            frozen.fn,
             grid=launch["grid"],
             num_warps=trial_launch["num_warps"],
             num_stages=trial_launch["num_stages"],
@@ -1040,8 +1154,8 @@ def _tune(
     """
     region = importlib.import_module(package).REGION
     region.load()
-    launches = {
-        (spec, kernel["name"]): kernel["launch"]
+    kernels = {
+        (spec, kernel["name"]): kernel
         for spec, result in results.items()
         for kernel in result["kernels"]
     }
@@ -1050,7 +1164,7 @@ def _tune(
     for spec, result in results.items():
         current = _kernel_configs(result["render"]())
         for kernel in result["kernels"]:
-            if len(_candidates(_launch_config_of(kernel["launch"]))) == 1:
+            if len(_candidates(kernel)) == 1:
                 continue
             code, _ = current[kernel["name"]]
             old = previous.get(spec, {}).get(kernel["name"])
@@ -1075,7 +1189,7 @@ def _tune(
         for kernel, args, outputs in _launches(region.specializations[spec], primals):
             key = (spec, kernel.fn.__name__)
             if key in to_tune:
-                times = _time_configs(kernel, launches[key], args, outputs)
+                times = _time_configs(kernel, kernels[key], args, outputs)
                 per_kernel.setdefault(kernel.fn.__name__, []).append(times)
         for name, runs in per_kernel.items():
             samples.setdefault((spec, name), []).append(
@@ -1087,7 +1201,7 @@ def _tune(
             )
         print(f"  {case} -> {spec}")
     for (spec, name), shapes in sorted(samples.items()):
-        launch = launches[(spec, name)]
+        launch = kernels[(spec, name)]["launch"]
         inductor = tuple(_launch_config_of(launch).items())
 
         def worst(config: tuple) -> float:
