@@ -53,7 +53,7 @@ def triton_poi_fused_mul_sigmoid_0(in_ptr0, in_ptr1, out_ptr0, xnumel, XBLOCK : 
 
 
 # Topologically Sorted Source Nodes: [view_1, mul_7, sigmoid, mul_8, convert_element_type, convert_element_type_1, sub, mul_9, mul_10, convert_element_type_2], Original ATen: [aten.view, aten.mul, aten.sigmoid, aten.sigmoid_backward]
-@frozen_kernel(grid='Grid1D', num_warps=16, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=4096)
+@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=4096)
 @triton.jit
 def triton_poi_fused_mul_sigmoid_sigmoid_backward_view_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, out_ptr1, xnumel, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0).to(tl.int64) * XBLOCK

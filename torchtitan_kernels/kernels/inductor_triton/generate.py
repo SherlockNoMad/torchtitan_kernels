@@ -16,8 +16,9 @@ forward and backward wrapper code, its Triton kernels, and the shape guards the
 compile recorded -- and writes one standalone module per specialization (format
 in ``runtime.py``). The reference's non-tensor arguments compile as
 constants, so a specialization holds one set of their values. It then tunes
-each pointwise kernel's launch config: at every shape in ``TUNE_CASES``, it
-times the configs that give the kernel's exact output, and writes the one
+each pointwise kernel's launch config: at every shape in ``TUNE_CASES``, and
+at each specialization's own compile case if ``TUNE_CASES`` doesn't list it,
+it times the configs that give the kernel's exact output, and writes the one
 closest to the fastest at every shape into the module. It checks the frozen module bitwise
 against the compiled reference on the same inputs, checks that every shape in
 ``VERIFY_CASES`` dispatches to a specialization and (if the backend declares
@@ -51,6 +52,7 @@ kwargs, plus ``scalars``, the reference's keyword arguments, if it takes any
 import argparse
 import ast
 import builtins
+import gc
 import hashlib
 import importlib
 import importlib.util
@@ -1332,19 +1334,62 @@ def _kernel_configs(source: str) -> dict[str, tuple[str, dict[str, int]]]:
     return kernels
 
 
+def _case_samples(
+    recipe: ModuleType,
+    region: Any,
+    case: dict[str, Any],
+    spec: str | None,
+    to_tune: set[tuple[str, str]],
+    kernels: dict[tuple[str, str], dict[str, Any]],
+) -> tuple[str, dict[str, dict[tuple, float]]] | None:
+    """Milliseconds of each config of the kernels in ``to_tune`` at ``case``,
+    summed over each kernel's launches there (configs bitwise at every
+    launch), on ``spec`` (None: whichever specialization fits; None is
+    returned if none does)."""
+    torch.manual_seed(0)
+    ref_args, ref_kwargs = _reference_args(recipe, case)
+    try:
+        spec = spec or region.specialization(ref_args, **ref_kwargs)
+    except ValueError as e:
+        print(f"  {case}: not tuned, no specialization fits ({str(e)[:60]}...)")
+        return None
+    primals = _tensors(ref_args)
+    per_kernel: dict[str, list[dict[tuple, float]]] = {}
+    for kernel, args, outputs in _launches(region.specializations[spec], primals):
+        key = (spec, kernel.fn.__name__)
+        if key in to_tune:
+            times = _time_configs(kernel, kernels[key], args, outputs)
+            per_kernel.setdefault(kernel.fn.__name__, []).append(times)
+    return spec, {
+        name: {
+            config: sum(times[config] for times in runs)
+            for config in runs[0]
+            if all(config in times for times in runs)
+        }
+        for name, runs in per_kernel.items()
+    }
+
+
 def _tune(
     package: str,
     recipe: ModuleType,
     results: dict[str, Any],
     previous: dict[str, dict[str, tuple[str, dict[str, int]]]],
-) -> None:
+    compile_cases: dict[str, dict[str, Any]],
+) -> list[str | None]:
     """Tune each pointwise kernel's launch config at ``recipe.TUNE_CASES``,
-    rewriting the generated modules (``results`` gets their new hashes).
+    and at ``compile_cases`` (spec -> its compile case, which TUNE_CASES
+    doesn't list), rewriting the generated modules (``results`` gets their new
+    hashes). A specialization no TUNE_CASE runs (an int64-indexed one, say)
+    would otherwise keep Inductor's config, picked at its size hint.
 
     A kernel gets the config whose worst slowdown against the fastest at any
     tuned shape is smallest. A kernel whose code is unchanged keeps its config
     from ``previous`` (spec -> kernel name -> ``_kernel_configs`` entry)
     instead: retuning would change configs on timing noise alone.
+
+    A case that runs out of GPU memory is skipped. Returns those cases' specs
+    (None for a TUNE_CASE), which the manifest doesn't record as tuned.
     """
     region = importlib.import_module(package).REGION
     region.load()
@@ -1370,30 +1415,36 @@ def _tune(
     # (spec, kernel name) -> per tuned shape, config -> milliseconds summed
     # over the kernel's launches there (configs bitwise at every launch).
     samples: dict[tuple[str, str], list[dict[tuple, float]]] = {}
-    for case in recipe.TUNE_CASES if to_tune else ():
-        torch.manual_seed(0)
-        ref_args, ref_kwargs = _reference_args(recipe, case)
+    # (case, None) runs whichever specialization fits; (case, spec) runs spec.
+    cases = [(case, None) for case in recipe.TUNE_CASES] + [
+        (case, spec)
+        for spec, case in compile_cases.items()
+        if any(s == spec for s, _ in to_tune)
+    ]
+    # Specializations whose compile case, or None for a TUNE_CASE, ran out of
+    # memory: not recorded as tuned, so the next run retries them.
+    out_of_memory: list[str | None] = []
+    for case, spec in cases if to_tune else ():
+        oom = False
         try:
-            spec = region.specialization(ref_args, **ref_kwargs)
-        except ValueError as e:
-            print(f"  {case}: not tuned, no specialization fits ({str(e)[:60]}...)")
+            found = _case_samples(recipe, region, case, spec, to_tune, kernels)
+        except torch.OutOfMemoryError:
+            oom = True
+        if oom:
+            # Free the case's tensors (the exception held their frames).
+            gc.collect()
+            torch.cuda.empty_cache()
+            print(f"  {case}: not tuned, out of memory")
+            out_of_memory.append(spec)
             continue
-        primals = _tensors(ref_args)
-        per_kernel: dict[str, list[dict[tuple, float]]] = {}
-        for kernel, args, outputs in _launches(region.specializations[spec], primals):
-            key = (spec, kernel.fn.__name__)
-            if key in to_tune:
-                times = _time_configs(kernel, kernels[key], args, outputs)
-                per_kernel.setdefault(kernel.fn.__name__, []).append(times)
-        for name, runs in per_kernel.items():
-            samples.setdefault((spec, name), []).append(
-                {
-                    config: sum(times[config] for times in runs)
-                    for config in runs[0]
-                    if all(config in times for times in runs)
-                }
-            )
+        if found is None:
+            continue
+        spec, per_kernel = found
+        for name, sample in per_kernel.items():
+            samples.setdefault((spec, name), []).append(sample)
         print(f"  {case} -> {spec}")
+    for spec, name in sorted(to_tune - set(samples)):
+        print(f"  {spec} {name}: no tuned case, Inductor's config kept")
     for (spec, name), shapes in sorted(samples.items()):
         launch = kernels[(spec, name)]["launch"]
         inductor = tuple(_launch_config_of(launch).items())
@@ -1418,6 +1469,7 @@ def _tune(
         result["sha256"] = hashlib.sha256(source.encode()).hexdigest()
         # The next load imports the rewritten module.
         sys.modules.pop(f"{package}.generated.{spec}", None)
+    return out_of_memory
 
 
 def _forward_backward(
@@ -1647,6 +1699,16 @@ def main() -> None:
         "triton": triton.__version__,
         "torch": torch.__version__,
     }
+    # Specializations also tuned at their own compile case, by its sha256.
+    compile_cases = {
+        spec: kwargs
+        for spec, kwargs in recipe.SPECIALIZATIONS.items()
+        if kwargs not in recipe.TUNE_CASES
+    }
+    compile_case_sha256 = {
+        spec: hashlib.sha256(repr(kwargs).encode()).hexdigest()
+        for spec, kwargs in compile_cases.items()
+    }
     previous = {}
     # Tuned at the same shapes, on the same GPU, with the same Triton (which
     # compiles the same kernel code); a manifest of untuned kernels has no
@@ -1654,8 +1716,12 @@ def main() -> None:
     if previous_manifest.get("tune_cases_sha256") == tune_cases_sha256 and {
         k: v for k, v in previous_manifest["target"].items() if k != "torch"
     } == {k: v for k, v in target.items() if k != "torch"}:
+        previous_specs = previous_manifest["specializations"]
         previous = {
-            spec: _kernel_configs(source) for spec, source in previous_sources.items()
+            spec: _kernel_configs(source)
+            for spec, source in previous_sources.items()
+            if previous_specs.get(spec, {}).get("compile_case_sha256")
+            == compile_case_sha256.get(spec)
         }
 
     # Dims are dynamic exactly as marked (a second specialization doesn't
@@ -1726,12 +1792,17 @@ def main() -> None:
                 f"compile it at a size {runs} doesn't cover"
             )
     print("tuning launch configs")
-    _tune(args.package, recipe, results, previous)
+    out_of_memory = _tune(args.package, recipe, results, previous, compile_cases)
     for spec, r in results.items():
         manifest["specializations"][spec]["sha256"] = r["sha256"]
-    # Only now: a run that stops before here leaves untuned tables, which the
-    # next run must not keep.
-    manifest["tune_cases_sha256"] = tune_cases_sha256
+        if spec in compile_case_sha256 and spec not in out_of_memory:
+            manifest["specializations"][spec][
+                "compile_case_sha256"
+            ] = compile_case_sha256[spec]
+    # Only now, and only if every TUNE_CASE ran: a run that stops before here
+    # or skips one leaves untuned tables, which the next run must not keep.
+    if None not in out_of_memory:
+        manifest["tune_cases_sha256"] = tune_cases_sha256
     (package_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print("verifying")
     _verify(args.package, recipe, results)

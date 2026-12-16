@@ -21,7 +21,8 @@
     },
     "bf16_int64_indexing": {
       "file": "generated/bf16_int64_indexing.py",
-      "sha256": "8e61cda34f93d7fe501b2efdd8118800a77b655b90e7a07d2b7c54d8c1330ce6"
+      "sha256": "8e61cda34f93d7fe501b2efdd8118800a77b655b90e7a07d2b7c54d8c1330ce6",
+      "compile_case_sha256": "bfdeeeb7487b5f5b1aa59300b58dbccbed8654c99d0144744d71194b616ad2e4"
     },
     "bf16_contiguous_gate": {
       "file": "generated/bf16_contiguous_gate.py",
@@ -29,7 +30,8 @@
     },
     "bf16_contiguous_gate_int64_indexing": {
       "file": "generated/bf16_contiguous_gate_int64_indexing.py",
-      "sha256": "41558fa8079386f8963c49cb9e3348544f5ddf9521f8e08205657ecf98f8aa0f"
+      "sha256": "b1ad08eaeb1bfce6f91f9a9b016e1410fa6a72193f7d83840593bed4d37caea6",
+      "compile_case_sha256": "4204881316a00271b23d20b8bb584755918d382015d2ad4a26fa1aa8a1be5b27"
     },
     "bf16_qsa": {
       "file": "generated/bf16_qsa.py",
@@ -37,7 +39,8 @@
     },
     "bf16_qsa_int64_indexing": {
       "file": "generated/bf16_qsa_int64_indexing.py",
-      "sha256": "776416fe29cce0c278329de4b6d968e031d15d05a07d7e51d18d3e5fd9eacdf3"
+      "sha256": "776416fe29cce0c278329de4b6d968e031d15d05a07d7e51d18d3e5fd9eacdf3",
+      "compile_case_sha256": "eecf35aa9f15ec050eac83ce763c1d5515033d0eb8db767c49b76fd16bf77364"
     }
   },
   "tune_cases_sha256": "4ca9b28d7d61c2c1f6e14beae13a2f7b70d5a0f13316cbe069791ee46a2de9b0"
