@@ -80,7 +80,6 @@ import triton.language as tl
 from torch._decomp import decompositions as aten_decompositions
 from torch._guards import TracingContext
 from torch._higher_order_ops.associative_scan import associative_scan_op
-from torch._inductor import inductor_prims
 from torch._inductor.codecache import PyCodeCache
 from torch._inductor.compile_fx import compile_fx
 from torch._inductor.decomposition import select_decomp_table
@@ -210,9 +209,12 @@ def _complex_mul(a: torch.Tensor, b: Any) -> Any:
     ar, ai = a_real[..., 0], a_real[..., 1]
     br, bi = b_real[..., 0], b_real[..., 1]
     # c10::complex's (ar*br - ai*bi) + (ar*bi + ai*br)i, contracted as nvcc
-    # compiles it for eager CUDA; any other rounding differs from eager.
-    real = inductor_prims.fma(ar, br, -(ai * bi))
-    imag = inductor_prims.fma(ai, br, ar * bi)
+    # compiles it for eager CUDA: fma(ar, br, -(ai*bi)) and fma(ai, br, ar*bi);
+    # any other rounding differs from eager. Written as addcmul, which Inductor
+    # lowers to that FMA and, unlike its fma prim, its partitioner can
+    # recompute in the backward instead of saving.
+    real = torch.ops.aten.addcmul(-(ai * bi), ar, br)
+    imag = torch.ops.aten.addcmul(ar * bi, ai, br)
     return torch.view_as_complex(torch.stack([real, imag], dim=-1))
 
 
