@@ -1419,14 +1419,6 @@ def _verify(
     kernel.REGION.load()  # the manifest this run wrote
     for spec, result in results.items():
         ref = result["reference"]
-        # The runtime picks the specialization with the fewest symbols, so a
-        # dynamic one compiled at the sizes a pinned one has would never run.
-        runs = kernel.REGION.specialization(ref["args"], **ref["kwargs"])
-        if runs != spec:
-            raise SystemExit(
-                f"{spec}: inputs of its SPECIALIZATIONS sizes run {runs}; compile "
-                "it at sizes only it fits"
-            )
         frozen = _forward_backward(
             kernel.REGION, ref["args"], ref["kwargs"], ref["tangents"]
         )
@@ -1663,6 +1655,18 @@ def main() -> None:
         },
     }
     (package_dir / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    # The runtime runs the fitting specialization with the fewest symbols, so
+    # one compiled at sizes another covers (an int64 copy within the int32
+    # guards) would never run. Stop now, not after tuning.
+    region = importlib.import_module(args.package).REGION
+    region.load()
+    for spec, r in results.items():
+        runs = region.specialization(r["reference"]["args"], **r["reference"]["kwargs"])
+        if runs != spec:
+            raise SystemExit(
+                f"{spec}'s compile case {r['case']} dispatches to {runs}; "
+                f"compile it at a size {runs} doesn't cover"
+            )
     print("tuning launch configs")
     _tune(args.package, recipe, results, previous)
     for spec, r in results.items():
