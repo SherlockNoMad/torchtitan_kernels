@@ -13,6 +13,7 @@ import torch
 
 from contract import OpContract
 from torchtitan_kernels.interfaces import limited_swiglu as op
+from torchtitan_kernels.kernels.inductor_triton.limited_swiglu import REGION
 
 # DeepSeek-V4's swiglu_limit.
 LIMIT = 10.0
@@ -26,6 +27,7 @@ class TestLimitedSwiglu(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_limited_swiglu)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
 
     def make_inputs(self, case, seed=0):
@@ -39,6 +41,26 @@ class TestLimitedSwiglu(OpContract, unittest.TestCase):
 
     def scalars(self, case):
         return {"limit": LIMIT}
+
+    def unsupported_inputs(self, backend):
+        kw = dict(device="cuda", dtype=torch.bfloat16)
+        return [
+            [torch.randn(64, 2, 128, **kw).half()],
+            [torch.randn(64, 128, 2, **kw).transpose(1, 2)],  # gate and up interleaved
+            # Inductor compiles each symbolic size as >= 2.
+            [torch.randn(1, 2, 128, **kw)],
+        ]
+
+    def test_int64_indexing(self):
+        # Shapes only: meta tensors. At 1M tokens every model's output reaches
+        # 2^31 elements, past the int32 specialization's guards.
+        for dims in op.MODEL_DIMS.values():
+            gate_up_T2F = torch.empty(2**20, 2, dims["F"], device="meta")
+            with self.subTest(dims=dims):
+                spec = REGION.specialization(
+                    [gate_up_T2F.bfloat16()], **self.scalars(None)
+                )
+                self.assertEqual(spec, "bf16_int64_indexing")
 
     def torchtitan_reference(self):
         from torchtitan.models.common.activation import (
