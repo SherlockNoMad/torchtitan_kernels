@@ -194,6 +194,11 @@ sha256 in `manifest.json` when the kernel loads.
 - The `inductor_triton` backend supports references whose Inductor output is Triton
   kernels only (no extern calls such as matmuls), with 1D or 2D grids, and whose
   outputs and gradients do not alias their inputs.
+- Inductor runs every op on a complex tensor as an ATen call, so `generate`
+  rewrites complex `mul` (rounded as eager's, with the same FMAs), `conj`,
+  `index`, `view` and `slice` as float ops on `view_as_real` views; a complex
+  input is passed to the kernels as its `view_as_real`. Other complex ops, and
+  complex outputs or gradients, are unsupported.
 - Inductor's caches key on the graph, not on custom decompositions, so
   `generate` compiles into an empty cache directory.
 
