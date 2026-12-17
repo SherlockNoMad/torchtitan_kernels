@@ -30,6 +30,11 @@ is ``[11, 11, 10]``.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/qwen3_8_flash_next_partial_rope``).
+      Needs ``positions`` (``[T]`` or ``[T, 3]``), which torchtitan's models
+      pass.
 """
 
 import enum
@@ -41,6 +46,9 @@ from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.interfaces.qwen3_8_flash_next_rope import (
     native_qwen3_8_flash_next_rope,
 )
+from torchtitan_kernels.kernels.inductor_triton.qwen3_8_flash_next_partial_rope import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -51,12 +59,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -108,7 +120,7 @@ def qwen3_8_flash_next_partial_rope(
             cos, then sin, of its angles (each frequency twice).
         mrope_section: How many of the R / 2 frequencies follow each of the
             temporal, height and width positions (``MRoPE.Config``'s).
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         The query ``[T, N, D]`` and key ``[T, K, D]`` with their first R
@@ -118,11 +130,22 @@ def qwen3_8_flash_next_partial_rope(
 
     Raises:
         ValueError: An unknown backend, a mode the backend doesn't support
-            (deterministic, batch invariant), inputs it doesn't support, or
-            2D positions that are not ``[T, 3]``.
+            (deterministic, batch invariant), inputs it doesn't support
+            (``inductor_triton``: no ``positions``), or 2D positions that are
+            not ``[T, 3]``.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_qwen3_8_flash_next_partial_rope(
+    if backend == Backend.NATIVE.value:
+        return native_qwen3_8_flash_next_partial_rope(
+            query_TND, key_TKD, positions, cache_PC, mrope_section=mrope_section
+        )
+    _NUMERICS[backend].check()
+    if positions is None:
+        raise ValueError(
+            f"The {backend} backend needs positions; torchtitan's models pass them."
+        )
+    query_out_TND, key_out_TKD = _INDUCTOR_TRITON_REGION(
         query_TND, key_TKD, positions, cache_PC, mrope_section=mrope_section
     )
+    return query_out_TND, key_out_TKD

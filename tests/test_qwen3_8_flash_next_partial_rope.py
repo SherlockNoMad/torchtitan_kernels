@@ -20,6 +20,9 @@ from rope_inputs import (
     packed_positions,
 )
 from torchtitan_kernels.interfaces import qwen3_8_flash_next_partial_rope as op
+from torchtitan_kernels.kernels.inductor_triton.qwen3_8_flash_next_partial_rope import (
+    REGION,
+)
 
 MROPE_SECTION = (11, 11, 10)
 
@@ -38,6 +41,7 @@ class TestQwen38FlashNextPartialRoPE(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_qwen3_8_flash_next_partial_rope)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
     NON_TOKEN_PRIMALS = (3,)  # the cache, indexed by position
 
@@ -70,6 +74,40 @@ class TestQwen38FlashNextPartialRoPE(OpContract, unittest.TestCase):
 
     def scalars(self, case):
         return {"mrope_section": MROPE_SECTION}
+
+    def unsupported_inputs(self, backend):
+        dims = op.MODEL_DIMS["Qwen4 35B-A3B"]
+        query_TND, key_TKD, positions_T, cache_PC = self.make_inputs(
+            (64, dims, "text")
+        )[0]
+        positions_T4 = torch.zeros(64, 4, device="cuda", dtype=torch.int64)
+        return [
+            [query_TND, key_TKD, None, cache_PC],
+            [query_TND, key_TKD, positions_T4, cache_PC],
+            [query_TND, key_TKD, positions_T.int(), cache_PC],
+            [query_TND.half(), key_TKD.half(), positions_T, cache_PC],
+            # Inductor compiles each symbolic size as >= 2.
+            self.make_inputs((1, dims, "text"))[0],
+        ]
+
+    def test_int64_indexing(self):
+        # Shapes only: meta tensors. Heads spanning 2^31 elements overflow the
+        # int32 specializations' indexing, a guard they check, so the int64
+        # ones run.
+        kw = dict(device="meta", dtype=torch.bfloat16)
+        num_tokens = 2**20
+        query_TND = torch.empty(num_tokens, 16, 256, **kw)
+        key_TKD = torch.empty(num_tokens, 2, 256, **kw)
+        cache_PC = torch.empty(4096, 128, device="meta")
+        for positions_shape, name in [
+            ((num_tokens,), "bf16_text_int64_indexing"),
+            ((num_tokens, 3), "bf16_multimodal_int64_indexing"),
+        ]:
+            positions = torch.empty(positions_shape, device="meta", dtype=torch.int64)
+            primals = [query_TND, key_TKD, positions, cache_PC]
+            self.assertEqual(
+                REGION.specialization(primals, mrope_section=MROPE_SECTION), name
+            )
 
     def torchtitan_reference(self):
         from torchtitan.config.parallelism import ParallelismConfig
