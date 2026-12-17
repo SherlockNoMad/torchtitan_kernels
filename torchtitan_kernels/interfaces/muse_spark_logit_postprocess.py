@@ -19,6 +19,10 @@ model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/muse_spark_logit_postprocess``),
+      compiled for Muse Spark 816B-A42B's multiplier and soft cap.
 """
 
 import enum
@@ -26,6 +30,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.muse_spark_logit_postprocess import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, including observed TP cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -37,12 +44,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -79,7 +90,9 @@ def muse_spark_logit_postprocess(
         logits_TV: The LM head's logits, ``[T, V]``.
         output_multiplier: The logits' scale.
         output_soft_cap_temp: The tanh soft cap, or None for no cap.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"`` (Muse Spark
+            816B-A42B's ``output_multiplier`` and ``output_soft_cap_temp``
+            only).
 
     Returns:
         ``temp * tanh(logits_TV * output_multiplier / temp)`` (or
@@ -88,12 +101,21 @@ def muse_spark_logit_postprocess(
 
     Raises:
         ValueError: An unknown backend, a mode the backend doesn't support
-            (deterministic, batch invariant), or inputs it doesn't support.
+            (deterministic, batch invariant), or inputs or scalars it doesn't
+            support.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_muse_spark_logit_postprocess(
+    if backend == Backend.NATIVE.value:
+        return native_muse_spark_logit_postprocess(
+            logits_TV,
+            output_multiplier=output_multiplier,
+            output_soft_cap_temp=output_soft_cap_temp,
+        )
+    _NUMERICS[backend].check()
+    (out_TV,) = _INDUCTOR_TRITON_REGION(
         logits_TV,
         output_multiplier=output_multiplier,
         output_soft_cap_temp=output_soft_cap_temp,
     )
+    return out_TV

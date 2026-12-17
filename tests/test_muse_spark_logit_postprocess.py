@@ -11,20 +11,25 @@ import unittest
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, HAS_TORCHTITAN, OpContract
 from torchtitan_kernels.interfaces import muse_spark_logit_postprocess as op
+from torchtitan_kernels.kernels.inductor_triton.muse_spark_logit_postprocess import (
+    REGION,
+)
 
 # Muse Spark 816B-A42B's lm_head config.
 OUTPUT_MULTIPLIER = 0.17677669529663687
 OUTPUT_SOFT_CAP_TEMP = 20.0
 
 # (num_tokens, dims, output_soft_cap_temp): every model's dims at a few token
-# counts, then torchtitan's uncapped path (no flavor uses it).
+# counts.
 CASES = [
     (t, dims, OUTPUT_SOFT_CAP_TEMP)
     for dims in op.MODEL_DIMS.values()
     for t in (256, 129, 2)
-] + [(129, {"V": 202048}, None)]
+]
+# torchtitan's uncapped path: no flavor uses it, so only native runs it.
+UNCAPPED_CASES = [(129, {"V": 202048}, None)]
 
 
 class TestMuseSparkLogitPostprocess(OpContract, unittest.TestCase):
@@ -32,6 +37,7 @@ class TestMuseSparkLogitPostprocess(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_muse_spark_logit_postprocess)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
 
     def model_case(self, model, dims, num_tokens):
@@ -51,6 +57,36 @@ class TestMuseSparkLogitPostprocess(OpContract, unittest.TestCase):
             "output_multiplier": OUTPUT_MULTIPLIER,
             "output_soft_cap_temp": output_soft_cap_temp,
         }
+
+    def unsupported_inputs(self, backend):
+        return [
+            [torch.randn(64, 128, device="cuda", dtype=torch.bfloat16)],
+            [torch.randn(128, 64, device="cuda").t()],  # vocab-major
+            # Inductor compiles each symbolic size as >= 2.
+            [torch.randn(1, 128, device="cuda")],
+        ]
+
+    def test_int64_indexing(self):
+        # Shapes only: meta tensors. At 1M tokens every vocab shard's [T, V]
+        # tensors reach 2^31 elements, past the int32 guards.
+        for dims in op.MODEL_DIMS.values():
+            logits_TV = torch.empty(2**20, dims["V"], device="meta")
+            with self.subTest(dims=dims):
+                spec = REGION.specialization([logits_TV], **self.scalars(CASES[0]))
+                self.assertEqual(spec, "fp32_int64_indexing")
+
+    def test_native_matches_torchtitan_uncapped(self):
+        if not HAS_TORCHTITAN:
+            self.skipTest("torchtitan is not installed")
+        reference = self.torchtitan_reference()
+        for case in UNCAPPED_CASES:
+            with self.subTest(case=case):
+                primals, tangents = self.make_inputs(case)
+                kw = self.scalars(case)
+                self.assert_bitwise(
+                    forward_backward(self.NATIVE, primals, tangents, **kw),
+                    forward_backward(reference, primals, tangents, **kw),
+                )
 
     def torchtitan_reference(self):
         from torchtitan.models.muse_spark.model import MuseSparkLMHead
