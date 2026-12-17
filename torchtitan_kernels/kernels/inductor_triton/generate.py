@@ -21,8 +21,8 @@ at each specialization's own compile case if ``TUNE_CASES`` doesn't list it,
 it times the configs that give the kernel's exact output, and writes the one
 closest to the fastest at every shape into the module. It checks the frozen module bitwise
 against the compiled reference on the same inputs, checks that every shape in
-``VERIFY_CASES`` dispatches to a specialization and (if the backend declares
-``is_bitwise``) is bitwise identical to the native reference, and records the
+``VERIFY_CASES`` dispatches to a specialization and (if that specialization
+declares ``is_bitwise``) is bitwise identical to the native reference, and records the
 target and file hashes in ``manifest.json``.
 
 Usage, on the GPU the kernel is for::
@@ -31,14 +31,18 @@ Usage, on the GPU the kernel is for::
         torchtitan_kernels.kernels.inductor_triton.attn_output_gate
 
 ``recipe.py`` defines ``REFERENCE`` (the op's native reference), ``NUMERICS``
-(what the interface declares for this backend), ``INDUCTOR_CONFIG``,
+(what the interface declares for this backend, which every specialization
+guarantees), ``INDUCTOR_CONFIG``,
 ``SPECIALIZATIONS`` (name -> case: the size hints and scalar values a
 specialization compiles at), ``TUNE_CASES`` (cases to tune
 launch configs at: the models' shapes, at the token counts they run),
 ``VERIFY_CASES`` (cases to check at), ``make_primals(**kwargs)`` (the reference's
 positional arguments, in order: tensors, and any non-tensor ones; tensors that
 take a gradient require grad), and
-optionally ``STATIC_DIMS`` (``(input index, dim)`` pairs to compile as
+optionally ``SPECIALIZATION_NUMERICS`` (specialization name -> the
+``Numerics`` that specialization declares, for every input it can run, when
+it guarantees more than ``NUMERICS``; default none), ``STATIC_DIMS``
+(``(input index, dim)`` pairs to compile as
 constants, indexing the tensor arguments; default none),
 ``SPECIALIZATION_STATIC_DIMS`` (specialization name -> more such pairs for that
 specialization alone, e.g. a dim every model fixes, next to a dynamic
@@ -1894,13 +1898,14 @@ def _verify(
         want = _forward_backward(recipe.REFERENCE, args, kwargs)
         bitwise = all(torch.equal(g, w) for g, w in zip(got, want, strict=True))
         print(f"  {case} -> {spec}: {'bitwise' if bitwise else 'DIFFERS'} with native")
-        if not bitwise:
-            mismatches.append(case)
+        if not bitwise and kernel.REGION.numerics(spec).is_bitwise:
+            mismatches.append((case, spec))
         # Free this case before the next one's inputs.
         del args, got, want
-    if recipe.NUMERICS.is_bitwise and mismatches:
+    if mismatches:
         raise SystemExit(
-            f"the interface declares is_bitwise, but these differ: {mismatches}"
+            f"these differ from native on a specialization that declares "
+            f"is_bitwise: {mismatches}"
         )
 
 
@@ -2079,6 +2084,14 @@ def main() -> None:
         unknown = set(getattr(recipe, field, {})) - set(recipe.SPECIALIZATIONS)
         if unknown:
             raise SystemExit(f"{field} names no specialization: {unknown}")
+    for spec, numerics in getattr(recipe, "SPECIALIZATION_NUMERICS", {}).items():
+        if spec not in recipe.SPECIALIZATIONS:
+            raise SystemExit(f"SPECIALIZATION_NUMERICS names no specialization: {spec}")
+        if numerics == recipe.NUMERICS or not numerics.includes(recipe.NUMERICS):
+            raise SystemExit(
+                f"SPECIALIZATION_NUMERICS[{spec!r}] must add to NUMERICS, the "
+                f"backend's (which every specialization guarantees): {numerics}"
+            )
     tune_cases_sha256 = hashlib.sha256(repr(recipe.TUNE_CASES).encode()).hexdigest()
     target = {
         "gpu": torch.cuda.get_device_name(),

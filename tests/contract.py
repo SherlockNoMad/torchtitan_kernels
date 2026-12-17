@@ -43,6 +43,14 @@ every token, aren't compared. An op that mixes tokens within a sequence
 overrides ``batch_splits`` to split at sequence boundaries; an op whose token
 dim isn't dim 0 overrides ``slice_tokens``.
 
+Each ``inductor_triton`` specialization (kernel) declares its own numerics
+(``REGION.numerics``): the backend's, or more, for every input it can run. The
+bitwise, determinism and batch-invariance checks run each kernel on every case
+it can run (including cases dispatch gives another kernel) and check that
+kernel's own claims; ``REGION`` takes the op's primals and scalars. The
+backend's batch invariance also runs each case as dispatched, where a batch and
+its first tokens can run different kernels.
+
 A larger batch can dispatch to another ``inductor_triton`` specialization (an
 int64-indexed copy). For each model, the specializations its case reaches at
 256 to 2^31 tokens (``model_case`` on fake inputs) each run the 256-token
@@ -161,6 +169,48 @@ class OpContract:
             if getattr(type(self).get_numerics(b.value), claim)
         ]
 
+    def _kernel_names(self):
+        region = type(self).REGION
+        return list(region.specializations) if region is not None else []
+
+    def _kernels(self, backend, claim, primals, kw):
+        """The kernels of ``backend`` that declare ``claim`` and can run
+        ``primals``: for ``inductor_triton``, its fitting specializations (none
+        for inputs it doesn't support, which claims don't cover); for another
+        backend, None (its one kernel) if it declares ``claim``."""
+        region = type(self).REGION
+        if backend != "inductor_triton" or region is None:
+            return [None] if getattr(type(self).get_numerics(backend), claim) else []
+        return [
+            spec
+            for spec in self._fitting(primals, kw)
+            if getattr(region.numerics(spec), claim)
+        ]
+
+    def _fitting(self, primals, kw):
+        """The ``inductor_triton`` specializations that can run ``primals``."""
+        try:
+            return type(self).REGION.fitting_specializations(primals, **kw)
+        except ValueError:  # inputs the backend doesn't support
+            return []
+
+    def _claimed(self, claim):
+        """Whether a backend besides native, or an ``inductor_triton`` kernel,
+        declares ``claim``."""
+        region = type(self).REGION
+        return any(b != "native" for b in self._backends(claim)) or any(
+            getattr(region.numerics(s), claim) for s in self._kernel_names()
+        )
+
+    def _run(self, kernel, primals, tangents, **kwargs):
+        """``forward_backward`` of the op, on ``kernel`` (an ``inductor_triton``
+        specialization, whatever dispatch would pick) unless it is None."""
+        if kernel is None:
+            return forward_backward(self._op, primals, tangents, **kwargs)
+        region = type(self).REGION
+        with mock.patch.object(region, "specialization", return_value=kernel):
+            return forward_backward(self._op, primals, tangents, **kwargs)
+
     def _op(self, *primals, **kwargs):
         return type(self).OP(*primals, **kwargs)
 
@@ -211,21 +261,23 @@ class OpContract:
                 )
 
     def test_bitwise_with_native(self):
-        native = type(self).NATIVE
-        backends = [b for b in self._backends("is_bitwise") if b != "native"]
-        if not backends:
-            self.skipTest("no backend besides native claims bitwise")
-        for backend in backends:
-            for case in self.CASES:
-                with self.subTest(backend=backend, case=case):
-                    primals, tangents = self.make_inputs(case)
-                    kw = self.scalars(case)
-                    self.assert_bitwise(
-                        forward_backward(
-                            self._op, primals, tangents, backend=backend, **kw
-                        ),
-                        forward_backward(native, primals, tangents, **kw),
-                    )
+        if not self._claimed("is_bitwise"):
+            self.skipTest("no backend or kernel besides native claims bitwise")
+        for case in self.CASES:
+            primals, tangents = self.make_inputs(case)
+            kw = self.scalars(case)
+            want = None
+            for backend in self._accelerated_backends():
+                for kernel in self._kernels(backend, "is_bitwise", primals, kw):
+                    with self.subTest(backend=backend, kernel=kernel, case=case):
+                        if want is None:
+                            want = forward_backward(
+                                type(self).NATIVE, primals, tangents, **kw
+                            )
+                        self.assert_bitwise(
+                            self._run(kernel, primals, tangents, backend=backend, **kw),
+                            want,
+                        )
 
     def test_native_matches_torchtitan(self):
         if not HAS_TORCHTITAN:
@@ -243,41 +295,53 @@ class OpContract:
                 )
 
     def test_deterministic(self):
-        primals, tangents = self.make_inputs(self.CASES[0])
-        kw = self.scalars(self.CASES[0])
-        for backend in self._backends("is_deterministic"):
-            with self.subTest(backend=backend):
-                self.assert_bitwise(
-                    forward_backward(
-                        self._op, primals, tangents, backend=backend, **kw
-                    ),
-                    forward_backward(
-                        self._op, primals, tangents, backend=backend, **kw
-                    ),
-                )
+        # Each kernel on the first case it can run.
+        checked = set()
+        for case in self.CASES:
+            primals, tangents = self.make_inputs(case)
+            kw = self.scalars(case)
+            for backend in [b.value for b in type(self).BACKEND]:
+                for kernel in self._kernels(backend, "is_deterministic", primals, kw):
+                    if (backend, kernel) in checked:
+                        continue
+                    checked.add((backend, kernel))
+                    with self.subTest(backend=backend, kernel=kernel, case=case):
+                        run = dict(backend=backend, **kw)
+                        self.assert_bitwise(
+                            self._run(kernel, primals, tangents, **run),
+                            self._run(kernel, primals, tangents, **run),
+                        )
+
+    def _first_tokens(self, primals, tangents, k):
+        """The first ``k`` tokens' primals and tangents, as a batch of their own."""
+        alone_primals = [
+            p if i in self.NON_TOKEN_PRIMALS else self.slice_tokens([p], k)[0]
+            for i, p in enumerate(primals)
+        ]
+        return alone_primals, self.slice_tokens(tangents, k)
 
     def test_batch_invariant(self):
+        # Each backend as dispatched: a batch and its first tokens may run
+        # different kernels.
         backends = self._backends("is_batch_invariant")
         if not backends:
             self.skipTest("no backend claims batch invariance")
         for case in self.CASES:
             primals, tangents = self.make_inputs(case)
             kw = self.scalars(case)
-            is_token = [i not in self.NON_TOKEN_PRIMALS for i in range(len(primals))]
             for backend in backends:
                 batch = forward_backward(
                     self._op, primals, tangents, backend=backend, **kw
                 )
                 for k in self.batch_splits(primals):
                     with self.subTest(backend=backend, case=case, split=k):
-                        alone_primals = [
-                            self.slice_tokens([p], k)[0] if token else p
-                            for p, token in zip(primals, is_token)
-                        ]
+                        alone_primals, alone_tangents = self._first_tokens(
+                            primals, tangents, k
+                        )
                         alone = forward_backward(
                             self._op,
                             alone_primals,
-                            self.slice_tokens(tangents, k),
+                            alone_tangents,
                             backend=backend,
                             **kw,
                         )
@@ -285,6 +349,70 @@ class OpContract:
                             self._token_results(primals, alone),
                             self.slice_tokens(self._token_results(primals, batch), k),
                         )
+
+    def test_kernel_batch_invariant(self):
+        # Each inductor_triton kernel that claims batch invariance, on every
+        # case and split it can run, the batch and its first tokens both on it.
+        # TODO: across kernels, which batches can grow into which kernels.
+        region = type(self).REGION
+        if region is None or not any(
+            region.numerics(s).is_batch_invariant for s in self._kernel_names()
+        ):
+            self.skipTest("no inductor_triton kernel claims batch invariance")
+        for case in self.CASES:
+            primals, tangents = self.make_inputs(case)
+            kw = self.scalars(case)
+            run = dict(backend="inductor_triton", **kw)
+            for kernel in self._kernels(
+                "inductor_triton", "is_batch_invariant", primals, kw
+            ):
+                batch = self._run(kernel, primals, tangents, **run)
+                for k in self.batch_splits(primals):
+                    alone_primals, alone_tangents = self._first_tokens(
+                        primals, tangents, k
+                    )
+                    if kernel not in self._fitting(alone_primals, kw):
+                        continue
+                    with self.subTest(kernel=kernel, case=case, split=k):
+                        alone = self._run(kernel, alone_primals, alone_tangents, **run)
+                        self.assert_bitwise(
+                            self._token_results(primals, alone),
+                            self.slice_tokens(self._token_results(primals, batch), k),
+                        )
+
+    def test_kernel_numerics(self):
+        # Each inductor_triton kernel declares the backend's numerics or more,
+        # and a test case checks each kernel that declares more.
+        region = type(self).REGION
+        if region is None:
+            self.skipTest("no inductor_triton backend")
+        backend = type(self).get_numerics("inductor_triton")
+        op_name = type(self).OP.__module__.rsplit(".", 1)[1]
+        recipe = importlib.import_module(
+            f"torchtitan_kernels.kernels.inductor_triton.{op_name}.recipe"
+        )
+        self.assertEqual(recipe.NUMERICS, backend)
+        own = getattr(recipe, "SPECIALIZATION_NUMERICS", {})
+        self.assertLessEqual(set(own), set(region.specializations))
+        for spec, numerics in own.items():
+            with self.subTest(kernel=spec):
+                self.assertTrue(numerics.includes(backend), "claims less than NUMERICS")
+                self.assertNotEqual(numerics, backend, "claims just NUMERICS")
+        # A claim every kernel declares is the backend's (batch invariance
+        # also covers batches growing across kernels).
+        for claim in ("is_deterministic", "is_bitwise"):
+            with self.subTest(claim=claim):
+                kernels = [region.numerics(s) for s in region.specializations]
+                self.assertFalse(
+                    not getattr(backend, claim)
+                    and all(getattr(k, claim) for k in kernels),
+                    "every kernel declares it: declare it for the backend",
+                )
+        unchecked = set(own)
+        for case in self.CASES:
+            primals, _ = self.make_inputs(case)
+            unchecked -= set(self._fitting(primals, self.scalars(case)))
+        self.assertFalse(unchecked, "no test case runs these kernels")
 
     def test_batch_invariant_across_specializations(self):
         # A larger batch of the same model can dispatch to another
