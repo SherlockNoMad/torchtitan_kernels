@@ -26,6 +26,9 @@ than ``token_budget`` tokens.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/qsa_block_kl``).
 """
 
 import enum
@@ -33,6 +36,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.qsa_block_kl import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -43,6 +49,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -51,6 +58,10 @@ _NUMERICS: dict[str, Numerics] = {
     # The loss sums over tokens, so it is not batch invariant.
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Inductor's reductions sum in another order than eager's.
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=False
     ),
 }
 
@@ -85,7 +96,7 @@ def qsa_block_kl(
     Args:
         scores_QB: The indexer scores, ``[Q, B]`` fp32, -inf in unused slots.
         teacher_QB: The teacher block weights, ``[Q, B]`` fp32, no gradient.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         The summed KL, a fp32 scalar, forward and backward, with the numerics
@@ -97,4 +108,8 @@ def qsa_block_kl(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_qsa_block_kl(scores_QB, teacher_QB)
+    if backend == Backend.NATIVE.value:
+        return native_qsa_block_kl(scores_QB, teacher_QB)
+    _NUMERICS[backend].check()
+    (kl,) = _INDUCTOR_TRITON_REGION(scores_QB, teacher_QB)
+    return kl

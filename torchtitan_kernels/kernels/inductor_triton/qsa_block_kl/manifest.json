@@ -1,0 +1,28 @@
+{
+  "reference": "torchtitan_kernels.interfaces.qsa_block_kl.native_qsa_block_kl",
+  "inductor_config": {
+    "triton.prefer_nd_tiling": true
+  },
+  "decompositions": [],
+  "target": {
+    "gpu": "NVIDIA GB300",
+    "compute_capability": [
+      10,
+      3
+    ],
+    "triton": "3.9.0",
+    "torch": "2.17.0.dev20261215+cu132"
+  },
+  "specializations": {
+    "fp32": {
+      "file": "generated/fp32.py",
+      "sha256": "4a41556aa37dc3774c88f368ee593a1cf2b2f66ba236e55de98ce6c88221d02b",
+      "compile_case_sha256": "f5c045a1fecff5e2c68a739e22d136307dd9463ea0edd44ec49e22da6fc454ef"
+    },
+    "fp32_512_blocks": {
+      "file": "generated/fp32_512_blocks.py",
+      "sha256": "f6a6b935fd90ba80ca1be285c66e0d5a29b90eee9229f9103b9423e5c751e443"
+    }
+  },
+  "tune_cases_sha256": "56624f2927597975d50fe1ee3583c7f83497aea67a08d124ebc520302b76d5c0"
+}
