@@ -1196,7 +1196,9 @@ _NUM_WARPS_2D = (2, 4, 8)
 # only the configs bitwise with Inductor's at every tuned shape are kept: in
 # practice those that keep its order. Persistent reductions, which hold each
 # row whole (R0_BLOCK fixed in their code), try XBLOCK and num_warps the same
-# way. Scans keep Inductor's config.
+# way; a mix-order one keeps its RSPLIT_SIZE (rows per program, which sizes the
+# wrapper's workspace) and NUM_STAGES, and XBLOCK must divide RSPLIT_SIZE.
+# Scans keep Inductor's config.
 _REDUCTION_XBLOCKS = (1, 2, 4, 8, 16, 32, 64)
 _REDUCTION_R0_SCALES = (0.25, 0.5, 1, 2, 4)
 _PERSISTENT_R0_BLOCK = re.compile(r"^\s*R0_BLOCK: tl.constexpr = (\d+)$", re.M)
@@ -1222,17 +1224,26 @@ def _candidates(kernel: dict[str, Any]) -> list[dict[str, int]]:
             if config["R0_BLOCK"] * scale >= 1
         ]
         warps, per_thread = _NUM_WARPS_1D, 64
-    elif kernel["kind"] == "persistent_reduction" and blocks == {"XBLOCK"}:
+    elif kernel["kind"] == "persistent_reduction" and blocks in (
+        {"XBLOCK"},
+        {"XBLOCK", "RSPLIT_SIZE", "NUM_STAGES"},
+    ):
         r0_blocks = _PERSISTENT_R0_BLOCK.findall(kernel["src"])
         if len(r0_blocks) != 1 or "R1_BLOCK" in kernel["src"]:
             return [config]
-        tiles = [{"XBLOCK": x} for x in _REDUCTION_XBLOCKS]
+        kept = {k: config[k] for k in blocks - {"XBLOCK"}}
+        tiles = [
+            {"XBLOCK": x, **kept}
+            for x in _REDUCTION_XBLOCKS
+            if config.get("RSPLIT_SIZE", x) % x == 0
+        ]
         warps, per_thread, fixed = _NUM_WARPS_1D, 64, int(r0_blocks[0])
     else:
         return [config]
     found = [config]
     for tile in tiles:
-        elements = math.prod(tile.values()) * fixed
+        elements = math.prod(v for k, v in tile.items() if k.endswith("BLOCK"))
+        elements *= fixed
         for num_warps in warps:
             if 32 * num_warps <= elements <= 32 * per_thread * num_warps:
                 candidate = {"num_warps": num_warps, "num_stages": 1, **tile}
@@ -1359,10 +1370,12 @@ def _time_configs(
     ``frozen`` (as loaded) writes there, bit for bit."""
     expected = [_exact_copy(a) if isinstance(a, torch.Tensor) else a for a in args]
     runtime.FrozenTritonKernel.run(frozen, *expected)
+    # ws_ptr: a mix-order reduction's workspace of partial sums, which the
+    # wrapper adds after the kernel.
     expected = {
         i: expected[i]
         for i, name in enumerate(frozen.fn.arg_names[: len(args)])
-        if name.startswith(("out_ptr", "in_out_ptr"))
+        if name.startswith(("out_ptr", "in_out_ptr", "ws_ptr"))
     }
     times = {}
     flush = torch.empty(_L2_FLUSH_BYTES, dtype=torch.uint8, device="cuda")
@@ -1381,7 +1394,12 @@ def _time_configs(
         trial_args = [
             _exact_copy(a) if isinstance(a, torch.Tensor) else a for a in args
         ]
-        trial.run(*trial_args)
+        try:
+            trial.run(*trial_args)
+        except triton.runtime.errors.OutOfResources:
+            # Too much shared memory, say for a mix-order reduction's
+            # pipelined loads at a larger XBLOCK.
+            continue
         if all(_same_bits(trial_args[i], out) for i, out in expected.items()):
             times[tuple(config.items())] = _gpu_ms(
                 lambda args=trial_args: trial.run(*args), flush
