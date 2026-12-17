@@ -13,6 +13,7 @@ import torch
 
 from contract import HAS_TORCHTITAN, OpContract
 from torchtitan_kernels.interfaces import gdn_split_projections as op
+from torchtitan_kernels.kernels.inductor_triton.gdn_split_projections import REGION
 
 # (num_tokens, dims): every model's dims at a few token counts.
 CASES = [(t, dims) for dims in op.MODEL_DIMS.values() for t in (256, 129, 2)]
@@ -30,6 +31,7 @@ class TestGdnSplitProjections(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_gdn_split_projections)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
 
     def make_inputs(self, case, seed=0):
@@ -58,6 +60,31 @@ class TestGdnSplitProjections(OpContract, unittest.TestCase):
         from torchtitan.models.qwen3_8_flash_next.gdn import SplitInProjGDN
 
         return inspect.unwrap(SplitInProjGDN._split_projections_with_grad)
+
+    def test_int64_indexing(self):
+        # Shapes only: meta tensors. A tensor of 2^31 elements or more runs
+        # an int64-indexed specialization, at TP 1 and in TP shards, up to 1M
+        # tokens and beyond.
+        kw = dict(device="meta", dtype=torch.bfloat16)
+        for model, dims in op.MODEL_DIMS.items():
+            name = f"bf16_h{dims['H'] // dims['G']}"
+            for num_tokens, tp, suffix in (
+                (2**12, 1, ""),
+                (2**18, 1, "_int64_indexing"),
+                (2**20, 1, "_int64_indexing"),
+                (2**12, 4, "_tp"),
+                (2**20, 2, "_tp_int64_indexing"),
+            ):
+                qkv_channels = 2 * dims["G"] * dims["K"] + dims["H"] * dims["V"]
+                gate_channels = dims["H"] * dims["V"] + 2 * dims["H"]
+                primals = [
+                    torch.empty(num_tokens, qkv_channels // tp, **kw),
+                    torch.empty(num_tokens, gate_channels // tp, **kw),
+                    _split_sizes(dims),
+                    dims["V"],
+                ]
+                with self.subTest(model=model, num_tokens=num_tokens, tp=tp):
+                    self.assertEqual(REGION.specialization(primals), name + suffix)
 
     def test_native_matches_torchtitan_no_grad(self):
         # The generator's no-grad split: the same function, compiled separately.
