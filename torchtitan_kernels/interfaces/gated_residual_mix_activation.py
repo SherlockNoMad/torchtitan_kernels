@@ -17,6 +17,10 @@ the fixed dims of each model that runs the op. ``num_streams`` is a scalar,
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/gated_residual_mix_activation``),
+      compiled for ``num_streams=4``.
 """
 
 import enum
@@ -24,6 +28,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.gated_residual_mix_activation import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -34,12 +41,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -68,7 +79,8 @@ def gated_residual_mix_activation(
     Args:
         down_TR: The down projection, ``[T, R]`` (R: the mixing rank).
         num_streams: The number of residual streams.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"`` (``num_streams=4``
+            only).
 
     Returns:
         ``silu(down_TR / num_streams)``, ``[T, R]``, forward and backward, with
@@ -76,8 +88,13 @@ def gated_residual_mix_activation(
 
     Raises:
         ValueError: An unknown backend, a mode the backend doesn't support
-            (deterministic, batch invariant), or inputs it doesn't support.
+            (deterministic, batch invariant), or inputs or scalars it doesn't
+            support.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_gated_residual_mix_activation(down_TR, num_streams)
+    if backend == Backend.NATIVE.value:
+        return native_gated_residual_mix_activation(down_TR, num_streams)
+    _NUMERICS[backend].check()
+    (out_TR,) = _INDUCTOR_TRITON_REGION(down_TR, num_streams)
+    return out_TR

@@ -13,6 +13,9 @@ import torch
 
 from contract import OpContract
 from torchtitan_kernels.interfaces import gated_residual_mix_activation as op
+from torchtitan_kernels.kernels.inductor_triton.gated_residual_mix_activation import (
+    REGION,
+)
 
 NUM_STREAMS = 4
 
@@ -30,6 +33,7 @@ class TestGatedResidualMixActivation(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_gated_residual_mix_activation)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
 
     def model_case(self, model, dims, num_tokens):
@@ -42,6 +46,14 @@ class TestGatedResidualMixActivation(OpContract, unittest.TestCase):
         down_TR = torch.randn(num_tokens, rank, **kw).requires_grad_(True)
         tangent = torch.randn(num_tokens, rank, **kw)
         return [down_TR, NUM_STREAMS], [tangent]
+
+    def unsupported_inputs(self, backend):
+        kw = dict(device="cuda", dtype=torch.bfloat16)
+        return [
+            [torch.randn(64, 32, **kw).half(), NUM_STREAMS],
+            [torch.randn(32, 64, **kw).t(), NUM_STREAMS],  # rank-major
+            [torch.randn(64, 32, **kw), 2],  # another num_streams
+        ]
 
     def torchtitan_reference(self):
         from torchtitan.models.qwen3_8_flash_next.model import GatedResidual
