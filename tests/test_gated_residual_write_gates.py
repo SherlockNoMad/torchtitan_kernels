@@ -13,6 +13,7 @@ import torch
 
 from contract import OpContract
 from torchtitan_kernels.interfaces import gated_residual_write_gates as op
+from torchtitan_kernels.kernels.inductor_triton.gated_residual_write_gates import REGION
 
 # (num_tokens, num_streams): every model's dims at a few token counts.
 CASES = [
@@ -27,6 +28,7 @@ class TestGatedResidualWriteGates(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_gated_residual_write_gates)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
 
     def model_case(self, model, dims, num_tokens):
@@ -39,6 +41,14 @@ class TestGatedResidualWriteGates(OpContract, unittest.TestCase):
         inject_TS = torch.randn(num_tokens, num_streams, **kw).requires_grad_(True)
         tangent = torch.randn(num_tokens, num_streams, **kw)
         return [inject_TS, num_streams], [tangent]
+
+    def unsupported_inputs(self, backend):
+        kw = dict(device="cuda", dtype=torch.bfloat16)
+        return [
+            [torch.randn(64, 4, **kw).half(), 4],
+            [torch.randn(4, 64, **kw).t(), 4],  # stream-major
+            [torch.randn(64, 4, **kw), 2],  # another num_streams
+        ]
 
     def torchtitan_reference(self):
         from torchtitan.models.qwen3_8_flash_next.model import GatedResidual
