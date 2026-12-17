@@ -11,8 +11,9 @@ import unittest
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import muse_spark_residual as op
+from torchtitan_kernels.kernels.inductor_triton.muse_spark_residual import REGION
 
 # Muse Spark 816B-A42B's residual gate config.
 TEMPERATURE = 0.3
@@ -39,6 +40,7 @@ class TestMuseSparkResidual(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_muse_spark_residual)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
     NON_TOKEN_PRIMALS = (2,)  # gate_D
 
@@ -83,6 +85,38 @@ class TestMuseSparkResidual(OpContract, unittest.TestCase):
             )
 
         return reference
+
+    def unsupported_inputs(self, backend):
+        (stream_TD, branch_TD, gate_D), _ = self.make_inputs((64, {"D": 128}))
+        return [
+            [stream_TD.bfloat16(), branch_TD, gate_D],
+            [stream_TD.t().contiguous().t(), branch_TD, gate_D],  # column-major
+            # Inductor compiles each symbolic size as >= 2.
+            [stream_TD[:1], branch_TD[:1], gate_D],
+        ]
+
+    def test_inductor_triton_close_to_native(self):
+        # Not bitwise: the gate's gradient sums over tokens in Inductor's
+        # order. The output and the stream and branch gradients are bitwise;
+        # the gate gradient agrees to bf16 rounding.
+        for case in self.CASES:
+            with self.subTest(case=case):
+                primals, tangents = self.make_inputs(case)
+                kw = self.scalars(case)
+                got = forward_backward(
+                    op.muse_spark_residual,
+                    primals,
+                    tangents,
+                    backend="inductor_triton",
+                    **kw,
+                )
+                want = forward_backward(
+                    op.native_muse_spark_residual, primals, tangents, **kw
+                )
+                *exact_got, gate_got = got
+                *exact_want, gate_want = want
+                self.assert_bitwise(exact_got, exact_want)
+                torch.testing.assert_close(gate_got, gate_want)
 
 
 if __name__ == "__main__":
