@@ -37,7 +37,10 @@ There is one row per backend for each distinct case the models run, at each
 token count. Models that run the same case share a row, shown as `(+N)`. The
 backends are `native`, then `torch.compile` (the native reference compiled by
 Inductor for the case's exact shapes, `dynamic=False`: the bar a generated
-kernel aims for), then the op's other backends. A
+kernel aims for), then the op's other backends. A few ops' kernels need an
+Inductor option for their numerics, such as `strict_pointwise` to compute as
+eager does (bitwise with native, or close enough to it); their tests record it
+in `COMPILE_OPTIONS`, and their `torch.compile` compiles with it too. A
 backend that rejects the inputs shows its error instead of numbers, and a case
 that doesn't fit in GPU memory shows `out of memory`.
 

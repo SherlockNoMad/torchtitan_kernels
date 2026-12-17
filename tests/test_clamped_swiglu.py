@@ -30,6 +30,8 @@ class TestClampedSwiglu(OpContract, unittest.TestCase):
     get_numerics = staticmethod(op.get_numerics)
     REGION = REGION
     CASES = CASES
+    # The kernel computes as eager does; default torch.compile doesn't.
+    COMPILE_OPTIONS = {"strict_pointwise": True}
 
     def make_inputs(self, case, seed=0):
         num_tokens, dims = case

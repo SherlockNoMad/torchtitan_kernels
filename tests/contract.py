@@ -25,6 +25,15 @@ An op's test case subclasses ``OpContract`` and ``unittest.TestCase`` and sets:
   reference copies, or None if torchtitan isn't installed), and
   ``unsupported_inputs(backend)`` (primals that backend must reject).
 
+``COMPILE_OPTIONS`` records the Inductor options that ``torch.compile`` of the
+native reference takes in benchmarks/bench.py, its baseline for the op's
+kernels: the options of the kernel's recipe (such as ``strict_pointwise``,
+which computes as CUDA eager does) that the kernel needs for its numerics,
+bitwise with native or close to it, when default ``torch.compile`` doesn't
+compute as native does. Ops that don't need any leave it empty; the test
+checks that a recorded option is the recipe's and that default
+``torch.compile`` does differ from native.
+
 Batch invariance runs the first k tokens alone, for every case and every k in
 ``batch_splits(primals)``, and compares them with the same tokens in the full
 batch: every output, and the gradient of every primal indexed by token. It slices dim 0 of those;
@@ -94,6 +103,7 @@ class OpContract:
     REGION = None
     CASES = ()
     NON_TOKEN_PRIMALS: tuple[int, ...] = ()
+    COMPILE_OPTIONS: dict[str, object] = {}
 
     def make_inputs(self, case, seed=0):
         raise NotImplementedError
@@ -337,6 +347,29 @@ class OpContract:
 
     def _accelerated_backends(self):
         return [b.value for b in type(self).BACKEND if b.value != "native"]
+
+    def test_compile_options(self):
+        options = type(self).COMPILE_OPTIONS
+        if not options:
+            self.skipTest("no COMPILE_OPTIONS")
+        op_name = type(self).OP.__module__.rsplit(".", 1)[1]
+        recipe = importlib.import_module(
+            f"torchtitan_kernels.kernels.inductor_triton.{op_name}.recipe"
+        )
+        self.assertLessEqual(options.items(), recipe.INDUCTOR_CONFIG.items())
+        # Needed: default torch.compile differs from native in some case.
+        native = type(self).NATIVE
+        for case in self.CASES:
+            primals, tangents = self.make_inputs(case)
+            kw = self.scalars(case)
+            want = forward_backward(native, primals, tangents, **kw)
+            torch._dynamo.reset()
+            got = forward_backward(
+                torch.compile(native, dynamic=False), primals, tangents, **kw
+            )
+            if not all(torch.equal(g, w) for g, w in zip(got, want, strict=True)):
+                return
+        self.fail("default torch.compile is bitwise with native: drop COMPILE_OPTIONS")
 
     def test_torch_compile_dynamic(self):
         if not self._accelerated_backends():
