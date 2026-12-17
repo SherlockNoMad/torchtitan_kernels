@@ -684,6 +684,23 @@ def _int_or_expr(expr: str) -> int | str:
         return expr
 
 
+def _reinterpret_view(expr: str) -> tuple[str, tuple, tuple, int | str] | None:
+    """``(base, sizes, strides, storage_offset)`` if ``expr`` is a
+    ``reinterpret_tensor`` view, the offset counted from ``base``'s."""
+    node = ast.parse(expr, mode="eval").body
+    if not (
+        isinstance(node, ast.Call) and ast.unparse(node.func) == "reinterpret_tensor"
+    ):
+        return None
+    base, sizes, strides, offset = node.args
+    return (
+        ast.unparse(base),
+        tuple(_int_or_expr(ast.unparse(s)) for s in sizes.elts),
+        tuple(_int_or_expr(ast.unparse(s)) for s in strides.elts),
+        _int_or_expr(ast.unparse(offset)),
+    )
+
+
 # A use in Inductor's kernels of a helper from triton_helpers.
 _TRITON_HELPER = re.compile(r"\btriton_helpers\.(\w+)")
 
@@ -770,8 +787,18 @@ def _render(
     tangents = [i for i, requires in enumerate(outputs_require_grad) if requires]
     if len(tangents) != len(tangent_names):
         raise _Unsupported("a backward without one tangent per output requiring grad")
-    if any(e is None or e[0] != "out" for e in entries[:num_outputs]):
-        raise _Unsupported("reference outputs that alias inputs")
+    # An output that is a view of an input (split's) can't be a custom op's
+    # output: the runtime rebuilds it from the input, as AOTAutograd does.
+    output_views = {}  # output index -> (input index, sizes, strides, offset)
+    for i, e in enumerate(entries[:num_outputs]):
+        if e is not None and e[0] == "out":
+            continue
+        view = None if e is None else _reinterpret_view(e[2])
+        if view is None or view[0] != e[1]:
+            raise _Unsupported(
+                f"a reference output that aliases an input other than as its view: {e}"
+            )
+        output_views[i] = (primal_names.index(e[1]), *view[1:])
     forward_outs, forward_index = _unique(
         [e[1] for e in entries if e is not None and e[0] == "out"]
     )
@@ -781,7 +808,10 @@ def _render(
             i for i, e in enumerate(entries) if e is not None and e[0] == "out"
         )
     }
-    outputs = [out_position[i] for i in range(num_outputs)]
+    outputs = [
+        ("view", *output_views[i]) if i in output_views else out_position[i]
+        for i in range(num_outputs)
+    ]
 
     grad_entries = [
         None if backward is None else backward.returns[forward.arg_names.index(name)]
@@ -802,18 +832,9 @@ def _render(
     # each view from it, so they alias as eager's do.
     views = {}  # input index -> (buffer, sizes, strides, storage offset)
     for i, e in enumerate(grad_entries):
-        node = ast.parse(e[1], mode="eval").body if e and e[0] == "out" else None
-        if (
-            isinstance(node, ast.Call)
-            and ast.unparse(node.func) == "reinterpret_tensor"
-        ):
-            base, sizes, strides, offset = node.args
-            views[i] = (
-                ast.unparse(base),
-                tuple(_int_or_expr(ast.unparse(s)) for s in sizes.elts),
-                tuple(_int_or_expr(ast.unparse(s)) for s in strides.elts),
-                _int_or_expr(ast.unparse(offset)),
-            )
+        view = _reinterpret_view(e[1]) if e and e[0] == "out" else None
+        if view is not None:
+            views[i] = view
     # Buffers another gradient also reads, as a view or whole.
     bases = [view[0] for view in views.values()] + [
         e[1]
@@ -954,7 +975,9 @@ def _render(
         for e in (*sizes, *strides, offset)
         if isinstance(e, str) and e.isidentifier()
     }
-    for g in grads:
+    for what, g in [("an output", o) for o in outputs] + [
+        ("a gradient", g) for g in grads
+    ]:
         entries = (
             (*g[2], *g[3], g[4]) if isinstance(g, tuple) and g[0] == "view" else ()
         )
@@ -966,7 +989,7 @@ def _render(
             if isinstance(n, ast.Name)
         }
         if names - symbols:
-            raise _Unsupported(f"a gradient view uses sizes no input binds: {names}")
+            raise _Unsupported(f"{what} view uses sizes no input binds: {names}")
     guards = _guards(shape_env, symbols)
     # Also guarded by the compile (_with_size_facts), unless Dynamo found it
     # implied; the specialization runs only these inputs either way.
@@ -1161,10 +1184,11 @@ def _frozen_forward_backward(
         if module.TANGENTS
         else []
     )
-    grads = runtime.gradients(
-        module, runtime.compile_views(module), primals, grad_outs, tangents
-    )
-    return [outputs[i] for i in module.OUTPUTS] + [g for g in grads if g is not None]
+    views = runtime.compile_views(module)
+    grads = runtime.gradients(module, views, primals, grad_outs, tangents)
+    return runtime.function_outputs(module, views, primals, outputs) + [
+        g for g in grads if g is not None
+    ]
 
 
 def _check_unaliased(
@@ -1489,9 +1513,10 @@ def _time_launches(
     try:
         outputs = module.forward(list(primals))
         if module.TANGENTS:
-            tangents = [
-                torch.randn_like(outputs[module.OUTPUTS[i]]) for i in module.TANGENTS
-            ]
+            results = runtime.function_outputs(
+                module, runtime.compile_views(module), primals, outputs
+            )
+            tangents = [torch.randn_like(results[i]) for i in module.TANGENTS]
             module.backward(list(primals), outputs, tangents)
     finally:
         for kernel in frozen:

@@ -15,7 +15,8 @@ wrapper code:
 - ``forward(primals) -> outputs``: the function's forward on its tensor inputs.
   Returns the distinct tensors it produces: the function's outputs and what
   backward needs. None aliases an input or
-  another output, as custom ops require.
+  another output, as custom ops require; an output that is a view of an input
+  is rebuilt from the input instead (``OUTPUTS``).
 - ``backward(primals, forward_outputs, tangents) -> grads``: rebuilds what
   forward saved (views of the inputs included), runs the backward, and returns
   the distinct gradient tensors. A forward-only op (no output requires grad)
@@ -31,17 +32,22 @@ runtime arguments would. Metadata:
   expression (``"s47"``, ``"4*s86"``). ``storage_offset`` is None unless the
   compile made it symbolic (a view into a larger tensor), when guards may use
   it; kernels take each input's data pointer, so any offset works otherwise.
-- ``OUTPUTS``: for each function output, its index in ``forward``'s outputs.
+- ``OUTPUTS``: for each function output, its index in ``forward``'s outputs,
+  or ``("view", i, sizes, strides, storage_offset)`` if it is a view of input
+  ``i`` (``split``'s outputs; a custom op can't return it, so the runtime
+  rebuilds it from the input and returns it from the autograd function, as
+  AOTAutograd does, and it aliases the input as eager's does), with entries
+  as in ``INPUTS`` and the storage offset counted from the input's.
 - ``TANGENTS``: the function outputs that take a gradient, by index, in the
   order ``backward`` takes their tangents; empty for a forward-only op.
 - ``GRADS``: for each input, its gradient's index in ``backward``'s outputs,
   ``("tangent", i)`` if the gradient is ``backward``'s tangent ``i`` itself
   (``x``'s in ``x + f(y)``; passed on without a copy, as eager autograd does),
-  ``("view", i, sizes, strides, storage_offset)`` if it is a view of
-  ``backward``'s output ``i`` that other gradients also view (cat's backward
-  slices one buffer into each input's gradient; a custom op can't return
-  aliasing tensors, so ``backward`` returns the buffer once), with entries as
-  in ``INPUTS``, or ``None``.
+  ``("view", i, sizes, strides, storage_offset)`` as in ``OUTPUTS`` if it is
+  a view of ``backward``'s output ``i`` that other gradients also view (cat's
+  backward slices one buffer into each input's gradient; a custom op can't
+  return aliasing tensors, so ``backward`` returns the buffer once), or
+  ``None``.
 - ``GUARDS``: Python expressions of the symbols that must hold for the
   kernels to be correct: the guards Inductor and Dynamo recorded while
   compiling, such as int32 indexing (``"s47*s50*s77 <= 2147483647"``) or a
@@ -410,28 +416,73 @@ def _match(
     return None
 
 
-def compile_views(module: ModuleType) -> tuple[Any, dict[int, Any]] | None:
-    """A module's ``("view", ...)`` ``GRADS`` entries, compiled, with the
-    ``INPUTS`` pattern that binds their symbols; None if it has none."""
+def compile_views(
+    module: ModuleType,
+) -> tuple[Any, dict[int, Any], dict[int, Any]] | None:
+    """A module's ``("view", ...)`` ``OUTPUTS`` and ``GRADS`` entries, each
+    compiled and by position, with the ``INPUTS`` pattern that binds their
+    symbols; None if it has none."""
     symbols = _symbols(module.INPUTS)
-    views = {
-        j: (g[1], [_compile_entry(e, symbols) for e in (*g[2], *g[3], g[4])])
-        for j, g in enumerate(module.GRADS)
-        if isinstance(g, tuple) and g[0] == "view"
-    }
-    return (_compile_inputs(module.INPUTS), views) if views else None
+
+    def compiled(entries: Sequence[Any]) -> dict[int, Any]:
+        return {
+            j: (
+                e[1],
+                len(e[2]),
+                [_compile_entry(x, symbols) for x in (*e[2], *e[3], e[4])],
+            )
+            for j, e in enumerate(entries)
+            if isinstance(e, tuple) and e[0] == "view"
+        }
+
+    outputs, grads = compiled(module.OUTPUTS), compiled(module.GRADS)
+    if not (outputs or grads):
+        return None
+    return _compile_inputs(module.INPUTS), outputs, grads
+
+
+def _view(base: torch.Tensor, view: Any, symbols: dict[str, int]) -> torch.Tensor:
+    """``base`` viewed as a compiled ``("view", ...)`` entry says; its storage
+    offset counts from ``base``'s, as ``reinterpret_tensor``'s does."""
+    _, n, entries = view
+    values = [
+        e if isinstance(e, int) else symbols[e] if isinstance(e, str) else e(**symbols)
+        for e in entries
+    ]
+    return base.as_strided(
+        values[:n], values[n : 2 * n], base.storage_offset() + values[-1]
+    )
+
+
+def function_outputs(
+    module: ModuleType,
+    views: tuple[Any, dict[int, Any], dict[int, Any]] | None,
+    primals: Sequence[torch.Tensor],
+    forward_outputs: Sequence[torch.Tensor],
+) -> list[torch.Tensor]:
+    """The function's outputs, as ``OUTPUTS`` says, from ``forward``'s outputs
+    ``forward_outputs`` and the inputs; ``views`` is ``compile_views(module)``."""
+    if views is None or not views[1]:
+        return [forward_outputs[i] for i in module.OUTPUTS]
+    symbols = _match(views[0], primals)
+    return [
+        _view(primals[o[1]], views[1][j], symbols)
+        if isinstance(o, tuple)
+        else forward_outputs[o]
+        for j, o in enumerate(module.OUTPUTS)
+    ]
 
 
 def gradients(
     module: ModuleType,
-    views: tuple[Any, dict[int, Any]] | None,
+    views: tuple[Any, dict[int, Any], dict[int, Any]] | None,
     primals: Sequence[torch.Tensor],
     grads: Sequence[torch.Tensor],
     tangents: Sequence[torch.Tensor],
 ) -> list[torch.Tensor | None]:
     """Each input's gradient, as ``GRADS`` says, from ``backward``'s outputs
     ``grads`` and its tangents; ``views`` is ``compile_views(module)``."""
-    symbols = _match(views[0], primals) if views else {}
+    symbols = _match(views[0], primals) if views and views[2] else {}
     result: list[torch.Tensor | None] = []
     for j, g in enumerate(module.GRADS):
         if g is None or isinstance(g, int):
@@ -439,21 +490,7 @@ def gradients(
         elif g[0] == "tangent":
             result.append(tangents[g[1]])
         else:
-            i, entries = views[1][j]
-            values = [
-                e
-                if isinstance(e, int)
-                else symbols[e]
-                if isinstance(e, str)
-                else e(**symbols)
-                for e in entries
-            ]
-            n = len(g[2])
-            # The buffer is a whole allocation (generate checks), so the view's
-            # storage offset is its offset from the buffer's start.
-            result.append(
-                grads[i].as_strided(values[:n], values[n : 2 * n], values[-1])
-            )
+            result.append(_view(grads[g[1]], views[2][j], symbols))
     return result
 
 
@@ -551,7 +588,9 @@ class _FrozenRegionFunction(torch.autograd.Function):
         ctx.specialization = specialization
         ctx.num_primals = len(primals)
         ctx.save_for_backward(*primals, *outputs)
-        results = tuple(outputs[i] for i in module.OUTPUTS)
+        results = tuple(
+            function_outputs(module, region._views[specialization], primals, outputs)
+        )
         ctx.mark_non_differentiable(
             *(r for i, r in enumerate(results) if i not in module.TANGENTS)
         )
@@ -806,7 +845,7 @@ class FrozenRegion:
                     )
         if not (needs_grad and module.TANGENTS):
             outputs = self._forward(spec, primals)
-            return tuple(outputs[i] for i in module.OUTPUTS)
+            return tuple(function_outputs(module, self._views[spec], primals, outputs))
         return _FrozenRegionFunction.apply(self, spec, *primals)
 
     def _forward(self, spec: str, primals: list[torch.Tensor]) -> list[torch.Tensor]:
