@@ -24,6 +24,9 @@ the fixed dims of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - INDUCTOR_TRITON: Inductor's Triton kernels, frozen
+      (``kernels/inductor_triton/mla_kv``), of ``native_mla_kv_by_nope_dim``;
+      the values are a view of ``kv_THP``, as native's.
 """
 
 import enum
@@ -31,6 +34,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.mla_kv import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -46,12 +52,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -67,6 +77,14 @@ def native_mla_kv(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Reference implementation: the same ops as torchtitan's region."""
     nope_head_dim = q_THK.shape[-1] - k_shared_TR.shape[-1]
+    return native_mla_kv_by_nope_dim(kv_THP, k_shared_TR, nope_head_dim)
+
+
+def native_mla_kv_by_nope_dim(
+    kv_THP: torch.Tensor, k_shared_TR: torch.Tensor, nope_head_dim: int
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """``native_mla_kv`` with the query's width given as ``nope_head_dim``
+    (the query takes no gradient); the function ``inductor_triton`` generates."""
     value_head_dim = kv_THP.shape[-1] - nope_head_dim
     k_nope_THN, v_THV = torch.split(kv_THP, [nope_head_dim, value_head_dim], dim=-1)
     k_shared_THR = k_shared_TR.unsqueeze(1).expand(-1, k_nope_THN.shape[1], -1)
@@ -88,7 +106,7 @@ def mla_kv(
         kv_THP: The up-projected packed KV, ``[T, H, N + V]``: each head's
             nope key columns, then its value columns.
         k_shared_TR: The rope key shared by all heads, ``[T, R]``.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         The keys ``[T, H, N + R]`` and the values ``[T, H, V]`` (a view of
@@ -101,4 +119,8 @@ def mla_kv(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_mla_kv(q_THK, kv_THP, k_shared_TR)
+    if backend == Backend.NATIVE.value:
+        return native_mla_kv(q_THK, kv_THP, k_shared_TR)
+    _NUMERICS[backend].check()
+    nope_head_dim = q_THK.shape[-1] - k_shared_TR.shape[-1]
+    return _INDUCTOR_TRITON_REGION(kv_THP, k_shared_TR, nope_head_dim)
