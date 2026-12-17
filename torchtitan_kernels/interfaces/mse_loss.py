@@ -19,6 +19,11 @@ of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/mse_loss``). Its loss sums in
+      Inductor's order, not eager's, so it isn't bitwise with native; its
+      gradient is.
 """
 
 import enum
@@ -26,6 +31,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.mse_loss import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -36,6 +44,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -44,6 +53,9 @@ _NUMERICS: dict[str, Numerics] = {
     # The loss sums over images and patches, so it is not batch invariant.
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=False
     ),
 }
 
@@ -71,7 +83,7 @@ def mse_loss(
     Args:
         pred_BLC: The prediction, ``[B, L, C]`` bf16.
         labels_BLC: The target, ``[B, L, C]`` bf16; it takes no gradient.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         The summed squared error, a fp32 scalar, forward and backward, with the
@@ -83,4 +95,8 @@ def mse_loss(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_mse_loss(pred_BLC, labels_BLC)
+    if backend == Backend.NATIVE.value:
+        return native_mse_loss(pred_BLC, labels_BLC)
+    _NUMERICS[backend].check()
+    (loss,) = _INDUCTOR_TRITON_REGION(pred_BLC, labels_BLC)
+    return loss
