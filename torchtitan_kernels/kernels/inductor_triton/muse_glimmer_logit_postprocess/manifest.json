@@ -1,0 +1,29 @@
+{
+  "reference": "torchtitan_kernels.interfaces.muse_glimmer_logit_postprocess.native_muse_glimmer_logit_postprocess",
+  "inductor_config": {
+    "strict_pointwise": true,
+    "triton.prefer_nd_tiling": true
+  },
+  "decompositions": [],
+  "target": {
+    "gpu": "NVIDIA GB300",
+    "compute_capability": [
+      10,
+      3
+    ],
+    "triton": "3.9.0",
+    "torch": "2.17.0.dev20261215+cu132"
+  },
+  "specializations": {
+    "bf16": {
+      "file": "generated/bf16.py",
+      "sha256": "a48362a964db6904294c37548eed99184cdb5b389f7c557a8468e552160ebbf5"
+    },
+    "bf16_int64_indexing": {
+      "file": "generated/bf16_int64_indexing.py",
+      "sha256": "09242879114d7f0740e1184a675e42652aa1bcc032544d2db2373fc7f69d586d",
+      "compile_case_sha256": "44732bebd85cb001cd3170a0c5a9cb89c7b2b224faaed97572c85408c275cafc"
+    }
+  },
+  "tune_cases_sha256": "381718dd7037f7f35d538b6a7d56df76738bc40058a2978fac86c23fbca6e548"
+}
