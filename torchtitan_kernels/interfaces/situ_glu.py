@@ -22,6 +22,10 @@ experts``, or ``experts`` (every expert FFN, routed and shared if any).
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/situ_glu``), compiled for the
+      flavors' ``beta`` and ``linear_beta`` (and for ``linear_beta=None``).
 """
 
 import enum
@@ -29,6 +33,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.situ_glu import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -44,12 +51,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -93,12 +104,13 @@ def situ_glu(
         gate_up_T2F: ``w13``'s output, ``[T, 2, F]``: ``[:, 0]`` is the gate,
             ``[:, 1]`` the up projection.
         offsets: For routed experts, where each expert's rows end; rows past
-            ``offsets[-1]`` are padding. Native, like torchtitan's region,
-            computes every row and never reads it.
+            ``offsets[-1]`` are padding. Every backend, like torchtitan's
+            region, computes every row and never reads it.
         beta: The gate's tanh bound.
         linear_beta: The up projection's tanh bound, or None to leave it
             unbounded.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"`` (``beta=4.0`` with
+            ``linear_beta`` 25.0 or None only).
 
     Returns:
         ``beta * tanh(g / beta) * sigmoid(g) * linear_beta * tanh(u / linear_beta)``
@@ -107,10 +119,15 @@ def situ_glu(
 
     Raises:
         ValueError: An unknown backend, a mode the backend doesn't support
-            (deterministic, batch invariant), or inputs it doesn't support.
+            (deterministic, batch invariant), or inputs or scalars it doesn't
+            support.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_situ_glu(
-        gate_up_T2F, offsets=offsets, beta=beta, linear_beta=linear_beta
-    )
+    if backend == Backend.NATIVE.value:
+        return native_situ_glu(
+            gate_up_T2F, offsets=offsets, beta=beta, linear_beta=linear_beta
+        )
+    _NUMERICS[backend].check()
+    (out_TF,) = _INDUCTOR_TRITON_REGION(gate_up_T2F, beta=beta, linear_beta=linear_beta)
+    return out_TF
