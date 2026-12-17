@@ -64,6 +64,10 @@ python benchmarks/bench.py --all --json run.json
 python benchmarks/dashboard/render.py run.json
 ```
 
+`--upload s3://bucket/prefix` puts the run in a shared S3 store instead, where
+runs from every machine accumulate; `render.py s3://bucket/prefix` renders them
+all. See [the dashboard's README](dashboard/README.md#a-shared-store).
+
 ## Adding an op
 
 An op's test cases normally read `(num_tokens, dims)`, and then nothing is

@@ -10,6 +10,7 @@ Usage, on the GPU to measure, with torchtitan importable for the op's tests::
 
     python benchmarks/bench.py attn_output_gate [--tokens 4096 16384] [--csv out.csv]
     python benchmarks/bench.py --all --json run.json  # then benchmarks/dashboard/render.py run.json
+    python benchmarks/bench.py --all --upload s3://bucket/prefix  # see benchmarks/dashboard/store.py
 """
 
 import argparse
@@ -22,6 +23,7 @@ import statistics
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 
@@ -375,7 +377,8 @@ def dashboard_data(rows: list[dict[str, object]], env: dict, started: str) -> di
     """The run in the dashboard's data format (benchmarks/dashboard/README.md):
     one source, the run, and one record per number. A case keeps its models,
     so the dashboard's model filter needs no guessing."""
-    src = f"bench:{started}"
+    run_id = uuid.uuid4().hex[:8]  # runs that start in the same second stay apart
+    src = f"bench:{started}:{run_id}"
     records = []
     for row in rows:
         base = {
@@ -411,6 +414,7 @@ def dashboard_data(rows: list[dict[str, object]], env: dict, started: str) -> di
                 "label": "bench.py run",
                 "date": started[:10],
                 "started": started,
+                "run_id": run_id,
                 "environment": env,
                 "ops": sorted({row["op"] for row in rows}),
             }
@@ -444,7 +448,23 @@ def main() -> None:
         type=Path,
         help="also write the run in the dashboard's data format (benchmarks/dashboard)",
     )
+    parser.add_argument(
+        "--upload",
+        nargs="?",
+        const="",
+        metavar="STORE",
+        help="also upload the run to an s3://bucket[/prefix] store "
+        "(default: $TORCHTITAN_KERNELS_BENCH_STORE; benchmarks/dashboard/store.py)",
+    )
     args = parser.parse_args()
+    if args.upload is not None:
+        sys.path.insert(0, str(Path(__file__).resolve().parent / "dashboard"))
+        import store
+
+        try:  # before the run, not after it
+            args.upload = store.resolve(args.upload)
+        except ValueError as e:
+            parser.error(str(e))
     ops = (
         args.ops + [op for op in kernel_ops() if op not in args.ops]
         if args.all
@@ -483,9 +503,23 @@ def main() -> None:
             writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
             writer.writeheader()
             writer.writerows(rows)
-    if args.json:
+    if args.json or args.upload:
         data = dashboard_data(rows, environment(args, peak, elementwise), started)
+    if args.json:
         args.json.write_text(json.dumps(data, indent=1) + "\n")
+    if args.upload:
+        try:
+            print(f"\nuploaded {store.upload(data, args.upload)}")
+        except Exception:
+            if not args.json:
+                args.json = Path(f"bench-{started.replace(':', '')}.json")
+                args.json.write_text(json.dumps(data, indent=1) + "\n")
+            print(
+                f"\nupload failed; the run is in {args.json}. Retry with "
+                f"benchmarks/dashboard/store.py upload {args.json} --store {args.upload}",
+                file=sys.stderr,
+            )
+            raise
 
 
 if __name__ == "__main__":

@@ -289,28 +289,64 @@ function makeModel(D) {
     return true;
   };
 
-  // The kernel's speedup over `base` at `tokens`, over the cases of the
-  // newest run that measured both there: one run, so every speedup divides
-  // two times from the same process.
+  // GPU-time records by (op, case, tokens), newest run first.
+  const caseRecs = new Map();
+  for (const r of D.records) {
+    if (r.metric !== "gpu_us") continue;
+    const k = [r.op, r.case, r.tokens].join("\u0001");
+    if (!caseRecs.has(k)) caseRecs.set(k, []);
+    caseRecs.get(k).push(r);
+  }
+  for (const recs of caseRecs.values()) {
+    const order = M.sourceOrder(recs.map(r => r.src));
+    const rank = new Map(order.map((src, i) => [src, i]));
+    recs.sort((a, b) => rank.get(a.src) - rank.get(b.src));
+  }
+  // The cases measured at a token count, by any run.
+  M.casesAt = (op, tokens) => [...new Set(M.byOp[op].records.filter(r => r.tokens === tokens && r.metric === "gpu_us").map(r => r.case))];
+  // The newest run with a result for one backend of a case at a token count
+  // and pass (fwd or bwd): a time, or an error such as out of memory. A run
+  // may measure one op, one token count or one backend; it updates just
+  // those numbers. (render.py already keeps only these; same rule.)
+  M.latest = (op, cs, tokens, pass, series) => {
+    const recs = caseRecs.get([op, cs, tokens].join("\u0001")) || [];
+    const r = recs.find(r => r.series === series && (r.pass === pass || r.error));
+    return r ? r.src : null;
+  };
+  // A case's newest result per backend: {series: {src, value}}. fwd + bwd
+  // adds the newest of each, which may come from different runs.
+  M.newest = (op, cs, tokens, pass, series = SERIES_ORDER) => {
+    const one = (p, s) => {
+      const src = M.latest(op, cs, tokens, p, s);
+      return { src, value: src ? M.value(op, src, cs, tokens, s, p) : null };
+    };
+    const out = {};
+    for (const s of series) {
+      if (pass !== "fwd+bwd") { out[s] = one(pass, s); continue; }
+      const f = one("fwd", s), b = one("bwd", s);
+      out[s] = { src: f.src && b.src ? M.sourceOrder([f.src, b.src])[0] : f.src || b.src,
+        value: f.value != null && b.value != null ? f.value + b.value : null };
+    }
+    return out;
+  };
+  // Each case's speedup: its newest baseline time over its newest kernel time.
   M.pick = (op, tokens, pass, base, filt) => {
     if (filt && filt.keys && !filt.keys.size) return null;
-    const recs = M.byOp[op].records.filter(r => r.tokens === tokens && r.metric === "gpu_us" && r.value != null);
-    for (const src of M.sourceOrder(recs.map(r => r.src))) {
-      const items = [];
-      for (const cs of new Set(recs.filter(r => r.src === src).map(r => r.case))) {
-        if (!M.caseAllowed(op, cs, filt)) continue;
-        const k = M.value(op, src, cs, tokens, KERNEL, pass);
-        const b = M.value(op, src, cs, tokens, base, pass);
-        if (k != null && b != null && k > 0) items.push({ case: cs, speedup: b / k, kernel: k, base: b });
-      }
-      if (items.length) {
-        const sorted = [...items].sort((a, b) => a.speedup - b.speedup);
-        return { src, items, n: items.length, geo: geomean(items.map(x => x.speedup)),
-          min: sorted[0].speedup, max: sorted[sorted.length - 1].speedup,
-          minCase: sorted[0].case, maxCase: sorted[sorted.length - 1].case };
+    const items = [];
+    for (const cs of M.casesAt(op, tokens)) {
+      if (!M.caseAllowed(op, cs, filt)) continue;
+      const n = M.newest(op, cs, tokens, pass, [KERNEL, base]);
+      const k = n[KERNEL].value, b = n[base].value;
+      if (k != null && b != null && k > 0) {
+        items.push({ case: cs, src: n[KERNEL].src, baseSrc: n[base].src, speedup: b / k, kernel: k, base: b });
       }
     }
-    return null;
+    if (!items.length) return null;
+    const sorted = [...items].sort((a, b) => a.speedup - b.speedup);
+    const srcs = M.sourceOrder(items.flatMap(x => [x.src, x.baseSrc]));
+    return { src: srcs[0], srcs, items, n: items.length, geo: geomean(items.map(x => x.speedup)),
+      min: sorted[0].speedup, max: sorted[sorted.length - 1].speedup,
+      minCase: sorted[0].case, maxCase: sorted[sorted.length - 1].case };
   };
   M.tokensFor = op => [...new Set(M.byOp[op].records.filter(r => r.metric === "gpu_us").map(r => r.tokens))].sort((a, b) => a - b);
   M.sourcesOf = op => M.sourceOrder(M.byOp[op].records.map(r => r.src));
@@ -440,6 +476,10 @@ function srcLabel(src) {
   const t = D.sources[src];
   return t ? `${t.label || src} · ${t.date || ""}` : src;
 }
+// The run(s) a pick's cases came from.
+function runsLabel(res) {
+  return res.srcs.length > 1 ? `${res.srcs.length} runs, newest ${srcLabel(res.src)}` : srcLabel(res.src);
+}
 function sourceLine(src, extra) {
   const t = D.sources[src];
   if (!t) return null;
@@ -556,7 +596,7 @@ function cellTip(op, tokens, res, extra) {
   out.push(el("div", { class: "muted" }, res.n > 1
     ? `${res.n} model cases; slowest ${fmtX(res.min)} (${res.minCase}), fastest ${fmtX(res.max)} (${res.maxCase})`
     : `1 model case: ${res.items[0].case} (${fmtUs(res.items[0].base)} → ${fmtUs(res.items[0].kernel)} µs)`));
-  out.push(el("div", { class: "muted" }, "Source: " + srcLabel(res.src)));
+  out.push(el("div", { class: "muted" }, "From " + runsLabel(res)));
   return out;
 }
 function scaleLegend(base) {
@@ -638,7 +678,7 @@ function renderOverview() {
         el("span", { class: "spacer" }), scaleLegend(base)),
       el("p", { class: "muted small", style: "margin:0 0 8px" },
         (who ? `Interfaces ${who} runs, and only the cases on its shapes. ` : "")
-        + `Geomean over the model cases (each model's real dims, rank-local) the newest run measured at that token count; below it the slowest–fastest case and the case count. ${state.pass === "fwd+bwd" ? "fwd + bwd sums each case's two times. " : ""}Click a row for every shape, case and run.`),
+        + `Geomean over the model cases (each model's real dims, rank-local) measured at that token count, each from its newest result; below it the slowest–fastest case and the case count. ${state.pass === "fwd+bwd" ? "fwd + bwd adds each case's newest fwd and bwd times. " : ""}Click a row for every shape, case and run.`),
       rows.length || unmeasured.length ? table : el("div", { class: "empty-note" }, "No op or model case matches the filter."),
       !who && unmeasured.length ? el("div", { class: "src" }, `No kernel numbers for ${unmeasured.length} interfaces: ${unmeasured.join(", ")}.`) : null));
 }
@@ -724,7 +764,7 @@ function speedupChart(op, base, title) {
   const tbl = el("table", { class: "small" }, el("thead", {}, el("tr", {}, ["Tokens", "Geomean", "Slowest", "Fastest", "Cases", "From"].map((h, i) => el("th", { class: i && i < 5 ? "num" : "" }, h)))),
     el("tbody", {}, pts.map(p => el("tr", {}, el("td", {}, fmtTokens(p.t)), el("td", { class: "num" }, fmtX(p.r.geo)),
       el("td", { class: "num" }, fmtX(p.r.min)), el("td", { class: "num" }, fmtX(p.r.max)),
-      el("td", { class: "num" }, String(p.r.n)), el("td", {}, srcLabel(p.r.src))))));
+      el("td", { class: "num" }, String(p.r.n)), el("td", {}, runsLabel(p.r))))));
   wrap.appendChild(tableToggle(tbl));
   return wrap;
 }
@@ -755,14 +795,17 @@ function seriesLegend(series) {
 }
 
 // Time vs tokens for one case (from one table): a line per backend.
-function caseChart(op, src, cs, pass) {
-  const recs = M.byOp[op].records.filter(r => r.src === src && r.case === cs && r.metric === "gpu_us" && r.value != null);
+// A case across token counts: at each, each backend's newest result.
+function caseChart(op, cs, pass) {
+  const recs = M.byOp[op].records.filter(r => r.case === cs && r.metric === "gpu_us" && r.value != null);
   const toks = [...new Set(recs.map(r => r.tokens))].sort((a, b) => a - b);
-  const series = SERIES_ORDER.filter(s => toks.some(t => M.value(op, src, cs, t, s, pass) != null));
+  const at = new Map(toks.map(t => [t, M.newest(op, cs, t, pass)]));
+  const val = (t, s) => at.get(t)[s].value;
+  const series = SERIES_ORDER.filter(s => toks.some(t => val(t, s) != null));
   if (toks.length < 2 || !series.length) return null;
   const W = 560, H = 220, m = { l: 56, r: 110, t: 12, b: 30 };
   const all = [];
-  for (const s of series) for (const t of toks) { const v = M.value(op, src, cs, t, s, pass); if (v != null) all.push(v); }
+  for (const s of series) for (const t of toks) { const v = val(t, s); if (v != null) all.push(v); }
   const lo = Math.min(...all) / 1.15, hi = Math.max(...all) * 1.15;
   const x = i => m.l + i * (W - m.l - m.r) / (toks.length - 1);
   const y = v => m.t + (Math.log(hi) - Math.log(v)) / (Math.log(hi) - Math.log(lo)) * (H - m.t - m.b);
@@ -775,7 +818,7 @@ function caseChart(op, src, cs, pass) {
   const surface = css("--surface-1");
   const ends = [];
   for (const s of series) {
-    const pts = toks.map((t, i) => [i, M.value(op, src, cs, t, s, pass)]).filter(p => p[1] != null);
+    const pts = toks.map((t, i) => [i, val(t, s)]).filter(p => p[1] != null);
     svg.appendChild(sv("path", { d: pts.map(([i, v], k) => `${k ? "L" : "M"}${x(i)},${y(v)}`).join(""), fill: "none",
       stroke: seriesColor(s), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
     for (const [i, v] of pts) svg.appendChild(sv("circle", { cx: x(i), cy: y(v), r: 4, fill: seriesColor(s), stroke: surface, "stroke-width": 2 }));
@@ -794,7 +837,7 @@ function caseChart(op, src, cs, pass) {
     let best = 0; toks.forEach((t, i) => { if (Math.abs(x(i) - px) < Math.abs(x(best) - px)) best = i; });
     cross.setAttribute("x1", x(best)); cross.setAttribute("x2", x(best));
     showTip(e, () => [el("div", {}, `${fmtTokens(toks[best])} tokens · ${pass}`),
-      ...series.map(s => { const v = M.value(op, src, cs, toks[best], s, pass);
+      ...series.map(s => { const v = val(toks[best], s);
         return el("div", { class: "row" }, el("span", { class: "key", style: `background:${seriesColor(s)}` }),
           el("span", { class: "tv" }, v == null ? "–" : fmtUs(v) + " µs"), el("span", { class: "muted" }, s)); })]);
   });
@@ -861,24 +904,29 @@ function casesCard(op) {
   const card = el("section", { class: "card" });
   card.appendChild(el("div", { class: "card-head" }, el("h2", {}, `Model cases at ${fmtTokens(tokens)} tokens`),
     el("span", { class: "muted small" }, `${pass} GPU time per call (µs): CUDA-graph replays, L2 flushed`)));
-  if (!res) { card.appendChild(el("div", { class: "empty-note" }, `No ${pass} numbers at ${fmtTokens(tokens)} tokens. Pick another token count above, or see every run's numbers below.`)); return card; }
-  const src = res.src;
-  const cases = [...new Set(M.byOp[op].records.filter(r => r.src === src && r.tokens === tokens).map(r => r.case))]
-    .filter(cs => M.caseAllowed(op, cs, filtFor(op)));
-  const roof = cs => (pass === "fwd+bwd" ? null : M.metric(op, src, cs, tokens, KERNEL, pass, "pct_roofline"));
-  const hasRoof = cases.some(cs => roof(cs) != null);
-  const hostSeries = SERIES_ORDER.filter(s => cases.some(cs => M.metric(op, src, cs, tokens, s, "fwd", "host_us") != null));
+  if (!res) { card.appendChild(el("div", { class: "empty-note" }, `No ${pass} numbers at ${fmtTokens(tokens)} tokens. Pick another token count above, or see the runs' numbers below.`)); return card; }
+  // Each case's newest result per backend.
+  const cases = M.casesAt(op, tokens).filter(cs => M.caseAllowed(op, cs, filtFor(op)));
   const rows = cases.map(cs => {
-    const v = {}; for (const s of SERIES_ORDER) v[s] = M.value(op, src, cs, tokens, s, pass);
-    const h = {}; for (const s of hostSeries) h[s] = M.metric(op, src, cs, tokens, s, "fwd", "host_us");
-    const err = M.byOp[op].records.filter(r => r.src === src && r.case === cs && r.tokens === tokens && r.error);
-    return { cs, v, h, roof: roof(cs), vsC: v[COMPILE] && v[KERNEL] ? v[COMPILE] / v[KERNEL] : null, vsN: v[NATIVE] && v[KERNEL] ? v[NATIVE] / v[KERNEL] : null, err };
-  });
+    const n = M.newest(op, cs, tokens, pass);
+    const src = n[KERNEL].src || SERIES_ORDER.map(s => n[s].src).find(Boolean);
+    const v = {}; for (const s of SERIES_ORDER) v[s] = n[s].value;
+    const h = {}; for (const s of SERIES_ORDER) h[s] = n[s].src ? M.metric(op, n[s].src, cs, tokens, s, "fwd", "host_us") : null;
+    const err = SERIES_ORDER.map(s => n[s].src && M.byOp[op].records.find(r => r.src === n[s].src && r.case === cs && r.tokens === tokens && r.series === s && r.error)).filter(Boolean);
+    // Backends whose newest result is from another run than the kernel's.
+    const older = SERIES_ORDER.filter(s => s !== KERNEL && n[s].src && n[s].src !== src);
+    const roof = pass === "fwd+bwd" || !n[KERNEL].src ? null : M.metric(op, n[KERNEL].src, cs, tokens, KERNEL, pass, "pct_roofline");
+    return { cs, src, n, v, h, roof, older, err, vsC: v[COMPILE] && v[KERNEL] ? v[COMPILE] / v[KERNEL] : null, vsN: v[NATIVE] && v[KERNEL] ? v[NATIVE] / v[KERNEL] : null };
+  }).filter(r => r.src);
+  const hasRoof = rows.some(r => r.roof != null);
+  const hostSeries = SERIES_ORDER.filter(s => rows.some(r => r.h[s] != null));
+  const runs = M.sourceOrder(rows.flatMap(r => SERIES_ORDER.map(s => r.n[s].src).filter(Boolean)));
   const all = rows.flatMap(r => SERIES_ORDER.map(s => r.v[s])).filter(x => x > 0);
   const lo = Math.min(...all) / 1.2, hi = Math.max(...all) * 1.2;
   const cols = [
     ["Model case", r => r.cs], [NATIVE, r => r.v[NATIVE]], [COMPILE, r => r.v[COMPILE]], [KERNEL, r => r.v[KERNEL]],
     ["vs torch.compile", r => r.vsC], ["vs native", r => r.vsN]];
+  if (runs.length > 1) cols.push(["Run", r => D.sources[r.src] ? M.srcTime(r.src) : r.src]);
   const ncols = cols.length + 1 + (hasRoof ? 1 : 0) + (hostSeries.length ? 1 : 0);
   let sortState = { i: -1, dir: 1 };
   const tbody = el("tbody");
@@ -889,9 +937,11 @@ function casesCard(op) {
     for (const r of sorted) {
       const tr = el("tr", { class: "clickable" },
         el("td", {}, r.cs, r.err.length ? el("span", { class: "tag" }, r.err.map(e => `${e.series}: ${e.error}`).join(", ")) : null,
-          coversNote(op, r.cs)),
+          coversNote(op, r.cs),
+          r.older.length ? el("div", { class: "small muted" }, r.older.map(s => `${s} from ${srcLabel(r.n[s].src)}`).join("; ")) : null),
         ...[NATIVE, COMPILE, KERNEL].map(s => el("td", { class: "num" }, fmtUs(r.v[s]))),
         el("td", { class: "num" }, fmtX(r.vsC)), el("td", { class: "num" }, fmtX(r.vsN)),
+        runs.length > 1 ? el("td", { class: "small muted" }, srcLabel(r.src)) : null,
         hasRoof ? el("td", { class: "num" }, fmtPct(r.roof)) : null,
         hostSeries.length ? el("td", { class: "num small muted" }, hostSeries.map(s => fmtUs(r.h[s]) || "–").join(" / ")) : null,
         el("td", { class: "dotcell" }, dotPlot(r.v, lo, hi, `${r.cs}: ${SERIES_ORDER.map(s => `${s} ${fmtUs(r.v[s])} µs`).join(", ")}`)));
@@ -900,7 +950,7 @@ function casesCard(op) {
       tr.addEventListener("click", () => {
         const next = tr.nextSibling;
         if (next && next.classList && next.classList.contains("expand")) { next.remove(); return; }
-        tr.after(el("tr", { class: "expand" }, el("td", { colspan: ncols }, caseDetail(op, src, r.cs))));
+        tr.after(el("tr", { class: "expand" }, el("td", { colspan: ncols }, caseDetail(op, r.cs))));
       });
       tbody.appendChild(tr);
     }
@@ -912,8 +962,8 @@ function casesCard(op) {
     el("th", {}, seriesLegend(SERIES_ORDER))));
   drawRows();
   card.appendChild(el("table", {}, thead, tbody));
-  card.appendChild(el("div", { class: "src" }, `Geomean ${fmtX(res.geo)} vs ${base} over ${res.n} case${res.n > 1 ? "s" : ""}. Click a row for that case across token counts and runs.`));
-  card.appendChild(sourceLine(src));
+  card.appendChild(el("div", { class: "src" }, `Geomean ${fmtX(res.geo)} vs ${base} over ${res.n} case${res.n > 1 ? "s" : ""}, each backend's newest result. Click a row for that case across token counts and runs.`));
+  if (runs.length === 1) card.appendChild(sourceLine(runs[0]));
   return card;
 }
 // Under a model filter, which of the model's shapes a case stands for: a
@@ -925,14 +975,14 @@ function coversNote(op, cs) {
   const mine = M.caseKeys(op, cs).filter(k => keys.has(k));
   return mine.length ? el("div", { class: "small muted" }, "covers " + truncate(mine.join(", "), 90)) : null;
 }
-function caseDetail(op, src, cs) {
+function caseDetail(op, cs) {
   const box = el("div", {});
-  const chart = caseChart(op, src, cs, state.pass);
-  if (chart) box.appendChild(el("div", { style: "max-width:640px" }, el("h3", {}, `${cs}: ${state.pass} GPU time by token count (${srcLabel(src)})`), chart));
-  // every number for this case, any run or pass
+  const chart = caseChart(op, cs, state.pass);
+  if (chart) box.appendChild(el("div", { style: "max-width:640px" }, el("h3", {}, `${cs}: ${state.pass} GPU time by token count (each backend's newest result)`), chart));
+  // this case's numbers: each the newest result, any pass
   const recs = M.byOp[op].records.filter(r => r.case === cs).sort((a, b) =>
     (a.tokens - b.tokens) || a.pass.localeCompare(b.pass) || a.metric.localeCompare(b.metric) || SERIES_ORDER.indexOf(a.series) - SERIES_ORDER.indexOf(b.series));
-  box.appendChild(el("h3", { style: "margin-top:10px" }, `Every number for “${cs}”`));
+  box.appendChild(el("h3", { style: "margin-top:10px" }, `Numbers for “${cs}” (each the newest result)`));
   box.appendChild(el("table", { class: "small" },
     el("thead", {}, el("tr", {}, ["Tokens", "Pass", "Metric", "Backend", "Value", "Run"].map((h, i) => el("th", { class: i === 4 ? "num" : "" }, h)))),
     el("tbody", {}, recs.map(r => el("tr", {}, el("td", {}, fmtTokens(r.tokens)), el("td", {}, r.pass), el("td", {}, METRIC_NAME[r.metric] || r.metric),
@@ -940,11 +990,11 @@ function caseDetail(op, src, cs) {
   return box;
 }
 
-// Every run with numbers for the op, newest first.
+// The runs the op's numbers come from, newest first.
 function measurementsCard(op) {
   const card = el("section", { class: "card" });
-  card.appendChild(el("div", { class: "card-head" }, el("h2", {}, "Every run"),
-    el("span", { class: "muted small" }, "each run's numbers for this op, newest first")));
+  card.appendChild(el("div", { class: "card-head" }, el("h2", {}, "Runs behind these numbers"),
+    el("span", { class: "muted small" }, "each run's numbers still shown for this op, newest first; newer runs replaced the rest")));
   for (const src of M.sourcesOf(op)) {
     const t = D.sources[src] || {};
     const recs = M.byOp[op].records.filter(r => r.src === src);

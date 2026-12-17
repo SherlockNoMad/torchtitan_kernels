@@ -6,11 +6,14 @@
 
 """Render the perf dashboard: one self-contained HTML file, no network.
 
-Reads ``bench.py --json`` runs (the format is in README.md), adds what the
-repo says about each op (summary, region, models and their shapes), and
-inlines it all into ``template.html``::
+Reads ``bench.py`` runs (the format is in README.md), from ``--json`` files
+or from the stores ``--upload`` wrote to, adds what the repo says about each op
+(summary, region, models and their shapes), and inlines it all into
+``template.html``::
 
     python benchmarks/dashboard/render.py run.json [older_run.json ...] [-o dashboard.html]
+    python benchmarks/dashboard/render.py s3://bucket/prefix  # every run in the store
+    python benchmarks/dashboard/render.py  # the store in $TORCHTITAN_KERNELS_BENCH_STORE
 
 Open the output in a browser; it needs no server.
 """
@@ -25,6 +28,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import meta  # noqa: E402
+import store  # noqa: E402
 
 SCHEMA = 1
 
@@ -42,10 +46,42 @@ def _repo_name() -> str:
     return name or "SherlockNoMad/torchtitan_kernels"
 
 
+def newest(records: list[dict], sources: dict) -> list[dict]:
+    """Each number's newest result: for every op, case, token count and
+    backend, the records of the newest run that measured it, per pass (a time,
+    or an error such as out of memory). Runs may be partial: one op, one token
+    count, one backend. The page applies the same rule."""
+
+    def when(src: str) -> tuple[str, str]:
+        info = sources.get(src, {})
+        return (info.get("started") or info.get("date") or "", src)
+
+    groups: dict[tuple, dict[str, list[dict]]] = {}
+    for rec in records:
+        key = (rec["op"], rec["case"], rec["tokens"], rec["series"])
+        groups.setdefault(key, {}).setdefault(rec["src"], []).append(rec)
+    kept = {}
+    for by_src in groups.values():
+        order = sorted(by_src, key=when, reverse=True)
+        for pss in ("fwd", "bwd"):
+            for src in order:
+                recs = by_src[src]
+                if any(
+                    r.get("error") or (r["pass"] == pss and r["metric"] == "gpu_us")
+                    for r in recs
+                ):
+                    kept.update(
+                        (id(r), r) for r in recs if r["pass"] == pss or r.get("error")
+                    )
+                    break
+    return list(kept.values())
+
+
 def build(runs: list[dict], ops: dict | None = None) -> tuple[dict, list[str]]:
-    """The page's data: the runs' sources and records, each op's interface
-    metadata and model families, and the ``MODEL_DIMS`` keys each measured
-    case covers. Also returns warnings."""
+    """The page's data: each number's newest result across the runs (see
+    ``newest``) and the runs they come from, each op's interface metadata and
+    model families, and the ``MODEL_DIMS`` keys each measured case covers. Also
+    returns warnings."""
     ops = meta.interface_ops() if ops is None else ops
     warnings = []
     sources, records = {}, []
@@ -62,6 +98,10 @@ def build(runs: list[dict], ops: dict | None = None) -> tuple[dict, list[str]]:
                 warnings.append(f"{rec['src']}: no interface {rec['op']!r}; left out")
                 continue
             records.append(rec)
+    records = newest(records, sources)
+    merged = len(sources)
+    used = {rec["src"] for rec in records}
+    sources = {src: info for src, info in sources.items() if src in used}
 
     families: dict[str, set[str]] = {}
     for name, info in ops.items():
@@ -97,9 +137,7 @@ def build(runs: list[dict], ops: dict | None = None) -> tuple[dict, list[str]]:
         generated=datetime.datetime.now(datetime.timezone.utc).isoformat(
             timespec="seconds"
         ),
-        description=" · ".join(
-            dict.fromkeys(r["description"] for r in runs if r.get("description"))
-        ),
+        description=_describe(runs, merged),
         ops=ops,
         families={f: sorted(ms) for f, ms in sorted(families.items())},
         case_models=coverage,
@@ -107,6 +145,16 @@ def build(runs: list[dict], ops: dict | None = None) -> tuple[dict, list[str]]:
         records=records,
     )
     return data, warnings
+
+
+def _describe(runs: list[dict], merged: int) -> str:
+    if len(runs) == 1:
+        return runs[0].get("description", "")
+    days = sorted(info.get("date", "") for r in runs for info in r["sources"].values())
+    return (
+        f"{merged} runs merged, {days[0]} to {days[-1]}: each number is its "
+        "newest result"
+    )
 
 
 def render(data: dict) -> str:
@@ -119,10 +167,28 @@ def render(data: dict) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("runs", type=Path, nargs="+", help="bench.py --json outputs")
+    parser.add_argument(
+        "runs",
+        nargs="*",
+        help="bench.py --json files, or s3://bucket[/prefix] stores "
+        f"(default: ${store.ENV})",
+    )
     parser.add_argument("-o", "--output", type=Path, default=HERE / "dashboard.html")
     args = parser.parse_args()
-    data, warnings = build([json.loads(p.read_text()) for p in args.runs])
+    if not args.runs:
+        try:
+            args.runs = [store.resolve(None)]
+        except ValueError as e:
+            parser.error(str(e))
+    runs = []
+    for spec in args.runs:
+        if spec.startswith("s3://"):
+            got = store.runs(spec)
+            print(f"{len(got)} runs in {spec}")
+            runs += got
+        else:
+            runs.append(json.loads(Path(spec).read_text()))
+    data, warnings = build(runs)
     for w in warnings:
         print("warning:", w)
     html = render(data)
