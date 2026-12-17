@@ -1,0 +1,79 @@
+{
+  "reference": "torchtitan_kernels.interfaces.muse_spark_attention_qk.native_muse_spark_attention_qk",
+  "inductor_config": {
+    "strict_pointwise": true,
+    "triton.prefer_nd_tiling": true
+  },
+  "decompositions": [],
+  "target": {
+    "gpu": "NVIDIA GB300",
+    "compute_capability": [
+      10,
+      3
+    ],
+    "triton": "3.9.0",
+    "torch": "2.17.0.dev20261215+cu132"
+  },
+  "specializations": {
+    "bf16_rope_10240": {
+      "file": "generated/bf16_rope_10240.py",
+      "sha256": "395a8349777c92d56dcc5c34feb68f5c4f176910ba368179e75bfac40523845b"
+    },
+    "bf16_rope_10240_int64_indexing": {
+      "file": "generated/bf16_rope_10240_int64_indexing.py",
+      "sha256": "7107df41ed36c6f9eb7cbae26a7c54032f3521fd34bb6440cddc6202c984dd8c",
+      "compile_case_sha256": "ca85770fce211b00b5c5c87950e04eae4261cfc49ef3696962b6a55dde94765d"
+    },
+    "bf16_rope_2560": {
+      "file": "generated/bf16_rope_2560.py",
+      "sha256": "43b9c207d77275e9056f0f2834b192d321c45c02af9aaee9a7d4ff46ebcece30"
+    },
+    "bf16_rope_2560_int64_indexing": {
+      "file": "generated/bf16_rope_2560_int64_indexing.py",
+      "sha256": "72f81bf07e870a98b522756ba4043836b9ad36b9251ed58742596664e64f206c",
+      "compile_case_sha256": "23a8a161311fe0350663a7898f054e332a3dc4d907b0bfb5d15c6d691f97ea14"
+    },
+    "bf16_rope_1280": {
+      "file": "generated/bf16_rope_1280.py",
+      "sha256": "2835fd00461280693cea54b6f9574c92579ca232197655836dbf3717c946dcf5"
+    },
+    "bf16_rope": {
+      "file": "generated/bf16_rope.py",
+      "sha256": "a450b2144ea0056b58a5661de3c079d089f4bc71b6724608faecfcd3a56667cb",
+      "compile_case_sha256": "545d97757ee3411f0e0027be3808b4a295d85773eb37ce4035858c6850789540"
+    },
+    "bf16_global_10240": {
+      "file": "generated/bf16_global_10240.py",
+      "sha256": "ca9b5affa3bcd8daa90f4a945e69509a05c3dcb14e53f11f387cee9e1e3c4f10"
+    },
+    "bf16_global_10240_int64_indexing": {
+      "file": "generated/bf16_global_10240_int64_indexing.py",
+      "sha256": "45a4da607c0ac9f02499282d5f68fdb39dbbd8ca72fda9bfff4aa472be653e40",
+      "compile_case_sha256": "f034fc5636ea2ae567315cd702a58bd62e9eb9a86b4f380046e0c545f6a8d516"
+    },
+    "bf16_global_2560": {
+      "file": "generated/bf16_global_2560.py",
+      "sha256": "cabe4ca4ba696c9bd2d026199f91c71d606610d087b5e265439424eaed15d081"
+    },
+    "bf16_global_2560_int64_indexing": {
+      "file": "generated/bf16_global_2560_int64_indexing.py",
+      "sha256": "e4834ccab442934e3b04dd5e05fe0dd9bd3a5b09fabf1f69d30bafd2294ab139",
+      "compile_case_sha256": "be511f6d554114adee3fb397eca8a29563c6c80dbd30ed1127b7055787e6a13d"
+    },
+    "bf16_global_1280": {
+      "file": "generated/bf16_global_1280.py",
+      "sha256": "3cd36df66a7c10ef1f2d1078bea65689269e450d455cd1546fff46ed8c0e50a3"
+    },
+    "bf16_global": {
+      "file": "generated/bf16_global.py",
+      "sha256": "4fa14013b1b07b93f2212c4424fbf84326ce005afbe002223981d9b1e45bc123",
+      "compile_case_sha256": "3f806a8bc4c09dfd2e1dea58012881a6ea09eace9de932a91e22888447a1fdd7"
+    },
+    "bf16_global_with_temperature": {
+      "file": "generated/bf16_global_with_temperature.py",
+      "sha256": "13452d6182e5aaa66f80e470166318d4b98cc60999943dca31a3d18b884d5027",
+      "compile_case_sha256": "b5f28232d35196ccb7e4e3d7b8978754d10fb58ced539115092e100f5e3e5a8d"
+    }
+  },
+  "tune_cases_sha256": "829cc946cf732c5733a0edb14e2a8291cec0a81bf277d42ed6028b85b475bd04"
+}

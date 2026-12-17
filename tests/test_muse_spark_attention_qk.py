@@ -12,9 +12,10 @@ import unittest
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from rope_inputs import complex_cache, MAX_CONTEXT_LENGTH, packed_positions
 from torchtitan_kernels.interfaces import muse_spark_attention_qk as op
+from torchtitan_kernels.kernels.inductor_triton.muse_spark_attention_qk import REGION
 
 NORM_EPS = 1e-5
 _SCALE_QUERY_NUMERATOR = 43.7840518911
@@ -44,6 +45,7 @@ class TestMuseSparkAttentionQK(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_muse_spark_attention_qk)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
     NON_TOKEN_PRIMALS = (2,)  # the cache, indexed by position
 
@@ -129,6 +131,76 @@ class TestMuseSparkAttentionQK(OpContract, unittest.TestCase):
             return method(attention, qkv_TC, positions_T)
 
         return reference
+
+    def unsupported_inputs(self, backend):
+        case = (64, op.MODEL_DIMS["Muse Spark 816B-A42B (TP8)"], "sliding_window")
+        qkv_TC, positions_T, cache_PF = self.make_inputs(case)[0]
+        return [
+            [qkv_TC, None, cache_PF],
+            [qkv_TC, positions_T.int(), cache_PF],
+            [qkv_TC.half(), positions_T, cache_PF],
+            [qkv_TC.float(), positions_T, cache_PF],
+            # Inductor compiles each symbolic size as >= 2.
+            self.make_inputs((1, *case[1:]))[0],
+        ]
+
+    def test_inductor_triton_close_to_native(self):
+        # Not bitwise: Inductor's RMSNorms sum in their own order. Outputs and
+        # gradient agree to bf16 rounding, relative to each one's largest
+        # entry (gradients near 0 cancel).
+        for case in self.CASES:
+            with self.subTest(case=case):
+                primals, tangents = self.make_inputs(case)
+                kw = self.scalars(case)
+                got = forward_backward(
+                    op.muse_spark_attention_qk,
+                    primals,
+                    tangents,
+                    backend="inductor_triton",
+                    **kw,
+                )
+                want = forward_backward(
+                    op.native_muse_spark_attention_qk, primals, tangents, **kw
+                )
+                for g, w in zip(got, want, strict=True):
+                    atol = 2**-8 * w.abs().max().item()
+                    torch.testing.assert_close(g, w, rtol=2**-6, atol=atol)
+
+    def test_int64_indexing(self):
+        # Shapes only: meta tensors. At 1M tokens, a qkv of 2^31 elements or
+        # more overflows the int32 specializations' indexing, a guard they
+        # check, so the int64 ones run (at TP8 qkv stays under it).
+        num_tokens = 2**20
+        for layer, name in [("sliding_window", "bf16_rope"), ("global", "bf16_global")]:
+            for dims in op.MODEL_DIMS.values():
+                case = (num_tokens, dims, layer)
+                qkv_TC = torch.empty(
+                    num_tokens,
+                    (dims["N"] + 2 * dims["K"]) * dims["H"],
+                    device="meta",
+                    dtype=torch.bfloat16,
+                )
+                positions_T = cache_PF = None
+                if layer == "sliding_window":
+                    positions_T = torch.empty(
+                        num_tokens, device="meta", dtype=torch.int64
+                    )
+                    cache_PF = torch.empty(
+                        MAX_CONTEXT_LENGTH,
+                        dims["H"] // 2,
+                        device="meta",
+                        dtype=torch.complex64,
+                    )
+                want = f"{name}_{qkv_TC.shape[1]}" + (
+                    "_int64_indexing" if qkv_TC.numel() >= 2**31 else ""
+                )
+                with self.subTest(layer=layer, dims=dims):
+                    self.assertEqual(
+                        REGION.specialization(
+                            [qkv_TC, positions_T, cache_PF], **self.scalars(case)
+                        ),
+                        want,
+                    )
 
 
 if __name__ == "__main__":

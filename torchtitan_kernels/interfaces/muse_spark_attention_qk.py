@@ -31,6 +31,10 @@ pairs, P cache positions (the run's max context length).
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/muse_spark_attention_qk``), compiled
+      for Muse Spark's layers (see its recipe).
 """
 
 import enum
@@ -39,6 +43,9 @@ import torch
 
 from torchtitan_kernels.interfaces.complex_rope import native_complex_rope
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.muse_spark_attention_qk import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, including observed tensor-parallel cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -50,6 +57,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -57,6 +65,11 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Not bitwise: Inductor's RMSNorms sum in their own order (1 bf16 ulp in
+    # about 1e-5 of the elements).
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=True
     ),
 }
 
@@ -141,7 +154,7 @@ def muse_spark_attention_qk(
             scale, or ``None`` for no temperature.
         position_temperature_query_scale: The position temperature's query
             scale, or ``None`` for no temperature.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         The query ``[T, N, H]``, key ``[T, K, H]`` and value ``[T, K, H]``,
@@ -156,10 +169,7 @@ def muse_spark_attention_qk(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_muse_spark_attention_qk(
-        qkv_TC,
-        positions_T,
-        cache_PF,
+    scalars = dict(
         heads_per_kv=heads_per_kv,
         head_dim=head_dim,
         norm_eps=norm_eps,
@@ -167,3 +177,15 @@ def muse_spark_attention_qk(
         position_temperature_floor_scale=position_temperature_floor_scale,
         position_temperature_query_scale=position_temperature_query_scale,
     )
+    if backend == Backend.NATIVE.value:
+        return native_muse_spark_attention_qk(qkv_TC, positions_T, cache_PF, **scalars)
+    _NUMERICS[backend].check()
+    temperature = (
+        position_temperature_floor_scale is not None
+        and position_temperature_query_scale is not None
+    )
+    if cache_PF is None and not temperature:
+        # A layer without RoPE or temperature reads no positions; its
+        # specialization is compiled without them.
+        positions_T = None
+    return _INDUCTOR_TRITON_REGION(qkv_TC, positions_T, cache_PF, **scalars)
