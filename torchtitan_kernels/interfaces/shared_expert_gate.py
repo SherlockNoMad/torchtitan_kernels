@@ -15,6 +15,9 @@ each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/shared_expert_gate``).
 """
 
 import enum
@@ -22,6 +25,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.shared_expert_gate import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -37,6 +43,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -44,6 +51,11 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # The gate gradient sums each token's D products in Inductor's order, not
+    # eager's; per token, with a fixed launch config.
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=True
     ),
 }
 
@@ -71,7 +83,7 @@ def shared_expert_gate(
     Args:
         gate_T1: The gate logits, ``[T, 1]``.
         out_TD: The shared expert's output, ``[T, D]``.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         ``sigmoid(gate_T1) * out_TD``, ``[T, D]``, forward and backward, with
@@ -83,4 +95,8 @@ def shared_expert_gate(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_shared_expert_gate(gate_T1, out_TD)
+    if backend == Backend.NATIVE.value:
+        return native_shared_expert_gate(gate_T1, out_TD)
+    _NUMERICS[backend].check()
+    (gated_TD,) = _INDUCTOR_TRITON_REGION(gate_T1, out_TD)
+    return gated_TD
