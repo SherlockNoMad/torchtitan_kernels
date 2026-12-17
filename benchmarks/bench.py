@@ -10,6 +10,7 @@ Usage, on the GPU to measure, with torchtitan importable for the op's tests::
 
     python benchmarks/bench.py attn_output_gate [--tokens 4096 16384] [--csv out.csv]
     python benchmarks/bench.py --all --json run.json  # then benchmarks/dashboard/render.py run.json
+    python benchmarks/bench.py --all --gpus 4 --json run.json  # the same run, split across 4 GPUs
 """
 
 import argparse
@@ -18,11 +19,16 @@ import datetime
 import gc
 import importlib
 import json
+import multiprocessing
+import os
+import queue
 import statistics
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 import torch
@@ -293,6 +299,90 @@ def bench_op(
     return rows
 
 
+def _jobs(ops: list[str], tokens: list[int]) -> list[tuple[str, int]]:
+    """Each (op, token count) of a run, the longest first. A case costs about
+    the same to compile and warm up at any token count, plus time that grows
+    with the token count: 3 s per case at 4k and 24 s at 256k on GB300."""
+    cost = {}
+    for op_name in ops:
+        op_module = importlib.import_module(f"torchtitan_kernels.interfaces.{op_name}")
+        test = _test_case(op_name)
+        for num_tokens in tokens:
+            cases = len(_model_cases(test, op_module, num_tokens))
+            cost[op_name, num_tokens] = cases * (1 + num_tokens / 32768)
+    return sorted(cost, key=cost.__getitem__, reverse=True)
+
+
+def _visible_gpus() -> list[str]:
+    """The GPUs this process sees, as ``CUDA_VISIBLE_DEVICES`` entries."""
+    count = torch.cuda.device_count()
+    env = os.environ.get("CUDA_VISIBLE_DEVICES")
+    ids = env.split(",") if env is not None else range(count)
+    return [str(i).strip() for i in ids][:count]
+
+
+def _init_worker(device: str) -> None:
+    """Gives a worker process its GPU, before it initializes CUDA."""
+    os.environ["CUDA_VISIBLE_DEVICES"] = device
+
+
+def _bench_job(
+    op_name: str, num_tokens: int, backends: list[str] | None, reps: int, peak: float
+) -> list[dict[str, object]]:
+    return bench_op(
+        op_name, tokens=[num_tokens], backends=backends, reps=reps, peak_gbps=peak
+    )
+
+
+def bench_parallel(
+    ops: list[str],
+    *,
+    tokens: list[int],
+    backends: list[str] | None,
+    reps: int,
+    peak_gbps: float,
+    gpus: int,
+) -> list[dict[str, object]]:
+    """``bench_op`` for every op, each (op, token count) a job on one of
+    ``gpus`` GPUs, the longest jobs first. Each job runs in a new process, so
+    it has the GPU's memory to itself, as when run alone. Prints each job's
+    rows as it finishes, and returns every row in the order one process gives
+    them."""
+    ctx = multiprocessing.get_context("spawn")
+    jobs = queue.SimpleQueue()
+    for job in _jobs(ops, tokens):
+        jobs.put(job)
+    results = {}
+    failed = threading.Event()
+    lock = threading.Lock()
+
+    def lane(device: str) -> None:
+        while not failed.is_set():
+            try:
+                op_name, n = jobs.get_nowait()
+            except queue.Empty:
+                return
+            # A new process on this GPU for each job.
+            with ProcessPoolExecutor(
+                1, mp_context=ctx, initializer=_init_worker, initargs=(device,)
+            ) as pool:
+                job = pool.submit(_bench_job, op_name, n, backends, reps, peak_gbps)
+                try:
+                    rows = job.result()
+                except BaseException:
+                    failed.set()  # the other GPUs start no more jobs
+                    raise
+            with lock:
+                results[op_name, n] = rows
+                print(f"\n{op_name}, {n} tokens")
+                _print(rows)
+
+    with ThreadPoolExecutor(gpus) as lanes:
+        for future in [lanes.submit(lane, d) for d in _visible_gpus()[:gpus]]:
+            future.result()
+    return [row for op_name in ops for n in tokens for row in results[op_name, n]]
+
+
 def _print(rows: list[dict[str, object]]) -> None:
     columns = [
         "models",
@@ -443,6 +533,13 @@ def main() -> None:
         help="backends to run (default: all, plus torch.compile)",
     )
     parser.add_argument("--reps", type=int, default=50)
+    parser.add_argument(
+        "--gpus",
+        type=int,
+        default=1,
+        help="split the run across this many identical GPUs, a process on each "
+        "(default: 1); the output is the same as one GPU's",
+    )
     parser.add_argument("--csv", type=Path, help="also write every row here")
     parser.add_argument(
         "--json",
@@ -457,6 +554,12 @@ def main() -> None:
     )
     if not ops:
         parser.error("name the ops to run, or pass --all")
+    gpus = _visible_gpus()
+    if not 1 <= args.gpus <= len(gpus):
+        parser.error(f"--gpus {args.gpus}: {len(gpus)} GPUs are visible")
+    names = {torch.cuda.get_device_name(i) for i in range(args.gpus)}
+    if len(names) > 1:
+        parser.error(f"--gpus needs identical GPUs, not {', '.join(sorted(names))}")
     started = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
     peak = peak_bandwidth()
@@ -466,18 +569,29 @@ def main() -> None:
         f"{peak:.0f} GB/s; an elementwise kernel reaches {elementwise:.0f} GB/s "
         f"({100 * elementwise / peak:.0f}%)"
     )
-    rows = []
-    for op_name in ops:
-        print(f"\n{op_name}")
-        op_rows = bench_op(
-            op_name,
+    if args.gpus > 1:
+        torch.cuda.empty_cache()  # the first worker shares this process's GPU
+        rows = bench_parallel(
+            ops,
             tokens=args.tokens,
             backends=args.backends,
             reps=args.reps,
             peak_gbps=peak,
+            gpus=args.gpus,
         )
-        _print(op_rows)
-        rows += op_rows
+    else:
+        rows = []
+        for op_name in ops:
+            print(f"\n{op_name}")
+            op_rows = bench_op(
+                op_name,
+                tokens=args.tokens,
+                backends=args.backends,
+                reps=args.reps,
+                peak_gbps=peak,
+            )
+            _print(op_rows)
+            rows += op_rows
     if args.csv:
         fields = [
             k
