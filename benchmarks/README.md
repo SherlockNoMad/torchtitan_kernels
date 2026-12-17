@@ -52,6 +52,18 @@ that doesn't fit in GPU memory shows `out of memory`.
 The header records the GPU and torch version; `--csv` writes every row, for
 comparing runs.
 
+## Dashboard
+
+`--json run.json` writes the run in the format of the
+[perf dashboard](dashboard/README.md): each number with its case's models, and
+the run's GPU, torch, Triton and commit. `--all` runs every op with a backend
+besides `native`. Then render the page, one self-contained HTML file:
+
+```bash
+python benchmarks/bench.py --all --json run.json
+python benchmarks/dashboard/render.py run.json
+```
+
 ## Adding an op
 
 An op's test cases normally read `(num_tokens, dims)`, and then nothing is

@@ -1,0 +1,1251 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>torchtitan_kernels · kernel performance</title>
+<style>
+.viz-root {
+  color-scheme: light;
+  --page: #f9f9f9;
+  --surface-1: #ffffff;
+  --text-primary: #191919;
+  --text-secondary: #666666;
+  --grid: #e7e7e7;
+  --axis: #c2c2c2;
+  --border: rgba(11, 11, 11, 0.10);
+  --hover: rgba(11, 11, 11, 0.04);
+  --kernel: #257de0;   /* slot 1 blue: inductor_triton */
+  --compile: #f47230;  /* slot 2 orange: torch.compile */
+  --native: #00b894;   /* slot 3 aqua: native */
+  --div-faster: #257de0;
+  --div-mid: #efefef;
+  --div-slower: #ec4647;
+  --chip-merged-bg: #e6f0fc;
+  --chip-open-bg: #f2f2f2;
+  --accent-text: #1757ac;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) .viz-root {
+    color-scheme: dark;
+    --page: #0b0b0b;
+    --surface-1: #191919;
+    --text-primary: #efefef;
+    --text-secondary: #9c9c9c;
+    --grid: #303030;
+    --axis: #474747;
+    --border: rgba(255, 255, 255, 0.10);
+    --hover: rgba(255, 255, 255, 0.05);
+    --kernel: #338ced;
+    --compile: #e76624;
+    --native: #00a888;
+    --div-faster: #338ced;
+    --div-mid: #383838;
+    --div-slower: #eb6263;
+    --chip-merged-bg: #14263d;
+    --chip-open-bg: #262626;
+    --accent-text: #84b9f3;
+  }
+}
+:root[data-theme="dark"] .viz-root {
+  color-scheme: dark;
+  --page: #0b0b0b;
+  --surface-1: #191919;
+  --text-primary: #efefef;
+  --text-secondary: #9c9c9c;
+  --grid: #303030;
+  --axis: #474747;
+  --border: rgba(255, 255, 255, 0.10);
+  --hover: rgba(255, 255, 255, 0.05);
+  --kernel: #338ced;
+  --compile: #e76624;
+  --native: #00a888;
+  --div-faster: #338ced;
+  --div-mid: #383838;
+  --div-slower: #eb6263;
+  --chip-merged-bg: #14263d;
+  --chip-open-bg: #262626;
+  --accent-text: #84b9f3;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: #f9f9f9; }
+.viz-root {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  background: var(--page);
+  min-height: 100vh;
+  padding: 24px 32px 64px;
+}
+a { color: var(--accent-text); text-decoration: none; }
+a:hover { text-decoration: underline; }
+h1 { font-size: 22px; font-weight: 600; margin: 0; }
+h2 { font-size: 18px; font-weight: 600; margin: 0; }
+h3 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
+.muted { color: var(--text-secondary); }
+.small { font-size: 12px; }
+.mono, code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+.top { max-width: 1440px; margin: 0 auto 16px; }
+.title-row { display: flex; align-items: baseline; gap: 16px; }
+.title-row .spacer { flex: 1; }
+.sub { margin: 4px 0 0; color: var(--text-secondary); }
+.banner {
+  margin: 12px 0 0; padding: 8px 12px; border-radius: 8px;
+  background: var(--surface-1); border: 1px solid var(--border);
+  color: var(--text-secondary); font-size: 13px;
+}
+main, .filters { max-width: 1440px; margin: 0 auto; }
+.filters {
+  display: flex; flex-wrap: wrap; gap: 16px; align-items: center;
+  padding: 10px 0 14px; position: sticky; top: 0; z-index: 5;
+  background: var(--page);
+}
+.filter { display: flex; align-items: center; gap: 8px; }
+.filter > span { color: var(--text-secondary); font-size: 12px; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--surface-1); }
+.seg button {
+  font: inherit; font-size: 13px; border: 0; background: transparent; color: var(--text-primary);
+  padding: 5px 10px; cursor: pointer; border-right: 1px solid var(--border);
+}
+.seg button:last-child { border-right: 0; }
+.seg button:hover { background: var(--hover); }
+.seg button[aria-pressed="true"] { background: var(--text-primary); color: var(--surface-1); font-weight: 600; }
+select.modelsel {
+  font: inherit; font-size: 13px; padding: 5px 8px; max-width: 300px;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-1); color: var(--text-primary);
+}
+input[type="search"] {
+  font: inherit; font-size: 13px; padding: 5px 10px; width: 260px;
+  border: 1px solid var(--border); border-radius: 8px;
+  background: var(--surface-1); color: var(--text-primary);
+}
+button.link { font: inherit; border: 0; background: none; color: var(--accent-text); cursor: pointer; padding: 0; }
+button.link:hover { text-decoration: underline; }
+#theme { font: inherit; font-size: 12px; border: 1px solid var(--border); background: var(--surface-1); color: var(--text-secondary); border-radius: 8px; padding: 4px 10px; cursor: pointer; }
+.card {
+  background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px;
+  padding: 16px 18px; margin-bottom: 16px;
+}
+.card-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
+.card-head .spacer { flex: 1; }
+.kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
+.kpi { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+.kpi .label { color: var(--text-secondary); font-size: 12px; }
+.kpi .value { font-size: 26px; font-weight: 600; margin-top: 2px; }
+.kpi .note { color: var(--text-secondary); font-size: 12px; margin-top: 2px; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--grid); vertical-align: middle; }
+th { font-weight: 600; font-size: 12px; color: var(--text-secondary); white-space: nowrap; }
+th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
+th.sortable { cursor: pointer; }
+th.sortable:hover { color: var(--text-primary); }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover > td { background: var(--hover); }
+tr.group > td { padding-top: 18px; font-weight: 600; color: var(--text-secondary); font-size: 12px; border-bottom: 0; background: none !important; }
+.grid-table td.cell { padding: 0; width: 132px; }
+.heat {
+  display: block; margin: 3px; padding: 5px 8px; border-radius: 6px; text-align: right;
+  font-variant-numeric: tabular-nums; min-height: 44px;
+}
+.heat .v { font-weight: 600; font-size: 15px; display: block; }
+.heat .r { font-size: 11px; opacity: 0.85; display: block; white-space: nowrap; }
+.heat.empty { color: var(--text-secondary); background: transparent; border: 1px dashed var(--grid); text-align: center; }
+.heat.summary { box-shadow: inset 0 0 0 1px var(--axis); background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgba(127,127,127,0.10) 6px 8px); }
+th.selcol { color: var(--text-primary); box-shadow: inset 0 -2px 0 var(--text-primary); }
+.opname { font-weight: 600; }
+.chip {
+  display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
+  white-space: nowrap; border: 1px solid var(--border); color: var(--text-primary);
+}
+.chip.merged { background: var(--chip-merged-bg); }
+.chip.open { background: var(--chip-open-bg); }
+.chip.closed { color: var(--text-secondary); }
+.scale { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); }
+.scale .bar { width: 180px; height: 10px; border-radius: 5px; }
+.legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); align-items: center; }
+.legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+.legend .ln { display: inline-block; width: 14px; height: 2px; margin-right: 5px; vertical-align: 3px; }
+.charts2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+svg text { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--text-secondary); font-size: 11px; }
+svg .tick line, svg line.grid { stroke: var(--grid); stroke-width: 1; }
+svg line.axis { stroke: var(--axis); stroke-width: 1; }
+svg line.ref { stroke: var(--text-secondary); stroke-width: 1.5; stroke-dasharray: 6 4; }
+svg line.cross { stroke: var(--axis); stroke-width: 1; }
+svg .lbl { fill: var(--text-primary); font-size: 11px; font-weight: 600; }
+#tooltip {
+  position: fixed; pointer-events: none; z-index: 20; display: none;
+  background: var(--surface-1); color: var(--text-primary); border: 1px solid var(--border);
+  border-radius: 8px; padding: 8px 10px; font-size: 12px; max-width: 380px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+}
+#tooltip .tv { font-weight: 600; font-size: 13px; }
+#tooltip .row { display: flex; gap: 8px; align-items: center; white-space: nowrap; }
+#tooltip .key { display: inline-block; width: 12px; height: 2px; }
+#tooltip .muted { color: var(--text-secondary); }
+.src { font-size: 12px; color: var(--text-secondary); margin-top: 8px; }
+.src .ctx { white-space: pre-wrap; }
+.dotcell { width: 260px; }
+.expand > td { background: var(--page) !important; padding: 12px 14px; }
+.tokchips { display: inline-flex; gap: 6px; flex-wrap: wrap; }
+.md { font-size: 13px; overflow-x: auto; }
+.md table { width: auto; margin: 8px 0; }
+.md th, .md td { padding: 4px 8px; font-size: 12px; border: 1px solid var(--grid); }
+.md p { margin: 6px 0; }
+.md pre { background: var(--page); padding: 8px; border-radius: 6px; overflow-x: auto; }
+details > summary { cursor: pointer; padding: 6px 0; }
+details > summary::marker { color: var(--text-secondary); }
+.meas { margin: 6px 0 18px; }
+.meas table { width: auto; min-width: 50%; }
+.meas td, .meas th { font-size: 12px; padding: 4px 8px; }
+.tag { font-size: 11px; color: var(--text-secondary); border: 1px solid var(--grid); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
+.empty-note { color: var(--text-secondary); padding: 12px 0; }
+.table-toggle { font-size: 12px; }
+.err { color: var(--text-secondary); font-style: italic; }
+@media (max-width: 1000px) {
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .charts2 { grid-template-columns: 1fr; }
+  .viz-root { padding: 16px; }
+}
+</style>
+</head>
+<body>
+<div class="viz-root" id="root">
+  <header class="top">
+    <div class="title-row">
+      <h1>torchtitan_kernels · kernel performance</h1>
+      <span class="spacer"></span>
+      <button id="theme" type="button" aria-label="Toggle light or dark theme">Theme</button>
+    </div>
+    <p class="sub" id="subtitle"></p>
+    <p class="banner" id="banner"></p>
+  </header>
+  <nav class="filters" id="filters" aria-label="Filters"></nav>
+  <main id="view"></main>
+  <div id="tooltip" role="tooltip"></div>
+</div>
+<script type="application/json" id="data">/*__DATA__*/</script>
+<script>
+"use strict";
+// ===========================================================================
+// Data logic (pure; runs in node for tests: module.exports at the bottom).
+// ===========================================================================
+const KERNEL = "inductor_triton", COMPILE = "torch.compile", NATIVE = "native";
+const SERIES_ORDER = [NATIVE, COMPILE, KERNEL];
+const STD_TOKENS = [4096, 16384, 65536, 262144];
+const BASELINES = { compile: COMPILE, native: NATIVE };
+
+function fmtTokens(t) {
+  if (t == null) return "?";
+  if (t >= 1048576 && t % 1048576 === 0) return (t / 1048576) + "M";
+  if (t >= 1024 && t % 1024 === 0) return (t / 1024) + "K";
+  return String(t);
+}
+function fmtUs(v) {
+  if (v == null) return "";
+  if (v >= 1000) return Math.round(v).toLocaleString("en-US");
+  if (v >= 100) return v.toFixed(0);
+  return v.toFixed(1);
+}
+function fmtX(v) {
+  if (v == null || !isFinite(v)) return "";
+  if (v >= 10) return v.toFixed(1) + "×";
+  return v.toFixed(2) + "×";
+}
+function geomean(xs) {
+  const v = xs.filter(x => x > 0 && isFinite(x));
+  if (!v.length) return null;
+  return Math.exp(v.reduce((s, x) => s + Math.log(x), 0) / v.length);
+}
+function norm(s) { return String(s || "").toLowerCase().replace(/[-_\s]+/g, " "); }
+
+function makeModel(D) {
+  const M = { D };
+  D.prs = D.prs || {}; D.sources = D.sources || {}; D.excerpts = D.excerpts || []; D.readmes = D.readmes || {};
+  M.prDate = n => { const p = D.prs[n]; return p ? (p.merged || p.updated || p.created) : ""; };
+  M.tablePr = src => (D.sources[src] ? D.sources[src].pr : null);
+  M.srcDate = src => { const s = D.sources[src] || {}; return s.date || (s.pr ? M.prDate(s.pr) : ""); };
+  M.tableIndex = src => Number((String(src).match(/\.t(\d+)$/) || [0, 0])[1]);
+  M.opNames = Object.keys(D.ops).filter(op =>
+    D.records.some(r => r.op === op) || D.ratios.some(r => r.op === op));
+  M.byOp = {};
+  for (const op of M.opNames) M.byOp[op] = { records: [], ratios: [] };
+  D.records.forEach((r, i) => { r.i = i; if (M.byOp[r.op]) M.byOp[r.op].records.push(r); });
+  D.ratios.forEach((r, i) => { r.i = i; if (M.byOp[r.op]) M.byOp[r.op].ratios.push(r); });
+
+  // Sources in the order they're trusted for an op: bench.py runs, then
+  // the op's own PRs' tables, then other PRs' tables; newest first within
+  // each.
+  M.sourceOrder = (op, srcs) => [...new Set(srcs)].sort((a, b) => {
+    const rank = x => { const s = D.sources[x] || {};
+      return s.kind === "bench" ? 0 : (D.prs[s.pr] && D.prs[s.pr].op === op ? 1 : 2); };
+    return rank(a) - rank(b)
+      || M.srcDate(b).localeCompare(M.srcDate(a))
+      || (M.tablePr(b) || 0) - (M.tablePr(a) || 0)
+      || M.tableIndex(b) - M.tableIndex(a);
+  });
+
+  // value of (src, case, tokens, series, pass) at rev null; fwd+bwd sums
+  // fwd and bwd when the table doesn't give it.
+  M.cellIndex = op => {
+    if (M.byOp[op].cells) return M.byOp[op].cells;
+    const cells = new Map();
+    for (const r of M.byOp[op].records) {
+      if (r.rev != null || r.metric !== "gpu_us" || r.value == null) continue;
+      cells.set([r.src, r.case, r.tokens, r.series, r.pass].join("\u0001"), r.value);
+    }
+    M.byOp[op].cells = cells;
+    return cells;
+  };
+  M.value = (op, src, cs, tokens, series, pass) => {
+    const c = M.cellIndex(op), k = (p) => [src, cs, tokens, series, p].join("\u0001");
+    if (c.has(k(pass))) return c.get(k(pass));
+    if (pass === "fwd+bwd" && c.has(k("fwd")) && c.has(k("bwd"))) return c.get(k("fwd")) + c.get(k("bwd"));
+    return null;
+  };
+
+  M.matchesQuery = (op, cs, q) => {
+    if (!q) return true;
+    const nq = norm(q);
+    return norm(op).includes(nq) || norm(cs).includes(nq);
+  };
+
+  // -- models: family -> model -> MODEL_DIMS keys (shapes) per op ----------
+  M.families = D.families || {};
+  M.keyModel = (op, key) => ((D.ops[op].key_models || {})[key] || [null, null]);
+  // The op's shapes a model selection covers: null when nothing is selected.
+  // sel = {family, model}; model "" means every model of the family.
+  M.selKeys = (op, sel) => {
+    if (!sel || !sel.family) return null;
+    return new Set(Object.keys(D.ops[op].model_dims || {}).filter(k => {
+      const [f, m] = M.keyModel(op, k);
+      return f === sel.family && (!sel.model || m === sel.model);
+    }));
+  };
+  M.caseCover = (op, cs) => ((D.case_models || {})[op] || {})[cs] || { keys: [], level: "none" };
+  // filt = {q, keys}: a case counts if it matches the text query and covers
+  // one of the selected shapes.
+  M.caseAllowed = (op, cs, filt) => {
+    if (!filt) return true;
+    if (filt.q && !norm(op).includes(norm(filt.q)) && !norm(cs).includes(norm(filt.q))) return false;
+    if (filt.keys) return M.caseCover(op, cs).keys.some(k => filt.keys.has(k));
+    return true;
+  };
+
+  // The kernel's speedup over `base` at `tokens`, from one source table:
+  // per-case times where a table has them, else a PR's summary ratios.
+  M.pick = (op, tokens, pass, base, filt) => {
+    if (typeof filt === "string") filt = { q: filt, keys: null };
+    if (filt && filt.keys && !filt.keys.size) return null;
+    const recs = M.byOp[op].records.filter(r =>
+      r.tokens === tokens && r.rev == null && r.metric === "gpu_us" && r.value != null);
+    const srcs = M.sourceOrder(op, recs.map(r => r.src));
+    for (const src of srcs) {
+      const cases = [...new Set(recs.filter(r => r.src === src).map(r => r.case))];
+      const items = [];
+      for (const cs of cases) {
+        if (!M.caseAllowed(op, cs, filt)) continue;
+        const k = M.value(op, src, cs, tokens, KERNEL, pass);
+        const b = M.value(op, src, cs, tokens, base, pass);
+        if (k != null && b != null && k > 0) items.push({ case: cs, speedup: b / k, kernel: k, base: b });
+      }
+      if (items.length) return M.summarize("pairs", src, items);
+    }
+    const rats = M.byOp[op].ratios.filter(r =>
+      r.tokens === tokens && r.rev == null && r.baseline === base && r.pass === pass);
+    for (const src of M.sourceOrder(op, rats.map(r => r.src))) {
+      const items = rats.filter(r => r.src === src && M.caseAllowed(op, r.case, filt))
+        .map(r => ({ case: r.case, speedup: r.speedup, lo: r.lo, hi: r.hi, raw: r.raw }));
+      if (items.length) return M.summarize("summary", src, items);
+    }
+    return null;
+  };
+  M.summarize = (kind, src, items) => {
+    const sp = items.map(x => x.speedup).filter(x => x != null);
+    const los = items.map(x => (x.lo != null ? x.lo : x.speedup)).filter(x => x != null);
+    const his = items.map(x => (x.hi != null ? x.hi : x.speedup)).filter(x => x != null);
+    let geo = geomean(sp);
+    const out = { kind, src, items, n: items.length, geo,
+      min: los.length ? Math.min(...los) : null, max: his.length ? Math.max(...his) : null };
+    if (kind === "pairs") {
+      const sorted = [...items].sort((a, b) => a.speedup - b.speedup);
+      out.minCase = sorted[0].case; out.maxCase = sorted[sorted.length - 1].case;
+    }
+    // A summary row that is one "all cases" figure: n is unknown.
+    if (kind === "summary" && items.length === 1 && /^all /.test(items[0].case)) out.n = null;
+    if (geo == null && out.min != null && out.max != null) out.mid = Math.sqrt(out.min * out.max);
+    return out;
+  };
+
+  M.tokensFor = op => {
+    const t = new Set();
+    for (const r of M.byOp[op].records) if (r.rev == null && r.metric === "gpu_us" && r.tokens) t.add(r.tokens);
+    for (const r of M.byOp[op].ratios) if (r.rev == null && r.tokens) t.add(r.tokens);
+    return [...t].sort((a, b) => a - b);
+  };
+  M.status = op => D.ops[op].status;
+  M.primaryPr = op => {
+    const prs = (D.ops[op].prs || []).map(n => D.prs[n]).filter(p => p && p.state !== "CLOSED");
+    prs.sort((a, b) => (a.state === "MERGED") - (b.state === "MERGED") || b.number - a.number);
+    const open = prs.filter(p => p.state === "OPEN");
+    return open.length ? open[0] : prs.find(p => p.state === "MERGED") || null;
+  };
+  M.sourcesOf = op => {
+    const srcs = new Set(M.byOp[op].records.map(r => r.src).concat(M.byOp[op].ratios.map(r => r.src)));
+    for (const [id, t] of Object.entries(D.sources)) if ((t.ops || []).includes(op)) srcs.add(id);
+    return M.sourceOrder(op, [...srcs]);
+  };
+  return M;
+}
+
+if (typeof module !== "undefined") { module.exports = { makeModel, fmtTokens, fmtX, fmtUs, geomean, STD_TOKENS }; }
+
+// ===========================================================================
+// UI
+// ===========================================================================
+if (typeof document !== "undefined") (function () {
+const D = JSON.parse(document.getElementById("data").textContent);
+const M = makeModel(D);
+const root = document.getElementById("root");
+const view = document.getElementById("view");
+const tip = document.getElementById("tooltip");
+const GH = "https://github.com/" + D.repo;
+
+const state = { pass: "fwd", base: "compile", tokens: 16384, status: "all", q: "", family: "", model: "" };
+const sel = () => ({ family: state.family, model: state.model });
+const filtFor = op => ({ q: state.q, keys: M.selKeys(op, sel()) });
+const selLabel = () => state.model || state.family;
+
+// -- DOM helpers (text through textContent only) ---------------------------
+function el(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === "class") e.className = v;
+    else if (k === "text") e.textContent = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "style") e.setAttribute("style", v);
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    e.appendChild(typeof kid === "string" || typeof kid === "number" ? document.createTextNode(String(kid)) : kid);
+  }
+  return e;
+}
+const SVGNS = "http://www.w3.org/2000/svg";
+function sv(tag, attrs, ...kids) {
+  const e = document.createElementNS(SVGNS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null) continue;
+    if (k === "text") e.textContent = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else e.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid) e.appendChild(kid);
+  return e;
+}
+function css(name) { return getComputedStyle(root).getPropertyValue(name).trim(); }
+const SERIES_VAR = { [KERNEL]: "--kernel", [COMPILE]: "--compile", [NATIVE]: "--native" };
+function seriesColor(s) { return css(SERIES_VAR[s] || "--text-secondary"); }
+
+// -- tooltip ---------------------------------------------------------------
+function showTip(evt, build) {
+  tip.replaceChildren(...[].concat(build()));
+  tip.style.display = "block";
+  const r = tip.getBoundingClientRect();
+  let x = evt.clientX + 14, y = evt.clientY + 14;
+  if (x + r.width > window.innerWidth - 8) x = evt.clientX - r.width - 14;
+  if (y + r.height > window.innerHeight - 8) y = evt.clientY - r.height - 14;
+  tip.style.left = x + "px"; tip.style.top = y + "px";
+}
+function hideTip() { tip.style.display = "none"; }
+function tipFocus(node, build) {
+  node.setAttribute("tabindex", "0");
+  node.addEventListener("pointermove", e => showTip(e, build));
+  node.addEventListener("pointerleave", hideTip);
+  node.addEventListener("focus", () => {
+    const r = node.getBoundingClientRect();
+    showTip({ clientX: r.right, clientY: r.bottom }, build);
+  });
+  node.addEventListener("blur", hideTip);
+}
+
+// -- color: OKLab interpolation for the diverging speedup scale ------------
+function hexToRgb(h) { h = h.replace("#", ""); return [0, 2, 4].map(i => parseInt(h.slice(i, i + 2), 16) / 255); }
+const toLin = c => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+const fromLin = c => (c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055);
+function rgbToOklab([r, g, b]) {
+  r = toLin(r); g = toLin(g); b = toLin(b);
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+          1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+          0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s];
+}
+function oklabToHex([L, a, b]) {
+  const l = Math.pow(L + 0.3963377774 * a + 0.2158037573 * b, 3);
+  const m = Math.pow(L - 0.1055613458 * a - 0.0638541728 * b, 3);
+  const s = Math.pow(L - 0.0894841775 * a - 1.2914855480 * b, 3);
+  const rgb = [4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+               -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+               -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s];
+  return "#" + rgb.map(c => Math.round(Math.min(1, Math.max(0, fromLin(c))) * 255).toString(16).padStart(2, "0")).join("");
+}
+function mix(h1, h2, t) {
+  const a = rgbToOklab(hexToRgb(h1)), b = rgbToOklab(hexToRgb(h2));
+  return oklabToHex(a.map((x, i) => x + (b[i] - x) * t));
+}
+function luminance(h) { const [r, g, b] = hexToRgb(h).map(toLin); return 0.2126 * r + 0.7152 * g + 0.0722 * b; }
+function inkOn(h) {
+  const L = luminance(h), cw = 1.05 / (L + 0.05), cb = (L + 0.05) / (luminance("#191919") + 0.05);
+  return cw > cb ? "#ffffff" : "#191919";
+}
+// Where a speedup sits on the scale: log2, clamped at the cap (the scale's
+// end); the cap is wider against native, whose speedups run to 10-20x.
+function capFor(base) { return base === NATIVE ? 16 : 1.5; }
+function heatColor(speedup, base) {
+  const t = Math.max(-1, Math.min(1, Math.log2(speedup) / Math.log2(capFor(base))));
+  const mid = css("--div-mid");
+  return t >= 0 ? mix(mid, css("--div-faster"), t) : mix(mid, css("--div-slower"), -t);
+}
+
+// -- links -----------------------------------------------------------------
+function prLink(n, label) {
+  const p = D.prs[n];
+  return el("a", { href: p ? p.url : GH + "/pull/" + n, target: "_blank", rel: "noopener",
+                   title: p ? p.title : "" }, label || "#" + n);
+}
+function stateChip(p) {
+  if (!p) return null;
+  const cls = p.state === "MERGED" ? "merged" : p.state === "OPEN" ? "open" : "closed";
+  const label = p.state === "MERGED" ? "merged" : p.state === "OPEN" ? "open" : "closed";
+  return el("span", { class: "chip " + cls, title: p.title }, label + " #" + p.number);
+}
+function opStatusChip(op) {
+  const st = M.status(op);
+  if (st === "merged") return el("span", { class: "chip merged", title: "Kernel on main" }, "on main");
+  const p = M.primaryPr(op);
+  return p ? el("a", { class: "chip open", href: p.url, target: "_blank", rel: "noopener", title: p.title }, "PR #" + p.number)
+           : el("span", { class: "chip" }, "native only");
+}
+function envText(env) {
+  if (!env) return "";
+  return [env.gpu, env.torch && "torch " + env.torch, env.triton && "Triton " + env.triton,
+          env.commit && "commit " + env.commit].filter(Boolean).join(", ");
+}
+function srcLabel(src) {
+  const t = D.sources[src];
+  if (!t) return src;
+  if (t.kind !== "pr-table") return `${t.label || src} · ${M.srcDate(src)}`;
+  const p = D.prs[t.pr];
+  return (t.label || `#${t.pr} · table ${M.tableIndex(src) + 1}`) + (p ? ` · ${p.state.toLowerCase()} ${M.prDate(t.pr)}` : "");
+}
+function srcLink(src) {
+  const t = D.sources[src] || {};
+  return t.kind === "pr-table" ? prLink(t.pr, srcLabel(src)) : el("span", {}, srcLabel(src));
+}
+function sourceLine(src, extra) {
+  const t = D.sources[src];
+  if (!t) return null;
+  if (t.kind !== "pr-table") {
+    const env = t.environment || {};
+    return el("div", { class: "src" }, `Source: ${t.label || src} (${M.srcDate(src)})`,
+      envText(env) ? ` on ${envText(env)}` : "", extra || "",
+      env.command ? el("div", { class: "mono" }, env.command) : null,
+      t.note ? el("div", {}, "Note: " + t.note) : null);
+  }
+  const p = D.prs[t.pr];
+  const ctx = (t.context || "").split("\n").filter(Boolean).slice(-3).join(" ");
+  return el("div", { class: "src" },
+    "Source: ", prLink(t.pr, "PR #" + t.pr), p ? ` (${p.state.toLowerCase()}, ${M.prDate(t.pr)}) ` : " ",
+    `table ${M.tableIndex(src) + 1}`, t.heading ? ` under “${t.heading}”` : "", extra || "",
+    ctx ? el("div", { class: "ctx" }, "“" + ctx.slice(-420) + "”") : null,
+    t.note ? el("div", {}, "Note: " + t.note) : null);
+}
+
+// -- routing & state -------------------------------------------------------
+function parseHash() {
+  const h = location.hash.replace(/^#\/?/, "");
+  const [path, query] = h.split("?");
+  const qs = new URLSearchParams(query || "");
+  if (qs.has("pass")) state.pass = qs.get("pass");
+  if (qs.has("base")) state.base = qs.get("base");
+  if (qs.has("tokens")) state.tokens = Number(qs.get("tokens"));
+  if (qs.has("status")) state.status = qs.get("status");
+  state.q = qs.get("q") || "";
+  state.family = qs.get("family") || "";
+  state.model = qs.get("model") || "";
+  if (state.family && !M.families[state.family]) { state.family = ""; state.model = ""; }
+  const parts = (path || "").split("/").map(decodeURIComponent);
+  return parts[0] === "op" && D.ops[parts[1]] ? { page: "op", op: parts[1], open: parts[2] === "case" ? parts.slice(3).join("/") : null } : { page: "overview" };
+}
+function hashFor(route) {
+  const qs = new URLSearchParams();
+  if (state.pass !== "fwd") qs.set("pass", state.pass);
+  if (state.base !== "compile") qs.set("base", state.base);
+  if (state.tokens !== 16384) qs.set("tokens", state.tokens);
+  if (state.status !== "all") qs.set("status", state.status);
+  if (state.q) qs.set("q", state.q);
+  if (state.family) qs.set("family", state.family);
+  if (state.model) qs.set("model", state.model);
+  const path = route.page === "op" ? "/op/" + encodeURIComponent(route.op) : "/";
+  const q = qs.toString();
+  return "#" + path + (q ? "?" + q : "");
+}
+let route = parseHash();
+// The History API throws in a sandboxed (opaque-origin) iframe, where some
+// file viewers show a page; setting location.hash works there too.
+function setHash(h, push) {
+  if (location.hash === h) return;
+  try { push ? history.pushState(null, "", h) : history.replaceState(null, "", h); }
+  catch (e) { location.hash = h; }
+}
+function go(r) { route = r; setHash(hashFor(r), true); render(); }
+function setState(k, v) { state[k] = v; setHash(hashFor(route), false); render(); }
+window.addEventListener("popstate", () => { route = parseHash(); render(); });
+window.addEventListener("hashchange", () => { route = parseHash(); render(); });
+
+// -- filters -----------------------------------------------------------------
+function seg(label, key, options) {
+  return el("div", { class: "filter" }, el("span", {}, label),
+    el("div", { class: "seg", role: "group", "aria-label": label },
+      options.map(([v, text]) => el("button", { type: "button", "aria-pressed": String(state[key] === v),
+        onclick: () => setState(key, v) }, text))));
+}
+let searchTimer = null;
+function renderFilters() {
+  const f = document.getElementById("filters");
+  const search = el("input", { type: "search", placeholder: "Search op or case label", value: state.q,
+    "aria-label": "Search op or case label" });
+  search.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { state.q = search.value.trim(); setHash(hashFor(route), false); render(true); }, 200);
+  });
+  const toks = route.page === "op" ? M.tokensFor(route.op) : STD_TOKENS;
+  if (route.page === "op" && toks.length && !toks.includes(state.tokens)) {
+    state.tokens = toks.includes(16384) ? 16384 : toks[Math.floor((toks.length - 1) / 2)];
+  }
+  const modelSel = el("select", { "aria-label": "Model", class: "modelsel" },
+    el("option", { value: "" }, "All models"),
+    Object.entries(M.families).map(([fam, models]) => el("optgroup", { label: fam },
+      el("option", { value: "f:" + fam }, `${fam}: every model`),
+      models.map(m => el("option", { value: "m:" + fam + "\u0001" + m }, m)))));
+  modelSel.value = state.model ? "m:" + state.family + "\u0001" + state.model : state.family ? "f:" + state.family : "";
+  modelSel.addEventListener("change", () => {
+    const v = modelSel.value;
+    if (!v) { state.family = ""; state.model = ""; }
+    else if (v.startsWith("f:")) { state.family = v.slice(2); state.model = ""; }
+    else { [state.family, state.model] = v.slice(2).split("\u0001"); }
+    setHash(hashFor(route), false); render();
+  });
+  f.replaceChildren(...[
+    el("div", { class: "filter" }, el("span", {}, "Model"), modelSel),
+    seg("Pass", "pass", [["fwd", "fwd"], ["bwd", "bwd"], ["fwd+bwd", "fwd + bwd"]]),
+    seg("Kernel vs", "base", [["compile", "torch.compile"], ["native", "native (eager)"]]),
+    seg("Tokens", "tokens", toks.map(t => [t, fmtTokens(t)])),
+    route.page === "overview" ? seg("Kernels", "status", [["all", "all"], ["merged", "on main"], ["open", "open PRs"]]) : null,
+    el("div", { class: "filter" }, search)].filter(Boolean));
+  // keep focus in the search box across re-renders
+  return search;
+}
+
+// -- overview ----------------------------------------------------------------
+function heatCell(res, tokens, op, extraTip) {
+  const base = BASELINES[state.base];
+  const td = el("td", { class: "cell" + (tokens === state.tokens ? " selcol" : "") });
+  if (!res) {
+    td.appendChild(el("span", { class: "heat empty" }, el("span", { class: "r" }, "no data")));
+    return td;
+  }
+  const v = res.geo != null ? res.geo : res.mid;
+  const bg = heatColor(v, base), ink = inkOn(bg);
+  const main = res.geo != null ? fmtX(res.geo) : `${fmtX(res.min)}–${fmtX(res.max)}`;
+  let sub;
+  if (res.kind === "pairs") sub = res.n > 1 ? `${fmtX(res.min)}–${fmtX(res.max)} · ${res.n}` : "1 case";
+  else sub = res.geo != null && res.min != null ? `${fmtX(res.min)}–${fmtX(res.max)} · summary` : "PR summary";
+  const span = el("span", { class: "heat" + (res.kind === "summary" ? " summary" : ""), style: `background:${bg};color:${ink}` },
+    el("span", { class: "v" }, main), el("span", { class: "r" }, sub));
+  tipFocus(span, () => cellTip(op, tokens, res, extraTip));
+  td.appendChild(span);
+  return td;
+}
+function cellTip(op, tokens, res, extra) {
+  const base = BASELINES[state.base];
+  const out = [el("div", { class: "tv" }, res.geo != null ? `${fmtX(res.geo)} geomean` : `${fmtX(res.min)}–${fmtX(res.max)}`),
+    el("div", {}, `${op} · ${fmtTokens(tokens)} tokens · ${state.pass} · ${KERNEL} vs ${base}`)];
+  if (extra) out.push(el("div", {}, extra));
+  else if (selLabel()) out.push(el("div", {}, `Only cases on ${selLabel()}'s shapes`));
+  if (res.kind === "pairs") {
+    out.push(el("div", { class: "muted" }, res.n > 1
+      ? `${res.n} model cases; slowest ${fmtX(res.min)} (${res.minCase}), fastest ${fmtX(res.max)} (${res.maxCase})`
+      : `1 model case: ${res.items[0].case} (${fmtUs(res.items[0].base)} → ${fmtUs(res.items[0].kernel)} µs)`));
+  } else {
+    out.push(el("div", { class: "muted" }, "From the PR's summary over its cases (no per-case times at this token count): " + res.items.map(x => `${x.case}: ${x.raw}`).join("; ")));
+  }
+  out.push(el("div", { class: "muted" }, "Source: " + srcLabel(res.src)));
+  return out;
+}
+function scaleLegend(base) {
+  const cap = capFor(base);
+  const stops = [];
+  for (let i = 0; i <= 10; i++) { const t = -1 + i / 5; stops.push(heatColor(Math.pow(cap, t), base)); }
+  return el("div", { class: "scale" },
+    el("span", {}, `≤${fmtX(1 / cap)} slower`),
+    el("span", { class: "bar", style: `background:linear-gradient(90deg,${stops.join(",")})` }),
+    el("span", {}, `faster ≥${fmtX(cap)}`),
+    el("span", { class: "muted" }, " · 1× is parity · hatched: a PR's summary row, not per-case times"));
+}
+// The op's shapes in the selected model, as "F=9216" (one per distinct dims).
+function shapesText(op, keys) {
+  const md = D.ops[op].model_dims || {};
+  const dims = [...new Set([...keys].map(k => Object.entries(md[k] || {}).map(([d, v]) => `${d}=${v}`).join(" ")))];
+  return `${keys.size} shape${keys.size > 1 ? "s" : ""}: ${truncate(dims.join(" · "), 60)}`;
+}
+function kpis(rows, unkerneled) {
+  const base = BASELINES[state.base];
+  const merged = rows.filter(r => M.status(r.op) === "merged").length;
+  const open = rows.filter(r => M.status(r.op) === "open").length;
+  const caseSet = new Set();
+  for (const { op } of rows) for (const r of M.byOp[op].records)
+    if (r.series === KERNEL && r.rev == null && r.metric === "gpu_us" && M.caseAllowed(op, r.case, filtFor(op))) caseSet.add(op + "\u0001" + r.case);
+  const at = rows.map(({ op }) => M.pick(op, state.tokens, state.pass, base, filtFor(op))).filter(r => r && (r.geo != null));
+  const g = geomean(at.map(r => r.geo));
+  const parity = at.filter(r => r.geo >= 1).length;
+  const tile = (label, value, note) => el("div", { class: "kpi" }, el("div", { class: "label" }, label),
+    el("div", { class: "value" }, value), el("div", { class: "note" }, note));
+  const who = selLabel();
+  return el("div", { class: "kpis" },
+    who ? tile(`Interfaces ${who} uses`, String(rows.length + unkerneled.length), `${merged} kernels on main · ${open} in open PRs · ${unkerneled.length} without a kernel`)
+        : tile("Ops with a generated kernel", String(merged + open), `${merged} on main · ${open} in open PRs`),
+    tile("Model cases with kernel timings", String(caseSet.size), who ? `measured on ${who}'s shapes, any token count` : "distinct (op, model case) pairs, any token count"),
+    tile(`Geomean speedup vs ${base}`, g ? fmtX(g) : "–", `${state.pass} at ${fmtTokens(state.tokens)} tokens, over ${at.length} ops' geomeans`),
+    tile(`Ops at or above ${base}'s speed`, at.length ? `${parity} of ${at.length}` : "–", `geomean ≥ 1× · ${state.pass} · ${fmtTokens(state.tokens)} tokens`));
+}
+function renderOverview() {
+  const base = BASELINES[state.base];
+  const used = op => { const k = M.selKeys(op, sel()); return k == null || k.size > 0; };
+  const qMatchOp = op => !state.q || norm(op).includes(norm(state.q));
+  const rows = [];
+  for (const op of M.opNames) {
+    if (state.status !== "all" && M.status(op) !== state.status) continue;
+    if (!used(op)) continue;
+    const res = STD_TOKENS.map(t => M.pick(op, t, state.pass, base, filtFor(op)));
+    if (!qMatchOp(op) && res.every(r => !r)) continue;
+    rows.push({ op, res });
+  }
+  // Interfaces with no kernel numbers yet (native only, or a PR without
+  // numbers): listed so a model's coverage gaps show.
+  const unkerneled = state.status === "all" ? Object.keys(D.ops).filter(op => !M.opNames.includes(op) && used(op) && qMatchOp(op)).sort() : [];
+  const ncols = 2 + STD_TOKENS.length;
+  const tbody = el("tbody");
+  for (const [st, title] of [["merged", "On main"], ["open", "In open PRs"], ["native", "Measured in infra PRs only"]]) {
+    const g = rows.filter(r => M.status(r.op) === st);
+    if (!g.length) continue;
+    tbody.appendChild(el("tr", { class: "group" }, el("td", { colspan: ncols }, `${title} (${g.length})`)));
+    for (const { op, res } of g) {
+      const info = D.ops[op];
+      const keys = M.selKeys(op, sel());
+      const tr = el("tr", { class: "clickable", onclick: () => go({ page: "op", op }) },
+        el("td", {}, el("a", { class: "opname", href: hashFor({ page: "op", op }), onclick: e => { e.preventDefault(); } }, op),
+          el("div", { class: "small muted", title: info.models }, keys ? shapesText(op, keys) : info.region + " · " + truncate(info.models, 70))),
+        el("td", {}, opStatusChip(op)),
+        ...res.map((r, i) => heatCell(r, STD_TOKENS[i], op)));
+      tbody.appendChild(tr);
+    }
+  }
+  if (unkerneled.length) {
+    tbody.appendChild(el("tr", { class: "group" }, el("td", { colspan: ncols }, `No kernel numbers yet (${unkerneled.length})`)));
+    for (const op of unkerneled) {
+      const keys = M.selKeys(op, sel());
+      const p = M.primaryPr(op);
+      tbody.appendChild(el("tr", {},
+        el("td", {}, el("span", { class: "opname mono" }, op), el("div", { class: "small muted" }, keys ? shapesText(op, keys) : D.ops[op].region + " · " + truncate(D.ops[op].models, 70))),
+        el("td", {}, p ? opStatusChip(op) : el("span", { class: "chip" }, "native only")),
+        el("td", { colspan: STD_TOKENS.length, class: "small muted" }, p ? "the PR posts no numbers" : "no generated kernel")));
+    }
+  }
+  const table = el("table", { class: "grid-table" },
+    el("thead", {}, el("tr", {}, el("th", {}, selLabel() ? `Op · ${selLabel()}'s shapes` : "Op · torchtitan region · models"), el("th", {}, "Kernel"),
+      ...STD_TOKENS.map(t => el("th", { class: "num" + (t === state.tokens ? " selcol" : "") }, fmtTokens(t) + " tokens")))),
+    tbody);
+  const who = selLabel();
+  view.replaceChildren(
+    kpis(rows, unkerneled),
+    el("section", { class: "card" },
+      el("div", { class: "card-head" },
+        el("h2", {}, `Speedup of ${KERNEL} over ${base}, by sequence length` + (who ? ` · ${who}` : "")),
+        el("span", { class: "spacer" }), scaleLegend(base)),
+      el("p", { class: "muted small", style: "margin:0 0 8px" },
+        (who ? `Interfaces ${who} runs, and only the cases measured on its shapes (PR summaries over every model are left out). ` : "")
+        + `Geomean over the model cases (each model's real dims, rank-local) that one source (a bench.py run or a PR table) measured at that token count; below it the slowest–fastest case and the case count. ${state.pass === "fwd+bwd" ? "fwd + bwd sums each case's two times. " : ""}Click a row for every shape, case, revision and source.`),
+      rows.length || unkerneled.length ? table : el("div", { class: "empty-note" }, "No op or model case matches the filter.")));
+}
+function truncate(s, n) { s = String(s || ""); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
+
+// -- charts --------------------------------------------------------------------
+function logTicks(lo, hi) {
+  const sets = [[0.9, 0.95, 1, 1.05, 1.1], [0.8, 0.9, 1, 1.1, 1.25], [0.5, 0.67, 0.8, 1, 1.25, 1.5, 2],
+                [0.25, 0.5, 1, 2, 4], [0.5, 1, 2, 5, 10, 20], [1, 3, 10, 30, 100]];
+  for (const set of sets) {
+    const t = set.filter(x => x >= lo * 0.999 && x <= hi * 1.001);
+    if (t.length >= 3 || set === sets[sets.length - 1]) {
+      if (set[0] <= lo && set[set.length - 1] >= hi) return t;
+    }
+  }
+  return [1, 3, 10, 30, 100].filter(x => x >= lo && x <= hi);
+}
+function timeTicks(lo, hi) {
+  const out = [];
+  for (let e = Math.floor(Math.log10(lo)); e <= Math.ceil(Math.log10(hi)); e++)
+    for (const m of [1, 2, 5]) { const v = m * Math.pow(10, e); if (v >= lo * 0.999 && v <= hi * 1.001) out.push(v); }
+  return out.length >= 2 ? out : [lo, hi];
+}
+function fmtTick(v) { return v >= 1000 ? (v / 1000) + "k" : String(+v.toPrecision(3)); }
+
+// Speedup vs tokens: one line (geomean) with a min–max band; hollow points
+// come from a PR's summary row.
+function speedupChart(op, base, title) {
+  const toks = M.tokensFor(op);
+  const pts = toks.map(t => ({ t, r: M.pick(op, t, state.pass, base, filtFor(op)) })).filter(p => p.r);
+  const wrap = el("div", {});
+  wrap.appendChild(el("h3", {}, title));
+  if (!pts.length) { wrap.appendChild(el("div", { class: "empty-note" }, "No numbers for this pass.")); return wrap; }
+  const W = 560, H = 230, m = { l: 48, r: 56, t: 14, b: 30 };
+  const vals = pts.flatMap(p => [p.r.min, p.r.max, p.r.geo, p.r.mid]).filter(v => v != null);
+  let lo = Math.min(1, ...vals) / 1.08, hi = Math.max(1, ...vals) * 1.08;
+  const x = i => m.l + (pts.length === 1 ? (W - m.l - m.r) / 2 : i * (W - m.l - m.r) / (pts.length - 1));
+  const y = v => m.t + (Math.log(hi) - Math.log(v)) / (Math.log(hi) - Math.log(lo)) * (H - m.t - m.b);
+  const color = seriesColor(KERNEL);
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, width: "100%", role: "img",
+    "aria-label": `${title}: geomean speedup by token count` });
+  for (const v of logTicks(lo, hi)) {
+    svg.appendChild(sv("line", { class: "grid", x1: m.l, x2: W - m.r, y1: y(v), y2: y(v) }));
+    svg.appendChild(sv("text", { x: m.l - 6, y: y(v) + 4, "text-anchor": "end", text: fmtTick(v) + "×" }));
+  }
+  svg.appendChild(sv("line", { class: "ref", x1: m.l, x2: W - m.r, y1: y(1), y2: y(1) }));
+  svg.appendChild(sv("text", { x: W - m.r + 4, y: y(1) + 4, text: "1× parity" }));
+  pts.forEach((p, i) => svg.appendChild(sv("text", { x: x(i), y: H - 10, "text-anchor": "middle", text: fmtTokens(p.t) })));
+  // band
+  const band = pts.filter(p => p.r.min != null && p.r.max != null);
+  if (band.length >= 2) {
+    const d = band.map((p, i) => `${i ? "L" : "M"}${x(pts.indexOf(p))},${y(p.r.max)}`).join("")
+      + band.slice().reverse().map(p => `L${x(pts.indexOf(p))},${y(p.r.min)}`).join("") + "Z";
+    svg.appendChild(sv("path", { d, fill: color, "fill-opacity": "0.10", stroke: "none" }));
+  } else for (const p of band) {
+    const i = pts.indexOf(p);
+    svg.appendChild(sv("line", { x1: x(i), x2: x(i), y1: y(p.r.min), y2: y(p.r.max), stroke: color, "stroke-opacity": "0.35", "stroke-width": 6, "stroke-linecap": "round" }));
+  }
+  const line = pts.filter(p => p.r.geo != null);
+  if (line.length >= 2) svg.appendChild(sv("path", {
+    d: line.map((p, i) => `${i ? "L" : "M"}${x(pts.indexOf(p))},${y(p.r.geo)}`).join(""),
+    fill: "none", stroke: color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+  const surface = css("--surface-1");
+  pts.forEach((p, i) => {
+    if (p.r.geo == null) return;
+    svg.appendChild(sv("circle", { cx: x(i), cy: y(p.r.geo), r: 4.5, fill: p.r.kind === "summary" ? surface : color,
+      stroke: p.r.kind === "summary" ? color : surface, "stroke-width": 2 }));
+  });
+  const last = line[line.length - 1];
+  if (last) svg.appendChild(sv("text", { class: "lbl", x: x(pts.indexOf(last)) + 8, y: y(last.r.geo) - 8, text: fmtX(last.r.geo) }));
+  // crosshair + tooltip
+  const cross = sv("line", { class: "cross", y1: m.t, y2: H - m.b, x1: -10, x2: -10 });
+  svg.appendChild(cross);
+  const hit = sv("rect", { x: m.l - 20, y: 0, width: W - m.l - m.r + 40, height: H, fill: "transparent" });
+  hit.addEventListener("pointermove", e => {
+    const b = svg.getBoundingClientRect(), px = (e.clientX - b.left) * W / b.width;
+    let best = 0; pts.forEach((p, i) => { if (Math.abs(x(i) - px) < Math.abs(x(best) - px)) best = i; });
+    cross.setAttribute("x1", x(best)); cross.setAttribute("x2", x(best));
+    showTip(e, () => cellTip(op, pts[best].t, pts[best].r));
+  });
+  hit.addEventListener("pointerleave", () => { cross.setAttribute("x1", -10); cross.setAttribute("x2", -10); hideTip(); });
+  svg.appendChild(hit);
+  wrap.appendChild(svg);
+  // table view twin
+  const tbl = el("table", { class: "small" }, el("thead", {}, el("tr", {}, ["Tokens", "Geomean", "Slowest", "Fastest", "Cases", "From"].map((h, i) => el("th", { class: i && i < 5 ? "num" : "" }, h)))),
+    el("tbody", {}, pts.map(p => el("tr", {}, el("td", {}, fmtTokens(p.t)), el("td", { class: "num" }, fmtX(p.r.geo)),
+      el("td", { class: "num" }, fmtX(p.r.min)), el("td", { class: "num" }, fmtX(p.r.max)),
+      el("td", { class: "num" }, p.r.n == null ? "summary" : String(p.r.n)), el("td", {}, srcLabel(p.r.src))))));
+  wrap.appendChild(tableToggle(tbl));
+  return wrap;
+}
+function tableToggle(tbl) {
+  const d = el("details", { class: "table-toggle" }, el("summary", { class: "muted" }, "Table view"), tbl);
+  return d;
+}
+
+// Per-case time dot plot: native, torch.compile, inductor_triton on one log axis.
+function dotPlot(values, lo, hi, label) {
+  const W = 260, H = 26, m = { l: 6, r: 6 };
+  const x = v => m.l + (Math.log(v) - Math.log(lo)) / (Math.log(hi) - Math.log(lo)) * (W - m.l - m.r);
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img", "aria-label": label });
+  const present = SERIES_ORDER.filter(s => values[s] != null);
+  if (present.length >= 2) {
+    const xs = present.map(s => x(values[s]));
+    svg.appendChild(sv("line", { class: "axis", x1: Math.min(...xs), x2: Math.max(...xs), y1: H / 2, y2: H / 2 }));
+  }
+  const surface = css("--surface-1");
+  for (const s of present) {
+    const c = sv("circle", { cx: x(values[s]), cy: H / 2, r: s === KERNEL ? 5 : 4.5, fill: seriesColor(s), stroke: surface, "stroke-width": 2 });
+    svg.appendChild(c);
+  }
+  return svg;
+}
+function seriesLegend(series) {
+  return el("div", { class: "legend" }, series.map(s => el("span", {}, el("span", { class: "sw", style: `background:${seriesColor(s)}` }), s)));
+}
+
+// Time vs tokens for one case (from one table): a line per backend.
+function caseChart(op, src, cs, pass) {
+  const recs = M.byOp[op].records.filter(r => r.src === src && r.case === cs && r.rev == null && r.metric === "gpu_us" && r.value != null);
+  const toks = [...new Set(recs.map(r => r.tokens))].sort((a, b) => a - b);
+  const series = SERIES_ORDER.filter(s => toks.some(t => M.value(op, src, cs, t, s, pass) != null));
+  if (toks.length < 2 || !series.length) return null;
+  const W = 560, H = 220, m = { l: 56, r: 110, t: 12, b: 30 };
+  const all = [];
+  for (const s of series) for (const t of toks) { const v = M.value(op, src, cs, t, s, pass); if (v != null) all.push(v); }
+  const lo = Math.min(...all) / 1.15, hi = Math.max(...all) * 1.15;
+  const x = i => m.l + i * (W - m.l - m.r) / (toks.length - 1);
+  const y = v => m.t + (Math.log(hi) - Math.log(v)) / (Math.log(hi) - Math.log(lo)) * (H - m.t - m.b);
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, width: "100%", role: "img", "aria-label": `GPU time vs tokens, ${cs}` });
+  for (const v of timeTicks(lo, hi)) {
+    svg.appendChild(sv("line", { class: "grid", x1: m.l, x2: W - m.r, y1: y(v), y2: y(v) }));
+    svg.appendChild(sv("text", { x: m.l - 6, y: y(v) + 4, "text-anchor": "end", text: fmtTick(v) + " µs" }));
+  }
+  toks.forEach((t, i) => svg.appendChild(sv("text", { x: x(i), y: H - 10, "text-anchor": "middle", text: fmtTokens(t) })));
+  const surface = css("--surface-1");
+  const ends = [];
+  for (const s of series) {
+    const pts = toks.map((t, i) => [i, M.value(op, src, cs, t, s, pass)]).filter(p => p[1] != null);
+    svg.appendChild(sv("path", { d: pts.map(([i, v], k) => `${k ? "L" : "M"}${x(i)},${y(v)}`).join(""), fill: "none",
+      stroke: seriesColor(s), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    for (const [i, v] of pts) svg.appendChild(sv("circle", { cx: x(i), cy: y(v), r: 4, fill: seriesColor(s), stroke: surface, "stroke-width": 2 }));
+    const [li, lv] = pts[pts.length - 1];
+    ends.push({ s, y: y(lv), x: x(li) });
+  }
+  // end labels, leader-free when apart; otherwise rely on the legend
+  ends.sort((a, b) => a.y - b.y);
+  const apart = ends.every((e, i) => i === 0 || e.y - ends[i - 1].y >= 13);
+  if (apart) for (const e of ends) svg.appendChild(sv("text", { class: "lbl", x: e.x + 8, y: e.y + 4, text: e.s }));
+  const cross = sv("line", { class: "cross", y1: m.t, y2: H - m.b, x1: -10, x2: -10 });
+  svg.appendChild(cross);
+  const hit = sv("rect", { x: m.l - 20, y: 0, width: W - m.l - m.r + 40, height: H, fill: "transparent" });
+  hit.addEventListener("pointermove", e => {
+    const b = svg.getBoundingClientRect(), px = (e.clientX - b.left) * W / b.width;
+    let best = 0; toks.forEach((t, i) => { if (Math.abs(x(i) - px) < Math.abs(x(best) - px)) best = i; });
+    cross.setAttribute("x1", x(best)); cross.setAttribute("x2", x(best));
+    showTip(e, () => [el("div", {}, `${fmtTokens(toks[best])} tokens · ${pass}`),
+      ...series.map(s => { const v = M.value(op, src, cs, toks[best], s, pass);
+        return el("div", { class: "row" }, el("span", { class: "key", style: `background:${seriesColor(s)}` }),
+          el("span", { class: "tv" }, v == null ? "–" : fmtUs(v) + " µs"), el("span", { class: "muted" }, s)); })]);
+  });
+  hit.addEventListener("pointerleave", () => { cross.setAttribute("x1", -10); cross.setAttribute("x2", -10); hideTip(); });
+  svg.appendChild(hit);
+  return el("div", {}, seriesLegend(series), svg);
+}
+
+// -- op page -------------------------------------------------------------------
+function renderOp(op) {
+  const info = D.ops[op];
+  const base = BASELINES[state.base];
+  const prs = (info.prs || []).map(n => D.prs[n]).filter(Boolean).sort((a, b) => b.number - a.number);
+  const header = el("section", { class: "card" },
+    el("div", { class: "small" }, el("a", { href: hashFor({ page: "overview" }), onclick: e => { e.preventDefault(); go({ page: "overview" }); } }, "← All kernels")),
+    el("div", { class: "card-head", style: "margin-top:8px" }, el("h2", { class: "mono", style: "font-size:18px" }, op), opStatusChip(op),
+      el("span", { class: "spacer" }),
+      el("a", { href: `${GH}/blob/main/torchtitan_kernels/interfaces/${op}.py`, target: "_blank", rel: "noopener" }, "interface"),
+      info.status === "merged" ? el("a", { href: `${GH}/blob/main/torchtitan_kernels/kernels/inductor_triton/${op}/README.md`, target: "_blank", rel: "noopener" }, "kernel README") : null),
+    el("div", {}, info.doc),
+    el("div", { class: "small muted", style: "margin-top:6px" }, `torchtitan region: ${info.region} · models: ${info.models}`),
+    prs.length ? el("div", { class: "small", style: "margin-top:6px" }, "Kernel PRs: ", ...prs.flatMap((p, i) => [i ? " " : "", stateChip(p)].filter(Boolean)).map(x => typeof x === "string" ? x : x)) : null);
+  // link chips to PRs
+  header.querySelectorAll(".chip").forEach(c => {
+    const m = /#(\d+)/.exec(c.textContent);
+    if (m && c.tagName === "SPAN" && D.prs[m[1]]) { c.style.cursor = "pointer"; c.addEventListener("click", () => window.open(D.prs[m[1]].url, "_blank")); }
+  });
+
+  const charts = el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, "Speedup across sequence lengths" + (selLabel() ? ` · ${selLabel()}` : "")), el("span", { class: "muted small" }, `${state.pass} · geomean over model cases with the slowest–fastest band; hollow points come from a PR's summary row`)),
+    el("div", { class: "charts2" }, speedupChart(op, COMPILE, `${KERNEL} vs torch.compile`), speedupChart(op, NATIVE, `${KERNEL} vs native`)));
+
+  view.replaceChildren(header, charts, byShapeCard(op), casesCard(op), measurementsCard(op), notesCard(op));
+}
+
+// Every shape the op runs at (MODEL_DIMS: a model at a TP degree, in a
+// role), with the kernel's speedup on the measured case that covers it.
+const LEVEL_NOTE = { shape: "", model: "matched by model name (the case doesn't name the shape)",
+  family: "matched by family name only", dims: "matched by dims (the case names no model)" };
+function byShapeCard(op) {
+  const base = BASELINES[state.base];
+  const md = D.ops[op].model_dims || {};
+  const selected = M.selKeys(op, sel());
+  const keys = Object.keys(md).filter(k => !selected || selected.has(k));
+  const card = el("section", { class: "card" });
+  card.appendChild(el("div", { class: "card-head" },
+    el("h2", {}, "By model shape" + (selLabel() ? ` · ${selLabel()}` : "")),
+    el("span", { class: "muted small" }, `each shape a model runs ${op} at (MODEL_DIMS, rank-local), and the ${state.pass} speedup over ${base} on the measured case that covers it`)));
+  if (!keys.length) { card.appendChild(el("div", { class: "empty-note" }, "This model doesn't run this op.")); return card; }
+  let lastFam = null;
+  const tbody = el("tbody");
+  let measured = 0;
+  for (const k of keys) {
+    const [fam] = M.keyModel(op, k);
+    if (fam !== lastFam && !selected) { tbody.appendChild(el("tr", { class: "group" }, el("td", { colspan: 2 + STD_TOKENS.length }, fam || "other"))); lastFam = fam; }
+    const dims = Object.entries(md[k] || {}).map(([d, v]) => `${d}=${v}`).join(" ");
+    const cells = STD_TOKENS.map(t => {
+      const res = M.pick(op, t, state.pass, base, { q: "", keys: new Set([k]) });
+      const lv = res ? M.caseCover(op, res.items[0].case).level : null;
+      return heatCell(res, t, op, res ? `Shape ${k} (${dims}), measured as “${res.items.map(i => i.case).join("”, “")}”${LEVEL_NOTE[lv] ? " · " + LEVEL_NOTE[lv] : ""}` : null);
+    });
+    if (cells.some(c => !c.querySelector(".empty"))) measured++;
+    tbody.appendChild(el("tr", {}, el("td", {}, k), el("td", { class: "mono small" }, dims), ...cells));
+  }
+  card.appendChild(el("table", { class: "grid-table" },
+    el("thead", {}, el("tr", {}, el("th", {}, "Shape"), el("th", {}, "Dims"),
+      ...STD_TOKENS.map(t => el("th", { class: "num" + (t === state.tokens ? " selcol" : "") }, fmtTokens(t) + " tokens")))), tbody));
+  card.appendChild(el("div", { class: "src" }, `${measured} of ${keys.length} shapes have a measured case at one of these token counts. A case that several shapes share (bench.py's “(+N)”) counts for each.`));
+  return card;
+}
+
+function casesCard(op) {
+  const tokens = state.tokens, pass = state.pass, base = BASELINES[state.base];
+  const res = M.pick(op, tokens, pass, base, filtFor(op));
+  const card = el("section", { class: "card" });
+  card.appendChild(el("div", { class: "card-head" }, el("h2", {}, `Model cases at ${fmtTokens(tokens)} tokens`),
+    el("span", { class: "muted small" }, `${pass} GPU time per call (µs), CUDA-graph replays with L2 flushed unless the source says otherwise`)));
+  if (!res) { card.appendChild(el("div", { class: "empty-note" }, `No ${pass} numbers at ${fmtTokens(tokens)} tokens. Pick another token count above, or see all measurements below.`)); return card; }
+  if (res.kind === "summary") {
+    card.append(el("div", { class: "empty-note" }, `No per-case times at ${fmtTokens(tokens)}; the PR gives a summary over its cases:`),
+      el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "Cases"), el("th", { class: "num" }, `Speedup vs ${base}`), el("th", {}, "As written in the PR"))),
+        el("tbody", {}, res.items.map(it => el("tr", {}, el("td", {}, it.case), el("td", { class: "num" }, it.speedup != null ? fmtX(it.speedup) : `${fmtX(it.lo)}–${fmtX(it.hi)}`), el("td", { class: "muted" }, it.raw))))),
+      sourceLine(res.src));
+    return card;
+  }
+  const src = res.src;
+  const cases = [...new Set(M.byOp[op].records.filter(r => r.src === src && r.tokens === tokens).map(r => r.case))]
+    .filter(cs => M.caseAllowed(op, cs, filtFor(op)));
+  // The kernel's share of the DRAM roofline (bench.py reports it), for one pass.
+  const roof = cs => { if (pass === "fwd+bwd") return null; const r = M.byOp[op].records.find(r => r.src === src && r.case === cs && r.tokens === tokens && r.metric === "pct_roofline" && r.series === KERNEL && r.pass === pass && r.rev == null); return r ? r.value : null; };
+  const hasRoof = cases.some(cs => roof(cs) != null);
+  const hostSeries = SERIES_ORDER.filter(s => M.byOp[op].records.some(r => r.src === src && r.tokens === tokens && r.metric === "host_us" && r.series === s && r.rev == null));
+  const rows = cases.map(cs => {
+    const v = {}; for (const s of SERIES_ORDER) v[s] = M.value(op, src, cs, tokens, s, pass);
+    const h = {}; for (const s of hostSeries) { const r = M.byOp[op].records.find(r => r.src === src && r.case === cs && r.tokens === tokens && r.metric === "host_us" && r.series === s && r.rev == null); h[s] = r ? r.value : null; }
+    const err = M.byOp[op].records.filter(r => r.src === src && r.case === cs && r.tokens === tokens && r.error);
+    return { cs, v, h, roof: roof(cs), vsC: v[COMPILE] && v[KERNEL] ? v[COMPILE] / v[KERNEL] : null, vsN: v[NATIVE] && v[KERNEL] ? v[NATIVE] / v[KERNEL] : null, err };
+  });
+  const all = rows.flatMap(r => SERIES_ORDER.map(s => r.v[s])).filter(x => x > 0);
+  const lo = Math.min(...all) / 1.2, hi = Math.max(...all) * 1.2;
+  const sortKey = card.dataset.sort || "";
+  const cols = [
+    ["Model case", r => r.cs, false], [NATIVE, r => r.v[NATIVE], true], [COMPILE, r => r.v[COMPILE], true], [KERNEL, r => r.v[KERNEL], true],
+    ["vs torch.compile", r => r.vsC, true], ["vs native", r => r.vsN, true]];
+  let sortState = { i: -1, dir: 1 };
+  const tbody = el("tbody");
+  const drawRows = () => {
+    const sorted = rows.slice();
+    if (sortState.i >= 0) { const f = cols[sortState.i][1]; sorted.sort((a, b) => { const x = f(a), y = f(b); return (x == null) - (y == null) || (x < y ? -1 : x > y ? 1 : 0) * sortState.dir; }); }
+    tbody.replaceChildren();
+    for (const r of sorted) {
+      const tr = el("tr", { class: "clickable" },
+        el("td", {}, r.cs, r.err.length ? el("span", { class: "tag" }, r.err.map(e => `${e.series}: ${e.error}`).join(", ")) : null,
+          coversNote(op, r.cs)),
+        ...[NATIVE, COMPILE, KERNEL].map(s => el("td", { class: "num" }, fmtUs(r.v[s]))),
+        el("td", { class: "num" }, speedupText(r.vsC, COMPILE)), el("td", { class: "num" }, speedupText(r.vsN, NATIVE)),
+        hasRoof ? el("td", { class: "num" }, fmtPct(r.roof)) : null,
+        hostSeries.length ? el("td", { class: "num small muted" }, hostSeries.map(s => fmtUs(r.h[s]) || "–").join(" / ")) : null,
+        el("td", { class: "dotcell" }, dotPlot(r.v, lo, hi, `${r.cs}: ${SERIES_ORDER.map(s => `${s} ${fmtUs(r.v[s])} µs`).join(", ")}`)));
+      tipFocus(tr.lastChild, () => [el("div", {}, r.cs), ...SERIES_ORDER.filter(s => r.v[s] != null).map(s =>
+        el("div", { class: "row" }, el("span", { class: "key", style: `background:${seriesColor(s)}` }), el("span", { class: "tv" }, fmtUs(r.v[s]) + " µs"), el("span", { class: "muted" }, s)))]);
+      tr.addEventListener("click", () => {
+        const next = tr.nextSibling;
+        if (next && next.classList && next.classList.contains("expand")) { next.remove(); return; }
+        tr.after(el("tr", { class: "expand" }, el("td", { colspan: 8 + (hostSeries.length ? 1 : 0) + (hasRoof ? 1 : 0) }, caseDetail(op, src, r.cs))));
+      });
+      tbody.appendChild(tr);
+    }
+  };
+  const thead = el("thead", {}, el("tr", {},
+    ...cols.map(([h], i) => el("th", { class: "sortable" + (i ? " num" : ""), title: "Sort", onclick: () => { sortState = { i, dir: sortState.i === i ? -sortState.dir : (i ? -1 : 1) }; drawRows(); } }, h)),
+    hasRoof ? el("th", { class: "num", title: `${KERNEL}'s minimum bytes moved over its GPU time, as a share of the DRAM roofline` }, "kernel % roofline") : null,
+    hostSeries.length ? el("th", { class: "num", title: "Host time per forward call, µs" }, "host fwd µs (" + hostSeries.map(s => s === KERNEL ? "kernel" : s).join(" / ") + ")") : null,
+    el("th", {}, seriesLegend(SERIES_ORDER))));
+  drawRows();
+  card.appendChild(el("table", {}, thead, tbody));
+  card.appendChild(el("div", { class: "src" }, `Geomean ${fmtX(res.geo)} vs ${base} over ${res.n} case${res.n > 1 ? "s" : ""}. Click a row for that case across token counts and sources.`));
+  card.appendChild(sourceLine(src));
+  return card;
+}
+// Under a model filter, which of the model's shapes a case stands for (a
+// case another model's name labels can be the same shape: bench.py's "(+N)").
+function coversNote(op, cs) {
+  const keys = M.selKeys(op, sel());
+  if (!keys) return null;
+  const cov = M.caseCover(op, cs);
+  const mine = cov.keys.filter(k => keys.has(k));
+  if (!mine.length) return null;
+  const how = cov.level === "shape" ? "" : ` (${LEVEL_NOTE[cov.level]})`;
+  return el("div", { class: "small muted" }, "covers " + truncate(mine.join(", "), 90) + how);
+}
+function speedupText(v, base) {
+  if (v == null) return "";
+  return fmtX(v);
+}
+function caseDetail(op, src, cs) {
+  const box = el("div", {});
+  const chartF = caseChart(op, src, cs, state.pass);
+  if (chartF) box.appendChild(el("div", { style: "max-width:640px" }, el("h3", {}, `${cs}: ${state.pass} GPU time by token count (${srcLabel(src)})`), chartF));
+  // every number for this case label, any source, revision or pass
+  const recs = M.byOp[op].records.filter(r => r.case === cs).sort((a, b) =>
+    (a.tokens - b.tokens) || a.pass.localeCompare(b.pass) || a.metric.localeCompare(b.metric) || SERIES_ORDER.indexOf(a.series) - SERIES_ORDER.indexOf(b.series));
+  box.appendChild(el("h3", { style: "margin-top:10px" }, `Every number recorded for “${cs}”`));
+  box.appendChild(el("table", { class: "small" },
+    el("thead", {}, el("tr", {}, ["Tokens", "Pass", "Metric", "Backend", "Revision", "Value", "As written", "Source"].map((h, i) => el("th", { class: i === 5 ? "num" : "" }, h)))),
+    el("tbody", {}, recs.map(r => el("tr", {}, el("td", {}, fmtTokens(r.tokens)), el("td", {}, r.pass), el("td", {}, { host_us: "host µs", pct_roofline: "% roofline" }[r.metric] || "GPU µs"),
+      el("td", {}, r.series), el("td", { class: "muted" }, r.rev || "as of the PR"), el("td", { class: "num" }, r.value != null ? (r.metric === "pct_roofline" ? fmtPct(r.value) : fmtUs(r.value)) : r.error || ""),
+      el("td", { class: "muted mono" }, r.raw), el("td", {}, srcLink(r.src)))))));
+  return box;
+}
+
+// Every table for the op, newest first: a pivot of its structured numbers
+// and the table as posted.
+function measurementsCard(op) {
+  const card = el("section", { class: "card" });
+  card.appendChild(el("div", { class: "card-head" }, el("h2", {}, "All measurements"),
+    el("span", { class: "muted small" }, "every source with numbers for this op: bench runs, then PR tables (earlier revisions, infra PRs' before/after, experiments), newest first")));
+  for (const src of M.sourcesOf(op)) {
+    const t = D.sources[src];
+    if (!t) continue;
+    const p = D.prs[t.pr];
+    const recs = M.byOp[op].records.filter(r => r.src === src);
+    const rats = M.byOp[op].ratios.filter(r => r.src === src);
+    const what = t.content === "excerpt" ? "experiment, shown as posted" : recs.length ? `${recs.length} numbers` : `${rats.length} summary ratios`;
+    const d = el("details", { class: "meas" },
+      t.kind === "pr-table"
+        ? el("summary", {}, stateChip(p), " ", el("span", {}, p ? p.title : ""), " ",
+            el("span", { class: "muted small" }, `· table ${M.tableIndex(src) + 1}${t.heading ? " · " + t.heading : ""} · ${what}`))
+        : el("summary", {}, el("span", { class: "chip merged" }, t.label || src), " ",
+            el("span", { class: "muted small" }, `${M.srcDate(src)} · ${envText(t.environment)} · ${what}`)));
+    d.addEventListener("toggle", () => {
+      if (!d.open || d.dataset.filled) return;
+      d.dataset.filled = "1";
+      if (recs.length) d.appendChild(pivot(recs, r => `${r.series}${r.rev ? " (" + r.rev + ")" : ""} · ${r.pass}${METRIC_SUFFIX[r.metric] || ""}`, r => (r.metric === "pct_roofline" ? fmtPct(r.value) : fmtUs(r.value)) || r.error || ""));
+      if (rats.length) d.appendChild(pivot(rats, r => `vs ${r.baseline}${r.rev ? " (" + r.rev + ")" : ""} · ${r.pass}`, r => r.speedup != null ? fmtX(r.speedup) + (r.lo != null ? ` (${fmtX(r.lo)}–${fmtX(r.hi)})` : "") : `${fmtX(r.lo)}–${fmtX(r.hi)}`));
+      if (t.raw) d.appendChild(el("details", {}, el("summary", { class: "muted small" }, "As posted in the PR"), markdown(t.raw)));
+      d.appendChild(sourceLine(src));
+    });
+    card.appendChild(d);
+  }
+  return card;
+}
+const METRIC_SUFFIX = { host_us: " host µs", pct_roofline: " % roofline" };
+function fmtPct(v) { return v == null ? "" : v.toFixed(0) + "%"; }
+function pivot(items, colOf, valOf) {
+  const cols = [...new Set(items.map(colOf))];
+  const rowKey = r => `${r.case}\u0001${r.tokens}`;
+  const rows = new Map();
+  for (const r of items) { const k = rowKey(r); if (!rows.has(k)) rows.set(k, { case: r.case, tokens: r.tokens, v: {} }); rows.get(k).v[colOf(r)] = valOf(r); }
+  return el("table", { class: "small" },
+    el("thead", {}, el("tr", {}, el("th", {}, "Case"), el("th", { class: "num" }, "Tokens"), cols.map(c => el("th", { class: "num" }, c)))),
+    el("tbody", {}, [...rows.values()].map(r => el("tr", {}, el("td", {}, r.case), el("td", { class: "num" }, fmtTokens(r.tokens)),
+      cols.map(c => el("td", { class: "num" }, r.v[c] || ""))))));
+}
+function notesCard(op) {
+  if (!D.readmes[op] && !D.excerpts.some(e => e.ops.includes(op))) return el("div", {});
+  const card = el("section", { class: "card" });
+  card.appendChild(el("div", { class: "card-head" }, el("h2", {}, "What the PRs and README say"),
+    el("span", { class: "muted small" }, "results sections, verbatim")));
+  const rd = D.readmes[op];
+  if (rd) card.appendChild(el("details", { open: true }, el("summary", {}, el("strong", {}, "Kernel README · Performance"), el("span", { class: "muted small" }, ` (${rd.source})`)), markdown(rd.markdown)));
+  const ex = D.excerpts.filter(e => e.ops.includes(op)).sort((a, b) => M.prDate(b.pr).localeCompare(M.prDate(a.pr)) || b.pr - a.pr);
+  for (const e of ex) {
+    const p = D.prs[e.pr];
+    card.appendChild(el("details", {}, el("summary", {}, stateChip(p), " ", p ? p.title : "", el("span", { class: "muted small" }, ` · ${e.heading || "description"} · ${M.prDate(e.pr)}`)), markdown(e.markdown)));
+  }
+  return card;
+}
+
+// -- tiny safe markdown: escape, then tables, code, lists, paragraphs ------
+function markdown(src) {
+  const box = el("div", { class: "md" });
+  const lines = String(src).replace(/\r\n/g, "\n").split("\n");
+  let i = 0;
+  const inline = (text, parent) => {
+    // `code`, **bold**, [text](url), #123 PR refs; everything as text nodes
+    const re = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\[[^\]]+\]\((https?:[^)\s]+)\))|(#(\d+)\b)/g;
+    let last = 0, m;
+    while ((m = re.exec(text))) {
+      if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+      if (m[1]) parent.appendChild(el("code", {}, m[1].slice(1, -1)));
+      else if (m[2]) parent.appendChild(el("strong", {}, m[2].slice(2, -2)));
+      else if (m[3]) parent.appendChild(el("a", { href: m[4], target: "_blank", rel: "noopener" }, m[3].slice(1, m[3].indexOf("]"))));
+      else if (m[5]) parent.appendChild(D.prs[m[6]] ? prLink(Number(m[6]), m[5]) : document.createTextNode(m[5]));
+      last = re.lastIndex;
+    }
+    if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+    return parent;
+  };
+  const cells = l => l.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map(c => c.trim());
+  while (i < lines.length) {
+    const l = lines[i];
+    if (/^```/.test(l)) {
+      const buf = []; i++;
+      while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]);
+      i++; box.appendChild(el("pre", {}, el("code", {}, buf.join("\n")))); continue;
+    }
+    if (/^\s*\|/.test(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
+      const head = cells(l); i += 2; const body = [];
+      while (i < lines.length && /^\s*\|/.test(lines[i])) body.push(cells(lines[i++]));
+      box.appendChild(el("table", {}, el("thead", {}, el("tr", {}, head.map(h => inline(h, el("th", {}))))),
+        el("tbody", {}, body.map(r => el("tr", {}, r.map(c => inline(c, el("td", {}))))))));
+      continue;
+    }
+    if (/^#{1,6} /.test(l)) { box.appendChild(inline(l.replace(/^#+ /, ""), el("h3", {}))); i++; continue; }
+    if (/^\s*([-*]|\d+\.) /.test(l)) {
+      const ul = el("ul", {});
+      while (i < lines.length && /^\s*([-*]|\d+\.) /.test(lines[i])) {
+        let item = lines[i++].replace(/^\s*([-*]|\d+\.) /, "");
+        while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^\s*([-*]|\d+\.) /.test(lines[i])) item += " " + lines[i++].trim();
+        ul.appendChild(inline(item, el("li", {})));
+      }
+      box.appendChild(ul); continue;
+    }
+    if (!l.trim()) { i++; continue; }
+    const buf = [l]; i++;
+    while (i < lines.length && lines[i].trim() && !/^\s*\|/.test(lines[i]) && !/^#{1,6} /.test(lines[i]) && !/^```/.test(lines[i]) && !/^\s*([-*]|\d+\.) /.test(lines[i])) buf.push(lines[i++]);
+    box.appendChild(inline(buf.join(" "), el("p", {})));
+  }
+  return box;
+}
+
+// -- header & render -----------------------------------------------------------
+function renderHeader() {
+  document.getElementById("subtitle").textContent =
+    (D.description ? D.description + " · " : "") + `Rendered ${D.generated.slice(0, 10)} on ${D.repo} main ${D.commit}.`;
+  const banner = document.getElementById("banner");
+  banner.textContent = D.banner || "";
+  banner.hidden = !D.banner;
+}
+function render(keepFocus) {
+  const active = document.activeElement && document.activeElement.type === "search";
+  const search = renderFilters();
+  if (route.page === "op") renderOp(route.op); else renderOverview();
+  if (keepFocus || active) { search.focus(); search.setSelectionRange(search.value.length, search.value.length); }
+  hideTip();
+}
+document.getElementById("theme").addEventListener("click", () => {
+  const cur = document.documentElement.getAttribute("data-theme") ||
+    (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+  document.documentElement.setAttribute("data-theme", cur === "dark" ? "light" : "dark");
+  render();
+});
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => render());
+renderHeader();
+render();
+})();
+</script>
+</body>
+</html>

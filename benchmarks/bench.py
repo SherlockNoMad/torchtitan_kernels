@@ -9,13 +9,17 @@
 Usage, on the GPU to measure, with torchtitan importable for the op's tests::
 
     python benchmarks/bench.py attn_output_gate [--tokens 4096 16384] [--csv out.csv]
+    python benchmarks/bench.py --all --json run.json  # then benchmarks/dashboard/render.py run.json
 """
 
 import argparse
 import csv
+import datetime
 import gc
 import importlib
+import json
 import statistics
+import subprocess
 import sys
 import time
 from collections.abc import Callable
@@ -244,6 +248,7 @@ def bench_op(
                     "dims": " ".join(
                         f"{k}={v}" for k, v in op_module.MODEL_DIMS[models[0]].items()
                     ),
+                    "model_list": list(models),
                     "tokens": num_tokens,
                     "backend": name,
                 }
@@ -315,9 +320,114 @@ def _print(rows: list[dict[str, object]]) -> None:
         )
 
 
+def kernel_ops() -> list[str]:
+    """Every interface with a backend besides native."""
+    names = sorted(
+        p.stem
+        for p in (
+            Path(__file__).resolve().parents[1] / "torchtitan_kernels" / "interfaces"
+        ).glob("*.py")
+        if not p.stem.startswith("_") and p.stem != "numerics"
+    )
+    return [
+        n
+        for n in names
+        if len(importlib.import_module(f"torchtitan_kernels.interfaces.{n}").Backend)
+        > 1
+    ]
+
+
+# bench row columns -> (pass, metric) in the dashboard's data format.
+_DASHBOARD_METRICS = {
+    "fwd_us": ("fwd", "gpu_us"),
+    "bwd_us": ("bwd", "gpu_us"),
+    "fwd_%roofline": ("fwd", "pct_roofline"),
+    "bwd_%roofline": ("bwd", "pct_roofline"),
+    "host_fwd_us": ("fwd", "host_us"),
+}
+
+
+def environment(args: argparse.Namespace, peak: float, elementwise: float) -> dict:
+    """What a run's numbers depend on: the GPU, torch, Triton, the commit."""
+    import triton
+
+    def git(*cmd: str) -> str:
+        root = Path(__file__).resolve().parents[1]
+        return subprocess.run(
+            ["git", "-C", str(root), *cmd], capture_output=True, text=True
+        ).stdout.strip()
+
+    dirty = bool(git("status", "--porcelain", "--untracked-files=no"))
+    return {
+        "gpu": torch.cuda.get_device_name(),
+        "compute_capability": list(torch.cuda.get_device_capability()),
+        "torch": torch.__version__,
+        "triton": triton.__version__,
+        "commit": git("rev-parse", "--short", "HEAD") + ("+dirty" if dirty else ""),
+        "dram_roofline_gbps": round(peak, 1),
+        "elementwise_gbps": round(elementwise, 1),
+        "reps": args.reps,
+        "command": "python benchmarks/bench.py " + " ".join(sys.argv[1:]),
+    }
+
+
+def dashboard_data(rows: list[dict[str, object]], env: dict, started: str) -> dict:
+    """The run in the dashboard's data format (benchmarks/dashboard/README.md):
+    one source, the run, and one record per number. A case keeps its models,
+    so the dashboard's model filter needs no guessing."""
+    src = f"bench:{started}"
+    records = []
+    for row in rows:
+        base = {
+            "op": row["op"],
+            "case": (
+                f"{row['models']} · {row['dims']}" if row["dims"] else row["models"]
+            ),
+            "models": row["model_list"],
+            "tokens": row["tokens"],
+            "series": row["backend"],
+            "rev": None,
+            "src": src,
+        }
+        if "error" in row:
+            records.append(
+                {**base, "pass": "fwd", "metric": "gpu_us", "value": None}
+                | {"error": row["error"], "raw": row["error"]}
+            )
+            continue
+        for column, (pss, metric) in _DASHBOARD_METRICS.items():
+            if column in row:
+                value = row[column]
+                records.append(
+                    {**base, "pass": pss, "metric": metric, "value": round(value, 3)}
+                    | {"error": None, "raw": f"{value:.1f}"}
+                )
+    return {
+        "schema": 1,
+        "description": f"bench.py run {started[:10]} on {env['gpu']}, torch {env['torch']}, "
+        f"Triton {env['triton']}, commit {env['commit']}",
+        "generated": started,
+        "commit": env["commit"],
+        "sources": {
+            src: {
+                "kind": "bench",
+                "label": "bench.py run",
+                "date": started[:10],
+                "environment": env,
+                "ops": sorted({row["op"] for row in rows}),
+            }
+        },
+        "records": records,
+        "ratios": [],
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("ops", nargs="+", help="interface names, e.g. attn_output_gate")
+    parser.add_argument("ops", nargs="*", help="interface names, e.g. attn_output_gate")
+    parser.add_argument(
+        "--all", action="store_true", help="every op with a backend besides native"
+    )
     parser.add_argument(
         "--tokens",
         type=int,
@@ -332,7 +442,20 @@ def main() -> None:
     )
     parser.add_argument("--reps", type=int, default=50)
     parser.add_argument("--csv", type=Path, help="also write every row here")
+    parser.add_argument(
+        "--json",
+        type=Path,
+        help="also write the run in the dashboard's data format (benchmarks/dashboard)",
+    )
     args = parser.parse_args()
+    ops = (
+        args.ops + [op for op in kernel_ops() if op not in args.ops]
+        if args.all
+        else args.ops
+    )
+    if not ops:
+        parser.error("name the ops to run, or pass --all")
+    started = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
     peak = peak_bandwidth()
     elementwise = elementwise_bandwidth()
@@ -342,7 +465,7 @@ def main() -> None:
         f"({100 * elementwise / peak:.0f}%)"
     )
     rows = []
-    for op_name in args.ops:
+    for op_name in ops:
         print(f"\n{op_name}")
         op_rows = bench_op(
             op_name,
@@ -354,11 +477,18 @@ def main() -> None:
         _print(op_rows)
         rows += op_rows
     if args.csv:
-        fields = list(dict.fromkeys(k for row in rows for k in row))
+        fields = [
+            k
+            for k in dict.fromkeys(k for row in rows for k in row)
+            if k != "model_list"
+        ]
         with args.csv.open("w", newline="") as f:
-            writer = csv.DictWriter(f, fieldnames=fields)
+            writer = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
             writer.writeheader()
             writer.writerows(rows)
+    if args.json:
+        data = dashboard_data(rows, environment(args, peak, elementwise), started)
+        args.json.write_text(json.dumps(data, indent=1) + "\n")
 
 
 if __name__ == "__main__":
