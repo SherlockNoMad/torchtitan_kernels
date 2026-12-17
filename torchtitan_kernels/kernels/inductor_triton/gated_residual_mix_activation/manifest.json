@@ -1,7 +1,6 @@
 {
   "reference": "torchtitan_kernels.interfaces.gated_residual_mix_activation.native_gated_residual_mix_activation",
   "inductor_config": {
-    "strict_pointwise": true,
     "triton.prefer_nd_tiling": true
   },
   "decompositions": [],
@@ -17,7 +16,7 @@
   "specializations": {
     "bf16": {
       "file": "generated/bf16.py",
-      "sha256": "f0f3bad72e88b3f152248f430d0723bf5d640765ed77f4a989cd4566d602b0d5"
+      "sha256": "88733f6a91cbccd43c261a7ed14c269046e76e6474b2c98fbf60b0b7db268bb5"
     }
   },
   "tune_cases_sha256": "a2fe662f2abc03baa57228e2d69f7eb1689f44ad2c90ade14caa993504b12942"

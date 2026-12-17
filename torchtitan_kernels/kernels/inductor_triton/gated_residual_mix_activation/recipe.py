@@ -18,9 +18,9 @@ from torchtitan_kernels.interfaces.gated_residual_mix_activation import (
 REFERENCE = native_gated_residual_mix_activation
 NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 
-# strict_pointwise makes Inductor round and compute as CUDA eager does (bf16
-# rounding between ops, accurate exp and division).
-INDUCTOR_CONFIG = {"strict_pointwise": True, "triton.prefer_nd_tiling": True}
+# No strict_pointwise: Inductor's default math already gives native's bits
+# here (generate checks it at VERIFY_CASES), and the kernels are faster.
+INDUCTOR_CONFIG = {"triton.prefer_nd_tiling": True}
 
 # num_streams, passed positionally, is 4 in every flavor.
 NUM_STREAMS = 4

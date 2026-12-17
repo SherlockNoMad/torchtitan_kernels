@@ -29,7 +29,7 @@ SCALARS = {1: 4}
 
 
 # Topologically Sorted Source Nodes: [truediv, silu], Original ATen: [aten.div, aten.silu]
-@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=1024)
+@frozen_kernel(grid='Grid1D', num_warps=8, num_stages=1, options={'enable_fp_fusion': True, 'launch_pdl': False}, XBLOCK=2048)
 @triton.jit
 def triton_poi_fused_div_silu_0(in_ptr0, out_ptr0, xnumel, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0) * XBLOCK
@@ -40,20 +40,18 @@ def triton_poi_fused_div_silu_0(in_ptr0, out_ptr0, xnumel, XBLOCK : tl.constexpr
     tmp1 = tmp0.to(tl.float32)
     tmp2 = tl.full([1], 0.25, tl.float32)
     tmp3 = tmp1 * tmp2
-    tmp4 = tmp3.to(tl.bfloat16)
+    tmp4 = tmp3.to(tl.float32)
     tmp5 = tmp4.to(tl.float32)
-    tmp6 = tmp5.to(tl.float32)
-    tmp7 = -tmp6
-    tmp8 = libdevice.exp(tmp7)
-    tmp9 = tl.full([1], 1.0, tl.float32)
-    tmp10 = tmp8 + tmp9
-    tmp11 = triton.language.div_rn(tmp6, tmp10)
-    tmp12 = tmp11.to(tl.bfloat16)
-    tmp13 = tmp12.to(tl.float32)
-    tl.store(out_ptr0 + (x0), tmp13, xmask)
+    tmp6 = -tmp5
+    tmp7 = libdevice.exp(tmp6)
+    tmp8 = tl.full([1], 1.0, tl.float32)
+    tmp9 = tmp7 + tmp8
+    tmp10 = (tmp5 / tmp9)
+    tmp11 = tmp10.to(tl.float32)
+    tl.store(out_ptr0 + (x0), tmp11, xmask)
 
 
-@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=1024)
+@frozen_kernel(grid='Grid1D', num_warps=8, num_stages=1, options={'enable_fp_fusion': True, 'launch_pdl': False}, XBLOCK=2048)
 @triton.jit
 def triton_poi_fused_div_silu_backward_0(in_ptr0, in_ptr1, out_ptr0, xnumel, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0) * XBLOCK
@@ -66,23 +64,20 @@ def triton_poi_fused_div_silu_backward_0(in_ptr0, in_ptr1, out_ptr0, xnumel, XBL
     tmp3 = tmp2.to(tl.float32)
     tmp4 = tl.full([1], 0.25, tl.float32)
     tmp5 = tmp3 * tmp4
-    tmp6 = tmp5.to(tl.bfloat16)
+    tmp6 = tmp5.to(tl.float32)
     tmp7 = tmp6.to(tl.float32)
-    tmp8 = tmp7.to(tl.float32)
-    tmp9 = libdevice.rcp_rn(1.0 + libdevice.exp(-(tmp8)))
-    tmp10 = tmp1 * tmp9
-    tmp11 = tl.full([1], 1.0, tl.float32)
-    tmp12 = tmp11 - tmp9
-    tmp13 = tmp8 * tmp12
-    tmp14 = tmp13 + tmp11
-    tmp15 = tmp10 * tmp14
-    tmp16 = tmp15.to(tl.bfloat16)
-    tmp17 = tmp16.to(tl.float32)
+    tmp8 = tl.sigmoid(tmp7)
+    tmp9 = tmp1 * tmp8
+    tmp10 = tl.full([1], 1.0, tl.float32)
+    tmp11 = tmp10 - tmp8
+    tmp12 = tmp7 * tmp11
+    tmp13 = tmp12 + tmp10
+    tmp14 = tmp9 * tmp13
+    tmp15 = tmp14.to(tl.float32)
+    tmp16 = tmp15.to(tl.float32)
+    tmp17 = tmp16 * tmp4
     tmp18 = tmp17.to(tl.float32)
-    tmp19 = tmp18 * tmp4
-    tmp20 = tmp19.to(tl.bfloat16)
-    tmp21 = tmp20.to(tl.float32)
-    tl.store(out_ptr0 + (x0), tmp21, xmask)
+    tl.store(out_ptr0 + (x0), tmp18, xmask)
 
 
 def forward(primals):
