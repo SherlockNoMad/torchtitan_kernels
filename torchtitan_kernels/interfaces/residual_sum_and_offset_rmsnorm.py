@@ -18,6 +18,9 @@ each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/residual_sum_and_offset_rmsnorm``).
 """
 
 import enum
@@ -26,6 +29,9 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.interfaces.offset_rmsnorm import native_offset_rmsnorm
+from torchtitan_kernels.kernels.inductor_triton.residual_sum_and_offset_rmsnorm import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1). Qwen3.6 27B and 35B-A3B, and
 # Qwen3.8 27B, reuse Qwen3.5's 27B and 35B-A3B configs.
@@ -47,6 +53,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -56,6 +63,11 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Inductor's reductions add in their own order, but each row alone, with
+    # launch configs fixed for every row count.
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=True
     ),
 }
 
@@ -92,7 +104,7 @@ def residual_sum_and_offset_rmsnorm(
         delta_TD: The block's output to add, ``[T, D]``.
         weight_D: The offset weight, ``[D]``.
         eps: Added to the mean square before the reciprocal square root.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"`` (``eps=1e-6`` only).
 
     Returns:
         ``(h_TD, (1 + weight_D) * h_TD * rsqrt(mean(h_TD^2, -1) + eps))`` with
@@ -106,6 +118,10 @@ def residual_sum_and_offset_rmsnorm(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_residual_sum_and_offset_rmsnorm(
-        residual_TD, delta_TD, weight_D, eps=eps
-    )
+    if backend == Backend.NATIVE.value:
+        return native_residual_sum_and_offset_rmsnorm(
+            residual_TD, delta_TD, weight_D, eps=eps
+        )
+    _NUMERICS[backend].check()
+    h_TD, out_TD = _INDUCTOR_TRITON_REGION(residual_TD, delta_TD, weight_D, eps=eps)
+    return h_TD, out_TD
