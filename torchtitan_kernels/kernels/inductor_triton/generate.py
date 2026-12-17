@@ -207,6 +207,46 @@ def _jit_options(autotuner: CachingAutotuner) -> dict[str, list[str]]:
     return {k: v for k, v in options.items() if v}
 
 
+_NUMEL_ARG = re.compile(r"[xyz]numel|r\d+_numel")
+
+
+def _with_int64_args(src: str, autotuner: CachingAutotuner) -> str:
+    """``src`` with each int argument Inductor compiled as int64 annotated
+    ``tl.int64``, if the kernel is int64-indexed.
+
+    At launch, Triton types an unannotated int argument by its value: int32
+    below 2^31. An int64-indexed kernel's index math then wraps where
+    Inductor's int64 size didn't: ple_gate's ``(r0_2 + 2560*x3) % (10240*ks0)``
+    with ``ks0`` 209716 tokens.
+
+    An int32-indexed kernel (Inductor types its numel arguments with the
+    kernel's index dtype) keeps its int arguments int32, although Inductor
+    types its ``ks*`` arguments int64 too, in case a product of them passes
+    2^31. Its specialization's guards keep every numel below 2^31, so its sizes
+    and their products in the index math fit, and int64 math costs:
+    grouped_offset_rmsnorm's D = 2560 forward indexes ``(r0_1 + 2560*x0) %
+    (10240*ks0)``, 501 us at 64k tokens with ``ks0`` int64, 417 us int32.
+    TODO: Inductor keeps that modulo with T dynamic, though ``x0 < 4*ks0``
+    bounds the dividend (static shapes drop it: 382 us); simplifying
+    ModularIndexing with the index variables' ranges would drop it.
+    """
+    signature = autotuner.triton_meta["signature"]
+    numel_types = {ty for name, ty in signature.items() if _NUMEL_ARG.fullmatch(name)}
+    if not numel_types:
+        raise _Unsupported(f"{autotuner.fn.__name__}: no numel argument")
+    if numel_types == {"i32"}:
+        return src
+    names = [n for n, ty in signature.items() if ty == "i64"]
+    header, sep, body = src.partition("\n")
+    if not header.endswith("):"):
+        raise _Unsupported(f"{autotuner.fn.__name__}: a multi-line def")
+    for name in names:
+        header, found = re.subn(rf"\b{name}(?=[,)])", f"{name}: tl.int64", header)
+        if found != 1:
+            raise _Unsupported(f"{autotuner.fn.__name__}: no argument {name}")
+    return header + sep + body
+
+
 # ---------------------------------------------------------------------------
 # Complex tensors.
 # ---------------------------------------------------------------------------
@@ -460,7 +500,7 @@ def _parse(
             kernels.append(
                 {
                     "name": node.name,
-                    "src": src,
+                    "src": _with_int64_args(src, autotuner),
                     "comment": comments[-1] if comments else None,
                     "kind": kind,
                     "launch": _launch_config(autotuner),
