@@ -1099,6 +1099,17 @@ def _check_unaliased(
         raise _Unsupported(f"{what} returns tensors that share storage with its inputs")
 
 
+def _relocated(value: Any, device: str) -> Any:
+    """``value`` on ``device`` if it is a tensor, with its sizes, strides,
+    storage offset and requires_grad (a specialization matches all of them)."""
+    if not isinstance(value, torch.Tensor):
+        return value
+    storage = torch.empty(0, dtype=value.dtype, device=value.device)
+    base = storage.set_(value.untyped_storage()).to(device)
+    view = base.as_strided(value.shape, value.stride(), value.storage_offset())
+    return view.detach().requires_grad_(value.requires_grad)
+
+
 def _generate_specialization(
     recipe: ModuleType,
     compiled: Any,
@@ -1185,6 +1196,13 @@ def _generate_specialization(
     path = out_dir / f"{spec}.py"
     shape_env = shape_envs[0]
 
+    # The reference's arguments on the CPU, for render() (it reads their
+    # layouts and scalars, and runs again after tuning) and _verify: every
+    # specialization's tensors on the GPU at once (tens of GB each for an
+    # int64-indexed one) don't fit.
+    cpu_args = [_relocated(a, "cpu") for a in args]
+    outputs_require_grad = [o.requires_grad for o in outputs]
+
     def render() -> str:
         return _render(
             recipe,
@@ -1192,9 +1210,9 @@ def _generate_specialization(
             forward,
             backward,
             primal_names,
-            args,
+            cpu_args,
             kwargs,
-            [o.requires_grad for o in outputs],
+            outputs_require_grad,
             shape_env,
         )
 
@@ -1221,10 +1239,10 @@ def _generate_specialization(
         "kernels": forward.kernels + ([] if backward is None else backward.kernels),
         "render": render,
         "reference": {
-            "args": args,
+            "args": cpu_args,
             "kwargs": kwargs,
-            "tangents": tangents,
-            "values": [w.detach().clone() for w in want],
+            "tangents": [_relocated(t, "cpu") for t in tangents],
+            "values": [w.detach().cpu() for w in want],
         },
     }
 
@@ -1647,15 +1665,20 @@ def _verify(
     kernel = importlib.import_module(package)
     kernel.REGION.load()  # the manifest this run wrote
     for spec, result in results.items():
+        # One specialization's reference on the GPU at a time.
         ref = result["reference"]
         frozen = _forward_backward(
-            kernel.REGION, ref["args"], ref["kwargs"], ref["tangents"]
+            kernel.REGION,
+            [_relocated(a, "cuda") for a in ref["args"]],
+            ref["kwargs"],
+            [_relocated(t, "cuda") for t in ref["tangents"]],
         )
         if not all(
-            torch.equal(f, w) for f, w in zip(frozen, ref["values"], strict=True)
+            torch.equal(f, w.cuda()) for f, w in zip(frozen, ref["values"], strict=True)
         ):
             raise SystemExit(f"{spec}: kernel differs from the compiled reference")
         print(f"  {spec}: bitwise with the compiled reference")
+        del frozen
     cases = [r["case"] for r in results.values()] + list(recipe.VERIFY_CASES)
     mismatches = []
     for i, case in enumerate(cases):
@@ -1670,6 +1693,8 @@ def _verify(
         print(f"  {case} -> {spec}: {'bitwise' if bitwise else 'DIFFERS'} with native")
         if not bitwise:
             mismatches.append(case)
+        # Free this case before the next one's inputs.
+        del args, got, want
     if recipe.NUMERICS.is_bitwise and mismatches:
         raise SystemExit(
             f"the interface declares is_bitwise, but these differ: {mismatches}"
