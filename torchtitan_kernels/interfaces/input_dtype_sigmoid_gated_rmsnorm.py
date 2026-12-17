@@ -18,6 +18,9 @@ Dims: T tokens (dynamic), H value heads, V value head dim (normalized).
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/input_dtype_sigmoid_gated_rmsnorm``).
 """
 
 import enum
@@ -25,6 +28,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.input_dtype_sigmoid_gated_rmsnorm import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1): GatedDeltaNet's norm. The
 # flavors are those of the text decoder, which the multimodal flavors share.
@@ -36,6 +42,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -43,6 +50,11 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Inductor's reductions add in their own order, but each row alone, with
+    # launch configs fixed for every row count.
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=True
     ),
 }
 
@@ -82,7 +94,7 @@ def input_dtype_sigmoid_gated_rmsnorm(
         gate_THV: The gate logits, ``[T, H, V]``.
         weight_V: The norm weight, ``[V]``, in ``x_THV``'s dtype.
         eps: The RMSNorm epsilon.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"`` (``eps=1e-6`` only).
 
     Returns:
         ``(rms_norm(x_THV).to(x_THV.dtype) * weight_V) * sigmoid(gate_THV)``,
@@ -95,4 +107,10 @@ def input_dtype_sigmoid_gated_rmsnorm(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_input_dtype_sigmoid_gated_rmsnorm(x_THV, gate_THV, weight_V, eps=eps)
+    if backend == Backend.NATIVE.value:
+        return native_input_dtype_sigmoid_gated_rmsnorm(
+            x_THV, gate_THV, weight_V, eps=eps
+        )
+    _NUMERICS[backend].check()
+    (out_THV,) = _INDUCTOR_TRITON_REGION(x_THV, gate_THV, weight_V, eps=eps)
+    return out_THV
