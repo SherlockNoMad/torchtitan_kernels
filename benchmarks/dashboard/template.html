@@ -21,8 +21,6 @@
   --div-faster: #257de0;
   --div-mid: #efefef;
   --div-slower: #ec4647;
-  --chip-merged-bg: #e6f0fc;
-  --chip-open-bg: #f2f2f2;
   --accent-text: #1757ac;
 }
 @media (prefers-color-scheme: dark) {
@@ -42,8 +40,6 @@
     --div-faster: #338ced;
     --div-mid: #383838;
     --div-slower: #eb6263;
-    --chip-merged-bg: #14263d;
-    --chip-open-bg: #262626;
     --accent-text: #84b9f3;
   }
 }
@@ -63,8 +59,6 @@
   --div-faster: #338ced;
   --div-mid: #383838;
   --div-slower: #eb6263;
-  --chip-merged-bg: #14263d;
-  --chip-open-bg: #262626;
   --accent-text: #84b9f3;
 }
 * { box-sizing: border-box; }
@@ -91,11 +85,6 @@ h3 { font-size: 15px; font-weight: 600; margin: 0 0 4px; }
 .title-row { display: flex; align-items: baseline; gap: 16px; }
 .title-row .spacer { flex: 1; }
 .sub { margin: 4px 0 0; color: var(--text-secondary); }
-.banner {
-  margin: 12px 0 0; padding: 8px 12px; border-radius: 8px;
-  background: var(--surface-1); border: 1px solid var(--border);
-  color: var(--text-secondary); font-size: 13px;
-}
 main, .filters { max-width: 1440px; margin: 0 auto; }
 .filters {
   display: flex; flex-wrap: wrap; gap: 16px; align-items: center;
@@ -153,16 +142,8 @@ tr.group > td { padding-top: 18px; font-weight: 600; color: var(--text-secondary
 .heat .v { font-weight: 600; font-size: 15px; display: block; }
 .heat .r { font-size: 11px; opacity: 0.85; display: block; white-space: nowrap; }
 .heat.empty { color: var(--text-secondary); background: transparent; border: 1px dashed var(--grid); text-align: center; }
-.heat.summary { box-shadow: inset 0 0 0 1px var(--axis); background-image: repeating-linear-gradient(135deg, transparent 0 6px, rgba(127,127,127,0.10) 6px 8px); }
 th.selcol { color: var(--text-primary); box-shadow: inset 0 -2px 0 var(--text-primary); }
 .opname { font-weight: 600; }
-.chip {
-  display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px;
-  white-space: nowrap; border: 1px solid var(--border); color: var(--text-primary);
-}
-.chip.merged { background: var(--chip-merged-bg); }
-.chip.open { background: var(--chip-open-bg); }
-.chip.closed { color: var(--text-secondary); }
 .scale { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); }
 .scale .bar { width: 180px; height: 10px; border-radius: 5px; }
 .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); align-items: center; }
@@ -189,12 +170,6 @@ svg .lbl { fill: var(--text-primary); font-size: 11px; font-weight: 600; }
 .src .ctx { white-space: pre-wrap; }
 .dotcell { width: 260px; }
 .expand > td { background: var(--page) !important; padding: 12px 14px; }
-.tokchips { display: inline-flex; gap: 6px; flex-wrap: wrap; }
-.md { font-size: 13px; overflow-x: auto; }
-.md table { width: auto; margin: 8px 0; }
-.md th, .md td { padding: 4px 8px; font-size: 12px; border: 1px solid var(--grid); }
-.md p { margin: 6px 0; }
-.md pre { background: var(--page); padding: 8px; border-radius: 6px; overflow-x: auto; }
 details > summary { cursor: pointer; padding: 6px 0; }
 details > summary::marker { color: var(--text-secondary); }
 .meas { margin: 6px 0 18px; }
@@ -203,7 +178,6 @@ details > summary::marker { color: var(--text-secondary); }
 .tag { font-size: 11px; color: var(--text-secondary); border: 1px solid var(--grid); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
 .empty-note { color: var(--text-secondary); padding: 12px 0; }
 .table-toggle { font-size: 12px; }
-.err { color: var(--text-secondary); font-style: italic; }
 @media (max-width: 1000px) {
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .charts2 { grid-template-columns: 1fr; }
@@ -220,7 +194,6 @@ details > summary::marker { color: var(--text-secondary); }
       <button id="theme" type="button" aria-label="Toggle light or dark theme">Theme</button>
     </div>
     <p class="sub" id="subtitle"></p>
-    <p class="banner" id="banner"></p>
   </header>
   <nav class="filters" id="filters" aria-label="Filters"></nav>
   <main id="view"></main>
@@ -263,37 +236,20 @@ function norm(s) { return String(s || "").toLowerCase().replace(/[-_\s]+/g, " ")
 
 function makeModel(D) {
   const M = { D };
-  D.prs = D.prs || {}; D.sources = D.sources || {}; D.excerpts = D.excerpts || []; D.readmes = D.readmes || {};
-  M.prDate = n => { const p = D.prs[n]; return p ? (p.merged || p.updated || p.created) : ""; };
-  M.tablePr = src => (D.sources[src] ? D.sources[src].pr : null);
-  M.srcDate = src => { const s = D.sources[src] || {}; return s.date || (s.pr ? M.prDate(s.pr) : ""); };
-  M.tableIndex = src => Number((String(src).match(/\.t(\d+)$/) || [0, 0])[1]);
-  M.opNames = Object.keys(D.ops).filter(op =>
-    D.records.some(r => r.op === op) || D.ratios.some(r => r.op === op));
+  M.opNames = Object.keys(D.ops).filter(op => D.records.some(r => r.op === op));
   M.byOp = {};
-  for (const op of M.opNames) M.byOp[op] = { records: [], ratios: [] };
-  D.records.forEach((r, i) => { r.i = i; if (M.byOp[r.op]) M.byOp[r.op].records.push(r); });
-  D.ratios.forEach((r, i) => { r.i = i; if (M.byOp[r.op]) M.byOp[r.op].ratios.push(r); });
+  for (const op of M.opNames) M.byOp[op] = { records: [] };
+  D.records.forEach(r => { if (M.byOp[r.op]) M.byOp[r.op].records.push(r); });
+  // Runs, newest first.
+  M.srcTime = src => { const s = D.sources[src] || {}; return s.started || s.date || ""; };
+  M.sourceOrder = srcs => [...new Set(srcs)].sort((a, b) => M.srcTime(b).localeCompare(M.srcTime(a)) || String(b).localeCompare(String(a)));
 
-  // Sources in the order they're trusted for an op: bench.py runs, then
-  // the op's own PRs' tables, then other PRs' tables; newest first within
-  // each.
-  M.sourceOrder = (op, srcs) => [...new Set(srcs)].sort((a, b) => {
-    const rank = x => { const s = D.sources[x] || {};
-      return s.kind === "bench" ? 0 : (D.prs[s.pr] && D.prs[s.pr].op === op ? 1 : 2); };
-    return rank(a) - rank(b)
-      || M.srcDate(b).localeCompare(M.srcDate(a))
-      || (M.tablePr(b) || 0) - (M.tablePr(a) || 0)
-      || M.tableIndex(b) - M.tableIndex(a);
-  });
-
-  // value of (src, case, tokens, series, pass) at rev null; fwd+bwd sums
-  // fwd and bwd when the table doesn't give it.
+  // GPU time of (src, case, tokens, series, pass); fwd+bwd sums the two.
   M.cellIndex = op => {
     if (M.byOp[op].cells) return M.byOp[op].cells;
     const cells = new Map();
     for (const r of M.byOp[op].records) {
-      if (r.rev != null || r.metric !== "gpu_us" || r.value == null) continue;
+      if (r.metric !== "gpu_us" || r.value == null) continue;
       cells.set([r.src, r.case, r.tokens, r.series, r.pass].join("\u0001"), r.value);
     }
     M.byOp[op].cells = cells;
@@ -305,11 +261,10 @@ function makeModel(D) {
     if (pass === "fwd+bwd" && c.has(k("fwd")) && c.has(k("bwd"))) return c.get(k("fwd")) + c.get(k("bwd"));
     return null;
   };
-
-  M.matchesQuery = (op, cs, q) => {
-    if (!q) return true;
-    const nq = norm(q);
-    return norm(op).includes(nq) || norm(cs).includes(nq);
+  M.metric = (op, src, cs, tokens, series, pass, metric) => {
+    const r = M.byOp[op].records.find(r => r.src === src && r.case === cs && r.tokens === tokens
+      && r.series === series && r.pass === pass && r.metric === metric);
+    return r ? r.value : null;
   };
 
   // -- models: family -> model -> MODEL_DIMS keys (shapes) per op ----------
@@ -324,79 +279,41 @@ function makeModel(D) {
       return f === sel.family && (!sel.model || m === sel.model);
     }));
   };
-  M.caseCover = (op, cs) => ((D.case_models || {})[op] || {})[cs] || { keys: [], level: "none" };
-  // filt = {q, keys}: a case counts if it matches the text query and covers
-  // one of the selected shapes.
+  M.caseKeys = (op, cs) => ((D.case_models || {})[op] || {})[cs] || [];
+  // filt = {q, keys}: a case counts if it matches the search and covers one
+  // of the selected shapes.
   M.caseAllowed = (op, cs, filt) => {
     if (!filt) return true;
     if (filt.q && !norm(op).includes(norm(filt.q)) && !norm(cs).includes(norm(filt.q))) return false;
-    if (filt.keys) return M.caseCover(op, cs).keys.some(k => filt.keys.has(k));
+    if (filt.keys) return M.caseKeys(op, cs).some(k => filt.keys.has(k));
     return true;
   };
 
-  // The kernel's speedup over `base` at `tokens`, from one source table:
-  // per-case times where a table has them, else a PR's summary ratios.
+  // The kernel's speedup over `base` at `tokens`, over the cases of the
+  // newest run that measured both there: one run, so every speedup divides
+  // two times from the same process.
   M.pick = (op, tokens, pass, base, filt) => {
-    if (typeof filt === "string") filt = { q: filt, keys: null };
     if (filt && filt.keys && !filt.keys.size) return null;
-    const recs = M.byOp[op].records.filter(r =>
-      r.tokens === tokens && r.rev == null && r.metric === "gpu_us" && r.value != null);
-    const srcs = M.sourceOrder(op, recs.map(r => r.src));
-    for (const src of srcs) {
-      const cases = [...new Set(recs.filter(r => r.src === src).map(r => r.case))];
+    const recs = M.byOp[op].records.filter(r => r.tokens === tokens && r.metric === "gpu_us" && r.value != null);
+    for (const src of M.sourceOrder(recs.map(r => r.src))) {
       const items = [];
-      for (const cs of cases) {
+      for (const cs of new Set(recs.filter(r => r.src === src).map(r => r.case))) {
         if (!M.caseAllowed(op, cs, filt)) continue;
         const k = M.value(op, src, cs, tokens, KERNEL, pass);
         const b = M.value(op, src, cs, tokens, base, pass);
         if (k != null && b != null && k > 0) items.push({ case: cs, speedup: b / k, kernel: k, base: b });
       }
-      if (items.length) return M.summarize("pairs", src, items);
-    }
-    const rats = M.byOp[op].ratios.filter(r =>
-      r.tokens === tokens && r.rev == null && r.baseline === base && r.pass === pass);
-    for (const src of M.sourceOrder(op, rats.map(r => r.src))) {
-      const items = rats.filter(r => r.src === src && M.caseAllowed(op, r.case, filt))
-        .map(r => ({ case: r.case, speedup: r.speedup, lo: r.lo, hi: r.hi, raw: r.raw }));
-      if (items.length) return M.summarize("summary", src, items);
+      if (items.length) {
+        const sorted = [...items].sort((a, b) => a.speedup - b.speedup);
+        return { src, items, n: items.length, geo: geomean(items.map(x => x.speedup)),
+          min: sorted[0].speedup, max: sorted[sorted.length - 1].speedup,
+          minCase: sorted[0].case, maxCase: sorted[sorted.length - 1].case };
+      }
     }
     return null;
   };
-  M.summarize = (kind, src, items) => {
-    const sp = items.map(x => x.speedup).filter(x => x != null);
-    const los = items.map(x => (x.lo != null ? x.lo : x.speedup)).filter(x => x != null);
-    const his = items.map(x => (x.hi != null ? x.hi : x.speedup)).filter(x => x != null);
-    let geo = geomean(sp);
-    const out = { kind, src, items, n: items.length, geo,
-      min: los.length ? Math.min(...los) : null, max: his.length ? Math.max(...his) : null };
-    if (kind === "pairs") {
-      const sorted = [...items].sort((a, b) => a.speedup - b.speedup);
-      out.minCase = sorted[0].case; out.maxCase = sorted[sorted.length - 1].case;
-    }
-    // A summary row that is one "all cases" figure: n is unknown.
-    if (kind === "summary" && items.length === 1 && /^all /.test(items[0].case)) out.n = null;
-    if (geo == null && out.min != null && out.max != null) out.mid = Math.sqrt(out.min * out.max);
-    return out;
-  };
-
-  M.tokensFor = op => {
-    const t = new Set();
-    for (const r of M.byOp[op].records) if (r.rev == null && r.metric === "gpu_us" && r.tokens) t.add(r.tokens);
-    for (const r of M.byOp[op].ratios) if (r.rev == null && r.tokens) t.add(r.tokens);
-    return [...t].sort((a, b) => a - b);
-  };
-  M.status = op => D.ops[op].status;
-  M.primaryPr = op => {
-    const prs = (D.ops[op].prs || []).map(n => D.prs[n]).filter(p => p && p.state !== "CLOSED");
-    prs.sort((a, b) => (a.state === "MERGED") - (b.state === "MERGED") || b.number - a.number);
-    const open = prs.filter(p => p.state === "OPEN");
-    return open.length ? open[0] : prs.find(p => p.state === "MERGED") || null;
-  };
-  M.sourcesOf = op => {
-    const srcs = new Set(M.byOp[op].records.map(r => r.src).concat(M.byOp[op].ratios.map(r => r.src)));
-    for (const [id, t] of Object.entries(D.sources)) if ((t.ops || []).includes(op)) srcs.add(id);
-    return M.sourceOrder(op, [...srcs]);
-  };
+  M.tokensFor = op => [...new Set(M.byOp[op].records.filter(r => r.metric === "gpu_us").map(r => r.tokens))].sort((a, b) => a - b);
+  M.sourcesOf = op => M.sourceOrder(M.byOp[op].records.map(r => r.src));
   return M;
 }
 
@@ -413,7 +330,7 @@ const view = document.getElementById("view");
 const tip = document.getElementById("tooltip");
 const GH = "https://github.com/" + D.repo;
 
-const state = { pass: "fwd", base: "compile", tokens: 16384, status: "all", q: "", family: "", model: "" };
+const state = { pass: "fwd", base: "compile", tokens: 16384, q: "", family: "", model: "" };
 const sel = () => ({ family: state.family, model: state.model });
 const filtFor = op => ({ q: state.q, keys: M.selKeys(op, sel()) });
 const selLabel = () => state.model || state.family;
@@ -513,25 +430,7 @@ function heatColor(speedup, base) {
   return t >= 0 ? mix(mid, css("--div-faster"), t) : mix(mid, css("--div-slower"), -t);
 }
 
-// -- links -----------------------------------------------------------------
-function prLink(n, label) {
-  const p = D.prs[n];
-  return el("a", { href: p ? p.url : GH + "/pull/" + n, target: "_blank", rel: "noopener",
-                   title: p ? p.title : "" }, label || "#" + n);
-}
-function stateChip(p) {
-  if (!p) return null;
-  const cls = p.state === "MERGED" ? "merged" : p.state === "OPEN" ? "open" : "closed";
-  const label = p.state === "MERGED" ? "merged" : p.state === "OPEN" ? "open" : "closed";
-  return el("span", { class: "chip " + cls, title: p.title }, label + " #" + p.number);
-}
-function opStatusChip(op) {
-  const st = M.status(op);
-  if (st === "merged") return el("span", { class: "chip merged", title: "Kernel on main" }, "on main");
-  const p = M.primaryPr(op);
-  return p ? el("a", { class: "chip open", href: p.url, target: "_blank", rel: "noopener", title: p.title }, "PR #" + p.number)
-           : el("span", { class: "chip" }, "native only");
-}
+// -- sources ---------------------------------------------------------------
 function envText(env) {
   if (!env) return "";
   return [env.gpu, env.torch && "torch " + env.torch, env.triton && "Triton " + env.triton,
@@ -539,32 +438,14 @@ function envText(env) {
 }
 function srcLabel(src) {
   const t = D.sources[src];
-  if (!t) return src;
-  if (t.kind !== "pr-table") return `${t.label || src} · ${M.srcDate(src)}`;
-  const p = D.prs[t.pr];
-  return (t.label || `#${t.pr} · table ${M.tableIndex(src) + 1}`) + (p ? ` · ${p.state.toLowerCase()} ${M.prDate(t.pr)}` : "");
-}
-function srcLink(src) {
-  const t = D.sources[src] || {};
-  return t.kind === "pr-table" ? prLink(t.pr, srcLabel(src)) : el("span", {}, srcLabel(src));
+  return t ? `${t.label || src} · ${t.date || ""}` : src;
 }
 function sourceLine(src, extra) {
   const t = D.sources[src];
   if (!t) return null;
-  if (t.kind !== "pr-table") {
-    const env = t.environment || {};
-    return el("div", { class: "src" }, `Source: ${t.label || src} (${M.srcDate(src)})`,
-      envText(env) ? ` on ${envText(env)}` : "", extra || "",
-      env.command ? el("div", { class: "mono" }, env.command) : null,
-      t.note ? el("div", {}, "Note: " + t.note) : null);
-  }
-  const p = D.prs[t.pr];
-  const ctx = (t.context || "").split("\n").filter(Boolean).slice(-3).join(" ");
-  return el("div", { class: "src" },
-    "Source: ", prLink(t.pr, "PR #" + t.pr), p ? ` (${p.state.toLowerCase()}, ${M.prDate(t.pr)}) ` : " ",
-    `table ${M.tableIndex(src) + 1}`, t.heading ? ` under “${t.heading}”` : "", extra || "",
-    ctx ? el("div", { class: "ctx" }, "“" + ctx.slice(-420) + "”") : null,
-    t.note ? el("div", {}, "Note: " + t.note) : null);
+  const env = t.environment || {};
+  return el("div", { class: "src" }, `Source: ${srcLabel(src)}`, envText(env) ? ` on ${envText(env)}` : "", extra || "",
+    env.command ? el("div", { class: "mono" }, env.command) : null);
 }
 
 // -- routing & state -------------------------------------------------------
@@ -575,7 +456,6 @@ function parseHash() {
   if (qs.has("pass")) state.pass = qs.get("pass");
   if (qs.has("base")) state.base = qs.get("base");
   if (qs.has("tokens")) state.tokens = Number(qs.get("tokens"));
-  if (qs.has("status")) state.status = qs.get("status");
   state.q = qs.get("q") || "";
   state.family = qs.get("family") || "";
   state.model = qs.get("model") || "";
@@ -588,7 +468,6 @@ function hashFor(route) {
   if (state.pass !== "fwd") qs.set("pass", state.pass);
   if (state.base !== "compile") qs.set("base", state.base);
   if (state.tokens !== 16384) qs.set("tokens", state.tokens);
-  if (state.status !== "all") qs.set("status", state.status);
   if (state.q) qs.set("q", state.q);
   if (state.family) qs.set("family", state.family);
   if (state.model) qs.set("model", state.model);
@@ -647,7 +526,6 @@ function renderFilters() {
     seg("Pass", "pass", [["fwd", "fwd"], ["bwd", "bwd"], ["fwd+bwd", "fwd + bwd"]]),
     seg("Kernel vs", "base", [["compile", "torch.compile"], ["native", "native (eager)"]]),
     seg("Tokens", "tokens", toks.map(t => [t, fmtTokens(t)])),
-    route.page === "overview" ? seg("Kernels", "status", [["all", "all"], ["merged", "on main"], ["open", "open PRs"]]) : null,
     el("div", { class: "filter" }, search)].filter(Boolean));
   // keep focus in the search box across re-renders
   return search;
@@ -661,31 +539,23 @@ function heatCell(res, tokens, op, extraTip) {
     td.appendChild(el("span", { class: "heat empty" }, el("span", { class: "r" }, "no data")));
     return td;
   }
-  const v = res.geo != null ? res.geo : res.mid;
-  const bg = heatColor(v, base), ink = inkOn(bg);
-  const main = res.geo != null ? fmtX(res.geo) : `${fmtX(res.min)}–${fmtX(res.max)}`;
-  let sub;
-  if (res.kind === "pairs") sub = res.n > 1 ? `${fmtX(res.min)}–${fmtX(res.max)} · ${res.n}` : "1 case";
-  else sub = res.geo != null && res.min != null ? `${fmtX(res.min)}–${fmtX(res.max)} · summary` : "PR summary";
-  const span = el("span", { class: "heat" + (res.kind === "summary" ? " summary" : ""), style: `background:${bg};color:${ink}` },
-    el("span", { class: "v" }, main), el("span", { class: "r" }, sub));
+  const bg = heatColor(res.geo, base), ink = inkOn(bg);
+  const sub = res.n > 1 ? `${fmtX(res.min)}–${fmtX(res.max)} · ${res.n}` : "1 case";
+  const span = el("span", { class: "heat", style: `background:${bg};color:${ink}` },
+    el("span", { class: "v" }, fmtX(res.geo)), el("span", { class: "r" }, sub));
   tipFocus(span, () => cellTip(op, tokens, res, extraTip));
   td.appendChild(span);
   return td;
 }
 function cellTip(op, tokens, res, extra) {
   const base = BASELINES[state.base];
-  const out = [el("div", { class: "tv" }, res.geo != null ? `${fmtX(res.geo)} geomean` : `${fmtX(res.min)}–${fmtX(res.max)}`),
+  const out = [el("div", { class: "tv" }, `${fmtX(res.geo)} geomean`),
     el("div", {}, `${op} · ${fmtTokens(tokens)} tokens · ${state.pass} · ${KERNEL} vs ${base}`)];
   if (extra) out.push(el("div", {}, extra));
   else if (selLabel()) out.push(el("div", {}, `Only cases on ${selLabel()}'s shapes`));
-  if (res.kind === "pairs") {
-    out.push(el("div", { class: "muted" }, res.n > 1
-      ? `${res.n} model cases; slowest ${fmtX(res.min)} (${res.minCase}), fastest ${fmtX(res.max)} (${res.maxCase})`
-      : `1 model case: ${res.items[0].case} (${fmtUs(res.items[0].base)} → ${fmtUs(res.items[0].kernel)} µs)`));
-  } else {
-    out.push(el("div", { class: "muted" }, "From the PR's summary over its cases (no per-case times at this token count): " + res.items.map(x => `${x.case}: ${x.raw}`).join("; ")));
-  }
+  out.push(el("div", { class: "muted" }, res.n > 1
+    ? `${res.n} model cases; slowest ${fmtX(res.min)} (${res.minCase}), fastest ${fmtX(res.max)} (${res.maxCase})`
+    : `1 model case: ${res.items[0].case} (${fmtUs(res.items[0].base)} → ${fmtUs(res.items[0].kernel)} µs)`));
   out.push(el("div", { class: "muted" }, "Source: " + srcLabel(res.src)));
   return out;
 }
@@ -697,7 +567,7 @@ function scaleLegend(base) {
     el("span", {}, `≤${fmtX(1 / cap)} slower`),
     el("span", { class: "bar", style: `background:linear-gradient(90deg,${stops.join(",")})` }),
     el("span", {}, `faster ≥${fmtX(cap)}`),
-    el("span", { class: "muted" }, " · 1× is parity · hatched: a PR's summary row, not per-case times"));
+    el("span", { class: "muted" }, " · 1× is parity"));
 }
 // The op's shapes in the selected model, as "F=9216" (one per distinct dims).
 function shapesText(op, keys) {
@@ -705,23 +575,21 @@ function shapesText(op, keys) {
   const dims = [...new Set([...keys].map(k => Object.entries(md[k] || {}).map(([d, v]) => `${d}=${v}`).join(" ")))];
   return `${keys.size} shape${keys.size > 1 ? "s" : ""}: ${truncate(dims.join(" · "), 60)}`;
 }
-function kpis(rows, unkerneled) {
+function kpis(rows, unmeasured) {
   const base = BASELINES[state.base];
-  const merged = rows.filter(r => M.status(r.op) === "merged").length;
-  const open = rows.filter(r => M.status(r.op) === "open").length;
   const caseSet = new Set();
   for (const { op } of rows) for (const r of M.byOp[op].records)
-    if (r.series === KERNEL && r.rev == null && r.metric === "gpu_us" && M.caseAllowed(op, r.case, filtFor(op))) caseSet.add(op + "\u0001" + r.case);
-  const at = rows.map(({ op }) => M.pick(op, state.tokens, state.pass, base, filtFor(op))).filter(r => r && (r.geo != null));
+    if (r.series === KERNEL && r.metric === "gpu_us" && M.caseAllowed(op, r.case, filtFor(op))) caseSet.add(op + "\u0001" + r.case);
+  const at = rows.map(({ op }) => M.pick(op, state.tokens, state.pass, base, filtFor(op))).filter(Boolean);
   const g = geomean(at.map(r => r.geo));
   const parity = at.filter(r => r.geo >= 1).length;
   const tile = (label, value, note) => el("div", { class: "kpi" }, el("div", { class: "label" }, label),
     el("div", { class: "value" }, value), el("div", { class: "note" }, note));
   const who = selLabel();
   return el("div", { class: "kpis" },
-    who ? tile(`Interfaces ${who} uses`, String(rows.length + unkerneled.length), `${merged} kernels on main · ${open} in open PRs · ${unkerneled.length} without a kernel`)
-        : tile("Ops with a generated kernel", String(merged + open), `${merged} on main · ${open} in open PRs`),
-    tile("Model cases with kernel timings", String(caseSet.size), who ? `measured on ${who}'s shapes, any token count` : "distinct (op, model case) pairs, any token count"),
+    who ? tile(`Interfaces ${who} uses`, String(rows.length + unmeasured.length), `${rows.length} with kernel numbers · ${unmeasured.length} without`)
+        : tile("Ops with kernel numbers", String(rows.length), `of ${Object.keys(D.ops).length} interfaces`),
+    tile("Model cases measured", String(caseSet.size), who ? `on ${who}'s shapes, any token count` : "distinct (op, case) pairs, any token count"),
     tile(`Geomean speedup vs ${base}`, g ? fmtX(g) : "–", `${state.pass} at ${fmtTokens(state.tokens)} tokens, over ${at.length} ops' geomeans`),
     tile(`Ops at or above ${base}'s speed`, at.length ? `${parity} of ${at.length}` : "–", `geomean ≥ 1× · ${state.pass} · ${fmtTokens(state.tokens)} tokens`));
 }
@@ -731,58 +599,48 @@ function renderOverview() {
   const qMatchOp = op => !state.q || norm(op).includes(norm(state.q));
   const rows = [];
   for (const op of M.opNames) {
-    if (state.status !== "all" && M.status(op) !== state.status) continue;
     if (!used(op)) continue;
     const res = STD_TOKENS.map(t => M.pick(op, t, state.pass, base, filtFor(op)));
     if (!qMatchOp(op) && res.every(r => !r)) continue;
     rows.push({ op, res });
   }
-  // Interfaces with no kernel numbers yet (native only, or a PR without
-  // numbers): listed so a model's coverage gaps show.
-  const unkerneled = state.status === "all" ? Object.keys(D.ops).filter(op => !M.opNames.includes(op) && used(op) && qMatchOp(op)).sort() : [];
-  const ncols = 2 + STD_TOKENS.length;
+  // Interfaces no run measured a kernel for: listed under a model filter so
+  // the model's gaps show; otherwise named below the table.
+  const unmeasured = Object.keys(D.ops).filter(op => !M.opNames.includes(op) && used(op) && qMatchOp(op)).sort();
+  const ncols = 1 + STD_TOKENS.length;
   const tbody = el("tbody");
-  for (const [st, title] of [["merged", "On main"], ["open", "In open PRs"], ["native", "Measured in infra PRs only"]]) {
-    const g = rows.filter(r => M.status(r.op) === st);
-    if (!g.length) continue;
-    tbody.appendChild(el("tr", { class: "group" }, el("td", { colspan: ncols }, `${title} (${g.length})`)));
-    for (const { op, res } of g) {
-      const info = D.ops[op];
-      const keys = M.selKeys(op, sel());
-      const tr = el("tr", { class: "clickable", onclick: () => go({ page: "op", op }) },
-        el("td", {}, el("a", { class: "opname", href: hashFor({ page: "op", op }), onclick: e => { e.preventDefault(); } }, op),
-          el("div", { class: "small muted", title: info.models }, keys ? shapesText(op, keys) : info.region + " · " + truncate(info.models, 70))),
-        el("td", {}, opStatusChip(op)),
-        ...res.map((r, i) => heatCell(r, STD_TOKENS[i], op)));
-      tbody.appendChild(tr);
-    }
+  for (const { op, res } of rows) {
+    const info = D.ops[op];
+    const keys = M.selKeys(op, sel());
+    tbody.appendChild(el("tr", { class: "clickable", onclick: () => go({ page: "op", op }) },
+      el("td", {}, el("a", { class: "opname", href: hashFor({ page: "op", op }), onclick: e => { e.preventDefault(); } }, op),
+        el("div", { class: "small muted", title: info.models }, keys ? shapesText(op, keys) : info.region + " · " + truncate(info.models, 70))),
+      ...res.map((r, i) => heatCell(r, STD_TOKENS[i], op))));
   }
-  if (unkerneled.length) {
-    tbody.appendChild(el("tr", { class: "group" }, el("td", { colspan: ncols }, `No kernel numbers yet (${unkerneled.length})`)));
-    for (const op of unkerneled) {
-      const keys = M.selKeys(op, sel());
-      const p = M.primaryPr(op);
+  if (selLabel() && unmeasured.length) {
+    tbody.appendChild(el("tr", { class: "group" }, el("td", { colspan: ncols }, `No kernel numbers (${unmeasured.length})`)));
+    for (const op of unmeasured) {
       tbody.appendChild(el("tr", {},
-        el("td", {}, el("span", { class: "opname mono" }, op), el("div", { class: "small muted" }, keys ? shapesText(op, keys) : D.ops[op].region + " · " + truncate(D.ops[op].models, 70))),
-        el("td", {}, p ? opStatusChip(op) : el("span", { class: "chip" }, "native only")),
-        el("td", { colspan: STD_TOKENS.length, class: "small muted" }, p ? "the PR posts no numbers" : "no generated kernel")));
+        el("td", {}, el("span", { class: "opname mono" }, op), el("div", { class: "small muted" }, shapesText(op, M.selKeys(op, sel())))),
+        el("td", { colspan: STD_TOKENS.length, class: "small muted" }, D.ops[op].merged ? "kernel not in these runs" : "no generated kernel")));
     }
   }
   const table = el("table", { class: "grid-table" },
-    el("thead", {}, el("tr", {}, el("th", {}, selLabel() ? `Op · ${selLabel()}'s shapes` : "Op · torchtitan region · models"), el("th", {}, "Kernel"),
+    el("thead", {}, el("tr", {}, el("th", {}, selLabel() ? `Op · ${selLabel()}'s shapes` : "Op · torchtitan region · models"),
       ...STD_TOKENS.map(t => el("th", { class: "num" + (t === state.tokens ? " selcol" : "") }, fmtTokens(t) + " tokens")))),
     tbody);
   const who = selLabel();
   view.replaceChildren(
-    kpis(rows, unkerneled),
+    kpis(rows, unmeasured),
     el("section", { class: "card" },
       el("div", { class: "card-head" },
         el("h2", {}, `Speedup of ${KERNEL} over ${base}, by sequence length` + (who ? ` · ${who}` : "")),
         el("span", { class: "spacer" }), scaleLegend(base)),
       el("p", { class: "muted small", style: "margin:0 0 8px" },
-        (who ? `Interfaces ${who} runs, and only the cases measured on its shapes (PR summaries over every model are left out). ` : "")
-        + `Geomean over the model cases (each model's real dims, rank-local) that one source (a bench.py run or a PR table) measured at that token count; below it the slowest–fastest case and the case count. ${state.pass === "fwd+bwd" ? "fwd + bwd sums each case's two times. " : ""}Click a row for every shape, case, revision and source.`),
-      rows.length || unkerneled.length ? table : el("div", { class: "empty-note" }, "No op or model case matches the filter.")));
+        (who ? `Interfaces ${who} runs, and only the cases on its shapes. ` : "")
+        + `Geomean over the model cases (each model's real dims, rank-local) the newest run measured at that token count; below it the slowest–fastest case and the case count. ${state.pass === "fwd+bwd" ? "fwd + bwd sums each case's two times. " : ""}Click a row for every shape, case and run.`),
+      rows.length || unmeasured.length ? table : el("div", { class: "empty-note" }, "No op or model case matches the filter."),
+      !who && unmeasured.length ? el("div", { class: "src" }, `No kernel numbers for ${unmeasured.length} interfaces: ${unmeasured.join(", ")}.`) : null));
 }
 function truncate(s, n) { s = String(s || ""); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
 
@@ -806,8 +664,7 @@ function timeTicks(lo, hi) {
 }
 function fmtTick(v) { return v >= 1000 ? (v / 1000) + "k" : String(+v.toPrecision(3)); }
 
-// Speedup vs tokens: one line (geomean) with a min–max band; hollow points
-// come from a PR's summary row.
+// Speedup vs tokens: one line (geomean) with a min–max band.
 function speedupChart(op, base, title) {
   const toks = M.tokensFor(op);
   const pts = toks.map(t => ({ t, r: M.pick(op, t, state.pass, base, filtFor(op)) })).filter(p => p.r);
@@ -846,8 +703,7 @@ function speedupChart(op, base, title) {
   const surface = css("--surface-1");
   pts.forEach((p, i) => {
     if (p.r.geo == null) return;
-    svg.appendChild(sv("circle", { cx: x(i), cy: y(p.r.geo), r: 4.5, fill: p.r.kind === "summary" ? surface : color,
-      stroke: p.r.kind === "summary" ? color : surface, "stroke-width": 2 }));
+    svg.appendChild(sv("circle", { cx: x(i), cy: y(p.r.geo), r: 4.5, fill: color, stroke: surface, "stroke-width": 2 }));
   });
   const last = line[line.length - 1];
   if (last) svg.appendChild(sv("text", { class: "lbl", x: x(pts.indexOf(last)) + 8, y: y(last.r.geo) - 8, text: fmtX(last.r.geo) }));
@@ -868,7 +724,7 @@ function speedupChart(op, base, title) {
   const tbl = el("table", { class: "small" }, el("thead", {}, el("tr", {}, ["Tokens", "Geomean", "Slowest", "Fastest", "Cases", "From"].map((h, i) => el("th", { class: i && i < 5 ? "num" : "" }, h)))),
     el("tbody", {}, pts.map(p => el("tr", {}, el("td", {}, fmtTokens(p.t)), el("td", { class: "num" }, fmtX(p.r.geo)),
       el("td", { class: "num" }, fmtX(p.r.min)), el("td", { class: "num" }, fmtX(p.r.max)),
-      el("td", { class: "num" }, p.r.n == null ? "summary" : String(p.r.n)), el("td", {}, srcLabel(p.r.src))))));
+      el("td", { class: "num" }, String(p.r.n)), el("td", {}, srcLabel(p.r.src))))));
   wrap.appendChild(tableToggle(tbl));
   return wrap;
 }
@@ -900,7 +756,7 @@ function seriesLegend(series) {
 
 // Time vs tokens for one case (from one table): a line per backend.
 function caseChart(op, src, cs, pass) {
-  const recs = M.byOp[op].records.filter(r => r.src === src && r.case === cs && r.rev == null && r.metric === "gpu_us" && r.value != null);
+  const recs = M.byOp[op].records.filter(r => r.src === src && r.case === cs && r.metric === "gpu_us" && r.value != null);
   const toks = [...new Set(recs.map(r => r.tokens))].sort((a, b) => a - b);
   const series = SERIES_ORDER.filter(s => toks.some(t => M.value(op, src, cs, t, s, pass) != null));
   if (toks.length < 2 || !series.length) return null;
@@ -950,34 +806,24 @@ function caseChart(op, src, cs, pass) {
 // -- op page -------------------------------------------------------------------
 function renderOp(op) {
   const info = D.ops[op];
-  const base = BASELINES[state.base];
-  const prs = (info.prs || []).map(n => D.prs[n]).filter(Boolean).sort((a, b) => b.number - a.number);
+  const link = (path, text) => el("a", { href: `${GH}/blob/main/${path}`, target: "_blank", rel: "noopener" }, text);
   const header = el("section", { class: "card" },
     el("div", { class: "small" }, el("a", { href: hashFor({ page: "overview" }), onclick: e => { e.preventDefault(); go({ page: "overview" }); } }, "← All kernels")),
-    el("div", { class: "card-head", style: "margin-top:8px" }, el("h2", { class: "mono", style: "font-size:18px" }, op), opStatusChip(op),
+    el("div", { class: "card-head", style: "margin-top:8px" }, el("h2", { class: "mono", style: "font-size:18px" }, op),
       el("span", { class: "spacer" }),
-      el("a", { href: `${GH}/blob/main/torchtitan_kernels/interfaces/${op}.py`, target: "_blank", rel: "noopener" }, "interface"),
-      info.status === "merged" ? el("a", { href: `${GH}/blob/main/torchtitan_kernels/kernels/inductor_triton/${op}/README.md`, target: "_blank", rel: "noopener" }, "kernel README") : null),
+      link(`torchtitan_kernels/interfaces/${op}.py`, "interface"),
+      info.merged ? link(`torchtitan_kernels/kernels/inductor_triton/${op}/README.md`, "kernel README") : null),
     el("div", {}, info.doc),
-    el("div", { class: "small muted", style: "margin-top:6px" }, `torchtitan region: ${info.region} · models: ${info.models}`),
-    prs.length ? el("div", { class: "small", style: "margin-top:6px" }, "Kernel PRs: ", ...prs.flatMap((p, i) => [i ? " " : "", stateChip(p)].filter(Boolean)).map(x => typeof x === "string" ? x : x)) : null);
-  // link chips to PRs
-  header.querySelectorAll(".chip").forEach(c => {
-    const m = /#(\d+)/.exec(c.textContent);
-    if (m && c.tagName === "SPAN" && D.prs[m[1]]) { c.style.cursor = "pointer"; c.addEventListener("click", () => window.open(D.prs[m[1]].url, "_blank")); }
-  });
-
+    el("div", { class: "small muted", style: "margin-top:6px" }, `torchtitan region: ${info.region} · models: ${info.models}`));
   const charts = el("section", { class: "card" },
-    el("div", { class: "card-head" }, el("h2", {}, "Speedup across sequence lengths" + (selLabel() ? ` · ${selLabel()}` : "")), el("span", { class: "muted small" }, `${state.pass} · geomean over model cases with the slowest–fastest band; hollow points come from a PR's summary row`)),
+    el("div", { class: "card-head" }, el("h2", {}, "Speedup across sequence lengths" + (selLabel() ? ` · ${selLabel()}` : "")),
+      el("span", { class: "muted small" }, `${state.pass} · geomean over model cases, with the slowest–fastest band`)),
     el("div", { class: "charts2" }, speedupChart(op, COMPILE, `${KERNEL} vs torch.compile`), speedupChart(op, NATIVE, `${KERNEL} vs native`)));
-
-  view.replaceChildren(header, charts, byShapeCard(op), casesCard(op), measurementsCard(op), notesCard(op));
+  view.replaceChildren(header, charts, byShapeCard(op), casesCard(op), measurementsCard(op));
 }
 
 // Every shape the op runs at (MODEL_DIMS: a model at a TP degree, in a
 // role), with the kernel's speedup on the measured case that covers it.
-const LEVEL_NOTE = { shape: "", model: "matched by model name (the case doesn't name the shape)",
-  family: "matched by family name only", dims: "matched by dims (the case names no model)" };
 function byShapeCard(op) {
   const base = BASELINES[state.base];
   const md = D.ops[op].model_dims || {};
@@ -997,8 +843,7 @@ function byShapeCard(op) {
     const dims = Object.entries(md[k] || {}).map(([d, v]) => `${d}=${v}`).join(" ");
     const cells = STD_TOKENS.map(t => {
       const res = M.pick(op, t, state.pass, base, { q: "", keys: new Set([k]) });
-      const lv = res ? M.caseCover(op, res.items[0].case).level : null;
-      return heatCell(res, t, op, res ? `Shape ${k} (${dims}), measured as “${res.items.map(i => i.case).join("”, “")}”${LEVEL_NOTE[lv] ? " · " + LEVEL_NOTE[lv] : ""}` : null);
+      return heatCell(res, t, op, res ? `Shape ${k} (${dims}), measured as “${res.items.map(i => i.case).join("”, “")}”` : null);
     });
     if (cells.some(c => !c.querySelector(".empty"))) measured++;
     tbody.appendChild(el("tr", {}, el("td", {}, k), el("td", { class: "mono small" }, dims), ...cells));
@@ -1006,7 +851,7 @@ function byShapeCard(op) {
   card.appendChild(el("table", { class: "grid-table" },
     el("thead", {}, el("tr", {}, el("th", {}, "Shape"), el("th", {}, "Dims"),
       ...STD_TOKENS.map(t => el("th", { class: "num" + (t === state.tokens ? " selcol" : "") }, fmtTokens(t) + " tokens")))), tbody));
-  card.appendChild(el("div", { class: "src" }, `${measured} of ${keys.length} shapes have a measured case at one of these token counts. A case that several shapes share (bench.py's “(+N)”) counts for each.`));
+  card.appendChild(el("div", { class: "src" }, `${measured} of ${keys.length} shapes have a measured case at one of these token counts. Shapes bench.py runs as one case (its “(+N)”) share that case's numbers.`));
   return card;
 }
 
@@ -1015,34 +860,26 @@ function casesCard(op) {
   const res = M.pick(op, tokens, pass, base, filtFor(op));
   const card = el("section", { class: "card" });
   card.appendChild(el("div", { class: "card-head" }, el("h2", {}, `Model cases at ${fmtTokens(tokens)} tokens`),
-    el("span", { class: "muted small" }, `${pass} GPU time per call (µs), CUDA-graph replays with L2 flushed unless the source says otherwise`)));
-  if (!res) { card.appendChild(el("div", { class: "empty-note" }, `No ${pass} numbers at ${fmtTokens(tokens)} tokens. Pick another token count above, or see all measurements below.`)); return card; }
-  if (res.kind === "summary") {
-    card.append(el("div", { class: "empty-note" }, `No per-case times at ${fmtTokens(tokens)}; the PR gives a summary over its cases:`),
-      el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "Cases"), el("th", { class: "num" }, `Speedup vs ${base}`), el("th", {}, "As written in the PR"))),
-        el("tbody", {}, res.items.map(it => el("tr", {}, el("td", {}, it.case), el("td", { class: "num" }, it.speedup != null ? fmtX(it.speedup) : `${fmtX(it.lo)}–${fmtX(it.hi)}`), el("td", { class: "muted" }, it.raw))))),
-      sourceLine(res.src));
-    return card;
-  }
+    el("span", { class: "muted small" }, `${pass} GPU time per call (µs): CUDA-graph replays, L2 flushed`)));
+  if (!res) { card.appendChild(el("div", { class: "empty-note" }, `No ${pass} numbers at ${fmtTokens(tokens)} tokens. Pick another token count above, or see every run's numbers below.`)); return card; }
   const src = res.src;
   const cases = [...new Set(M.byOp[op].records.filter(r => r.src === src && r.tokens === tokens).map(r => r.case))]
     .filter(cs => M.caseAllowed(op, cs, filtFor(op)));
-  // The kernel's share of the DRAM roofline (bench.py reports it), for one pass.
-  const roof = cs => { if (pass === "fwd+bwd") return null; const r = M.byOp[op].records.find(r => r.src === src && r.case === cs && r.tokens === tokens && r.metric === "pct_roofline" && r.series === KERNEL && r.pass === pass && r.rev == null); return r ? r.value : null; };
+  const roof = cs => (pass === "fwd+bwd" ? null : M.metric(op, src, cs, tokens, KERNEL, pass, "pct_roofline"));
   const hasRoof = cases.some(cs => roof(cs) != null);
-  const hostSeries = SERIES_ORDER.filter(s => M.byOp[op].records.some(r => r.src === src && r.tokens === tokens && r.metric === "host_us" && r.series === s && r.rev == null));
+  const hostSeries = SERIES_ORDER.filter(s => cases.some(cs => M.metric(op, src, cs, tokens, s, "fwd", "host_us") != null));
   const rows = cases.map(cs => {
     const v = {}; for (const s of SERIES_ORDER) v[s] = M.value(op, src, cs, tokens, s, pass);
-    const h = {}; for (const s of hostSeries) { const r = M.byOp[op].records.find(r => r.src === src && r.case === cs && r.tokens === tokens && r.metric === "host_us" && r.series === s && r.rev == null); h[s] = r ? r.value : null; }
+    const h = {}; for (const s of hostSeries) h[s] = M.metric(op, src, cs, tokens, s, "fwd", "host_us");
     const err = M.byOp[op].records.filter(r => r.src === src && r.case === cs && r.tokens === tokens && r.error);
     return { cs, v, h, roof: roof(cs), vsC: v[COMPILE] && v[KERNEL] ? v[COMPILE] / v[KERNEL] : null, vsN: v[NATIVE] && v[KERNEL] ? v[NATIVE] / v[KERNEL] : null, err };
   });
   const all = rows.flatMap(r => SERIES_ORDER.map(s => r.v[s])).filter(x => x > 0);
   const lo = Math.min(...all) / 1.2, hi = Math.max(...all) * 1.2;
-  const sortKey = card.dataset.sort || "";
   const cols = [
-    ["Model case", r => r.cs, false], [NATIVE, r => r.v[NATIVE], true], [COMPILE, r => r.v[COMPILE], true], [KERNEL, r => r.v[KERNEL], true],
-    ["vs torch.compile", r => r.vsC, true], ["vs native", r => r.vsN, true]];
+    ["Model case", r => r.cs], [NATIVE, r => r.v[NATIVE]], [COMPILE, r => r.v[COMPILE]], [KERNEL, r => r.v[KERNEL]],
+    ["vs torch.compile", r => r.vsC], ["vs native", r => r.vsN]];
+  const ncols = cols.length + 1 + (hasRoof ? 1 : 0) + (hostSeries.length ? 1 : 0);
   let sortState = { i: -1, dir: 1 };
   const tbody = el("tbody");
   const drawRows = () => {
@@ -1054,7 +891,7 @@ function casesCard(op) {
         el("td", {}, r.cs, r.err.length ? el("span", { class: "tag" }, r.err.map(e => `${e.series}: ${e.error}`).join(", ")) : null,
           coversNote(op, r.cs)),
         ...[NATIVE, COMPILE, KERNEL].map(s => el("td", { class: "num" }, fmtUs(r.v[s]))),
-        el("td", { class: "num" }, speedupText(r.vsC, COMPILE)), el("td", { class: "num" }, speedupText(r.vsN, NATIVE)),
+        el("td", { class: "num" }, fmtX(r.vsC)), el("td", { class: "num" }, fmtX(r.vsN)),
         hasRoof ? el("td", { class: "num" }, fmtPct(r.roof)) : null,
         hostSeries.length ? el("td", { class: "num small muted" }, hostSeries.map(s => fmtUs(r.h[s]) || "–").join(" / ")) : null,
         el("td", { class: "dotcell" }, dotPlot(r.v, lo, hi, `${r.cs}: ${SERIES_ORDER.map(s => `${s} ${fmtUs(r.v[s])} µs`).join(", ")}`)));
@@ -1063,7 +900,7 @@ function casesCard(op) {
       tr.addEventListener("click", () => {
         const next = tr.nextSibling;
         if (next && next.classList && next.classList.contains("expand")) { next.remove(); return; }
-        tr.after(el("tr", { class: "expand" }, el("td", { colspan: 8 + (hostSeries.length ? 1 : 0) + (hasRoof ? 1 : 0) }, caseDetail(op, src, r.cs))));
+        tr.after(el("tr", { class: "expand" }, el("td", { colspan: ncols }, caseDetail(op, src, r.cs))));
       });
       tbody.appendChild(tr);
     }
@@ -1075,159 +912,77 @@ function casesCard(op) {
     el("th", {}, seriesLegend(SERIES_ORDER))));
   drawRows();
   card.appendChild(el("table", {}, thead, tbody));
-  card.appendChild(el("div", { class: "src" }, `Geomean ${fmtX(res.geo)} vs ${base} over ${res.n} case${res.n > 1 ? "s" : ""}. Click a row for that case across token counts and sources.`));
+  card.appendChild(el("div", { class: "src" }, `Geomean ${fmtX(res.geo)} vs ${base} over ${res.n} case${res.n > 1 ? "s" : ""}. Click a row for that case across token counts and runs.`));
   card.appendChild(sourceLine(src));
   return card;
 }
-// Under a model filter, which of the model's shapes a case stands for (a
-// case another model's name labels can be the same shape: bench.py's "(+N)").
+// Under a model filter, which of the model's shapes a case stands for: a
+// case bench.py labels with another model's name can be the same shape (its
+// "(+N)").
 function coversNote(op, cs) {
   const keys = M.selKeys(op, sel());
   if (!keys) return null;
-  const cov = M.caseCover(op, cs);
-  const mine = cov.keys.filter(k => keys.has(k));
-  if (!mine.length) return null;
-  const how = cov.level === "shape" ? "" : ` (${LEVEL_NOTE[cov.level]})`;
-  return el("div", { class: "small muted" }, "covers " + truncate(mine.join(", "), 90) + how);
-}
-function speedupText(v, base) {
-  if (v == null) return "";
-  return fmtX(v);
+  const mine = M.caseKeys(op, cs).filter(k => keys.has(k));
+  return mine.length ? el("div", { class: "small muted" }, "covers " + truncate(mine.join(", "), 90)) : null;
 }
 function caseDetail(op, src, cs) {
   const box = el("div", {});
-  const chartF = caseChart(op, src, cs, state.pass);
-  if (chartF) box.appendChild(el("div", { style: "max-width:640px" }, el("h3", {}, `${cs}: ${state.pass} GPU time by token count (${srcLabel(src)})`), chartF));
-  // every number for this case label, any source, revision or pass
+  const chart = caseChart(op, src, cs, state.pass);
+  if (chart) box.appendChild(el("div", { style: "max-width:640px" }, el("h3", {}, `${cs}: ${state.pass} GPU time by token count (${srcLabel(src)})`), chart));
+  // every number for this case, any run or pass
   const recs = M.byOp[op].records.filter(r => r.case === cs).sort((a, b) =>
     (a.tokens - b.tokens) || a.pass.localeCompare(b.pass) || a.metric.localeCompare(b.metric) || SERIES_ORDER.indexOf(a.series) - SERIES_ORDER.indexOf(b.series));
-  box.appendChild(el("h3", { style: "margin-top:10px" }, `Every number recorded for “${cs}”`));
+  box.appendChild(el("h3", { style: "margin-top:10px" }, `Every number for “${cs}”`));
   box.appendChild(el("table", { class: "small" },
-    el("thead", {}, el("tr", {}, ["Tokens", "Pass", "Metric", "Backend", "Revision", "Value", "As written", "Source"].map((h, i) => el("th", { class: i === 5 ? "num" : "" }, h)))),
-    el("tbody", {}, recs.map(r => el("tr", {}, el("td", {}, fmtTokens(r.tokens)), el("td", {}, r.pass), el("td", {}, { host_us: "host µs", pct_roofline: "% roofline" }[r.metric] || "GPU µs"),
-      el("td", {}, r.series), el("td", { class: "muted" }, r.rev || "as of the PR"), el("td", { class: "num" }, r.value != null ? (r.metric === "pct_roofline" ? fmtPct(r.value) : fmtUs(r.value)) : r.error || ""),
-      el("td", { class: "muted mono" }, r.raw), el("td", {}, srcLink(r.src)))))));
+    el("thead", {}, el("tr", {}, ["Tokens", "Pass", "Metric", "Backend", "Value", "Run"].map((h, i) => el("th", { class: i === 4 ? "num" : "" }, h)))),
+    el("tbody", {}, recs.map(r => el("tr", {}, el("td", {}, fmtTokens(r.tokens)), el("td", {}, r.pass), el("td", {}, METRIC_NAME[r.metric] || r.metric),
+      el("td", {}, r.series), el("td", { class: "num" }, r.value != null ? fmtMetric(r) : r.error || ""), el("td", {}, srcLabel(r.src)))))));
   return box;
 }
 
-// Every table for the op, newest first: a pivot of its structured numbers
-// and the table as posted.
+// Every run with numbers for the op, newest first.
 function measurementsCard(op) {
   const card = el("section", { class: "card" });
-  card.appendChild(el("div", { class: "card-head" }, el("h2", {}, "All measurements"),
-    el("span", { class: "muted small" }, "every source with numbers for this op: bench runs, then PR tables (earlier revisions, infra PRs' before/after, experiments), newest first")));
+  card.appendChild(el("div", { class: "card-head" }, el("h2", {}, "Every run"),
+    el("span", { class: "muted small" }, "each run's numbers for this op, newest first")));
   for (const src of M.sourcesOf(op)) {
-    const t = D.sources[src];
-    if (!t) continue;
-    const p = D.prs[t.pr];
+    const t = D.sources[src] || {};
     const recs = M.byOp[op].records.filter(r => r.src === src);
-    const rats = M.byOp[op].ratios.filter(r => r.src === src);
-    const what = t.content === "excerpt" ? "experiment, shown as posted" : recs.length ? `${recs.length} numbers` : `${rats.length} summary ratios`;
     const d = el("details", { class: "meas" },
-      t.kind === "pr-table"
-        ? el("summary", {}, stateChip(p), " ", el("span", {}, p ? p.title : ""), " ",
-            el("span", { class: "muted small" }, `· table ${M.tableIndex(src) + 1}${t.heading ? " · " + t.heading : ""} · ${what}`))
-        : el("summary", {}, el("span", { class: "chip merged" }, t.label || src), " ",
-            el("span", { class: "muted small" }, `${M.srcDate(src)} · ${envText(t.environment)} · ${what}`)));
+      el("summary", {}, el("strong", {}, srcLabel(src)), " ",
+        el("span", { class: "muted small" }, `${envText(t.environment)} · ${recs.length} numbers`)));
     d.addEventListener("toggle", () => {
       if (!d.open || d.dataset.filled) return;
       d.dataset.filled = "1";
-      if (recs.length) d.appendChild(pivot(recs, r => `${r.series}${r.rev ? " (" + r.rev + ")" : ""} · ${r.pass}${METRIC_SUFFIX[r.metric] || ""}`, r => (r.metric === "pct_roofline" ? fmtPct(r.value) : fmtUs(r.value)) || r.error || ""));
-      if (rats.length) d.appendChild(pivot(rats, r => `vs ${r.baseline}${r.rev ? " (" + r.rev + ")" : ""} · ${r.pass}`, r => r.speedup != null ? fmtX(r.speedup) + (r.lo != null ? ` (${fmtX(r.lo)}–${fmtX(r.hi)})` : "") : `${fmtX(r.lo)}–${fmtX(r.hi)}`));
-      if (t.raw) d.appendChild(el("details", {}, el("summary", { class: "muted small" }, "As posted in the PR"), markdown(t.raw)));
+      d.appendChild(pivot(recs, r => `${r.series} · ${r.pass}${METRIC_SUFFIX[r.metric] || ""}`, r => (r.value != null ? fmtMetric(r) : r.error) || ""));
       d.appendChild(sourceLine(src));
     });
     card.appendChild(d);
   }
   return card;
 }
+const METRIC_NAME = { gpu_us: "GPU µs", host_us: "host µs", pct_roofline: "% roofline" };
 const METRIC_SUFFIX = { host_us: " host µs", pct_roofline: " % roofline" };
 function fmtPct(v) { return v == null ? "" : v.toFixed(0) + "%"; }
+function fmtMetric(r) { return r.metric === "pct_roofline" ? fmtPct(r.value) : fmtUs(r.value); }
 function pivot(items, colOf, valOf) {
   const cols = [...new Set(items.map(colOf))];
-  const rowKey = r => `${r.case}\u0001${r.tokens}`;
   const rows = new Map();
-  for (const r of items) { const k = rowKey(r); if (!rows.has(k)) rows.set(k, { case: r.case, tokens: r.tokens, v: {} }); rows.get(k).v[colOf(r)] = valOf(r); }
+  for (const r of items) {
+    const k = `${r.case}\u0001${r.tokens}`;
+    if (!rows.has(k)) rows.set(k, { case: r.case, tokens: r.tokens, v: {} });
+    rows.get(k).v[colOf(r)] = valOf(r);
+  }
   return el("table", { class: "small" },
     el("thead", {}, el("tr", {}, el("th", {}, "Case"), el("th", { class: "num" }, "Tokens"), cols.map(c => el("th", { class: "num" }, c)))),
     el("tbody", {}, [...rows.values()].map(r => el("tr", {}, el("td", {}, r.case), el("td", { class: "num" }, fmtTokens(r.tokens)),
       cols.map(c => el("td", { class: "num" }, r.v[c] || ""))))));
-}
-function notesCard(op) {
-  if (!D.readmes[op] && !D.excerpts.some(e => e.ops.includes(op))) return el("div", {});
-  const card = el("section", { class: "card" });
-  card.appendChild(el("div", { class: "card-head" }, el("h2", {}, "What the PRs and README say"),
-    el("span", { class: "muted small" }, "results sections, verbatim")));
-  const rd = D.readmes[op];
-  if (rd) card.appendChild(el("details", { open: true }, el("summary", {}, el("strong", {}, "Kernel README · Performance"), el("span", { class: "muted small" }, ` (${rd.source})`)), markdown(rd.markdown)));
-  const ex = D.excerpts.filter(e => e.ops.includes(op)).sort((a, b) => M.prDate(b.pr).localeCompare(M.prDate(a.pr)) || b.pr - a.pr);
-  for (const e of ex) {
-    const p = D.prs[e.pr];
-    card.appendChild(el("details", {}, el("summary", {}, stateChip(p), " ", p ? p.title : "", el("span", { class: "muted small" }, ` · ${e.heading || "description"} · ${M.prDate(e.pr)}`)), markdown(e.markdown)));
-  }
-  return card;
-}
-
-// -- tiny safe markdown: escape, then tables, code, lists, paragraphs ------
-function markdown(src) {
-  const box = el("div", { class: "md" });
-  const lines = String(src).replace(/\r\n/g, "\n").split("\n");
-  let i = 0;
-  const inline = (text, parent) => {
-    // `code`, **bold**, [text](url), #123 PR refs; everything as text nodes
-    const re = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\[[^\]]+\]\((https?:[^)\s]+)\))|(#(\d+)\b)/g;
-    let last = 0, m;
-    while ((m = re.exec(text))) {
-      if (m.index > last) parent.appendChild(document.createTextNode(text.slice(last, m.index)));
-      if (m[1]) parent.appendChild(el("code", {}, m[1].slice(1, -1)));
-      else if (m[2]) parent.appendChild(el("strong", {}, m[2].slice(2, -2)));
-      else if (m[3]) parent.appendChild(el("a", { href: m[4], target: "_blank", rel: "noopener" }, m[3].slice(1, m[3].indexOf("]"))));
-      else if (m[5]) parent.appendChild(D.prs[m[6]] ? prLink(Number(m[6]), m[5]) : document.createTextNode(m[5]));
-      last = re.lastIndex;
-    }
-    if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
-    return parent;
-  };
-  const cells = l => l.trim().replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map(c => c.trim());
-  while (i < lines.length) {
-    const l = lines[i];
-    if (/^```/.test(l)) {
-      const buf = []; i++;
-      while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]);
-      i++; box.appendChild(el("pre", {}, el("code", {}, buf.join("\n")))); continue;
-    }
-    if (/^\s*\|/.test(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{2,}/.test(lines[i + 1])) {
-      const head = cells(l); i += 2; const body = [];
-      while (i < lines.length && /^\s*\|/.test(lines[i])) body.push(cells(lines[i++]));
-      box.appendChild(el("table", {}, el("thead", {}, el("tr", {}, head.map(h => inline(h, el("th", {}))))),
-        el("tbody", {}, body.map(r => el("tr", {}, r.map(c => inline(c, el("td", {}))))))));
-      continue;
-    }
-    if (/^#{1,6} /.test(l)) { box.appendChild(inline(l.replace(/^#+ /, ""), el("h3", {}))); i++; continue; }
-    if (/^\s*([-*]|\d+\.) /.test(l)) {
-      const ul = el("ul", {});
-      while (i < lines.length && /^\s*([-*]|\d+\.) /.test(lines[i])) {
-        let item = lines[i++].replace(/^\s*([-*]|\d+\.) /, "");
-        while (i < lines.length && /^\s{2,}\S/.test(lines[i]) && !/^\s*([-*]|\d+\.) /.test(lines[i])) item += " " + lines[i++].trim();
-        ul.appendChild(inline(item, el("li", {})));
-      }
-      box.appendChild(ul); continue;
-    }
-    if (!l.trim()) { i++; continue; }
-    const buf = [l]; i++;
-    while (i < lines.length && lines[i].trim() && !/^\s*\|/.test(lines[i]) && !/^#{1,6} /.test(lines[i]) && !/^```/.test(lines[i]) && !/^\s*([-*]|\d+\.) /.test(lines[i])) buf.push(lines[i++]);
-    box.appendChild(inline(buf.join(" "), el("p", {})));
-  }
-  return box;
 }
 
 // -- header & render -----------------------------------------------------------
 function renderHeader() {
   document.getElementById("subtitle").textContent =
     (D.description ? D.description + " · " : "") + `Rendered ${D.generated.slice(0, 10)} on ${D.repo} main ${D.commit}.`;
-  const banner = document.getElementById("banner");
-  banner.textContent = D.banner || "";
-  banner.hidden = !D.banner;
 }
 function render(keepFocus) {
   const active = document.activeElement && document.activeElement.type === "search";

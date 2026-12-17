@@ -3,6 +3,5 @@ __pycache__/
 build/
 dist/
 .pytest_cache/
-# benchmarks/dashboard outputs (regenerate them; see its README)
-benchmarks/dashboard/history.json
+# benchmarks/dashboard/render.py output
 benchmarks/dashboard/dashboard.html

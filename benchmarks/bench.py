@@ -386,7 +386,6 @@ def dashboard_data(rows: list[dict[str, object]], env: dict, started: str) -> di
             "models": row["model_list"],
             "tokens": row["tokens"],
             "series": row["backend"],
-            "rev": None,
             "src": src,
         }
         if "error" in row:
@@ -406,19 +405,17 @@ def dashboard_data(rows: list[dict[str, object]], env: dict, started: str) -> di
         "schema": 1,
         "description": f"bench.py run {started[:10]} on {env['gpu']}, torch {env['torch']}, "
         f"Triton {env['triton']}, commit {env['commit']}",
-        "generated": started,
-        "commit": env["commit"],
         "sources": {
             src: {
                 "kind": "bench",
                 "label": "bench.py run",
                 "date": started[:10],
+                "started": started,
                 "environment": env,
                 "ops": sorted({row["op"] for row in rows}),
             }
         },
         "records": records,
-        "ratios": [],
     }
 
 
