@@ -27,6 +27,8 @@ lists the fixed dims of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/ple_hash_ids``). Needs T >= 3.
 """
 
 import enum
@@ -34,6 +36,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.ple_hash_ids import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -44,12 +49,18 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
+# Integer arithmetic, each token's ids computed alone; the document-start
+# scans are max scans, exact in any order.
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -130,7 +141,7 @@ def ple_hash_ids(
             grouped by n-gram length.
         head_offsets_N: Each hash head's first table row, ``[N]``, int64.
         eos_token_id: The EOS id; history never reaches back past an EOS.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         The table row of every token and hash head, ``[T, N]``, int64, with
@@ -138,15 +149,20 @@ def ple_hash_ids(
 
     Raises:
         ValueError: An unknown backend, a mode the backend doesn't support
-            (deterministic, batch invariant), or inputs it doesn't support.
+            (deterministic, batch invariant), or inputs it doesn't support
+            (``inductor_triton``: fewer than 3 tokens).
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_ple_hash_ids(
+    args = (
         input_ids_T,
         document_positions_T,
         multipliers_G,
         head_vocab_sizes_N,
         head_offsets_N,
-        eos_token_id=eos_token_id,
     )
+    if backend == Backend.NATIVE.value:
+        return native_ple_hash_ids(*args, eos_token_id=eos_token_id)
+    _NUMERICS[backend].check()
+    (hashes_TN,) = _INDUCTOR_TRITON_REGION(*args, eos_token_id=eos_token_id)
+    return hashes_TN
