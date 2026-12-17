@@ -263,7 +263,12 @@ def bench_op(
                 continue
             scalars = test.scalars(case)
             torch._dynamo.reset()
-            compiled = torch.compile(native, dynamic=False)
+            # The backward is timed by replaying autograd.grad with
+            # retain_graph=True, which a compiled backward that donates its
+            # saved buffers refuses; the flag applies when the call compiles.
+            compiled = torch._functorch.config.patch(donated_buffer=False)(
+                torch.compile(native, dynamic=False)
+            )
             for row in case_rows:
                 if row["backend"] == "torch.compile":
                     fn, kwargs = compiled, scalars
