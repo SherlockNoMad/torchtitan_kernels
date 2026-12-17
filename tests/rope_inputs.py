@@ -7,6 +7,7 @@
 """RoPE caches and position ids as torchtitan builds them, for the RoPE ops' tests."""
 
 import torch
+from torch._subclasses.fake_tensor import is_fake
 
 # The cache length: the run's max context length (seq_len).
 MAX_CONTEXT_LENGTH = 4096
@@ -38,7 +39,13 @@ def cos_sin_cache(rotary_dim: int) -> torch.Tensor:
 
 def packed_positions(num_tokens: int) -> torch.Tensor:
     """Position ids of a packed row, ``[T]`` int64: document chunks of random
-    length, each starting at a random position of its document."""
+    length, each starting at a random position of its document.
+
+    Under FakeTensorMode (the contract's inputs for dispatch, which reads only
+    sizes and strides) the ids are uninitialized: drawing the chunks reads
+    data, which fake tensors don't have."""
+    if is_fake(torch.empty(())):
+        return torch.empty(num_tokens, dtype=torch.int64, device="cuda")
     parts, total = [], 0
     while total < num_tokens:
         length = min(int(torch.randint(1, 200, ())), num_tokens - total)
