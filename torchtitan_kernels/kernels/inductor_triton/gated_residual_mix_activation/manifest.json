@@ -1,0 +1,24 @@
+{
+  "reference": "torchtitan_kernels.interfaces.gated_residual_mix_activation.native_gated_residual_mix_activation",
+  "inductor_config": {
+    "strict_pointwise": true,
+    "triton.prefer_nd_tiling": true
+  },
+  "decompositions": [],
+  "target": {
+    "gpu": "NVIDIA GB300",
+    "compute_capability": [
+      10,
+      3
+    ],
+    "triton": "3.9.0",
+    "torch": "2.17.0.dev20261215+cu132"
+  },
+  "specializations": {
+    "bf16": {
+      "file": "generated/bf16.py",
+      "sha256": "f0f3bad72e88b3f152248f430d0723bf5d640765ed77f4a989cd4566d602b0d5"
+    }
+  },
+  "tune_cases_sha256": "a2fe662f2abc03baa57228e2d69f7eb1689f44ad2c90ade14caa993504b12942"
+}
