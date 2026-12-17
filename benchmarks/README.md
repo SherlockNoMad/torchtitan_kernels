@@ -64,6 +64,18 @@ python benchmarks/bench.py --all --json run.json
 python benchmarks/dashboard/render.py run.json
 ```
 
+`--all` takes about 50 minutes on one GB300. On a machine with several
+identical idle GPUs, `--gpus N` splits a run across N of them. Each (op, token
+count) is a job, the longest first, run in a new process on the next free GPU,
+and the output is the run one GPU would give, in the same order:
+
+```bash
+python benchmarks/bench.py --all --gpus 4 --json run.json  # about 14 minutes on four GB300s
+```
+
+The longest job, swiglu at 256k tokens, takes about 11 minutes by itself, so
+more GPUs don't make `--all` much faster than that.
+
 ## Adding an op
 
 An op's test cases normally read `(num_tokens, dims)`, and then nothing is
