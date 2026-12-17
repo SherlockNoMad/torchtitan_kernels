@@ -1,0 +1,111 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""What the repo says about each op, for the dashboard: its interface's
+summary, torchtitan region and ``MODEL_DIMS``, whether its kernel is in this
+checkout, and the model family and model of every ``MODEL_DIMS`` key.
+"""
+
+import ast
+import re
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+PACKAGE = REPO_ROOT / "torchtitan_kernels"
+
+
+# -- ops --------------------------------------------------------------------
+
+
+def interface_ops() -> dict[str, dict]:
+    """Each interface in ``interfaces/README.md``'s table: its torchtitan
+    region, models, one-line summary and ``MODEL_DIMS``, and whether its
+    ``inductor_triton`` kernel is in this checkout."""
+    ops = {}
+    readme = (PACKAGE / "interfaces" / "README.md").read_text()
+    for m in re.finditer(
+        r"^\| \[`(\w+)`\]\(\w+\.py\) \| (.*?) \| (.*?) \| (.*?) \| (.*?) \|$",
+        readme,
+        re.M,
+    ):
+        name = m.group(1)
+        tree = ast.parse((PACKAGE / "interfaces" / f"{name}.py").read_text())
+        doc = (ast.get_docstring(tree) or "").strip().split("\n\n")[0]
+        model_dims = None
+        for node in tree.body:
+            target = getattr(node, "target", None) or (
+                node.targets[0] if isinstance(node, ast.Assign) else None
+            )
+            if isinstance(target, ast.Name) and target.id == "MODEL_DIMS":
+                try:
+                    model_dims = ast.literal_eval(node.value)
+                except ValueError:
+                    pass
+        ops[name] = dict(
+            region=re.sub(r"[`*]", "", m.group(2)),
+            models=m.group(3),
+            doc=" ".join(doc.split()),
+            model_dims=model_dims or {},
+            merged=(PACKAGE / "kernels" / "inductor_triton" / name).is_dir(),
+        )
+    return ops
+
+
+# -- models -----------------------------------------------------------------
+#
+# A MODEL_DIMS key reads "<family> <size>[ (TPn)][ <role>]", e.g. "Qwen3.6 27B
+# (TP4) k_norm": one shape a model runs the op at. Interfaces spell some
+# families several ways ("DeepSeek-V3"/"DeepSeek V3", "Qwen4-MoE"/"Qwen4");
+# _canon maps the spellings to one.
+
+_FAMILY_SPELLINGS = [  # canonical family, spellings (most specific first)
+    ("Qwen3.8 Flash Next", ["qwen3.8 flash next", "qwen3.8-flash-next"]),
+    ("Qwen4", ["qwen4-moe", "qwen4 moe", "qwen4"]),
+    ("Qwen3.8", ["qwen3.8"]),
+    ("Qwen3.6", ["qwen3.6"]),
+    ("Qwen3.5", ["qwen3.5"]),
+    ("Qwen3", ["qwen3"]),
+    ("DeepSeek V3", ["deepseek-v3", "deepseek v3"]),
+    ("DeepSeek V4", ["deepseek-v4", "deepseek v4"]),
+    ("Kimi K3.1", ["kimi k3.1"]),
+    ("Kimi K3", ["kimi k3"]),
+    ("Kimi K2.7", ["kimi k2.7"]),
+    ("Llama 3", ["llama 3"]),
+    ("Muse Glimmer", ["muse glimmer"]),
+    ("Muse Spark", ["muse spark"]),
+    ("gpt-oss", ["gpt-oss"]),
+    ("Inkling 2", ["inkling 2", "inkling2"]),
+    ("Flux", ["flux"]),
+]
+
+
+def _canon(text: str) -> str:
+    """Lowercase, one spelling per family, punctuation as spaces."""
+    s = " " + text.lower() + " "
+    for family, spellings in _FAMILY_SPELLINGS:
+        for sp in spellings:
+            s = re.sub(
+                rf"(?<![\w.]){re.escape(sp)}(?![\w.])", " " + family.lower() + " ", s
+            )
+    s = s.replace("-text", " ")
+    s = re.sub(r"[()\[\],·:;*`]", " ", s)
+    return " " + " ".join(s.split()) + " "
+
+
+def model_of_key(key: str) -> tuple[str, str] | None:
+    """``(family, model)`` of a MODEL_DIMS key: "Qwen3.6 27B (TP4) k_norm"
+    is ``("Qwen3.6", "Qwen3.6 27B")``. None for an unknown family (add its
+    spellings to ``_FAMILY_SPELLINGS``)."""
+    c = _canon(key).strip()
+    for family, _ in _FAMILY_SPELLINGS:
+        f = family.lower()
+        if c == f or c.startswith(f + " "):
+            rest = c[len(f) :].split()
+            size = rest[0] if rest and not rest[0].startswith("tp") else ""
+            # The size as the key writes it ("4B", "deepseek_v4_flash").
+            m = re.search(rf"\b({re.escape(size)})\b", key, re.I) if size else None
+            return family, f"{family} {m.group(1) if m else size}".strip()
+    return None

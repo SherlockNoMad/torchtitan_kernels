@@ -3,3 +3,5 @@ __pycache__/
 build/
 dist/
 .pytest_cache/
+# benchmarks/dashboard/render.py output
+benchmarks/dashboard/dashboard.html
