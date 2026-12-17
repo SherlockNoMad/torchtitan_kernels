@@ -26,6 +26,8 @@ the op; ``dilation`` is the n-gram size, 3 in every model.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/ple_conv``).
 """
 
 import enum
@@ -33,6 +35,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.ple_conv import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -43,6 +48,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -52,6 +58,11 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # The output and the gated and normed gradients are bitwise with native;
+    # the weight gradient, a sum over tokens, adds in Inductor's order.
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=True
     ),
 }
 
@@ -111,7 +122,7 @@ def ple_conv(
             int64; no gradient.
         conv_weight_C1W: The depthwise convolution's weight, ``[C, 1, W]``.
         dilation: The distance between taps, in tokens.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         ``gated_TC + silu(conv_TC)``, ``[T, C]`` in gated's dtype, forward and
@@ -123,6 +134,9 @@ def ple_conv(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_ple_conv(
-        gated_TC, normed_TC, document_positions_T, conv_weight_C1W, dilation=dilation
-    )
+    args = (gated_TC, normed_TC, document_positions_T, conv_weight_C1W)
+    if backend == Backend.NATIVE.value:
+        return native_ple_conv(*args, dilation=dilation)
+    _NUMERICS[backend].check()
+    (out_TC,) = _INDUCTOR_TRITON_REGION(*args, dilation=dilation)
+    return out_TC
