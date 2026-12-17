@@ -13,13 +13,16 @@ import torch
 
 from contract import OpContract
 from torchtitan_kernels.interfaces import ple_hash_ids as op
+from torchtitan_kernels.kernels.inductor_triton.ple_hash_ids import REGION
 
 # Both flavors' tokenizer.
 VOCAB_SIZE = 248320
 EOS_TOKEN_ID = 248044
 
-# (num_tokens, dims): every model's dims at a few token counts.
-CASES = [(t, dims) for dims in op.MODEL_DIMS.values() for t in (4096, 129, 2)]
+# (num_tokens, dims): every model's dims at a few token counts. inductor_triton
+# needs 3 or more, and runs 8192 or more on another specialization (split
+# scans), so the 16384-token case's batch splits cross that boundary.
+CASES = [(t, dims) for dims in op.MODEL_DIMS.values() for t in (16384, 4096, 129, 3)]
 
 
 class _CallMethod(torch.nn.Module):
@@ -39,6 +42,7 @@ class TestPleHashIds(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_ple_hash_ids)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
     NON_TOKEN_PRIMALS = (2, 3, 4)  # the module's buffers
 
@@ -71,15 +75,19 @@ class TestPleHashIds(OpContract, unittest.TestCase):
         ]
         return primals, [None]  # integer ids: no gradient
 
+    def unsupported_inputs(self, backend):
+        primals, _ = self.make_inputs((2, CASES[0][1]))
+        return [primals]
+
     def scalars(self, case):
         return {"eos_token_id": EOS_TOKEN_ID}
 
     def batch_splits(self, primals):
         # A token's ids depend on its document's earlier tokens: split at
-        # document starts.
+        # document starts (3 tokens or more, for inductor_triton).
         document_positions_T = primals[1]
         starts = (document_positions_T == 0).nonzero().flatten().tolist()
-        return [k for k in starts if 2 <= k < len(document_positions_T)]
+        return [k for k in starts if 3 <= k < len(document_positions_T)]
 
     def torchtitan_reference(self):
         from torchtitan.models.qwen3_8_flash_next.embedding import (

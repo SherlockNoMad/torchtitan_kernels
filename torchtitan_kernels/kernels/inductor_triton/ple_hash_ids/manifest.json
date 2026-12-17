@@ -1,0 +1,28 @@
+{
+  "reference": "torchtitan_kernels.interfaces.ple_hash_ids.native_ple_hash_ids",
+  "inductor_config": {
+    "strict_pointwise": true,
+    "triton.prefer_nd_tiling": true
+  },
+  "decompositions": [],
+  "target": {
+    "gpu": "NVIDIA GB300",
+    "compute_capability": [
+      10,
+      3
+    ],
+    "triton": "3.9.0",
+    "torch": "2.17.0.dev20261215+cu132"
+  },
+  "specializations": {
+    "int64": {
+      "file": "generated/int64.py",
+      "sha256": "79ef6645894e5bdb123d7683e15725a6ae1b9230ec404cb0af5058c7ebb0e5ef"
+    },
+    "int64_under_8k": {
+      "file": "generated/int64_under_8k.py",
+      "sha256": "439c3e312af3e9b0949db4fd9bcc73846a9e93c1d5a3c06a56a549db4efc2aa3"
+    }
+  },
+  "tune_cases_sha256": "0dbb60661834c584eeb5a7eb4a612eb887420a71f659e2e966847e81bccc4398"
+}
