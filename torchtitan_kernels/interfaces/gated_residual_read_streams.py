@@ -17,6 +17,9 @@ runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/gated_residual_read_streams``).
 """
 
 import enum
@@ -24,6 +27,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.gated_residual_read_streams import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -34,12 +40,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -71,7 +81,7 @@ def gated_residual_read_streams(
         read_logits_TC: The read gate logits, ``[T, C]`` (the up projection).
         x_norm_TC: The normalized residual streams, ``[T, C]``.
         num_streams: The number of residual streams S.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         ``mean_S(sigmoid(read_logits_TSD) * x_norm_TSD)``, ``[T, D]``,
@@ -84,4 +94,10 @@ def gated_residual_read_streams(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_gated_residual_read_streams(read_logits_TC, x_norm_TC, num_streams)
+    if backend == Backend.NATIVE.value:
+        return native_gated_residual_read_streams(
+            read_logits_TC, x_norm_TC, num_streams
+        )
+    _NUMERICS[backend].check()
+    (read_TD,) = _INDUCTOR_TRITON_REGION(read_logits_TC, x_norm_TC, num_streams)
+    return read_TD
