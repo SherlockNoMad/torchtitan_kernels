@@ -239,6 +239,7 @@ def bench_op(
     op_module = importlib.import_module(f"torchtitan_kernels.interfaces.{op_name}")
     test = _test_case(op_name)
     native = type(test).NATIVE
+    compile_options = dict(type(test).COMPILE_OPTIONS)
     # native, then torch.compile, then the op's other backends.
     names = ["native", "torch.compile"]
     names += [b.value for b in type(test).BACKEND if b.value != "native"]
@@ -258,6 +259,11 @@ def bench_op(
                     "tokens": num_tokens,
                     "backend": name,
                 }
+                | (
+                    {"compile_options": compile_options}
+                    if name == "torch.compile"
+                    else {}
+                )
                 for name in names
             ]
             rows += case_rows
@@ -272,8 +278,10 @@ def bench_op(
             # The backward is timed by replaying autograd.grad with
             # retain_graph=True, which a compiled backward that donates its
             # saved buffers refuses; the flag applies when the call compiles.
+            # With the Inductor options the op's kernel needs for its
+            # numerics (tests/contract.py, COMPILE_OPTIONS), if any.
             compiled = torch._functorch.config.patch(donated_buffer=False)(
-                torch.compile(native, dynamic=False)
+                torch.compile(native, dynamic=False, options=compile_options or None)
             )
             for row in case_rows:
                 if row["backend"] == "torch.compile":

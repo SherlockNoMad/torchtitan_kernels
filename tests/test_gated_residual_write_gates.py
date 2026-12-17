@@ -30,6 +30,8 @@ class TestGatedResidualWriteGates(OpContract, unittest.TestCase):
     get_numerics = staticmethod(op.get_numerics)
     REGION = REGION
     CASES = CASES
+    # The kernel computes as eager does; default torch.compile doesn't.
+    COMPILE_OPTIONS = {"strict_pointwise": True}
 
     def model_case(self, model, dims, num_tokens):
         return (num_tokens, dims["S"])

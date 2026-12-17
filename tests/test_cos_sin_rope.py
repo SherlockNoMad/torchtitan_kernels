@@ -55,6 +55,8 @@ class TestCosSinRoPE(OpContract, unittest.TestCase):
     get_numerics = staticmethod(op.get_numerics)
     REGION = REGION
     CASES = CASES
+    # The kernel computes as eager does; default torch.compile doesn't.
+    COMPILE_OPTIONS = {"strict_pointwise": True}
     NON_TOKEN_PRIMALS = (3,)  # the cache, indexed by position
 
     def slice_tokens(self, tensors, k):
