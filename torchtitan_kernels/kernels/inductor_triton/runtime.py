@@ -73,13 +73,16 @@ import json
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from types import ModuleType
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 import torch
 import triton
 from torch._subclasses.fake_tensor import is_fake
 from triton import knobs
 from triton.runtime.driver import driver
+
+if TYPE_CHECKING:
+    from torchtitan_kernels.interfaces.numerics import Numerics
 
 _GENERATE = "torchtitan_kernels.kernels.inductor_triton.generate"
 _MAX_Y_GRID = 65535  # torch._inductor.runtime.runtime_utils.get_max_y_grid
@@ -748,6 +751,20 @@ class FrozenRegion:
         )
         self._target_checked = False
         self._specialization_cache: dict[tuple[Any, ...], str] = {}
+
+    def numerics(self, specialization: str) -> "Numerics":
+        """The numerics ``specialization`` declares, for every input it can
+        run: its entry in the recipe's ``SPECIALIZATION_NUMERICS``, else the
+        recipe's ``NUMERICS`` (the backend's, which every specialization
+        guarantees)."""
+        if specialization not in self.specializations:
+            raise ValueError(
+                f"{self.package} has no specialization {specialization!r}; "
+                f"available: {sorted(self.specializations)}"
+            )
+        recipe = importlib.import_module(f"{self.package}.recipe")
+        own = getattr(recipe, "SPECIALIZATION_NUMERICS", {})
+        return own.get(specialization, recipe.NUMERICS)
 
     def _check_target(self) -> None:
         if self._target_checked:
