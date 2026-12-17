@@ -19,6 +19,7 @@ from rope_inputs import (
     packed_positions,
 )
 from torchtitan_kernels.interfaces import qwen3_8_flash_next_rope as op
+from torchtitan_kernels.kernels.inductor_triton.qwen3_8_flash_next_rope import REGION
 
 MROPE_SECTION = (11, 11, 10)
 
@@ -42,8 +43,21 @@ class TestQwen38FlashNextRoPE(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_qwen3_8_flash_next_rope)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
     NON_TOKEN_PRIMALS = (3,)  # the cache, indexed by position
+
+    def slice_tokens(self, tensors, k):
+        # Copies with the same strides: a k-token batch's query and key are
+        # also the first R channels of wider heads, which a dense copy loses.
+        return [
+            torch.empty_strided(
+                t[:k].shape, t.stride(), dtype=t.dtype, device=t.device
+            ).copy_(t[:k])
+            if isinstance(t, torch.Tensor)
+            else t
+            for t in tensors
+        ]
 
     def model_case(self, model, dims, num_tokens):
         return (num_tokens, model, dims, "text")
@@ -71,6 +85,51 @@ class TestQwen38FlashNextRoPE(OpContract, unittest.TestCase):
 
     def scalars(self, case):
         return {"mrope_section": MROPE_SECTION}
+
+    def test_int64_indexing(self):
+        # Shapes only: meta tensors. At 1M tokens the attention's 256-wide
+        # query heads span 2^31 elements, past the int32 specializations'
+        # guards; the indexer's stay under 2^31.
+        num_tokens = 2**20
+        kw = dict(device="meta", dtype=torch.bfloat16)
+        cache_PC = torch.empty(MAX_CONTEXT_LENGTH, 128, device="meta")
+        for name, dims in op.MODEL_DIMS.items():
+            width = 256 if name.endswith("attention") else 128
+            query = torch.empty(num_tokens, dims["N"], width, **kw)[..., :64]
+            key = None
+            if "K" in dims:
+                key = torch.empty(num_tokens, dims["K"], width, **kw)[..., :64]
+            # "... attention", "... indexer query", "... indexer key".
+            site = "_".join(name.split()[-2:]) if "indexer" in name else "attention"
+            suffix = "_int64_indexing" if width == 256 else ""
+            for shape, positions in [
+                ((num_tokens,), "text"),
+                ((num_tokens, 3), "multimodal"),
+            ]:
+                with self.subTest(model=name, positions=positions):
+                    primals = [
+                        query,
+                        key,
+                        torch.empty(shape, device="meta", dtype=torch.int64),
+                        cache_PC,
+                    ]
+                    self.assertEqual(
+                        REGION.specialization(primals, mrope_section=MROPE_SECTION),
+                        f"bf16_{site}_{positions}{suffix}",
+                    )
+
+    def unsupported_inputs(self, backend):
+        name = "Qwen4 35B-A3B attention"
+        case = (64, name, op.MODEL_DIMS[name], "text")
+        query_TNR, key_TKR, positions_T, cache_PC = self.make_inputs(case)[0]
+        positions_T4 = torch.zeros(64, 4, device="cuda", dtype=torch.int64)
+        return [
+            [query_TNR, key_TKR, None, cache_PC],
+            [query_TNR, key_TKR, positions_T4, cache_PC],
+            [query_TNR, key_TKR, positions_T.int(), cache_PC],
+            # Inductor compiles each symbolic size as >= 2.
+            self.make_inputs((1, *case[1:]))[0],
+        ]
 
     def torchtitan_reference(self):
         from torchtitan.models.qwen3_8_flash_next.attention import MRoPE

@@ -39,6 +39,11 @@ by call site; every flavor's ``mrope_section`` is ``[11, 11, 10]``.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/qwen3_8_flash_next_rope``).
+      Needs ``positions`` (``[T]`` or ``[T, 3]``), which torchtitan's models
+      pass.
 """
 
 import enum
@@ -47,6 +52,9 @@ from collections.abc import Sequence
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.qwen3_8_flash_next_rope import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor and call site, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -63,12 +71,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -170,7 +182,7 @@ def qwen3_8_flash_next_rope(
             has no inverse rotation.
         mrope_section: How many of the R / 2 frequencies follow each of the
             temporal, height and width positions (``MRoPE.Config``'s).
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         The rotated query ``[T, N, R]`` if ``key_TKR`` is ``None``, else the
@@ -180,12 +192,26 @@ def qwen3_8_flash_next_rope(
 
     Raises:
         ValueError: An unknown backend, a mode the backend doesn't support
-            (deterministic, batch invariant), inputs it doesn't support, or
-            2D positions that are not ``[T, 3]``.
+            (deterministic, batch invariant), inputs it doesn't support
+            (``inductor_triton``: no ``positions``), or 2D positions that are
+            not ``[T, 3]``.
         NotImplementedError: ``inverse``, as torchtitan raises.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
+    if backend != Backend.NATIVE.value:
+        _NUMERICS[backend].check()
+        if inverse:
+            raise NotImplementedError("MRoPE does not support inverse rotation")
+        if positions is None:
+            raise ValueError(
+                f"The {backend} backend needs positions; torchtitan's models pass "
+                "them."
+            )
+        outputs = _INDUCTOR_TRITON_REGION(
+            query_TNR, key_TKR, positions, cache_PC, mrope_section=mrope_section
+        )
+        return outputs[0] if key_TKR is None else (outputs[0], outputs[1])
     return native_qwen3_8_flash_next_rope(
         query_TNR,
         key_TKR,
