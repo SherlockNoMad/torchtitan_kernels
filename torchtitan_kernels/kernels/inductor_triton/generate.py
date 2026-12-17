@@ -1213,6 +1213,30 @@ def _relocated(value: Any, device: str) -> Any:
     return view.detach().requires_grad_(value.requires_grad)
 
 
+def _seeded_randn_like(tensors: list[torch.Tensor]) -> list[torch.Tensor]:
+    """A standard normal tensor on the GPU like each of ``tensors``, the same
+    for the same layouts: _verify rebuilds the tangents from theirs."""
+    torch.manual_seed(1)
+    return [torch.randn_like(t, device="cuda") for t in tensors]
+
+
+# Bytes of a tensor _digest copies to the host at a time.
+_DIGEST_CHUNK_BYTES = 256 * 2**20
+
+
+def _digest(tensor: torch.Tensor) -> str:
+    """sha256 of ``tensor``'s dtype, sizes and elements' bytes in row-major
+    order, copied to the host a chunk at a time: equal digests mean bitwise
+    equal tensors."""
+    digest = hashlib.sha256(f"{tensor.dtype} {tuple(tensor.shape)}".encode())
+    # reshape first: a reduction's [N, 1] output can have strides (1, N),
+    # which contiguous() keeps and a byte view rejects.
+    data = tensor.detach().reshape(-1).contiguous().view(torch.uint8)
+    for chunk in data.split(_DIGEST_CHUNK_BYTES):
+        digest.update(chunk.cpu().numpy())
+    return digest.hexdigest()
+
+
 def _generate_specialization(
     recipe: ModuleType,
     compiled: Any,
@@ -1252,7 +1276,7 @@ def _generate_specialization(
 
     def run() -> Any:
         outputs = _as_tuple(compiled(*args, **kwargs))
-        tangents = [torch.randn_like(o) for o in outputs if o.requires_grad]
+        tangents = _seeded_randn_like([o for o in outputs if o.requires_grad])
         return outputs, tangents, _grads(outputs, primals, tangents)
 
     CompiledFxGraph.__call__ = recording_call
@@ -1303,11 +1327,12 @@ def _generate_specialization(
     path = out_dir / f"{spec}.py"
     shape_env = shape_envs[0]
 
-    # The reference's arguments on the CPU, for render() (it reads their
-    # layouts and scalars, and runs again after tuning) and _verify: every
-    # specialization's tensors on the GPU at once (tens of GB each for an
-    # int64-indexed one) don't fit.
-    cpu_args = [_relocated(a, "cpu") for a in args]
+    # The reference's arguments as meta tensors, for render() (it reads their
+    # layouts and scalars, and runs again after tuning) and main's dispatch
+    # check. _verify rebuilds the inputs from the case and compares digests:
+    # every specialization's tensors kept until then (tens of GB each for an
+    # int64-indexed one) fit neither the GPU nor the host.
+    layout_args = [_relocated(a, "meta") for a in args]
     outputs_require_grad = [o.requires_grad for o in outputs]
 
     def render() -> str:
@@ -1317,7 +1342,7 @@ def _generate_specialization(
             forward,
             backward,
             primal_names,
-            cpu_args,
+            layout_args,
             kwargs,
             outputs_require_grad,
             shape_env,
@@ -1346,10 +1371,10 @@ def _generate_specialization(
         "kernels": forward.kernels + ([] if backward is None else backward.kernels),
         "render": render,
         "reference": {
-            "args": cpu_args,
+            "args": layout_args,
             "kwargs": kwargs,
-            "tangents": [_relocated(t, "cpu") for t in tangents],
-            "values": [w.detach().cpu() for w in want],
+            "tangents": [_relocated(t, "meta") for t in tangents],
+            "digests": [_digest(w) for w in want],
         },
     }
 
@@ -1846,20 +1871,17 @@ def _verify(
     kernel = importlib.import_module(package)
     kernel.REGION.load()  # the manifest this run wrote
     for spec, result in results.items():
-        # One specialization's reference on the GPU at a time.
+        # One specialization's inputs at a time, rebuilt as
+        # _generate_specialization built them.
         ref = result["reference"]
-        frozen = _forward_backward(
-            kernel.REGION,
-            [_relocated(a, "cuda") for a in ref["args"]],
-            ref["kwargs"],
-            [_relocated(t, "cuda") for t in ref["tangents"]],
-        )
-        if not all(
-            torch.equal(f, w.cuda()) for f, w in zip(frozen, ref["values"], strict=True)
-        ):
+        torch.manual_seed(0)
+        args, kwargs = _reference_args(recipe, result["case"])
+        tangents = _seeded_randn_like(ref["tangents"])
+        frozen = _forward_backward(kernel.REGION, args, kwargs, tangents)
+        if [_digest(f) for f in frozen] != ref["digests"]:
             raise SystemExit(f"{spec}: kernel differs from the compiled reference")
         print(f"  {spec}: bitwise with the compiled reference")
-        del frozen
+        del args, tangents, frozen
     cases = [r["case"] for r in results.values()] + list(recipe.VERIFY_CASES)
     mismatches = []
     for i, case in enumerate(cases):
