@@ -1,0 +1,63 @@
+{
+  "reference": "torchtitan_kernels.interfaces.complex_rope.native_complex_rope",
+  "inductor_config": {
+    "strict_pointwise": true,
+    "triton.prefer_nd_tiling": true
+  },
+  "decompositions": [],
+  "target": {
+    "gpu": "NVIDIA GB300",
+    "compute_capability": [
+      10,
+      3
+    ],
+    "triton": "3.9.0",
+    "torch": "2.17.0.dev20261215+cu132"
+  },
+  "specializations": {
+    "bf16": {
+      "file": "generated/bf16.py",
+      "sha256": "34bffac20d3af69dd0de5abd37385730e86a809bd829c9395bc4d0e44012c7d7"
+    },
+    "bf16_int64_indexing": {
+      "file": "generated/bf16_int64_indexing.py",
+      "sha256": "bc5bff13ad984147a18738f13bad93af8046e410fe6d67a0c82c3bc393a667a6"
+    },
+    "bf16_one_kv_head": {
+      "file": "generated/bf16_one_kv_head.py",
+      "sha256": "588cfb56f48549e1bc6314ab9a3242e2a1a43602c010cfe7e80959ff0257405f"
+    },
+    "bf16_rows": {
+      "file": "generated/bf16_rows.py",
+      "sha256": "498f9113cef393d82e6eab9edb4107f6926067ffe306157c9ee3186ebf3f59cf"
+    },
+    "bf16_rows_int64_indexing": {
+      "file": "generated/bf16_rows_int64_indexing.py",
+      "sha256": "2764383210276c3d8342a0ff334d516e7a50f88567f8cbb9226e3cee59abf7a9",
+      "compile_case_sha256": "d7a6f9bec03fb946377c94e16de044aaedb65db5b80bf41cc3c1df018c1b6cb5"
+    },
+    "bf16_query_rows": {
+      "file": "generated/bf16_query_rows.py",
+      "sha256": "b3990704c4dbcd7f7af9bb4a3dc712b9e1ac335ec810f2c4ab0002ce8bff9169"
+    },
+    "bf16_query_rows_int64_indexing": {
+      "file": "generated/bf16_query_rows_int64_indexing.py",
+      "sha256": "8d00dd2d80671586b71535dba1b8e3335de75a3c488a3ef070b55d934c1999e4",
+      "compile_case_sha256": "4427b94f06ae2b0a67965cdf052bc04e1160ec96e7d3d83b9c49f35493271787"
+    },
+    "bf16_query_rows_inverse": {
+      "file": "generated/bf16_query_rows_inverse.py",
+      "sha256": "d4889a1bbe28a77c48c8538480705b4d1dfa519e783a71fcacefead8b2681ae3"
+    },
+    "bf16_query_rows_inverse_int64_indexing": {
+      "file": "generated/bf16_query_rows_inverse_int64_indexing.py",
+      "sha256": "29a8bc91ba69bd5ad3eb4273ce6b53de7d7d3a1e83431e202c07768939d5c7d3",
+      "compile_case_sha256": "8b10e8377500435b8093b4cbb699bbf006c0d1c00699f0a4a106081f122def30"
+    },
+    "bf16_query_rows_one_head": {
+      "file": "generated/bf16_query_rows_one_head.py",
+      "sha256": "e9ccd1f094eb9ed5db1aa380a6af11f3c98dfaced90e051008d6becab6569740"
+    }
+  },
+  "tune_cases_sha256": "d4ee913fda102becc8dcea7a8d6fd4341cc9e6b8a6bbda331f9dea4c3ff5d466"
+}

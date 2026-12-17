@@ -26,6 +26,10 @@ the op, by call site where one model calls it with different dims.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/complex_rope``). Needs
+      ``positions_T``, which torchtitan's models pass.
 """
 
 import enum
@@ -33,6 +37,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.complex_rope import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, call site, and observed tensor parallelism.
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -69,12 +76,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -136,7 +147,7 @@ def complex_rope(
         cache_PF: The complex64 RoPE cache, ``[P, R / 2]``: ``cis`` of each
             position's angles.
         inverse: Rotate by the opposite angles (the conjugate cache).
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         The rotated query ``[T, N, R]`` if ``key_TKR`` is ``None``, else the
@@ -150,6 +161,12 @@ def complex_rope(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_complex_rope(
+    if backend == Backend.NATIVE.value:
+        return native_complex_rope(
+            query_TNR, key_TKR, positions_T, cache_PF, inverse=inverse
+        )
+    _NUMERICS[backend].check()
+    outputs = _INDUCTOR_TRITON_REGION(
         query_TNR, key_TKR, positions_T, cache_PF, inverse=inverse
     )
+    return outputs[0] if key_TKR is None else outputs
