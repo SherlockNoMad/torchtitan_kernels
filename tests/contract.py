@@ -33,14 +33,36 @@ per-head parameters), which are passed whole and whose gradients, sums over
 every token, aren't compared. An op that mixes tokens within a sequence
 overrides ``batch_splits`` to split at sequence boundaries; an op whose token
 dim isn't dim 0 overrides ``slice_tokens``.
+
+A larger batch can dispatch to another ``inductor_triton`` specialization (an
+int64-indexed copy). For each model, the specializations its case reaches at
+256 to 2^31 tokens (``model_case`` on fake inputs) each run the 256-token
+case and must match the one it dispatches to. When ``make_inputs`` can't
+build fake inputs, every specialization that fits the 256-token case runs it.
+A reduction that adds in another order shows in a few tokens of 256 and can
+hide at 2.
 """
 
 import importlib
 import importlib.util
+from unittest import mock
 
 import torch
+from torch._subclasses.fake_tensor import (
+    DataDependentOutputException,
+    DynamicOutputShapeException,
+    FakeTensorMode,
+    UnsupportedOperatorException,
+)
 
 HAS_TORCHTITAN = importlib.util.find_spec("torchtitan") is not None
+# make_inputs that builds inputs from data (lengths, indices) can't run on
+# fake tensors.
+_FAKE_ERRORS = (
+    DataDependentOutputException,
+    DynamicOutputShapeException,
+    UnsupportedOperatorException,
+)
 
 
 def as_tuple(outputs):
@@ -132,6 +154,38 @@ class OpContract:
     def _op(self, *primals, **kwargs):
         return type(self).OP(*primals, **kwargs)
 
+    def _token_results(self, primals, results):
+        # forward_backward returns the outputs, then one gradient per primal
+        # that requires grad, in order; keep outputs and token-indexed
+        # gradients.
+        grad_is_token = [
+            i not in self.NON_TOKEN_PRIMALS
+            for i, p in enumerate(primals)
+            if isinstance(p, torch.Tensor) and p.requires_grad
+        ]
+        keep = [True] * (len(results) - len(grad_is_token)) + grad_is_token
+        return [r for r, kept in zip(results, keep) if kept]
+
+    def _specializations_as_tokens_grow(self, model, dims):
+        """The specializations ``REGION`` dispatches ``model``'s case to at
+        256, 512, ..., 2^31 tokens, from fake inputs (dispatch reads only sizes
+        and strides); None if ``make_inputs`` can't build fake ones."""
+        region, specs = type(self).REGION, []
+        for num_tokens in (2**i for i in range(8, 32)):
+            case = self.model_case(model, dims, num_tokens)
+            try:
+                with FakeTensorMode():
+                    primals, _ = self.make_inputs(case)
+            except _FAKE_ERRORS:
+                return None
+            try:
+                spec = region.specialization(primals, **self.scalars(case))
+            except ValueError:  # no specialization runs this many tokens
+                break
+            if spec not in specs:
+                specs.append(spec)
+        return specs
+
     # -- checks -------------------------------------------------------------
 
     def test_model_cases(self):
@@ -200,20 +254,6 @@ class OpContract:
             primals, tangents = self.make_inputs(case)
             kw = self.scalars(case)
             is_token = [i not in self.NON_TOKEN_PRIMALS for i in range(len(primals))]
-            # forward_backward returns the outputs, then one gradient per
-            # primal that requires grad, in order; keep outputs and
-            # token-indexed gradients.
-            grad_is_token = [
-                token
-                for p, token in zip(primals, is_token)
-                if isinstance(p, torch.Tensor) and p.requires_grad
-            ]
-
-            def compared(results):
-                num_outputs = len(results) - len(grad_is_token)
-                keep = [True] * num_outputs + grad_is_token
-                return [r for r, kept in zip(results, keep) if kept]
-
             for backend in backends:
                 batch = forward_backward(
                     self._op, primals, tangents, backend=backend, **kw
@@ -232,8 +272,47 @@ class OpContract:
                             **kw,
                         )
                         self.assert_bitwise(
-                            compared(alone), self.slice_tokens(compared(batch), k)
+                            self._token_results(primals, alone),
+                            self.slice_tokens(self._token_results(primals, batch), k),
                         )
+
+    def test_batch_invariant_across_specializations(self):
+        # A larger batch of the same model can dispatch to another
+        # specialization (an int64-indexed copy); each token's results must
+        # not change. Run each model's 256-token case through every
+        # specialization its case reaches as the tokens grow.
+        region = type(self).REGION
+        if region is None or "inductor_triton" not in self._backends(
+            "is_batch_invariant"
+        ):
+            self.skipTest("inductor_triton doesn't claim batch invariance")
+        model_dims = importlib.import_module(type(self).OP.__module__).MODEL_DIMS
+        cases = {}
+        for model, dims in model_dims.items():
+            cases.setdefault(repr(self.model_case(model, dims, 256)), (model, dims))
+        for model, dims in cases.values():
+            case = self.model_case(model, dims, 256)
+            primals, tangents = self.make_inputs(case)
+            kw = dict(self.scalars(case), backend="inductor_triton")
+            fitting = region.fitting_specializations(primals, **self.scalars(case))
+            specs = self._specializations_as_tokens_grow(model, dims)
+            if specs is None:  # can't tell which ones grow; check all that fit
+                specs = fitting
+            # A larger batch can also change the scalars or layout (e.g.
+            # fp32_to_bf16_split stacks columns once the tokens outnumber the
+            # rows); specializations reached only that way can't run this case.
+            specs = [spec for spec in specs if spec in fitting]
+            dispatched = region.specialization(primals, **self.scalars(case))
+            want = self._token_results(
+                primals, forward_backward(self._op, primals, tangents, **kw)
+            )
+            for spec in specs:
+                if spec == dispatched:
+                    continue
+                forced = mock.patch.object(region, "specialization", return_value=spec)
+                with self.subTest(model=model, specialization=spec), forced:
+                    got = forward_backward(self._op, primals, tangents, **kw)
+                    self.assert_bitwise(self._token_results(primals, got), want)
 
     def test_inductor_triton_opcheck(self):
         region = type(self).REGION
