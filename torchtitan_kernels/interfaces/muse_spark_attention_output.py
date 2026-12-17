@@ -21,6 +21,9 @@ the fixed dims of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/muse_spark_attention_output``).
 """
 
 import enum
@@ -28,6 +31,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.muse_spark_attention_output import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, including observed tensor-parallel cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -39,6 +45,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -46,6 +53,10 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # The norm's mean square adds in Inductor's order; each head alone.
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=True
     ),
 }
 
@@ -86,7 +97,8 @@ def muse_spark_attention_output(
         output_gate_TO: The output gate logits, ``[T, N * H]``, or ``None``
             for no gate.
         norm_eps: The output RMSNorm's epsilon.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"`` (``norm_eps=1e-5``
+            only).
 
     Returns:
         ``rms_norm(output_TNH).reshape(T, N * H) * sigmoid(output_gate_TO)``,
@@ -99,6 +111,12 @@ def muse_spark_attention_output(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_muse_spark_attention_output(
+    if backend == Backend.NATIVE.value:
+        return native_muse_spark_attention_output(
+            output_TNH, output_gate_TO, norm_eps=norm_eps
+        )
+    _NUMERICS[backend].check()
+    (output_TO,) = _INDUCTOR_TRITON_REGION(
         output_TNH, output_gate_TO, norm_eps=norm_eps
     )
+    return output_TO
