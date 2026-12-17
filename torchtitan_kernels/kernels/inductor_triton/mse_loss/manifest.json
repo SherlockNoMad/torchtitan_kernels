@@ -1,0 +1,29 @@
+{
+  "reference": "torchtitan_kernels.interfaces.mse_loss.native_mse_loss",
+  "inductor_config": {
+    "strict_pointwise": true,
+    "triton.prefer_nd_tiling": true
+  },
+  "decompositions": [],
+  "target": {
+    "gpu": "NVIDIA GB300",
+    "compute_capability": [
+      10,
+      3
+    ],
+    "triton": "3.9.0",
+    "torch": "2.17.0.dev20261215+cu132"
+  },
+  "specializations": {
+    "bf16": {
+      "file": "generated/bf16.py",
+      "sha256": "fe0885186a54011b240287903c25bf35829482ed2b16e56a9664c70c076f8b8c"
+    },
+    "bf16_any_shape": {
+      "file": "generated/bf16_any_shape.py",
+      "sha256": "74202638a57efc692e75f7c54f97f6421f99a3bed38bbcc4bd8382447baf52db",
+      "compile_case_sha256": "339d2ddba0e6ba7fa0611cd3dba674b05c7456376051b3749e56fb51c86a0a7e"
+    }
+  },
+  "tune_cases_sha256": "df3f8574c1a666cbc3e9177276641bf524b3ac116ab71c92bd6a52acca2fca61"
+}
