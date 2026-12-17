@@ -17,6 +17,8 @@ runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/gated_residual_add_residuals``).
 """
 
 import enum
@@ -24,6 +26,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.gated_residual_add_residuals import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -34,6 +39,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -41,6 +47,14 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # The output and the update and residual gradients are bitwise with
+    # native. write_TS's gradient sums over D in Inductor's order, and the
+    # int64-indexed specialization (2^31 elements and up) sums in another
+    # order than the int32 one, so a sequence's write gradient can change with
+    # the batch it runs in.
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=False
     ),
 }
 
@@ -71,7 +85,7 @@ def gated_residual_add_residuals(
         update_TD: The block's update, ``[T, D]``.
         residual_TC: The residual streams, ``[T, C]``.
         write_TS: The per-stream write gates, ``[T, S]``.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         ``residual_TSD + write_TS * update_TD`` flattened to ``[T, C]``,
@@ -84,4 +98,8 @@ def gated_residual_add_residuals(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_gated_residual_add_residuals(update_TD, residual_TC, write_TS)
+    if backend == Backend.NATIVE.value:
+        return native_gated_residual_add_residuals(update_TD, residual_TC, write_TS)
+    _NUMERICS[backend].check()
+    (out_TC,) = _INDUCTOR_TRITON_REGION(update_TD, residual_TC, write_TS)
+    return out_TC
