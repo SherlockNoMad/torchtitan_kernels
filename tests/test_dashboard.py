@@ -81,6 +81,20 @@ class TestModels(unittest.TestCase):
             for key in info["model_dims"]:
                 self.assertIsNotNone(meta.model_of_key(key), f"{op}: {key}")
 
+    def test_declared_numerics(self):
+        ops = meta.interface_ops()
+        # swiglu's kernel claims all three; mse_loss's sums in its own order.
+        self.assertEqual(
+            ops["swiglu"]["numerics"]["inductor_triton"],
+            dict(is_deterministic=True, is_bitwise=True, is_batch_invariant=True),
+        )
+        self.assertFalse(ops["mse_loss"]["numerics"]["inductor_triton"]["is_bitwise"])
+        # Every backend of every interface declares all three.
+        for op, info in ops.items():
+            self.assertIn("native", info["numerics"], op)
+            for backend, claims in info["numerics"].items():
+                self.assertEqual(set(claims), set(meta.NUMERICS), f"{op} {backend}")
+
 
 class TestRenderBenchJson(unittest.TestCase):
     def setUp(self):
