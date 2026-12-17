@@ -1804,6 +1804,14 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    # No cached bytecode for the modules this run imports: tuning imports each
+    # generated module, then rewrites it with the tuned configs, and Python
+    # reuses a .pyc whose recorded source mtime (in whole seconds) and size
+    # match the file. A rewrite within the same second that only changes a
+    # config (XBLOCK=32, YBLOCK=32 -> XBLOCK=512, YBLOCK=4) keeps both, and
+    # the next import would run the old config.
+    sys.dont_write_bytecode = True
+
     # An empty Inductor cache, so every kernel is compiled and loaded in this
     # process (where its launch config can be read), and no cached graph was
     # compiled with other DECOMPOSITIONS (the cache key doesn't include them).
