@@ -1,0 +1,77 @@
+{
+  "reference": "torchtitan_kernels.interfaces.microbatch_load_balance_local_stats.native_microbatch_load_balance_local_stats",
+  "inductor_config": {
+    "triton.prefer_nd_tiling": true
+  },
+  "decompositions": [],
+  "target": {
+    "gpu": "NVIDIA GB300",
+    "compute_capability": [
+      10,
+      3
+    ],
+    "triton": "3.9.0",
+    "torch": "2.17.0.dev20261215+cu132"
+  },
+  "specializations": {
+    "fp32_padded_64_experts_32k_tokens": {
+      "file": "generated/fp32_padded_64_experts_32k_tokens.py",
+      "sha256": "2f2b6f4fd92ed96d392a1300faf17a49e8a3a09749828a08d7f7c51eb74511d0"
+    },
+    "fp32_padded_64_experts": {
+      "file": "generated/fp32_padded_64_experts.py",
+      "sha256": "2bcf765dbec52011ec01f11ed3e03f2860f92719a3b348132bef8f3874e90f2d"
+    },
+    "fp32_padded_160_experts_32k_tokens": {
+      "file": "generated/fp32_padded_160_experts_32k_tokens.py",
+      "sha256": "7fdb7626493fb0e6c63610e356e4c5bee8b7f18c08a476ac9dd56e23318c1dd1"
+    },
+    "fp32_padded_160_experts": {
+      "file": "generated/fp32_padded_160_experts.py",
+      "sha256": "ac086f12461a56875729ca72db2702b477503ed7f9ed1447c3e93c3246e81eb0"
+    },
+    "fp32_padded_256_experts_32k_tokens": {
+      "file": "generated/fp32_padded_256_experts_32k_tokens.py",
+      "sha256": "de6cd4182780a746ce814bea18b0e93ea6a47f989dba7340a9fc736ba1790710"
+    },
+    "fp32_padded_256_experts": {
+      "file": "generated/fp32_padded_256_experts.py",
+      "sha256": "84869d83d8279e77ead935f34a46d2616f0b80f6eef5db64ce9e0fdf627abe3b"
+    },
+    "fp32_padded": {
+      "file": "generated/fp32_padded.py",
+      "sha256": "d77e8044a2eb84b7b68cc025b9584d79ff2d112c08ff9e29c2d319c6d200e005",
+      "compile_case_sha256": "4b6e9ccab7a455d702f6b38137632af741d90f220e3a60965623321ad892cbc0"
+    },
+    "fp32_64_experts_32k_tokens": {
+      "file": "generated/fp32_64_experts_32k_tokens.py",
+      "sha256": "f542beafa46387977d35a15bc8e49b9dda5306abe593251a4a6c57c0a84ffb5c"
+    },
+    "fp32_64_experts": {
+      "file": "generated/fp32_64_experts.py",
+      "sha256": "c5e140256f37c09ddc60f078ec03b6d5f693d8394f36343eb425f82e4e07f5b5"
+    },
+    "fp32_160_experts_32k_tokens": {
+      "file": "generated/fp32_160_experts_32k_tokens.py",
+      "sha256": "48bf8a53a4b85330ff1ecb8bf2d20b706fe0487690e92e9e04f59e131949cc45"
+    },
+    "fp32_160_experts": {
+      "file": "generated/fp32_160_experts.py",
+      "sha256": "8013671323ae24b864caadda9add02eb4e6c08b763988249d97e275cb490c7a8"
+    },
+    "fp32_256_experts_32k_tokens": {
+      "file": "generated/fp32_256_experts_32k_tokens.py",
+      "sha256": "53a98396568fca17e268da79a54f11a2c5403f96c95e72f6213989f644776835"
+    },
+    "fp32_256_experts": {
+      "file": "generated/fp32_256_experts.py",
+      "sha256": "3d2473d6814e3f17a600365ee1e26e6d7dd8a9a54087c0a95742b9f09c2292f5"
+    },
+    "fp32": {
+      "file": "generated/fp32.py",
+      "sha256": "205b77bc18eb6191e4a39ffa7f7d9ac2a4756793938b80082f75585141f7e843",
+      "compile_case_sha256": "565aa31c76110514228d0c09de9692fb0b0e21140fdc288c6f45a88240dca882"
+    }
+  },
+  "tune_cases_sha256": "6fb5cae7aaab43c31642dfbbba462ac26f08688a7072d777a947c856329b8883"
+}

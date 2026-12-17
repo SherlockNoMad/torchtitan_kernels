@@ -21,6 +21,9 @@ of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/microbatch_load_balance_local_stats``).
 """
 
 import enum
@@ -28,6 +31,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.microbatch_load_balance_local_stats import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1): the flavors whose MoE layers
 # use the micro-batch-wise auxiliary loss.
@@ -40,6 +46,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -48,6 +55,10 @@ _NUMERICS: dict[str, Numerics] = {
     # Both statistics sum over tokens, so they are not batch invariant.
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Inductor's reductions sum in another order than eager's.
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=False
     ),
 }
 
@@ -84,7 +95,7 @@ def microbatch_load_balance_local_stats(
         routing_map_TE: The routing map with padding masked out, ``[T, E]``
             bool.
         padding_mask_T: True for padding tokens, ``[T]`` bool, or None.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         ``(counts_E, prob_sums_E)``, ``[E]`` each in the scores' dtype, forward
@@ -97,6 +108,9 @@ def microbatch_load_balance_local_stats(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_microbatch_load_balance_local_stats(
-        scores_TE, routing_map_TE, padding_mask_T
-    )
+    if backend == Backend.NATIVE.value:
+        return native_microbatch_load_balance_local_stats(
+            scores_TE, routing_map_TE, padding_mask_T
+        )
+    _NUMERICS[backend].check()
+    return _INDUCTOR_TRITON_REGION(scores_TE, routing_map_TE, padding_mask_T)
