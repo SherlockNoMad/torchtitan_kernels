@@ -1,0 +1,36 @@
+{
+  "reference": "torchtitan_kernels.interfaces.situ_glu.native_situ_glu",
+  "inductor_config": {
+    "strict_pointwise": true,
+    "triton.prefer_nd_tiling": true,
+    "max_pointwise_cat_inputs": 0,
+    "max_complex_pointwise_cat_inputs": 0
+  },
+  "decompositions": [],
+  "target": {
+    "gpu": "NVIDIA GB300",
+    "compute_capability": [
+      10,
+      3
+    ],
+    "triton": "3.9.0",
+    "torch": "2.17.0.dev20261215+cu132"
+  },
+  "specializations": {
+    "bf16": {
+      "file": "generated/bf16.py",
+      "sha256": "f1aa9ad7b62ebe55cff769419ec80d5c56309b19b34e2393502ccfd239f45652"
+    },
+    "bf16_int64_indexing": {
+      "file": "generated/bf16_int64_indexing.py",
+      "sha256": "ff7dab83a12582c6044c1319c59647dd3543ea031fbf013c43886ea44bbb0a40",
+      "compile_case_sha256": "dc1d8a12dc2214c343c5166d4183b44baa6833b2b31e82ab585e4d7663c79318"
+    },
+    "bf16_unbounded_up": {
+      "file": "generated/bf16_unbounded_up.py",
+      "sha256": "8665ebbbbe802bd78f90da01c6ed46087579b04fd4663139babee8fc19296a59",
+      "compile_case_sha256": "523129fb3598e2a39891978d82c92e7834cb1dd0a93acd6870ca0f209cd683b2"
+    }
+  },
+  "tune_cases_sha256": "db21973c3876aa4d468bfe0d7d3eba9ae8944b39d56d04b9b6d47f192c16f864"
+}

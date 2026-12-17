@@ -13,6 +13,7 @@ import torch
 
 from contract import OpContract
 from torchtitan_kernels.interfaces import situ_glu as op
+from torchtitan_kernels.kernels.inductor_triton.situ_glu import REGION
 
 # Every flavor's activation config.
 BETA = 4.0
@@ -30,7 +31,10 @@ class TestSituGlu(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_situ_glu)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
+    # The kernel computes as eager does; default torch.compile doesn't.
+    COMPILE_OPTIONS = {"strict_pointwise": True}
 
     def model_case(self, model, dims, num_tokens):
         return (num_tokens, dims, LINEAR_BETA)
@@ -47,6 +51,26 @@ class TestSituGlu(OpContract, unittest.TestCase):
     def scalars(self, case):
         _, _, linear_beta = case
         return {"beta": BETA, "linear_beta": linear_beta}
+
+    def unsupported_inputs(self, backend):
+        kw = dict(device="cuda", dtype=torch.bfloat16)
+        return [
+            [torch.randn(64, 2, 128, **kw).half()],
+            [torch.randn(64, 128, 2, **kw).transpose(1, 2)],  # gate and up interleaved
+            # Inductor compiles each symbolic size as >= 2.
+            [torch.randn(1, 2, 128, **kw)],
+        ]
+
+    def test_int64_indexing(self):
+        # Shapes only: meta tensors. At 1M tokens every model's output reaches
+        # 2^31 elements, past the int32 specialization's guards.
+        for dims in op.MODEL_DIMS.values():
+            gate_up_T2F = torch.empty(2**20, 2, dims["F"], device="meta")
+            with self.subTest(dims=dims):
+                spec = REGION.specialization(
+                    [gate_up_T2F.bfloat16()], beta=BETA, linear_beta=LINEAR_BETA
+                )
+                self.assertEqual(spec, "bf16_int64_indexing")
 
     def torchtitan_reference(self):
         from torchtitan.models.common.activation import BinaryActivationFn, SiTUGLU
