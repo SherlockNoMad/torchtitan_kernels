@@ -777,6 +777,17 @@ class FrozenRegion:
         return spec
 
     def _find_specialization(self, args: Sequence[Any], kwargs: dict[str, Any]) -> str:
+        return self._fitting(args, kwargs, first_only=True)[0]
+
+    def fitting_specializations(self, args: Sequence[Any], **kwargs: Any) -> list[str]:
+        """Names of every specialization that can run ``args`` and ``kwargs``
+        (scalars, input layouts and guards fit), the one ``specialization``
+        picks first; raises if none fits."""
+        return self._fitting(args, kwargs, first_only=False)
+
+    def _fitting(
+        self, args: Sequence[Any], kwargs: dict[str, Any], *, first_only: bool
+    ) -> list[str]:
         if not self.specializations:
             raise ValueError(
                 f"{self.package} has no generated specializations; run {_GENERATE}."
@@ -799,7 +810,7 @@ class FrozenRegion:
                 f"kernel's recipe.py and run {_GENERATE}."
             )
         primals = [a for a in args if isinstance(a, torch.Tensor)]
-        failed = []
+        fitting, failed = [], []
         for spec in search_order:
             symbols = _match(self._patterns[spec], primals)
             if symbols is None:
@@ -808,9 +819,14 @@ class FrozenRegion:
                 (guard for guard, holds in self._guards[spec] if not holds(**symbols)),
                 None,
             )
-            if guard is None:
-                return spec
-            failed.append(f"{spec} fits but needs {guard}")
+            if guard is not None:
+                failed.append(f"{spec} fits but needs {guard}")
+                continue
+            fitting.append(spec)
+            if first_only:
+                break
+        if fitting:
+            return fitting
         found = [
             (tuple(t.shape), tuple(t.stride()), t.storage_offset(), t.dtype)
             for t in primals
