@@ -25,13 +25,16 @@ it makes no network requests.
   256K). Each cell holds the geomean speedup of `inductor_triton` over the
   model cases measured there, the slowest-to-fastest case, and the case count.
   Filters set the model, the pass (fwd, bwd, or fwd + bwd summed per case),
-  the baseline, the token count, and a search. Interfaces with no kernel
+  the baseline, the token count, and a search. Next to each op name, tags
+  give its kernel's declared numerics (`interfaces/numerics.py`):
+  deterministic, bitwise with native, batch-invariant (a check mark when it
+  claims one, a cross in red when it doesn't). Interfaces with no kernel
   numbers are listed below the table.
 - **Model filter.** It keeps only the interfaces the model runs (from
   `MODEL_DIMS`), including those with no numbers yet, and only the cases that
   cover its shapes.
 - **Op page.** Speedup by token count. A grid of every `MODEL_DIMS` shape by
-  token count. The model cases at one token count, with times, speedups,
+  token count. Each backend's declared numerics. The model cases at one token count, with times, speedups,
   % roofline and host time. Click a case to see it across token counts and
   runs. Below that, every run with numbers for the op.
 

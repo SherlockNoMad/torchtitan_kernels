@@ -20,10 +20,47 @@ PACKAGE = REPO_ROOT / "torchtitan_kernels"
 # -- ops --------------------------------------------------------------------
 
 
+# The properties every backend declares (interfaces/numerics.py), as the
+# dashboard names them.
+NUMERICS = {
+    "is_deterministic": "deterministic",
+    "is_bitwise": "bitwise",
+    "is_batch_invariant": "batch-invariant",
+}
+
+
+def _numerics(tree: ast.Module) -> dict[str, dict[str, bool]]:
+    """An interface's ``_NUMERICS``: backend name -> property -> declared."""
+    names, numerics = {}, {}
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef) and node.name == "Backend":
+            for item in node.body:
+                if isinstance(item, ast.Assign) and isinstance(item.value, ast.Constant):
+                    names[item.targets[0].id] = item.value.value
+    for node in tree.body:
+        target = getattr(node, "target", None) or (
+            node.targets[0] if isinstance(node, ast.Assign) else None
+        )
+        if not (isinstance(target, ast.Name) and target.id == "_NUMERICS"):
+            continue
+        for key, value in zip(node.value.keys, node.value.values):
+            # Backend.<MEMBER>.value: Numerics(is_...=True, ...)
+            backend = names.get(getattr(getattr(key, "value", None), "attr", None))
+            if backend is None or not isinstance(value, ast.Call):
+                continue
+            numerics[backend] = {
+                kw.arg: kw.value.value
+                for kw in value.keywords
+                if kw.arg in NUMERICS and isinstance(kw.value, ast.Constant)
+            }
+    return numerics
+
+
 def interface_ops() -> dict[str, dict]:
     """Each interface in ``interfaces/README.md``'s table: its torchtitan
-    region, models, one-line summary and ``MODEL_DIMS``, and whether its
-    ``inductor_triton`` kernel is in this checkout."""
+    region, models, one-line summary, ``MODEL_DIMS`` and each backend's
+    declared numerics, and whether its ``inductor_triton`` kernel is in this
+    checkout."""
     ops = {}
     readme = (PACKAGE / "interfaces" / "README.md").read_text()
     for m in re.finditer(
@@ -49,6 +86,7 @@ def interface_ops() -> dict[str, dict]:
             models=m.group(3),
             doc=" ".join(doc.split()),
             model_dims=model_dims or {},
+            numerics=_numerics(tree),
             merged=(PACKAGE / "kernels" / "inductor_triton" / name).is_dir(),
         )
     return ops
