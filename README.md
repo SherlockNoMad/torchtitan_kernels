@@ -195,7 +195,17 @@ token count that runs only inputs at least that large there
 (`SPECIALIZATION_MIN_SIZES`), listed before the specialization it takes them
 from (of the fitting specializations with the fewest symbols, the first listed
 runs). Its sums over tokens add in another order, so they change at the
-boundary.
+boundary. Inductor compiles such a specialization knowing the minimum, which
+can matter on its own: it computes a softmax's max and sum of exponentials in
+one pass over the row only if it can prove the row at least
+`unroll_reductions_threshold` (8) long, so a symbolic vocab dim with that
+minimum reads the logits once, where an unbounded one reads them twice.
+Likewise a recipe can declare a symbolic size or stride a multiple of 16
+(`SPECIALIZATION_MULTIPLE_OF`, e.g. every model's vocab but one): Triton then
+knows a row starts aligned and its mask is constant over 16 elements, and
+loads 16 bytes at a time instead of one element (logsumexp over a bf16 vocab
+row: 1.9x faster). Each fact is a guard of its specialization; inputs that
+break it run another one.
 
 ### Scalar arguments
 

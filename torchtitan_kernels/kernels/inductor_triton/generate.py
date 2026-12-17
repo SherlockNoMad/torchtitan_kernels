@@ -44,7 +44,11 @@ constants, indexing the tensor arguments; default none),
 specialization alone, e.g. a dim every model fixes, next to a dynamic
 specialization for the rest; default none), ``SPECIALIZATION_MIN_SIZES``
 (specialization name -> ``{(input index, dim): size}``: that specialization
-runs only inputs at least this large there; default none) and
+compiles knowing those dims are at least this large, and runs only such
+inputs; default none), ``SPECIALIZATION_MULTIPLE_OF`` (the same, for dims
+that are multiples of a size, e.g. 16 so that Triton vectorizes the loads
+along a symbolic row; a key ``(input index, "stride", dim)`` makes it a
+stride, e.g. a view's row stride; default none) and
 ``DECOMPOSITIONS`` (aten op ->
 decomposition, on top of Inductor's and ``_SCALAR_DECOMPOSITIONS``, e.g. to
 round as an eager kernel does; default none). A case is ``make_primals``
@@ -964,15 +968,12 @@ def _render(
         if names - symbols:
             raise _Unsupported(f"a gradient view uses sizes no input binds: {names}")
     guards = _guards(shape_env, symbols)
+    # Also guarded by the compile (_with_size_facts), unless Dynamo found it
+    # implied; the specialization runs only these inputs either way.
     min_sizes = getattr(recipe, "SPECIALIZATION_MIN_SIZES", {}).get(spec, {})
     for (index, dim), size in min_sizes.items():
-        entry = inputs[index][0][dim]
-        if not isinstance(entry, str):
-            raise SystemExit(
-                f"{spec}: SPECIALIZATION_MIN_SIZES sets input {index} dim {dim}, "
-                f"which compiled static ({entry})"
-            )
-        guards.append(f"{entry} >= {size}")
+        if (guard := f"{inputs[index][0][dim]} >= {size}") not in guards:
+            guards.append(guard)
     scalars = runtime.call_scalars(args, kwargs)
     if not all(_is_constant(v) for v in scalars.values()):
         raise _Unsupported(
@@ -1091,6 +1092,44 @@ def _tensors(args: list[Any]) -> list[torch.Tensor]:
     return [a for a in args if isinstance(a, torch.Tensor)]
 
 
+def _with_size_facts(recipe: ModuleType, spec: str) -> Any:
+    """``recipe.REFERENCE``, first checking each minimum size
+    (``SPECIALIZATION_MIN_SIZES``) and each multiple of a size or stride
+    (``SPECIALIZATION_MULTIPLE_OF``) the recipe declares for ``spec``.
+
+    Dynamo resolves each branch with a guard of the compile, and Inductor
+    compiles knowing the fact: a softmax over a row it knows is at least
+    ``unroll_reductions_threshold`` long takes one pass, and a size or stride
+    it knows is a multiple of 16 is divisible for Triton, which then
+    vectorizes the loads along that row. (``torch._check`` would also leave a
+    runtime assert in Inductor's wrapper, which a generated module can't hold;
+    ``mark_dynamic(min=...)`` would reject the multiple's guard as narrowing
+    the dim's range.)"""
+    min_sizes = getattr(recipe, "SPECIALIZATION_MIN_SIZES", {}).get(spec, {})
+    multiples = getattr(recipe, "SPECIALIZATION_MULTIPLE_OF", {}).get(spec, {})
+    if not min_sizes and not multiples:
+        return recipe.REFERENCE
+
+    def reference(*args: Any, **kwargs: Any) -> Any:
+        tensors = _tensors(list(args))
+        for (index, dim), size in min_sizes.items():
+            if tensors[index].size(dim) < size:
+                raise ValueError(f"{spec}: input {index} dim {dim} must be >= {size}")
+        for key, multiple in multiples.items():
+            match key:
+                case (index, dim):
+                    value = tensors[index].size(dim)
+                case (index, "stride", dim):
+                    value = tensors[index].stride(dim)
+                case _:
+                    raise SystemExit(f"{spec}: SPECIALIZATION_MULTIPLE_OF key {key}")
+            if value % multiple != 0:
+                raise ValueError(f"{spec}: {key} must be a multiple of {multiple}")
+        return recipe.REFERENCE(*args, **kwargs)
+
+    return reference
+
+
 def _run_module(path: Path) -> ModuleType:
     # @triton.jit reads the kernel source back from the defining file.
     spec = importlib.util.spec_from_file_location(f"_draft_{path.stem}", path)
@@ -1168,6 +1207,10 @@ def _generate_specialization(
     static = set(getattr(recipe, "STATIC_DIMS", ())) | set(
         getattr(recipe, "SPECIALIZATION_STATIC_DIMS", {}).get(spec, ())
     )
+    min_sizes = getattr(recipe, "SPECIALIZATION_MIN_SIZES", {}).get(spec, {})
+    multiples = getattr(recipe, "SPECIALIZATION_MULTIPLE_OF", {}).get(spec, {})
+    if both := static & (set(min_sizes) | set(multiples)):
+        raise SystemExit(f"{spec}: a minimum size or multiple for static dims {both}")
     for index, primal in enumerate(primals):
         for dim in range(primal.dim()):
             if (index, dim) not in static:
@@ -1908,7 +1951,11 @@ def main() -> None:
             stale.unlink()
     (out_dir / "__init__.py").touch()
     recipe = importlib.import_module(f"{args.package}.recipe")
-    for field in ("SPECIALIZATION_STATIC_DIMS", "SPECIALIZATION_MIN_SIZES"):
+    for field in (
+        "SPECIALIZATION_STATIC_DIMS",
+        "SPECIALIZATION_MIN_SIZES",
+        "SPECIALIZATION_MULTIPLE_OF",
+    ):
         unknown = set(getattr(recipe, field, {})) - set(recipe.SPECIALIZATIONS)
         if unknown:
             raise SystemExit(f"{field} names no specialization: {unknown}")
@@ -1983,11 +2030,12 @@ def main() -> None:
             decompositions=decompositions,
         )
 
-    compiled = torch.compile(recipe.REFERENCE, fullgraph=True, backend=backend)
-
     results = {}
     for spec, kwargs in recipe.SPECIALIZATIONS.items():
         print(f"generating {spec}")
+        compiled = torch.compile(
+            _with_size_facts(recipe, spec), fullgraph=True, backend=backend
+        )
         results[spec] = _generate_specialization(
             recipe, compiled, shape_envs, spec, kwargs, out_dir
         )
