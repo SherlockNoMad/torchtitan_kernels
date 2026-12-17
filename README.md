@@ -250,8 +250,9 @@ different ones. Regenerating therefore keeps the config of every tuned kernel
 whose code is unchanged, and tunes only new or changed kernels. Inductor picks
 a reduction's config by timing too, and a different pick can add in a
 different order; a kept config is checked to write what this run's Inductor
-config writes at every tuned shape, and the kernel is retuned if not, so a
-regeneration can change configs even when the code is unchanged. Changing
+config writes at every tuned shape, and the kernel is retuned if not (or if
+the kept config's `RSPLIT_SIZE` isn't this compile's), so a regeneration can
+change configs even when the code is unchanged. Changing
 `TUNE_CASES`, the GPU or the Triton version retunes every kernel, and so does
 `--retune` (after changing how `generate` tunes); changing a compile case that
 `TUNE_CASES` doesn't list retunes that specialization's kernels.

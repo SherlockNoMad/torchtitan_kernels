@@ -1715,7 +1715,9 @@ def _tune(
     if that config writes what this run's Inductor config writes at every
     tuned shape. Inductor picks a reduction's config (its block sizes, so its
     summation order) by timing too, so its pick can flip between runs; a kept
-    config that no longer matches it is retuned.
+    config that no longer matches it is retuned, and so is one that differs
+    from this compile's config where every candidate keeps it (a mix-order
+    reduction's RSPLIT_SIZE, which sizes this compile's workspace).
 
     A case that runs out of GPU memory is skipped. Returns those cases' specs
     (None for a TUNE_CASE), which the manifest doesn't record as tuned.
@@ -1736,16 +1738,33 @@ def _tune(
     for spec, result in results.items():
         current = _kernel_configs(result["render"]())
         for kernel in result["kernels"]:
-            if len(_candidates(kernel)) == 1:
+            candidates = _candidates(kernel)
+            if len(candidates) == 1:
                 continue
             code, _ = current[kernel["name"]]
             old = previous.get(spec, {}).get(kernel["name"])
             key = (spec, kernel["name"])
             if old is not None and old[0] == code:
-                kept[key] = old[1]
-                to_tune[key] = [old[1]]
-            else:
-                to_tune[key] = _candidates(kernel)
+                # Keys every candidate holds at this compile's value, such as
+                # a mix-order reduction's RSPLIT_SIZE, which sized this
+                # compile's workspace: a config that differs there can't run.
+                held = {
+                    k: v
+                    for k, v in candidates[0].items()
+                    if all(c.get(k) == v for c in candidates)
+                }
+                differs = {k: old[1].get(k) for k in held if old[1].get(k) != held[k]}
+                if not differs:
+                    kept[key] = old[1]
+                    to_tune[key] = [old[1]]
+                    continue
+                this = {k: held[k] for k in differs}
+                print(
+                    f"  {spec} {kernel['name']}: code unchanged, but its kept "
+                    f"config has {differs} where this compile has {this}, which "
+                    "tuning holds fixed; retuning"
+                )
+            to_tune[key] = candidates
     samples, out_of_memory = _tune_samples(
         recipe, region, to_tune, kernels, compile_cases
     )
