@@ -18,6 +18,10 @@ lists the fixed dims of each use in each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/muse_spark_input_scaled_rmsnorm``),
+      for each use's D and Muse Spark's ``gain_center`` and ``eps``.
 """
 
 import enum
@@ -25,6 +29,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.muse_spark_input_scaled_rmsnorm import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor and use, unsharded (TP 1). The multimodal flavor
 # shares the text flavor's dims.
@@ -36,6 +43,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -43,6 +51,9 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=True
     ),
 }
 
@@ -83,7 +94,7 @@ def muse_spark_input_scaled_rmsnorm(
         weight_D: The weight, ``[D]``, stored minus ``gain_center``.
         gain_center: Added to the weight.
         eps: The RMSNorm epsilon.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         ``rms_norm((weight_D + gain_center) * x_TD)``, ``[T, D]`` in ``x_TD``'s
@@ -96,6 +107,12 @@ def muse_spark_input_scaled_rmsnorm(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_muse_spark_input_scaled_rmsnorm(
+    if backend == Backend.NATIVE.value:
+        return native_muse_spark_input_scaled_rmsnorm(
+            x_TD, weight_D, gain_center=gain_center, eps=eps
+        )
+    _NUMERICS[backend].check()
+    (out_TD,) = _INDUCTOR_TRITON_REGION(
         x_TD, weight_D, gain_center=gain_center, eps=eps
     )
+    return out_TD
