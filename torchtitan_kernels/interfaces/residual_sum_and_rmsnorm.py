@@ -18,6 +18,8 @@ each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/residual_sum_and_rmsnorm``).
 """
 
 import enum
@@ -25,6 +27,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.residual_sum_and_rmsnorm import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1). DeepSeek-V3's MTP blocks, when
 # enabled, copy their flavor's ffn_norm.
@@ -55,6 +60,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -62,6 +68,12 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # The norm's sums (over D, and over the tokens for the weight's gradient)
+    # add in Inductor's order. Each row's outputs and input gradients come from
+    # that row alone.
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=True
     ),
 }
 
@@ -98,7 +110,7 @@ def residual_sum_and_rmsnorm(
         delta_TD: The block's output to add, ``[T, D]``.
         weight_D: The norm weight, ``[D]``, in the inputs' dtype.
         eps: The RMSNorm epsilon.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         ``(h_TD, rms_norm(h_TD, weight_D))`` with ``h_TD = residual_TD +
@@ -111,4 +123,7 @@ def residual_sum_and_rmsnorm(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_residual_sum_and_rmsnorm(residual_TD, delta_TD, weight_D, eps=eps)
+    if backend == Backend.NATIVE.value:
+        return native_residual_sum_and_rmsnorm(residual_TD, delta_TD, weight_D, eps=eps)
+    _NUMERICS[backend].check()
+    return _INDUCTOR_TRITON_REGION(residual_TD, delta_TD, weight_D, eps=eps)
