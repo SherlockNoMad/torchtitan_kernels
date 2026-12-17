@@ -25,6 +25,9 @@ block of layers, 2 to 9 values in Kimi K3 and K3.1), D model dim.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/attention_residual``).
 """
 
 import enum
@@ -32,6 +35,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.attention_residual import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -42,6 +48,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -51,6 +58,10 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Inductor's reductions sum in another order than eager's.
+    Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=False, is_batch_invariant=False
     ),
 }
 
@@ -104,7 +115,7 @@ def attention_residual(
         projection_weight_1D: The residual projection's weight, ``[1, D]``.
         norm_weight_D: The residual RMSNorm's weight, ``[D]``.
         eps: The residual RMSNorm's eps.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         The softmax-weighted sum of the entries, ``[T, D]``, in the entries'
@@ -117,10 +128,9 @@ def attention_residual(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_attention_residual(
-        partial_block_TD,
-        block_residual_TND,
-        projection_weight_1D,
-        norm_weight_D,
-        eps=eps,
-    )
+    args = (partial_block_TD, block_residual_TND, projection_weight_1D, norm_weight_D)
+    if backend == Backend.NATIVE.value:
+        return native_attention_residual(*args, eps=eps)
+    _NUMERICS[backend].check()
+    (output_TD,) = _INDUCTOR_TRITON_REGION(*args, eps=eps)
+    return output_TD
