@@ -441,17 +441,21 @@ def compile_views(
     return _compile_inputs(module.INPUTS), outputs, grads
 
 
-def _view(base: torch.Tensor, view: Any, symbols: dict[str, int]) -> torch.Tensor:
+def _view(
+    base: torch.Tensor,
+    view: Any,
+    symbols: dict[str, int],
+    base_offset: int,
+) -> torch.Tensor:
     """``base`` viewed as a compiled ``("view", ...)`` entry says; its storage
-    offset counts from ``base``'s, as ``reinterpret_tensor``'s does."""
+    offset counts from ``base_offset``, ``base``'s own, as
+    ``reinterpret_tensor``'s does."""
     _, n, entries = view
     values = [
         e if isinstance(e, int) else symbols[e] if isinstance(e, str) else e(**symbols)
         for e in entries
     ]
-    return base.as_strided(
-        values[:n], values[n : 2 * n], base.storage_offset() + values[-1]
-    )
+    return base.as_strided(values[:n], values[n : 2 * n], base_offset + values[-1])
 
 
 def function_outputs(
@@ -466,7 +470,7 @@ def function_outputs(
         return [forward_outputs[i] for i in module.OUTPUTS]
     symbols = _match(views[0], primals)
     return [
-        _view(primals[o[1]], views[1][j], symbols)
+        _view(primals[o[1]], views[1][j], symbols, primals[o[1]].storage_offset())
         if isinstance(o, tuple)
         else forward_outputs[o]
         for j, o in enumerate(module.OUTPUTS)
@@ -490,7 +494,12 @@ def gradients(
         elif g[0] == "tangent":
             result.append(tangents[g[1]])
         else:
-            result.append(_view(grads[g[1]], views[2][j], symbols))
+            # The view's base is a buffer the backward allocated with
+            # empty_strided_cuda (generate rejects a gradient that is a view of
+            # anything else), so its storage offset is 0. Not reading it keeps
+            # the backward traceable: Dynamo can't trace storage_offset() in an
+            # autograd.Function's backward (torch.compile(fullgraph=True)).
+            result.append(_view(grads[g[1]], views[2][j], symbols, 0))
     return result
 
 
