@@ -93,17 +93,16 @@ class TestQwen38FlashNextPartialRoPE(OpContract, unittest.TestCase):
         ]
 
     def test_int64_indexing(self):
-        # Shapes only: meta tensors. Heads spanning 2^31 elements overflow the
-        # int32 specializations' indexing, a guard they check, so the int64
-        # ones run.
+        # Shapes only: meta tensors. The specializations index with int64, so
+        # they run heads spanning 2^31 elements too.
         kw = dict(device="meta", dtype=torch.bfloat16)
         num_tokens = 2**20
         query_TND = torch.empty(num_tokens, 16, 256, **kw)
         key_TKD = torch.empty(num_tokens, 2, 256, **kw)
         cache_PC = torch.empty(4096, 128, device="meta")
         for positions_shape, name in [
-            ((num_tokens,), "bf16_text_int64_indexing"),
-            ((num_tokens, 3), "bf16_multimodal_int64_indexing"),
+            ((num_tokens,), "bf16_text"),
+            ((num_tokens, 3), "bf16_multimodal"),
         ]:
             positions = torch.empty(positions_shape, device="meta", dtype=torch.int64)
             primals = [query_TND, key_TKD, positions, cache_PC]

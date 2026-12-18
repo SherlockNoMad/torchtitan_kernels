@@ -2,7 +2,8 @@
   "reference": "torchtitan_kernels.interfaces.qwen3_8_flash_next_partial_rope.native_qwen3_8_flash_next_partial_rope",
   "inductor_config": {
     "strict_pointwise": true,
-    "triton.prefer_nd_tiling": true
+    "triton.prefer_nd_tiling": true,
+    "avoid_32bit_indexing_guards": true
   },
   "decompositions": [],
   "target": {
@@ -17,22 +18,12 @@
   "specializations": {
     "bf16_text": {
       "file": "generated/bf16_text.py",
-      "sha256": "7f1ba4b58da7946864e9f56074389da85c4a7ecf70328d452544e15ec2dfa594"
-    },
-    "bf16_text_int64_indexing": {
-      "file": "generated/bf16_text_int64_indexing.py",
-      "sha256": "326f0db418c57a64f56148180d94e4e59e9ac00e4d51338412e55b0bd5ec6376",
-      "compile_case_sha256": "e7a0b048349d284fce4efc9b037bef762cd7f5ad691ef8f1342cdc37dde54907"
+      "sha256": "b7369fd26dfdb89a236f5f967424571e0c8090c9e9e31d45d0d8105a83ef35ec"
     },
     "bf16_multimodal": {
       "file": "generated/bf16_multimodal.py",
-      "sha256": "9ce06bff6a2372077b1e007bab13fa067ce7cdcc5d0f50b8e81c2ecdad8e62fe",
+      "sha256": "42c8a04915421c29c0ddf40fbd71a222c2acb0ccf865e6c84d2abf8605669915",
       "compile_case_sha256": "7f4601334a27e87c3901392599a974db624be43cee70302d32ace5d51ddc2fc4"
-    },
-    "bf16_multimodal_int64_indexing": {
-      "file": "generated/bf16_multimodal_int64_indexing.py",
-      "sha256": "3c1cd6eec7659c6f298cd32638cb492602704cf3522aad3d90f79d8f0d1c3a0d",
-      "compile_case_sha256": "9d41cf3cd05e89b107d3e42f7f67666946f8290b7d2ab67d03807e6ceff31a99"
     }
   },
   "tune_cases_sha256": "2a228564a307dcac12ceed5d3176b78d109654062d827b7c1ef2a00b047e2f96"
