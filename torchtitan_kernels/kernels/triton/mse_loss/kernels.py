@@ -49,7 +49,12 @@ _BLOCK = 4 * _THREADS  # values a CTA's threads read per step
 _MAX_VALUES_PER_THREAD = 256
 _MIN_VALUES_PER_THREAD = 16
 _BLOCKS_IN_FLIGHT = 4  # a CTA's steps unrolled, for loads in flight
-_BACKWARD_BLOCK = 4096
+# Launch shapes only (tuned on GB300): a program computes its CTA's 512
+# threads in ATen's order with any number of warps.
+_SUM_WARPS = 8
+_COMBINE_WARPS = 1
+_BACKWARD_BLOCK = 2048
+_BACKWARD_WARPS = 4
 _OPTIONS = dict(enable_fp_fusion=False)
 
 
@@ -78,10 +83,11 @@ def _sum_kernel(PRED, LABELS, OUT, N, ctas, UNROLL: tl.constexpr):
     for b in tl.range(z, tl.cdiv(N, 4 * 512), ctas, loop_unroll_factor=UNROLL):
         e = b.to(tl.int64) * (4 * 512) + offs
         m = e < N
-        # masked values are 0: a +0 leaves an accumulator unchanged
-        d = tl.load(PRED + e, mask=m, other=0.0).to(tl.float32) - tl.load(
-            LABELS + e, mask=m, other=0.0
-        ).to(tl.float32)
+        # masked values are 0: a +0 leaves an accumulator unchanged; each
+        # value is read once, so its line goes first
+        p = tl.load(PRED + e, mask=m, other=0.0, eviction_policy="evict_first")
+        q = tl.load(LABELS + e, mask=m, other=0.0, eviction_policy="evict_first")
+        d = p.to(tl.float32) - q.to(tl.float32)
         acc += d * d
     threads = tl.reshape(lane_chain(tl.reshape(acc, [1, 4 * 512]), 1, 512, 4), [512, 1])
     tl.store(OUT + z + tl.arange(0, 1), warp_tree(threads, 512, 1))
@@ -103,9 +109,9 @@ def _combine_kernel(PART, OUT, ctas):
 def _backward_kernel(GRAD, PRED, LABELS, GRAD_PRED, N, BLOCK: tl.constexpr):
     e = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
     m = e < N
-    d = tl.load(PRED + e, mask=m, other=0.0).to(tl.float32) - tl.load(
-        LABELS + e, mask=m, other=0.0
-    ).to(tl.float32)
+    p = tl.load(PRED + e, mask=m, other=0.0, eviction_policy="evict_first")
+    q = tl.load(LABELS + e, mask=m, other=0.0, eviction_policy="evict_first")
+    d = p.to(tl.float32) - q.to(tl.float32)
     g = (d * 2.0) * tl.load(GRAD)
     tl.store(GRAD_PRED + e, g.to(GRAD_PRED.dtype.element_ty), mask=m)
 
@@ -139,11 +145,11 @@ def forward(pred_BLC, labels_BLC):
         n,
         ctas,
         UNROLL=_BLOCKS_IN_FLIGHT,
-        num_warps=_THREADS // 32,
+        num_warps=_SUM_WARPS,
         **_OPTIONS,
     )
     if ctas > 1:
-        _combine_kernel[(1,)](part, loss, ctas, num_warps=_THREADS // 32, **_OPTIONS)
+        _combine_kernel[(1,)](part, loss, ctas, num_warps=_COMBINE_WARPS, **_OPTIONS)
     return loss
 
 
@@ -159,7 +165,7 @@ def backward(grad, pred_BLC, labels_BLC):
         grad_pred,
         n,
         BLOCK=_BACKWARD_BLOCK,
-        num_warps=8,
+        num_warps=_BACKWARD_WARPS,
         **_OPTIONS,
     )
     return grad_pred

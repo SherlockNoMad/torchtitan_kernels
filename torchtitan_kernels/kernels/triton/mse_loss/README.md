@@ -16,6 +16,8 @@ kernels:
   several CTAs, a second kernel adds their sums as ATen's last CTA does.
 - Backward: one pointwise pass, `bf16(((a - b) * 2) * grad)`.
 
+Both passes read the inputs with `evict_first` (each value is read once).
+
 ATen's order for a contiguous fp32 vector of N >= 2048 values (`kernels.py`'s
 docstring spells it out): 512-thread CTAs, each thread adding the 16-byte
 vectors `z * 512 + x + k * 512 * ctas` into 4 accumulators, then
@@ -62,18 +64,26 @@ at 4096 tokens.
 
 ## Performance
 
-`python benchmarks/bench.py mse_loss` on GB300, microseconds (Flux flux-dev
-and flux-schnell share C = 64):
+`python benchmarks/bench.py mse_loss` on GB300, microseconds, median of 7
+runs (Flux flux-dev and flux-schnell share C = 64):
 
 | tokens | native fwd / bwd | torch.compile fwd / bwd | inductor_triton fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| 4096 | 22.7 / 12.0 | 10.4 / 7.3 | 9.3 / 7.3 | 10.0 / 7.3 |
-| 16384 | 23.4 / 15.5 | 11.4 / 9.3 | 10.6 / 7.3 | 9.3 / 7.3 |
-| 65536 | 30.0 / 26.2 | 13.4 / 11.3 | 13.3 / 9.3 | 13.4 / 9.4 |
-| 262144 | 82.9 / 76.5 | 23.7 / 23.5 | 26.9 / 19.6 | 21.5 / 19.6 |
+| 4096 | 21.5 / 11.7 | 10.2 / 6.7 | 9.0 / 6.5 | 8.7 / 6.4 |
+| 16384 | 22.8 / 15.1 | 10.9 / 8.3 | 9.2 / 6.7 | 8.8 / 6.6 |
+| 65536 | 28.9 / 26.3 | 12.9 / 10.8 | 11.2 / 8.7 | 11.1 / 8.6 |
+| 262144 | 82.2 / 75.9 | 22.1 / 22.1 | 25.8 / 18.7 | 18.5 / 18.7 |
 
 At 4k to 256k tokens:
-- forward: 2.2x to 3.9x native's speed (geomean 2.65x), and 0.92x
-  `torch.compile`'s time (geomean, up to 1.00x);
-- backward: 1.7x to 3.9x native's speed (geomean 2.49x), and 0.86x
-  `torch.compile`'s time (geomean, up to 1.00x).
+- forward: 2.5x to 4.4x native's speed (geomean 2.93x), and 0.84x
+  `torch.compile`'s time (geomean, up to 0.87x);
+- backward: 1.8x to 4.1x native's speed (geomean 2.68x), and 0.85x
+  `torch.compile`'s time (geomean, up to 0.95x).
+
+With `--backends torch.compile triton`, triton's times are higher: the
+forward at 64k tokens takes 1.03x `torch.compile`'s time and the backward
+at 4k 1.03x (means of 8 runs). Under this bench's L2 flush, triton's times
+depend on which backends run with it. Per kernel (torch profiler, L2 flushed
+before each call), the forward at 64k takes 8.0 us to compile's 7.9 (the
+512-thread tree that ATen's order needs costs 0.3 to 0.4 us), and the
+backward at 4k 2.4 us, as compile's.
