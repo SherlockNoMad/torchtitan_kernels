@@ -1,0 +1,248 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Triton kernels for ``cross_entropy_loss`` that match its native reference
+bit for bit on the validated environment below.
+
+Native (eager) upcasts the logits to fp32 and runs log_softmax over each row
+(ATen's SoftMax.cu), then nll_loss, which sums the labeled tokens' negated
+log-probs (Loss.cu). Its backward is nll_loss's backward (``-g`` at each
+labeled token's label, 0 elsewhere) and log_softmax's. These kernels compute
+the log-probs only where the loss reads them and reproduce native's
+arithmetic order:
+
+- Forward, one program (1024 lanes) per row:
+  - ``max``: the largest non-NaN logit, starting from the lowest finite fp32
+    (a row of -inf has max -FLT_MAX), so NaNs never become the max.
+  - ``sum = sum(exp(x - max))``: if the row's start in the fp32 logits is not
+    16-byte aligned (``shift`` = its offset in elements mod 4, nonzero), lane
+    t >= shift first adds element t - shift and the row continues from the
+    next 16-byte boundary. Then lane t adds its 4-vectors t, t + 1024,
+    t + 2048, ... (each vector's 4 elements in order), then the tail of
+    fewer than 4096 elements one element per lane at stride 1024. Lanes
+    combine by a halving tree within each warp of 32, then over the 32 warp
+    sums.
+  - The label's log-prob ``(x[label] - max) - log(sum)``, after a device
+    assert that each label is in [0, V) or the ignore index, as native's
+    nll_loss asserts.
+  - The loss is nll_loss on those log-probs, the same ATen call, so it sums
+    over tokens in native's order at every T.
+- Backward, elementwise: ``fma(-exp((x - max) - log(sum)), s, g_label)``
+  with ``s = -g`` on a labeled row (0 on an ignored one) and ``g_label = -g``
+  at the label (0 elsewhere), as native's log_softmax backward rounds it
+  (its multiply and subtraction contracted to one fma).
+
+Kernels are compiled without fp contraction (``enable_fp_fusion=False``,
+native's contractions are explicit ``tl.fma``) and without flushing
+denormals (``enable_reflect_ftz=False``).
+
+Validated environment: torch 2.17.0.dev20261215+cu132, NVIDIA GB300
+(sm_103, 152 SMs), Triton 3.9.0. Native's order is a property of torch's
+kernels and the compiler they are built with; other torch builds or GPUs can
+change it.
+"""
+
+import torch
+import triton
+import triton.language as tl
+from triton.language.extra.cuda import libdevice
+
+# Native's log_softmax takes other kernels (another order) for shorter rows.
+MIN_VOCAB = 16384
+
+_FP32_LOWEST = tl.constexpr(-3.4028234663852886e38)
+_NEG_INF = tl.constexpr(float("-inf"))
+_OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
+
+
+@triton.jit
+def _add_vectors(acc, v, LANES: tl.constexpr):
+    """acc[t] + v[4 t] + v[4 t + 1] + v[4 t + 2] + v[4 t + 3], in order."""
+    e = tl.reshape(v, [LANES, 2, 2])
+    e0, e1 = tl.split(e)
+    a0, a2 = tl.split(e0)
+    a1, a3 = tl.split(e1)
+    return (((acc + a0) + a1) + a2) + a3
+
+
+@triton.jit
+def _row_max(x_row, V, UNROLL: tl.constexpr):
+    offs = tl.arange(0, 4096)
+    m = tl.full([4096], _FP32_LOWEST, tl.float32)
+    for c in tl.range(0, V, 4096, loop_unroll_factor=UNROLL):
+        x = tl.load(x_row + c + offs, mask=c + offs < V, other=_NEG_INF)
+        m = tl.maximum(m, x.to(tl.float32))
+    return tl.max(m, axis=0)
+
+
+@triton.jit
+def _row_sum_exp(x_row, V, mx, shift, ALIGNED: tl.constexpr, UNROLL: tl.constexpr):
+    """sum(exp(x - mx)) over a row in the 1024-lane order (32 warps)."""
+    offs4 = tl.arange(0, 4096)
+    offs1 = tl.arange(0, 1024)
+    acc = tl.zeros([1024], tl.float32)
+    if ALIGNED:  # every row starts 16-byte aligned: vectorized loads
+        num_main = V - V % 4096
+        for c in tl.range(0, num_main, 4096, loop_unroll_factor=UNROLL):
+            x = tl.load(x_row + c + offs4).to(tl.float32)
+            acc = _add_vectors(acc, libdevice.exp(x - mx), 1024)
+        for c in range(num_main, V, 1024):
+            x = tl.load(x_row + c + offs1, mask=c + offs1 < V, other=_NEG_INF)
+            acc = acc + libdevice.exp(x.to(tl.float32) - mx)
+    else:
+        start = shift * 0
+        size = V + shift * 0
+        if shift > 0:
+            idx = offs1 - shift
+            x = tl.load(x_row + idx, mask=(offs1 >= shift) & (idx < V), other=_NEG_INF)
+            acc = acc + libdevice.exp(x.to(tl.float32) - mx)
+            start = 1024 - shift
+            size = V + shift - 1024
+        num_main = size - size % 4096
+        for c in tl.range(0, num_main, 4096, loop_unroll_factor=UNROLL):
+            x = tl.load(x_row + start + c + offs4).to(tl.float32)
+            acc = _add_vectors(acc, libdevice.exp(x - mx), 1024)
+        for c in range(num_main, size, 1024):
+            x = tl.load(
+                x_row + start + c + offs1, mask=c + offs1 < size, other=_NEG_INF
+            )
+            acc = acc + libdevice.exp(x.to(tl.float32) - mx)
+    return tl.sum(acc, axis=0)
+
+
+@triton.jit
+def _forward_kernel(
+    X,
+    LABELS,
+    MAX,
+    LOG_SUM,
+    LABEL_LOGPROB,
+    V,
+    base_shift,
+    IGNORE_INDEX: tl.constexpr,
+    ALIGNED: tl.constexpr,
+    UNROLL: tl.constexpr,
+):
+    row = tl.program_id(0).to(tl.int64)
+    x_row = X + row * V
+    mx = _row_max(x_row, V, UNROLL)
+    shift = ((base_shift + row * V) % 4).to(tl.int32)
+    log_sum = libdevice.log(_row_sum_exp(x_row, V, mx, shift, ALIGNED, UNROLL))
+    label = tl.load(LABELS + row)
+    tl.device_assert(
+        (label == IGNORE_INDEX) | ((label >= 0) & (label < V)),
+        "cross_entropy_loss: label out of range",
+    )
+    label = tl.where(label == IGNORE_INDEX, 0, label)
+    label_logprob = (tl.load(x_row + label).to(tl.float32) - mx) - log_sum
+    tl.store(MAX + row, mx)
+    tl.store(LOG_SUM + row, log_sum)
+    tl.store(LABEL_LOGPROB + row, label_logprob)
+
+
+@triton.jit
+def _backward_kernel(
+    X,
+    LABELS,
+    MAX,
+    LOG_SUM,
+    GRAD,
+    GRAD_X,
+    V,
+    IGNORE_INDEX: tl.constexpr,
+    BLOCK: tl.constexpr,
+):
+    row = tl.program_id(0).to(tl.int64)
+    offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+    mask = offs < V
+    x = tl.load(X + row * V + offs, mask=mask, other=0.0).to(tl.float32)
+    mx = tl.load(MAX + row)
+    log_sum = tl.load(LOG_SUM + row)
+    label = tl.load(LABELS + row)
+    neg_grad = -tl.load(GRAD)
+    labeled = label != IGNORE_INDEX
+    row_sum = tl.where(labeled, neg_grad, 0.0)
+    grad_label = tl.where(labeled & (offs == label), neg_grad, 0.0)
+    prob = libdevice.exp((x - mx) - log_sum)
+    grad_x = tl.fma(-prob, row_sum, grad_label)
+    tl.store(GRAD_X + row * V + offs, grad_x.to(GRAD_X.dtype.element_ty), mask=mask)
+
+
+def covers(pred_TV, labels_T) -> bool:
+    """Whether these kernels take the inputs: contiguous bf16 or fp32 pred
+    [T, V] with T >= 1 and V >= MIN_VOCAB, and contiguous int64 labels [T]."""
+    return (
+        pred_TV.dtype in (torch.bfloat16, torch.float32)
+        and pred_TV.dim() == 2
+        and labels_T.shape == (pred_TV.shape[0],)
+        and labels_T.dtype == torch.int64
+        and pred_TV.shape[0] >= 1
+        and pred_TV.shape[1] >= MIN_VOCAB
+        and pred_TV.is_contiguous()
+        and labels_T.is_contiguous()
+    )
+
+
+def forward(pred_TV, labels_T, *, ignore_index: int):
+    """``(loss, max_T, log_sum_T)``: the summed loss, then each row's max and
+    ``log(sum(exp(x - max)))``, which ``backward`` takes."""
+    num_tokens, vocab_size = pred_TV.shape
+    f32 = dict(device=pred_TV.device, dtype=torch.float32)
+    max_T = torch.empty(num_tokens, **f32)
+    log_sum_T = torch.empty(num_tokens, **f32)
+    label_logprob_T = torch.empty(num_tokens, **f32)
+    # Native reduces fp32 logits: these themselves (a chunk view may start
+    # mid-vector), or a fresh, aligned upcast of bf16 ones.
+    if pred_TV.dtype == torch.float32:
+        base_shift = pred_TV.data_ptr() % 16 // 4
+    else:
+        base_shift = 0
+    _forward_kernel[(num_tokens,)](
+        pred_TV,
+        labels_T,
+        max_T,
+        log_sum_T,
+        label_logprob_T,
+        vocab_size,
+        base_shift,
+        IGNORE_INDEX=ignore_index,
+        ALIGNED=vocab_size % 4 == 0 and base_shift == 0,
+        # Launch shape only: tuned on GB300.
+        UNROLL=4 if pred_TV.dtype == torch.bfloat16 and vocab_size >= 200000 else 1,
+        num_warps=32,
+        # The label assert, as Inductor compiles its indirect-indexing asserts.
+        debug=True,
+        sanitize_overflow=False,
+        **_OPTIONS,
+    )
+    # nll_loss sums the labeled tokens' log-probs in native's order.
+    target_T = torch.where(labels_T == ignore_index, ignore_index, 0)
+    loss = torch.nn.functional.nll_loss(
+        label_logprob_T[:, None], target_T, reduction="sum", ignore_index=ignore_index
+    )
+    return loss, max_T, log_sum_T
+
+
+def backward(grad, pred_TV, labels_T, max_T, log_sum_T, *, ignore_index: int):
+    """``pred_TV``'s gradient for the loss's gradient ``grad``."""
+    num_tokens, vocab_size = pred_TV.shape
+    grad_TV = torch.empty_like(pred_TV)
+    # Launch shape only: tuned on GB300.
+    block = 4096 if pred_TV.dtype == torch.bfloat16 else 2048
+    _backward_kernel[(num_tokens, triton.cdiv(vocab_size, block))](
+        pred_TV,
+        labels_T,
+        max_T,
+        log_sum_T,
+        grad.contiguous(),
+        grad_TV,
+        vocab_size,
+        IGNORE_INDEX=ignore_index,
+        BLOCK=block,
+        num_warps=4,
+        **_OPTIONS,
+    )
+    return grad_TV
