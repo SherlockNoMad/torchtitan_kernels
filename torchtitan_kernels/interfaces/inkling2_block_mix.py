@@ -23,6 +23,15 @@ D model dim. ``MODEL_DIMS`` lists the fixed dims of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - TRITON: hand-written Triton kernels (``kernels/triton/inkling2_block_mix``)
+      that add, round and order every reduction as ATen's kernels do for
+      native: its row sums over D, warp softmax, sums over the queries,
+      the query gradient's sums over tokens and autograd's accumulation of
+      them. Bitwise with native on GB300 (sm_103) with
+      torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs
+      can change native's order. Nothing checks the target at run time.
+      Inputs the kernels don't take run native.
 """
 
 import enum
@@ -30,6 +39,10 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.inkling2_block_mix import (
+    covers as _triton_covers,
+    inkling2_block_mix as _triton_inkling2_block_mix,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -39,6 +52,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -47,6 +61,11 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 # schedule differently and change the scores' bits.
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Bitwise on the target above, so batch variant as native is: below 16
+    # rows (tokens, or tokens x queries) the row sums' layout changes.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
@@ -95,7 +114,7 @@ def inkling2_block_mix(
         partial_TD: The current partial block, ``[T, D]``, not yet normalized.
         *blocks_TD: The block snapshots, each ``[T, D]``, RMS-normalized.
         eps: The RMS normalization's eps for the partial block.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         The mix for each query, ``[T, Q, D]``, fp32, forward and backward,
@@ -107,4 +126,10 @@ def inkling2_block_mix(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_inkling2_block_mix(query, partial_TD, *blocks_TD, eps=eps)
+    if backend == Backend.NATIVE.value:
+        return native_inkling2_block_mix(query, partial_TD, *blocks_TD, eps=eps)
+    _NUMERICS[backend].check()
+    if not _triton_covers(query, partial_TD, *blocks_TD):
+        # Inputs the kernels don't take: native, which is bitwise with itself.
+        return native_inkling2_block_mix(query, partial_TD, *blocks_TD, eps=eps)
+    return _triton_inkling2_block_mix(query, partial_TD, *blocks_TD, eps=eps)

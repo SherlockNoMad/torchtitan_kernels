@@ -8,10 +8,11 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import inkling2_block_mix as op
 
 # Inkling 2's RMSNorm eps.
@@ -75,6 +76,61 @@ class TestInkling2BlockMix(OpContract, unittest.TestCase):
             blocks_TD.append(x_TD.requires_grad_(True))
         tangent_TQD = torch.randn(num_tokens, num_queries, dim, **kw)
         return [query, partial_TD, *blocks_TD], [tangent_TQD]
+
+    def unsupported_inputs(self, backend):
+        return []  # the triton backend runs native on inputs its kernels don't take
+
+    def test_triton_falls_back_to_native(self):
+        # The call sites' shapes run the kernels; inputs they don't take run
+        # native, through the triton backend too.
+        dims = CASES[0][-1]
+        (query, partial_TD, *blocks_TD), (grad_TQD,) = self.make_inputs(CASES[0])
+        (query_QD, partial_bf16_TD, *_), (grad_T3D,) = self.make_inputs(
+            (256, "full_attention", 2, dims)
+        )
+        native = op.native_inkling2_block_mix
+        kw = self.scalars(CASES[0])
+        narrow = [x[..., :-2].contiguous() for x in (query, partial_TD, *blocks_TD)]
+        for name, primals, grad, uses_native in [
+            (
+                "mlp: fp32 partial, Q = 1",
+                [query, partial_TD, *blocks_TD],
+                grad_TQD,
+                False,
+            ),
+            (
+                "full attention: bf16 partial, Q = 3",
+                [query_QD, partial_bf16_TD, *blocks_TD[:2]],
+                grad_T3D,
+                False,
+            ),
+            ("9 blocks", [query, partial_TD, *blocks_TD, blocks_TD[0]], grad_TQD, True),
+            ("fp16 partial", [query, partial_TD.half(), *blocks_TD], grad_TQD, True),
+            (
+                "bf16 blocks",
+                [query, partial_TD, *[b.bfloat16() for b in blocks_TD]],
+                grad_TQD,
+                True,
+            ),
+            ("D % 4 != 0", narrow, grad_TQD[..., :-2], True),
+            (
+                "partial [D, T] in memory",
+                [query, partial_TD.t().contiguous().t(), *blocks_TD],
+                grad_TQD,
+                True,
+            ),
+            ("Q = 2", [query_QD[:2], partial_TD, *blocks_TD], grad_T3D[:, :2], True),
+        ]:
+            with self.subTest(name), mock.patch.object(
+                op, "native_inkling2_block_mix", wraps=native
+            ) as spy:
+                got = forward_backward(
+                    self._op, primals, [grad], backend="triton", **kw
+                )
+                self.assertEqual(spy.called, uses_native)
+                self.assert_bitwise(
+                    got, forward_backward(native, primals, [grad], **kw)
+                )
 
     def torchtitan_reference(self):
         from torchtitan.models.inkling2.model import _mix_blocks
