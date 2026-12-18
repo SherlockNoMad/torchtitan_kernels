@@ -2037,6 +2037,18 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    # Inductor's output depends on the order in which it visits sets of sympy
+    # expressions, and sympy hashes a symbol by its name, which Python hashes
+    # with a random seed per process unless PYTHONHASHSEED is set: one kernel
+    # got its size arguments as ks0 = (D // 2 + 1) // 2, ks1 = D // 2 under
+    # one seed and the other way round under another. Rerun under a fixed
+    # seed, so that regenerating writes the same code.
+    # TODO: drop once Inductor visits them in a fixed order (it hoists the
+    # FloorDivs of an index in set order in SIMDKernel.prepare_indexing).
+    if os.environ.get("PYTHONHASHSEED") != "0":
+        os.environ["PYTHONHASHSEED"] = "0"
+        os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
+
     # No cached bytecode for the modules this run imports: tuning imports each
     # generated module, then rewrites it with the tuned configs, and Python
     # reuses a .pyc whose recorded source mtime (in whole seconds) and size
