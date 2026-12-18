@@ -30,8 +30,8 @@ Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
     - TRITON: hand-written Triton kernels (``kernels/triton/sparse_indexer_kl``)
       that add each row's log_softmax sums in the order of native's softmax
-      kernels and sum the loss with native's sum, for K in 512, 1024 and
-      2048. Bitwise with native on GB300 (sm_103) with torch
+      kernels and the loss in the order of native's sum, for K in 512, 1024
+      and 2048. Bitwise with native on GB300 (sm_103) with torch
       2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
       change native's order. Nothing checks the target at run time. Inputs
       the kernels don't take (a microbatch's smaller K) run native.

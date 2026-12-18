@@ -12,13 +12,26 @@ no valid slot), runs log_softmax over each row of K slots (ATen's
 SoftMax.cu), forms ``where(valid, xlogy(w, t) - w * log_q, 0)`` per slot and
 sums it over every slot with ATen's sum. Its backward is the masked
 elementwise gradient ``-g * w`` through log_softmax's backward. These
-kernels write the same per-slot values in one pass per row, and the custom
-op sums them with the same ATen call, so the loss sums in native's order at
-every T. They reproduce log_softmax's sums:
+kernels reproduce its sums:
 
-- Forward (K <= 2048): lane l of a warp adds ``exp(x - max)`` over slots
-  l, l + 32, l + 64, ... in order; the 32 lanes combine by a butterfly
-  (offsets 16, 8, .., 1), a halving tree. ``log_q = (x - max) - log(sum)``.
+- Forward, a row's sum of ``exp(x - max)`` (K <= 2048): lane l of a warp
+  adds slots l, l + 32, l + 64, ... in order; the 32 lanes combine by a
+  butterfly (offsets 16, 8, .., 1), a halving tree.
+  ``log_q = (x - max) - log(sum)``.
+- Forward, the loss: the per-slot terms in the order of ATen's sum over all
+  T * K slots (Reduce.cuh), without writing them out. ATen's launch for n
+  contiguous fp32 values, from n and the GPU: CTAs of BW threads (BW = 512,
+  or the largest power of two <= n / 4 when smaller), ``CTAS`` of them
+  (``_sum_launch``). Chunk g holds slots [4 BW g, 4 BW (g + 1)); thread t of
+  CTA c keeps 4 accumulators that add slots 4 BW g + 4 t + e (e = 0..3) of
+  chunks g = c, c + CTAS, .. in order, then combines them
+  ``((a0 + a1) + a2) + a3``; a halving tree over the BW threads gives the
+  CTA's sum. Over the CTAs, thread t of one CTA adds the sums of CTAs t,
+  t + BW, .. in order and a halving tree over the BW threads gives the loss.
+  A chunk holds whole rows (4 BW is a multiple of K), so one program per
+  CTA reads each row's max and log-sum once per chunk. Past 2^29 slots,
+  native's sum splits for 32-bit indexing: the kernels write the terms and
+  run native's sum on them.
 - Backward, the row sum ``S`` of log_softmax's output gradient: for
   K <= 1024 in the forward's lane order; for K = 2048, 256 lanes, lane t
   adds the elements of its 4-vectors t and t + 256 in order, then a halving
@@ -27,7 +40,9 @@ every T. They reproduce log_softmax's sums:
   subtraction contracted to one fma), 0 elsewhere.
 
 A row's max doesn't change the bits: it is exact without NaNs, and a NaN
-logit in a valid slot makes the row's sum, so every log-prob, NaN.
+logit in a valid slot makes the row's sum, so every log-prob, NaN. A row
+with no valid slot gets a NaN log-sum, which nothing reads: all its terms
+and gradients are masked to 0.
 
 Kernels are compiled without fp contraction (``enable_fp_fusion=False``)
 and without flushing denormals (``enable_reflect_ftz=False``).
@@ -85,45 +100,158 @@ def _add_vectors(acc, v, LANES: tl.constexpr):
 
 
 @triton.jit(do_not_specialize=["one"])
-def _forward_kernel(
+def _row_stats_kernel(
+    LOGITS, VALID, MAX, LOG_SUM, T, one, K: tl.constexpr, ROWS: tl.constexpr
+):
+    """ROWS rows per program, one per warp: each row's max and log-sum."""
+    NUM_ITERS: tl.constexpr = K // 32
+    rows = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
+    row_ok = rows < T
+    # [NUM_ITERS, ROWS, 32]: lane l of row r's warp holds slots 32 i + l.
+    lanes = (
+        tl.arange(0, NUM_ITERS)[:, None, None] * 32
+        + rows.to(tl.int64)[None, :, None] * K
+        + tl.arange(0, 32)[None, None, :] * one
+    )
+    mask = row_ok[None, :, None]
+    valid = tl.load(VALID + lanes, mask=mask, other=0) != 0
+    x = tl.where(valid, tl.load(LOGITS + lanes, mask=mask, other=0.0), _NEG_INF)
+    mx = tl.max(tl.max(x, axis=0), axis=1)
+    e = libdevice.exp(x - mx[None, :, None])
+    # Each lane's slots in order (a sequential in-thread cumsum), then a
+    # butterfly over the 32 lanes.
+    cumsum = tl.cumsum(e, axis=0)
+    last = tl.arange(0, NUM_ITERS)[:, None, None] == NUM_ITERS - 1
+    row_sum = tl.sum(tl.sum(tl.where(last, cumsum, 0.0), axis=0), axis=1)
+    tl.store(MAX + rows, mx, mask=row_ok)
+    tl.store(LOG_SUM + rows, libdevice.log(row_sum), mask=row_ok)
+
+
+@triton.jit
+def _terms(
     LOGITS,
     VALID,
     T_,
     W,
-    OUT,
     MAX,
     LOG_SUM,
-    one,
+    g,
+    N,
+    K: tl.constexpr,
+    R: tl.constexpr,
+    MASS_WEIGHTED: tl.constexpr,
+    MASKED: tl.constexpr,
+):
+    """Chunk g's terms ``where(valid, xlogy(w, t) - w * log_q, 0)``, [R, K]
+    for its R rows; MASKED for the last chunk, which can end past slot N."""
+    rr = tl.arange(0, R)
+    slots = g * (R * K) + rr[:, None] * K + tl.arange(0, K)[None, :]
+    rows = g * R + rr
+    if MASKED:
+        mask = slots < N
+        row_ok = rows * K < N
+        valid = tl.load(VALID + slots, mask=mask, other=0) != 0
+        x = tl.load(LOGITS + slots, mask=mask, other=0.0)
+        mx = tl.load(MAX + rows, mask=row_ok, other=0.0)
+        log_sum = tl.load(LOG_SUM + rows, mask=row_ok, other=0.0)
+        t = tl.load(T_ + slots, mask=mask, other=0.0)
+        if MASS_WEIGHTED:
+            w = tl.load(W + slots, mask=mask, other=0.0)
+    else:
+        valid = tl.load(VALID + slots) != 0
+        x = tl.load(LOGITS + slots)
+        mx = tl.load(MAX + rows)
+        log_sum = tl.load(LOG_SUM + rows)
+        t = tl.load(T_ + slots)
+        if MASS_WEIGHTED:
+            w = tl.load(W + slots)
+    # Invalid slots' log_q is masked below.
+    log_q = (x - mx[:, None]) - log_sum[:, None]
+    if MASS_WEIGHTED:
+        xlogy = _xlogy(w, t)
+    else:
+        # xlogy(t, t): a NaN t gives NaN through the product.
+        w = t
+        xlogy = tl.where(t == 0, 0.0, t * libdevice.log(t))
+    return tl.where(valid, xlogy - w * log_q, 0.0)
+
+
+@triton.jit
+def _halving_tree(v, N: tl.constexpr):
+    """[N] -> scalar: v[t] + v[t + N / 2], then the same over N / 2, .., 1."""
+    for n in tl.static_range(N.bit_length() - 2, -1, -1):
+        v = tl.sum(tl.reshape(v, [2, 1 << n]), axis=0)
+    return tl.reshape(v, [])
+
+
+@triton.jit
+def _cta_sum_kernel(
+    LOGITS,
+    VALID,
+    T_,
+    W,
+    MAX,
+    LOG_SUM,
+    CTA_SUM,
+    N,
+    CTAS,
+    K: tl.constexpr,
+    BW: tl.constexpr,
+    MASS_WEIGHTED: tl.constexpr,
+):
+    """One program per CTA of ATen's sum: its sum of the terms, in order."""
+    c = tl.program_id(0)
+    R: tl.constexpr = 4 * BW // K
+    acc = tl.zeros([R, K], tl.float32)
+    num_full = N // (4 * BW)
+    for g in tl.range(c, num_full, CTAS):
+        acc += _terms(
+            LOGITS, VALID, T_, W, MAX, LOG_SUM, g, N, K, R, MASS_WEIGHTED, False
+        )
+    # A partial last chunk is its CTA's last.
+    if (N % (4 * BW) != 0) & (num_full % CTAS == c):
+        acc += _terms(
+            LOGITS, VALID, T_, W, MAX, LOG_SUM, num_full, N, K, R, MASS_WEIGHTED, True
+        )
+    # Thread t's accumulators 4 t + e, e = 0..3.
+    a = tl.reshape(acc, [BW, 2, 2])
+    e01, e23 = tl.split(tl.permute(a, (0, 2, 1)))
+    a0, a1 = tl.split(e01)
+    a2, a3 = tl.split(e23)
+    tl.store(CTA_SUM + c, _halving_tree(((a0 + a1) + a2) + a3, BW))
+
+
+@triton.jit
+def _loss_kernel(CTA_SUM, LOSS, CTAS, BW: tl.constexpr, NUM_PASSES: tl.constexpr):
+    """Thread t adds the sums of CTAs t, t + BW, .. in order, then a halving
+    tree over the BW threads."""
+    t = tl.arange(0, BW)
+    v = tl.zeros([BW], tl.float32)
+    for k in tl.static_range(NUM_PASSES):
+        v = v + tl.load(CTA_SUM + k * BW + t, mask=k * BW + t < CTAS, other=0.0)
+    tl.store(LOSS, _halving_tree(v, BW))
+
+
+@triton.jit
+def _terms_kernel(
+    LOGITS,
+    VALID,
+    T_,
+    W,
+    MAX,
+    LOG_SUM,
+    OUT,
+    N,
     K: tl.constexpr,
     MASS_WEIGHTED: tl.constexpr,
-    CHUNK: tl.constexpr,
 ):
-    """One row per program (one warp)."""
-    row = tl.program_id(0).to(tl.int64)
-    base = row * K
-    NUM_ITERS: tl.constexpr = K // 32
-    lanes = _lane_offsets(one, NUM_ITERS)
-    valid = tl.load(VALID + base + lanes) != 0
-    any_valid = tl.max(tl.max(valid.to(tl.int32), axis=1), axis=0) != 0
-    x = tl.where(valid, tl.load(LOGITS + base + lanes), _NEG_INF)
-    x = tl.where(any_valid, x, 0.0)
-    mx = tl.max(tl.max(x, axis=1), axis=0)
-    log_sum = libdevice.log(_lane_sum(libdevice.exp(x - mx), NUM_ITERS))
-    offs = tl.arange(0, CHUNK)
-    for c in tl.static_range(0, K, CHUNK):
-        valid_c = tl.load(VALID + base + c + offs) != 0
-        x_c = tl.where(valid_c, tl.load(LOGITS + base + c + offs), _NEG_INF)
-        x_c = tl.where(any_valid, x_c, 0.0)
-        log_q = tl.where(valid_c, (x_c - mx) - log_sum, 0.0)
-        t = tl.load(T_ + base + c + offs)
-        if MASS_WEIGHTED:
-            w = tl.load(W + base + c + offs)
-        else:
-            w = t
-        out = tl.where(valid_c, _xlogy(w, t) - w * log_q, 0.0)
-        tl.store(OUT + base + c + offs, out)
-    tl.store(MAX + row, mx)
-    tl.store(LOG_SUM + row, log_sum)
+    """Chunk g's terms, written out (the sum past 2^29 slots)."""
+    g = tl.program_id(0).to(tl.int64)
+    R: tl.constexpr = 2048 // K
+    terms = _terms(LOGITS, VALID, T_, W, MAX, LOG_SUM, g, N, K, R, MASS_WEIGHTED, True)
+    rr = tl.arange(0, R)
+    slots = g * 2048 + rr[:, None] * K + tl.arange(0, K)[None, :]
+    tl.store(OUT + slots, terms, mask=slots < N)
 
 
 @triton.jit
@@ -213,31 +341,101 @@ def covers(p_TK, t_TK, logits_TK, slot_valid_TK) -> bool:
     )
 
 
+# ATen's sum takes 32-bit indexing up to 2^31 bytes; past that it splits.
+_MAX_FUSED_SLOTS = 2**29
+
+# Launch shapes only, tuned on GB300: rows per program of the row stats
+# kernel, warps per program of the CTA sum kernel.
+_STATS_ROWS = {512: 2, 1024: 2, 2048: 1}
+_SUM_WARPS = {512: 8, 1024: 8, 2048: 16}
+
+
+def _sum_launch(n: int, device: torch.device) -> tuple[int, int]:
+    """``(BW, CTAS)``: threads per CTA and CTAs of ATen's sum over n
+    contiguous fp32 values (Reduce.cuh's setReduceConfig, n <= 2^29)."""
+    # Vectorized by 4; block width: the largest power of two <= n / 4, at
+    # most 512; one row of threads.
+    bw = min(512, 1 << ((n // 4).bit_length() - 1))
+    values_per_thread = -(-n // bw)
+    if values_per_thread < 256:
+        return bw, 1
+    props = torch.cuda.get_device_properties(device)
+    target = props.multi_processor_count * (props.max_threads_per_multi_processor // bw)
+    # std::clamp(target, values / 256, values / 16), rounded up.
+    ctas = min(max(target, -(-values_per_thread // 256)), -(-values_per_thread // 16))
+    return bw, ctas
+
+
 def forward(p_TK, t_TK, logits_TK, slot_valid_TK, *, mass_weighted: bool):
     """``(loss, max_T, log_sum_T)``: the summed KL, then each row's
     log_softmax max and log-sum, which ``backward`` takes."""
     num_tokens, num_slots = logits_TK.shape
-    out_TK = torch.empty_like(logits_TK)
+    n = num_tokens * num_slots
     f32 = dict(device=logits_TK.device, dtype=torch.float32)
     max_T, log_sum_T = torch.empty(num_tokens, **f32), torch.empty(num_tokens, **f32)
-    _forward_kernel[(num_tokens,)](
+    rows = _STATS_ROWS[num_slots]
+    _row_stats_kernel[(triton.cdiv(num_tokens, rows),)](
+        logits_TK,
+        slot_valid_TK,
+        max_T,
+        log_sum_T,
+        num_tokens,
+        1,
+        K=num_slots,
+        ROWS=rows,
+        num_warps=rows,
+        **_OPTIONS,
+    )
+    w_TK = p_TK if mass_weighted else t_TK
+    if n > _MAX_FUSED_SLOTS:
+        out_TK = torch.empty_like(logits_TK)
+        _terms_kernel[(triton.cdiv(n, 2048),)](
+            logits_TK,
+            slot_valid_TK,
+            t_TK,
+            w_TK,
+            max_T,
+            log_sum_T,
+            out_TK,
+            n,
+            K=num_slots,
+            MASS_WEIGHTED=mass_weighted,
+            num_warps=4,
+            **_OPTIONS,
+        )
+        # The same ATen sum over every slot as native's.
+        return out_TK.sum(), max_T, log_sum_T
+    bw, ctas = _sum_launch(n, logits_TK.device)
+    cta_sum = torch.empty(ctas, **f32)
+    _cta_sum_kernel[(ctas,)](
         logits_TK,
         slot_valid_TK,
         t_TK,
-        p_TK if mass_weighted else t_TK,
-        out_TK,
+        w_TK,
         max_T,
         log_sum_T,
-        1,
+        cta_sum,
+        n,
+        ctas,
         K=num_slots,
+        BW=bw,
         MASS_WEIGHTED=mass_weighted,
-        # Launch shape only: tuned on GB300.
-        CHUNK=512 if num_slots == 2048 else 256,
-        num_warps=1,
+        num_warps=min(_SUM_WARPS[num_slots], bw // 32),
         **_OPTIONS,
     )
-    # The same ATen sum over every slot as native's.
-    return out_TK.sum(), max_T, log_sum_T
+    if ctas == 1:
+        return cta_sum.reshape(()), max_T, log_sum_T
+    loss = torch.empty((), **f32)
+    _loss_kernel[(1,)](
+        cta_sum,
+        loss,
+        ctas,
+        BW=bw,
+        NUM_PASSES=triton.cdiv(ctas, bw),
+        num_warps=bw // 32,
+        **_OPTIONS,
+    )
+    return loss, max_T, log_sum_T
 
 
 def backward(
