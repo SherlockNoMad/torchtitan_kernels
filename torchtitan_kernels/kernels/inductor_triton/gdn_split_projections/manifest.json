@@ -2,7 +2,8 @@
   "reference": "torchtitan_kernels.interfaces.gdn_split_projections.native_gdn_split_projections",
   "inductor_config": {
     "strict_pointwise": true,
-    "triton.prefer_nd_tiling": true
+    "triton.prefer_nd_tiling": true,
+    "avoid_32bit_indexing_guards": true
   },
   "decompositions": [],
   "target": {
@@ -17,39 +18,19 @@
   "specializations": {
     "bf16_h3": {
       "file": "generated/bf16_h3.py",
-      "sha256": "aa473b67ebfcb7db127126558cbc38a3451f670e30181eecd35a37434ace3ee7"
-    },
-    "bf16_h3_int64_indexing": {
-      "file": "generated/bf16_h3_int64_indexing.py",
-      "sha256": "3ec86cebac5d20e68a81c9ffd998b83c2e3758c15fc32c21ad9564f878ed7989",
-      "compile_case_sha256": "7f2d4e275dd543ab2a9b8d784e11167d2bf86b12e37a40727b9d5ae51335cdc6"
+      "sha256": "225776b7b1027bea5e6597380dbb6681eac71b6b210987f0f7a814c89a12739c"
     },
     "bf16_h3_tp": {
       "file": "generated/bf16_h3_tp.py",
-      "sha256": "9a735826b5aec40612391c2bda472c735d5d66888223b7afb0c6649c65a1f1fa"
-    },
-    "bf16_h3_tp_int64_indexing": {
-      "file": "generated/bf16_h3_tp_int64_indexing.py",
-      "sha256": "250c2feb455e676d1ffa91135e7489f2f00ead29ff872f3f90aeab9cb27985e4",
-      "compile_case_sha256": "0a23d8ea38af768a4df1bc5689df081e7d0b74271105d40c80043e3cd2433ebf"
+      "sha256": "7eee2ddc5fb6a1eccb3da9ce933d5e0dcf13b647cb1698b9558847ee384170e7"
     },
     "bf16_h2": {
       "file": "generated/bf16_h2.py",
-      "sha256": "3721cc2600e8d8c98578ffee49b1350aadb68910bb94766f7257c50e5797e7b3"
-    },
-    "bf16_h2_int64_indexing": {
-      "file": "generated/bf16_h2_int64_indexing.py",
-      "sha256": "a1ade5e2e545789d71a4ce0134bf8fbcea707a17f4563317fbb11ed86df0d092",
-      "compile_case_sha256": "3ea0f5ba5b297713bef2d8a43e47b08e6a711ee7f5fe0b9057abce8418959a33"
+      "sha256": "10361062a557d6b0fb5fa608c12ff1375b31fd616b82aaff276e988054e9ab64"
     },
     "bf16_h2_tp": {
       "file": "generated/bf16_h2_tp.py",
-      "sha256": "c0b9a32748e558b895a41369f7a0f2ae810068c985dafba165827c90443b082d"
-    },
-    "bf16_h2_tp_int64_indexing": {
-      "file": "generated/bf16_h2_tp_int64_indexing.py",
-      "sha256": "366c9c70c943da409e4b0ee70022eb91e07dabd3d4023ee5b6343279b266a78a",
-      "compile_case_sha256": "e2af00e0f0640483d5464409225d928ae78a1dae6597edc5a83bec6e672621c5"
+      "sha256": "90a7c24abe3b99f32672844ab0c75e3e568f5daac1ca3f4a11d11e6e07ffaf5e"
     }
   },
   "tune_cases_sha256": "f2c8149d0894db7ae92abfe0e28ed249dd5dba2756e2c8d596eb503b13565ff5"

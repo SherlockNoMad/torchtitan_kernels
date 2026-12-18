@@ -20,7 +20,14 @@ NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 
 # Pure data movement: the config only keeps Inductor's settings uniform with
 # the other kernels.
-INDUCTOR_CONFIG = {"strict_pointwise": True, "triton.prefer_nd_tiling": True}
+# avoid_32bit_indexing_guards indexes with int64 wherever a size can't be
+# proven to fit in int32, so each specialization runs every size (AGENTS.md,
+# index width).
+INDUCTOR_CONFIG = {
+    "strict_pointwise": True,
+    "triton.prefer_nd_tiling": True,
+    "avoid_32bit_indexing_guards": True,
+}
 
 _MODELS = {
     "h3": MODEL_DIMS["Qwen3.8-Flash-Next 125B-A6B-text"],
@@ -44,21 +51,12 @@ def _case(num_tokens: int, dims: dict, num_key_heads: int | None = None) -> dict
 # heads-per-key-head ratio (3 in Qwen3.8 Flash Next, 2 in Qwen4). bf16_<name>
 # pins the 16 key heads of TP 1, so the kernels index with constant strides
 # and copy each output in one pass; bf16_<name>_tp keeps the key heads
-# symbolic, for TP shards (compiled at TP 2). T is symbolic in all. Each has
-# an int64-indexed copy compiled where gate_THV, the smallest tensor that
-# reaches 2^31 elements by 1M tokens, does, so no kernel keeps int32 indexing
-# and a guard on it.
-def _int64_tokens(dims: dict, num_key_heads: int) -> int:
-    return -(-(2**31) // (num_key_heads * dims["H"] // dims["G"] * dims["V"]))
-
-
+# symbolic, for TP shards (compiled at TP 2). T is symbolic in all, and
+# indexing is int64, so each covers 1M tokens and beyond.
 SPECIALIZATIONS = {}
 for _name, _dims in _MODELS.items():
     for _suffix, _key_heads in (("", _dims["G"]), ("_tp", _dims["G"] // 2)):
         SPECIALIZATIONS[f"bf16_{_name}{_suffix}"] = _case(4096, _dims, _key_heads)
-        SPECIALIZATIONS[f"bf16_{_name}{_suffix}_int64_indexing"] = _case(
-            _int64_tokens(_dims, _key_heads), _dims, _key_heads
-        )
 # Pin both projections' channel counts (the key heads) in the TP 1 ones.
 SPECIALIZATION_STATIC_DIMS = {
     name: ((0, 1), (1, 1)) for name in SPECIALIZATIONS if "_tp" not in name

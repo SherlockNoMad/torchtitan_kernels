@@ -15,21 +15,17 @@ specializations come per heads-per-key-head ratio. The ones without `_tp`
 pin the 16 key heads of TP 1: the kernels index with constant strides and
 copy each output in one pass. The `_tp` ones keep the key head count
 symbolic, for any TP shard, at the cost of runtime-divisor index math and
-an intermediate copy. T is symbolic in all:
+an intermediate copy. T is symbolic in all, and indexing is int64
+(`avoid_32bit_indexing_guards`), so each covers 1M tokens and beyond:
 
 | Name | Model | `split_sizes` | Compiled at | Covers |
 |---|---|---|---|---|
-| `bf16_h3` | Qwen3.8 Flash Next | `[128, 128, 384, 384, 3, 3]` | 4k tokens, 16 key heads | 16 key heads, tensors below 2^31 elements |
-| `bf16_h3_int64_indexing` | Qwen3.8 Flash Next | same | 350k tokens, 16 key heads | 16 key heads, the rest (from 210k tokens) |
-| `bf16_h3_tp` | Qwen3.8 Flash Next | same | 4k tokens, 8 key heads | any key head count, tensors below 2^31 elements |
-| `bf16_h3_tp_int64_indexing` | Qwen3.8 Flash Next | same | 700k tokens, 8 key heads | any key head count, the rest |
-| `bf16_h2` | Qwen4 | `[128, 128, 256, 256, 2, 2]` | 4k tokens, 16 key heads | 16 key heads, tensors below 2^31 elements |
-| `bf16_h2_int64_indexing` | Qwen4 | same | 512k tokens, 16 key heads | 16 key heads, the rest (from 256k tokens) |
-| `bf16_h2_tp` | Qwen4 | same | 4k tokens, 8 key heads | any key head count, tensors below 2^31 elements |
-| `bf16_h2_tp_int64_indexing` | Qwen4 | same | 1M tokens, 8 key heads | any key head count, the rest |
+| `bf16_h3` | Qwen3.8 Flash Next | `[128, 128, 384, 384, 3, 3]` | 4k tokens, 16 key heads | 16 key heads, any size (past 2^31 elements from 210k tokens) |
+| `bf16_h3_tp` | Qwen3.8 Flash Next | same | 4k tokens, 8 key heads | any key head count, any size |
+| `bf16_h2` | Qwen4 | `[128, 128, 256, 256, 2, 2]` | 4k tokens, 16 key heads | 16 key heads, any size (past 2^31 elements from 256k tokens) |
+| `bf16_h2_tp` | Qwen4 | same | 4k tokens, 8 key heads | any key head count, any size |
 
-The int64-indexed copies are compiled where `gate_THV` reaches 2^31
-elements, so they cover 1M tokens and beyond. Both projections are
+Both projections are
 contiguous bf16; other dtypes, layouts or split sizes, and a symbolic size
 below 2, raise `ValueError`.
 

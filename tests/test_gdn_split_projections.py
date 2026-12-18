@@ -67,18 +67,18 @@ class TestGdnSplitProjections(OpContract, unittest.TestCase):
         return inspect.unwrap(SplitInProjGDN._split_projections_with_grad)
 
     def test_int64_indexing(self):
-        # Shapes only: meta tensors. A tensor of 2^31 elements or more runs
-        # an int64-indexed specialization, at TP 1 and in TP shards, up to 1M
-        # tokens and beyond.
+        # Shapes only: meta tensors. The specializations index with int64, so
+        # a tensor of 2^31 elements or more runs the same one, at TP 1 and in
+        # TP shards, up to 1M tokens and beyond.
         kw = dict(device="meta", dtype=torch.bfloat16)
         for model, dims in op.MODEL_DIMS.items():
             name = f"bf16_h{dims['H'] // dims['G']}"
             for num_tokens, tp, suffix in (
                 (2**12, 1, ""),
-                (2**18, 1, "_int64_indexing"),
-                (2**20, 1, "_int64_indexing"),
+                (2**18, 1, ""),
+                (2**20, 1, ""),
                 (2**12, 4, "_tp"),
-                (2**20, 2, "_tp_int64_indexing"),
+                (2**20, 2, "_tp"),
             ):
                 qkv_channels = 2 * dims["G"] * dims["K"] + dims["H"] * dims["V"]
                 gate_channels = dims["H"] * dims["V"] + 2 * dims["H"]
