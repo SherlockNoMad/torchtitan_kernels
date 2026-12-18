@@ -12,12 +12,11 @@ and key take a gradient: the positions are int64, and the cache is a buffer.
 
 ## Specializations
 
-Each is compiled with every dim symbolic, so it runs any token count, head
-count, head dim, rotary width R and cache length. The exception is the 3 of
+Each is compiled with every dim symbolic and int64 indexing
+(`avoid_32bit_indexing_guards`), so it runs any token count, head count, head
+dim, rotary width R and cache length, past 2^31 elements included. The exception is the 3 of
 multimodal positions, which is a constant. Each is compiled for
-`mrope_section=(11, 11, 10)`, every flavor's value, passed as a tuple. Each
-has an int64-indexed copy (`_int64_indexing`) for query or key heads that
-span 2^31 elements or more.
+`mrope_section=(11, 11, 10)`, every flavor's value, passed as a tuple.
 
 | Name | Positions | Key heads | Used by |
 |---|---|---|---|
