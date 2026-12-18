@@ -23,25 +23,22 @@ NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 # rounding between ops, accurate exp and division). The cat limits at 0, as in
 # torchtitan's region, make the backward write the gate and up gradients into
 # their halves of [T, 2, F] from one kernel, instead of a kernel that computes
-# both and picks one per element.
+# both and picks one per element. avoid_32bit_indexing_guards indexes with
+# int64 wherever a size can't be proven to fit in int32, so the one
+# specialization runs every size (AGENTS.md, index width).
 INDUCTOR_CONFIG = {
     "strict_pointwise": True,
     "triton.prefer_nd_tiling": True,
     "max_pointwise_cat_inputs": 0,
     "max_complex_pointwise_cat_inputs": 0,
+    "avoid_32bit_indexing_guards": True,
 }
 
-# Every dim is symbolic, so one specialization covers every token count and
-# hidden dim up to 2^31 - 1 elements of gate_up_T2F, and one with int64
-# indexing covers the rest. That one is compiled at 2^31 elements of the
-# [T, F] output: at 2^31 elements of gate_up_T2F, Inductor still indexes the
-# backward's [T, F] gate and up views with int32, guarded to fit. Their sizes
-# are the hints Inductor picks launch configs for.
+# Every dim is symbolic and indexing is int64, so one specialization covers
+# every token count and hidden dim. Its size is the hint Inductor picks launch
+# configs for.
 SPECIALIZATIONS = {
     "bf16": dict(num_tokens=4096, hidden_dim=8192, dtype=torch.bfloat16),
-    "bf16_int64_indexing": dict(
-        num_tokens=2**18, hidden_dim=8192, dtype=torch.bfloat16
-    ),
 }
 
 # Shapes the launch configs are tuned at: every model's hidden dim at 4k to

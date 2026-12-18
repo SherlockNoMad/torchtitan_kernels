@@ -73,20 +73,17 @@ class TestSwiglu(OpContract, unittest.TestCase):
                 )
 
     def test_int64_indexing(self):
-        # Shapes only: meta tensors. 2**31 elements overflow the int32
-        # specialization's indexing, a guard it checks, so the int64 one runs,
-        # up to 1M tokens of the largest hidden dim.
+        # Shapes only: meta tensors. The specialization indexes with int64 and
+        # guards no size at 2**31, so it runs past 2**31 elements, up to 1M
+        # tokens of the largest hidden dim.
         kw = dict(device="meta", dtype=torch.bfloat16)
         num_tokens = 2**31 // (2 * 8192)
-        for shape, name in [
-            ((num_tokens - 1, 2, 8192), "bf16"),
-            ((num_tokens, 2, 8192), "bf16_int64_indexing"),
-            (
-                (2**20, 2, max(d["F"] for d in op.MODEL_DIMS.values())),
-                "bf16_int64_indexing",
-            ),
+        for shape in [
+            (num_tokens - 1, 2, 8192),
+            (num_tokens, 2, 8192),
+            (2**20, 2, max(d["F"] for d in op.MODEL_DIMS.values())),
         ]:
-            self.assertEqual(REGION.specialization([torch.empty(shape, **kw)]), name)
+            self.assertEqual(REGION.specialization([torch.empty(shape, **kw)]), "bf16")
 
 
 if __name__ == "__main__":
