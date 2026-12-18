@@ -82,7 +82,10 @@ byte):
   fallback (values below 2^-60 or subnormal, sums past 2^60, -0, negative,
   inf and NaN values, rows without mass), plus the tests' inputs at each Q;
 - rows with +inf or NaN scores, all-NaN and all-+inf rows, and rows of all
-  -inf, NaN payloads included.
+  -inf, NaN payloads included;
+- the sum over 1023, 1024, 1025 and 2048 CTAs at each B, and Q = 262160 and
+  300000 at B = 512 and Q = 131088 and 524288 (N = 2^29, 4096 CTAs) at
+  B = 1024, plus two calls in a row on different inputs at 1025 CTAs.
 
 `tests/test_qsa_block_kl.py` checks each claim at the test cases and every
 model at 4096 tokens, and the non-finite rows.
