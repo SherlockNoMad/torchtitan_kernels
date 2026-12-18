@@ -141,7 +141,9 @@ def partials(
 
 def combine(part: torch.Tensor, out: torch.Tensor, ctas: int, *, accumulate: bool):
     """The last step for each of ``part``'s sums into ``out`` (``[sums, C]``
-    fp32), added onto it with ``accumulate`` (a later row piece)."""
+    fp32), added onto it with ``accumulate`` (a later row piece). ``out`` may
+    be lower precision with one row piece; the store rounds to nearest even,
+    the same as ``.to()``."""
     num_sums, c, height, _ = part.shape
     # Narrow column blocks, one chain per thread: each chain over the CTAs is
     # long, so the program keeps many loads in flight.
