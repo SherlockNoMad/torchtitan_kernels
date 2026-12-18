@@ -54,8 +54,8 @@ from torchtitan_kernels.kernels.triton.column_sum_order import (
 MAX_HEADS = 256
 
 _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
-# Launch shape only; the order doesn't depend on it.
-_LAUNCH = dict(BK=128, num_warps=4)
+# Launch shape only; the order doesn't depend on it (tuned on GB300).
+_LAUNCH = dict(BK=128, num_warps=2)
 
 
 # num_heads stays a runtime int (Triton would make a 1 a constant).
@@ -84,15 +84,19 @@ def _teacher_kernel(
     acc = ()
     for _ in tl.static_range(4):
         acc = acc + (tl.zeros([BH, BK], tl.float32),)
-    for j in tl.static_range(triton.cdiv(H, 4 * BH)):
+    # Pipelined: the next heads' loads are in flight while exp runs (launch
+    # shape only).
+    for j in tl.range(triton.cdiv(H, 4 * BH), num_stages=3):
         new_acc = ()
         for i in tl.static_range(4):
             h = y + BH * (4 * j + i)
             hmask = h < H
+            # Each logit is read once: evict its line first.
             x = tl.load(
                 LOGITS + (t * H + h[:, None]) * K + cols[None, :],
                 mask=hmask[:, None] & cmask[None, :],
                 other=0.0,
+                eviction_policy="evict_first",
             )
             lse = tl.load(
                 LSE + t * lse_stride_t + h * lse_stride_h, mask=hmask, other=0.0
