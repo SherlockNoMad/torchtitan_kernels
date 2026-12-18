@@ -91,11 +91,17 @@ Verified bitwise against native on that target:
 
 | Model | D | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| Qwen3.8 Flash Next 125B-A6B-text | 2560 | 3305.5 / 6238.1 | 365.8 / 2194.9 | 309.8 / 864.0 |
-| Qwen4 35B-A3B | 2048 | 2653.1 / 4965.0 | 272.9 / 1057.0 | 236.2 / 693.4 |
+| Qwen3.8 Flash Next 125B-A6B-text | 2560 | 3307.4 / 6221.9 | 365.9 / 2195.4 | 311.5 / 864.3 |
+| Qwen4 35B-A3B | 2048 | 2653.3 / 4964.8 | 266.9 / 1056.9 | 236.0 / 694.8 |
 
 Over both dims at 4k to 256k tokens:
-- forward: 8.2x to 12.6x native's speed (geomean 10.8x), and 0.92x
-  `torch.compile`'s time (geomean, up to 1.12x at 4k tokens);
+- forward: 9.3x to 12.6x native's speed (geomean 11.1x), and 0.90x
+  `torch.compile`'s time (geomean, up to 1.07x at D = 2048 and 4k tokens);
 - backward: 6.1x to 7.8x native's speed (geomean 7.16x), and 0.52x
   `torch.compile`'s time (geomean, up to 0.82x at 4k tokens).
+
+Under 2^15 rows (4k tokens) the forward runs one row per warp with its
+loops unrolled twice: it is latency bound there, and this keeps more loads
+in flight. `torch.compile`'s forward at D = 2048 varies by up to 10% from
+one compile to the next (its autotuned config), so the ratio at 64k and 256k
+tokens there moves between about 0.95x and 1.05x with the same Triton time.

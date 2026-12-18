@@ -201,6 +201,7 @@ def _forward_kernel(
     W: tl.constexpr,
     J: tl.constexpr,
     BM: tl.constexpr,
+    UNROLL: tl.constexpr,
 ):
     # rows r = t * S + s: the key and query norms of the group, their score,
     # the gate and the third norm
@@ -213,7 +214,7 @@ def _forward_kernel(
     e = tl.arange(0, 4)
     sk = tl.zeros([BM, L], tl.float32)
     sq = tl.zeros([BM, L], tl.float32)
-    for k in range(K):
+    for k in tl.range(K, loop_unroll_factor=UNROLL):
         col = (k * L + lane)[None, :, None] * 4 + e[None, None, :]
         mask = row_mask[:, None, None] & (col < D)
         kx = tl.load(KEY + base + col, mask=mask, other=0.0).to(tl.float32)
@@ -235,7 +236,7 @@ def _forward_kernel(
     a5 = tl.zeros([BM, W], tl.float32)
     a6 = tl.zeros([BM, W], tl.float32)
     a7 = tl.zeros([BM, W], tl.float32)
-    for j in range(J):
+    for j in tl.range(J, loop_unroll_factor=UNROLL):
         col = (j * W + wlane)[None, :, None] * 8 + e8[None, None, :]
         mask = row_mask[:, None, None] & (col < D)
         kx = tl.load(KEY + base + col, mask=mask, other=0.0).to(tl.float32)
@@ -257,7 +258,7 @@ def _forward_kernel(
     sig = sig[:, None, None]
     # gated = bf16(sigmoid(score) * value) and its norm
     s = tl.zeros([BM, L], tl.float32)
-    for k in range(K):
+    for k in tl.range(K, loop_unroll_factor=UNROLL):
         col = (k * L + lane)[None, :, None] * 4 + e[None, None, :]
         mask = row_mask[:, None, None] & (col < D)
         v = tl.load(VALUE + vbase + col, mask=mask, other=0.0).to(tl.float32)
@@ -266,7 +267,7 @@ def _forward_kernel(
         s = fma_chain(gated, gated, s, BM, L, 4)
     rc = _rstd(s, eps, BM, L, D)[:, None, None]
     tl.store(RSTD_C + rows[:, None, None], rc, mask=row_mask[:, None, None])
-    for k in range(K):
+    for k in tl.range(K, loop_unroll_factor=UNROLL):
         col = (k * L + lane)[None, :, None] * 4 + e[None, None, :]
         mask = row_mask[:, None, None] & (col < D)
         v = tl.load(VALUE + vbase + col, mask=mask, other=0.0).to(tl.float32)
@@ -634,7 +635,16 @@ def forward(
     rstd_k, rstd_q, rstd_c = (
         torch.empty(r, device=dev, dtype=torch.float32) for _ in range(3)
     )
-    bm, warps = _launch(lanes, *cfg.get("forward", (None, None)), lanes_per_thread=1)
+    # Launch shape only; the arithmetic order doesn't depend on it. Under
+    # 2^15 rows (T = 4096 at S = 4) the forward is latency bound: one row per
+    # warp, with each loop unrolled twice, keeps more loads in flight. Larger
+    # inputs keep the default shape, which is faster there.
+    small = r < 2**15
+    bm, warps = _launch(
+        lanes,
+        *cfg.get("forward", (1, 1) if small else (None, None)),
+        lanes_per_thread=1,
+    )
     _forward_kernel[(triton.cdiv(r, bm),)](
         key_TC,
         x_TC,
@@ -658,6 +668,7 @@ def forward(
         W=sum_lanes,
         J=triton.cdiv(d, 8 * sum_lanes),
         BM=bm,
+        UNROLL=2 if small else 1,
         num_warps=warps,
         enable_fp_fusion=False,
     )
