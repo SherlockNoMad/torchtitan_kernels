@@ -26,6 +26,10 @@ that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/mla_qk``). Needs ``positions_T``,
+      which torchtitan's models pass.
 """
 
 import enum
@@ -34,6 +38,9 @@ import torch
 
 from torchtitan_kernels.interfaces.complex_rope import native_complex_rope
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.mla_qk import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -48,12 +55,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -96,7 +107,7 @@ def mla_qk(
         positions_T: Each token's position, ``[T]`` int64, or ``None`` for
             ``0..T-1``.
         cache_PF: The complex64 ``ComplexRoPE`` cache, ``[P, R / 2]``.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         The query with its rope columns rotated, ``[T, H, N + R]``, and the
@@ -110,4 +121,8 @@ def mla_qk(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_mla_qk(q_THK, k_pe_TR, positions_T, cache_PF)
+    if backend == Backend.NATIVE.value:
+        return native_mla_qk(q_THK, k_pe_TR, positions_T, cache_PF)
+    _NUMERICS[backend].check()
+    q_out_THK, k_pe_T1R = _INDUCTOR_TRITON_REGION(q_THK, k_pe_TR, positions_T, cache_PF)
+    return q_out_THK, k_pe_T1R
