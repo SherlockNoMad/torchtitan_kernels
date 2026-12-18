@@ -47,7 +47,7 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
-from torchtitan_kernels.kernels.triton.exact_div import silu_gate4
+from torchtitan_kernels.kernels.triton.exact_div import silu_gate4, silu_gate_bf16
 from torchtitan_kernels.kernels.triton.rmsnorm_order import (
     backward_lanes,
     fma_chain,
@@ -137,44 +137,99 @@ def _silu_backward(dy, g):
 
 
 @triton.jit
+def _pair_cols():
+    # [16, 2]: lane c's bf16 pairs in one half of a row, int32 index 2 c + j
+    # (columns 4 c + 2 j and 4 c + 2 j + 1)
+    return tl.arange(0, _LANES)[:, None] * 2 + tl.arange(0, 2)[None, :]
+
+
+@triton.jit
+def _unpack(p):
+    # int32 holding two bf16 -> (low, high) as fp32
+    return (p << 16).to(tl.float32, bitcast=True), (p & -65536).to(
+        tl.float32, bitcast=True
+    )
+
+
+@triton.jit
+def _chain_pairs(lo, hi, s):
+    # s = fma(a, a, s) over a lane's 4 columns of one half, in column order
+    lo0, lo1 = tl.split(lo)
+    hi0, hi1 = tl.split(hi)
+    s = tl.fma(lo0, lo0, s)
+    s = tl.fma(hi0, hi0, s)
+    s = tl.fma(lo1, lo1, s)
+    return tl.fma(hi1, hi1, s)
+
+
+@triton.jit
 def _forward_kernel(
     X, G, W, OUT, RSTD, eps, M, T, H, BM: tl.constexpr, TOKEN_MINOR: tl.constexpr
 ):
     N: tl.constexpr = 128
-    cols = _half_cols()
+    P: tl.constexpr = N // 2
     if TOKEN_MINOR:
         # x's storage is [H, V, T]: a program takes BM tokens of one head, and
-        # its loads run along the tokens.
+        # its loads run along the tokens. Lane c holds columns 4 c + e of each
+        # half (bf16 pairs here lose to that layout's conversions).
         t = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
         h = tl.program_id(1).to(tl.int64)
         rows = t * H + h
         rmask = t < T
+        cols = _half_cols()
+        m3 = rmask[:, None, None]
         xoffs = h * N * T + cols[None, :, :] * T + t[:, None, None]
-        xhalf = (N // 2) * T
+        offs = rows[:, None, None] * N + cols[None, :, :]
+        x0 = tl.load(X + xoffs, mask=m3, other=0.0).to(tl.float32)
+        x1 = tl.load(X + xoffs + (N // 2) * T, mask=m3, other=0.0).to(tl.float32)
+        g0 = tl.load(G + offs, mask=m3, other=0.0).to(tl.float32)
+        g1 = tl.load(G + offs + N // 2, mask=m3, other=0.0).to(tl.float32)
+        rstd = rsqrt_approx_ftz(
+            tl.math.div_rn(_row_dot2(x0, x1, x0, x1, BM), tl.full([BM], N, tl.float32))
+            + eps
+        )
+        tl.store(RSTD + rows, rstd, mask=rmask)
+        r3 = rstd[:, None, None] + tl.zeros([BM, _LANES, _VEC], tl.float32)
+        nw0 = -tl.load(W + cols).to(tl.float32)[None, :, :] + tl.zeros_like(x0)
+        nw1 = -tl.load(W + cols + N // 2).to(tl.float32)[None, :, :] + tl.zeros_like(x1)
+        # out = bf16(((x * rstd) * w) * silu(g)), packed (exact_div)
+        out0 = silu_gate4(x0, r3, nw0, g0)
+        out1 = silu_gate4(x1, r3, nw1, g1)
+        tl.store(OUT + offs, out0.to(OUT.dtype.element_ty), mask=m3)
+        tl.store(OUT + offs + N // 2, out1.to(OUT.dtype.element_ty), mask=m3)
     else:
+        # Rows of 64 bf16 pairs (int32); lane c holds pairs 2 c + j of each half.
         rows = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
         rmask = rows < M
-        xoffs = rows[:, None, None] * N + cols[None, :, :]
-        xhalf = N // 2
-    m3 = rmask[:, None, None]
-    offs = rows[:, None, None] * N + cols[None, :, :]
-    x0 = tl.load(X + xoffs, mask=m3, other=0.0).to(tl.float32)
-    x1 = tl.load(X + xoffs + xhalf, mask=m3, other=0.0).to(tl.float32)
-    g0 = tl.load(G + offs, mask=m3, other=0.0).to(tl.float32)
-    g1 = tl.load(G + offs + N // 2, mask=m3, other=0.0).to(tl.float32)
-    rstd = rsqrt_approx_ftz(
-        tl.math.div_rn(_row_dot2(x0, x1, x0, x1, BM), tl.full([BM], N, tl.float32))
-        + eps
-    )
-    tl.store(RSTD + rows, rstd, mask=rmask)
-    r3 = rstd[:, None, None] + tl.zeros([BM, _LANES, _VEC], tl.float32)
-    nw0 = -tl.load(W + cols).to(tl.float32)[None, :, :] + tl.zeros_like(x0)
-    nw1 = -tl.load(W + cols + N // 2).to(tl.float32)[None, :, :] + tl.zeros_like(x1)
-    # out = bf16(((x * rstd) * w) * silu(g)), packed (exact_div)
-    out0 = silu_gate4(x0, r3, nw0, g0)
-    out1 = silu_gate4(x1, r3, nw1, g1)
-    tl.store(OUT + offs, out0.to(OUT.dtype.element_ty), mask=m3)
-    tl.store(OUT + offs + N // 2, out1.to(OUT.dtype.element_ty), mask=m3)
+        pc = _pair_cols()
+        m3 = rmask[:, None, None]
+        offs = rows[:, None, None] * P + pc[None, :, :]
+        X2 = X.to(tl.pointer_type(tl.int32))
+        G2 = G.to(tl.pointer_type(tl.int32))
+        O2 = OUT.to(tl.pointer_type(tl.int32))
+        xal, xah = _unpack(tl.load(X2 + offs, mask=m3, other=0))
+        xbl, xbh = _unpack(tl.load(X2 + offs + P // 2, mask=m3, other=0))
+        ga = tl.load(G2 + offs, mask=m3, other=0)
+        gb = tl.load(G2 + offs + P // 2, mask=m3, other=0)
+        s = _chain_pairs(xal, xah, tl.zeros([BM, _LANES], tl.float32))
+        s = _chain_pairs(xbl, xbh, s)
+        rstd = rsqrt_approx_ftz(
+            tl.math.div_rn(tl.sum(s, axis=1), tl.full([BM], N, tl.float32)) + eps
+        )
+        tl.store(RSTD + rows, rstd, mask=rmask)
+        r3 = rstd[:, None, None]
+        wc = (2 * pc)[None, :, :]
+        # out = bf16(((x * rstd) * w) * silu(g)) from -((x * rstd) * w)
+        oa, ob = silu_gate_bf16(
+            (xal * r3) * -tl.load(W + wc).to(tl.float32),
+            (xah * r3) * -tl.load(W + wc + 1).to(tl.float32),
+            ga,
+            (xbl * r3) * -tl.load(W + wc + N // 2).to(tl.float32),
+            (xbh * r3) * -tl.load(W + wc + N // 2 + 1).to(tl.float32),
+            gb,
+        )
+        tl.store(O2 + offs, oa, mask=m3)
+        tl.store(O2 + offs + P // 2, ob, mask=m3)
 
 
 @triton.jit

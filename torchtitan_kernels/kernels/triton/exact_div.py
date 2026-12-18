@@ -4,25 +4,30 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""IEEE division (``div.rn.f32``) for ATen's sigmoid and SiLU, at less cost.
+"""ATen's fp32 sigmoid and SiLU, ``div.rn(1, 1 + expf(-g))`` and
+``div.rn(g, 1 + expf(-g))`` with libdevice's (non-FTZ) expf, at less cost and
+bit for bit.
 
 ptxas expands ``div.rn.f32 n, d`` into a fast path, ``r0 = MUFU.RCP(d)``,
 ``r1 = fma(r0, fma(-d, r0, 1), r0)``, ``q0 = fma(r1, n, 0)``,
 ``q = fma(r1, fma(-d, q0, n), q0)``, guarded by ``FCHK`` and a branch to a slow
-subroutine for operands outside its range. These helpers issue that fast path
-themselves and the full ``div.rn`` only where the operands are outside a
-range in which the fast path is exact, which skips the check and its branch
-bookkeeping on every element:
+subroutine for operands outside its range. These helpers issue expf and that
+fast path themselves with packed (f32x2) arithmetic, and run the full path
+only when an element of the call is outside a range in which the fast path is
+exact, behind one branch per call:
 
-- ``rcp_rn(d)`` = ``div.rn(1, d)`` for ``d >= 1`` or NaN (ATen's sigmoid,
-  ``d = 1 + expf(-g)``); ``div.rn`` runs for ``d >= 2**126`` (a subnormal or
-  zero quotient).
-- ``div_rn(n, d)`` = ``div.rn(n, d)`` for ``d >= 1`` or NaN (ATen's SiLU, ``n =
-  g``); ``div.rn`` runs for ``d >= 2**126`` and for ``|n| < 2**-100`` or
-  ``|n| >= 2**126``.
+- sigmoid: the fast path is exact for ``1 <= d < 2**126``; SiLU also needs
+  ``2**-100 <= |g| < 2**126``.
+- The bf16-pair helpers (``*_gate_bf16``) check ``|g| < 87`` instead, which
+  also makes expf's ``.sat`` a no-op, so their fast path skips it; they unpack
+  the bf16 gates and pack the bf16 outputs themselves.
 
-Both equal ``div.rn`` bit for bit for every fp32 ``g`` with
-``d = 1 + expf(-g)`` (all 2**32 values checked on GB300, sm_103).
+Negated Newton steps (``rn = rcp(-d)``) give ``-q`` with every intermediate
+the exact negation of ``div.rn``'s, so ``(-y) * (-q)`` costs no negation.
+
+Checked bit for bit on GB300 (sm_103): ``sigmoid_rn`` and ``silu_gate4``
+against libdevice's expf and ``div.rn`` on all 2**32 fp32 ``g``, and every
+helper against torch.sigmoid / F.silu on all bf16 gates.
 """
 
 import triton
@@ -30,90 +35,11 @@ import triton.language as tl
 
 
 @triton.jit
-def rcp_rn(d):
-    """``div.rn.f32(1, d)`` for ``d >= 1`` (or NaN), four elements at a time:
-    the fast path for all four, then ``div.rn`` for all four if any is at or
-    past 2**126 (or NaN), behind one branch."""
-    return tl.inline_asm_elementwise(
-        """{
-        .reg .pred p;
-        .reg .f32 r0, e, r1, nd, m;
-        rcp.approx.ftz.f32 r0, $4;
-        neg.f32 nd, $4;
-        fma.rn.f32 e, nd, r0, 0f3F800000;
-        fma.rn.f32 r1, r0, e, r0;
-        fma.rn.f32 e, nd, r1, 0f3F800000;
-        fma.rn.f32 $0, r1, e, r1;
-        rcp.approx.ftz.f32 r0, $5;
-        neg.f32 nd, $5;
-        fma.rn.f32 e, nd, r0, 0f3F800000;
-        fma.rn.f32 r1, r0, e, r0;
-        fma.rn.f32 e, nd, r1, 0f3F800000;
-        fma.rn.f32 $1, r1, e, r1;
-        rcp.approx.ftz.f32 r0, $6;
-        neg.f32 nd, $6;
-        fma.rn.f32 e, nd, r0, 0f3F800000;
-        fma.rn.f32 r1, r0, e, r0;
-        fma.rn.f32 e, nd, r1, 0f3F800000;
-        fma.rn.f32 $2, r1, e, r1;
-        rcp.approx.ftz.f32 r0, $7;
-        neg.f32 nd, $7;
-        fma.rn.f32 e, nd, r0, 0f3F800000;
-        fma.rn.f32 r1, r0, e, r0;
-        fma.rn.f32 e, nd, r1, 0f3F800000;
-        fma.rn.f32 $3, r1, e, r1;
-        max.f32 m, $4, $5;
-        max.f32 m, m, $6;
-        max.f32 m, m, $7;
-        setp.lt.f32 p, m, 0f7E800000;
-        @p bra RCP_DONE_${:uid};
-        div.rn.f32 $0, 0f3F800000, $4;
-        div.rn.f32 $1, 0f3F800000, $5;
-        div.rn.f32 $2, 0f3F800000, $6;
-        div.rn.f32 $3, 0f3F800000, $7;
-        RCP_DONE_${:uid}:
-        }""",
-        "=f,=f,=f,=f,f,f,f,f",
-        [d],
-        dtype=tl.float32,
-        is_pure=True,
-        pack=4,
-    )
-
-
-@triton.jit
-def div_rn(n, d):
-    """``div.rn.f32(n, d)`` for ``d >= 1`` (or NaN)."""
-    return tl.inline_asm_elementwise(
-        """{
-        .reg .pred p;
-        .reg .f32 r0, e, r1, nd, q0, an;
-        rcp.approx.ftz.f32 r0, $2;
-        neg.f32 nd, $2;
-        fma.rn.f32 e, nd, r0, 0f3F800000;
-        fma.rn.f32 r1, r0, e, r0;
-        fma.rn.f32 q0, r1, $1, 0f00000000;
-        fma.rn.f32 e, nd, q0, $1;
-        fma.rn.f32 $0, r1, e, q0;
-        abs.f32 an, $1;
-        setp.ge.f32 p, $2, 0f7E800000;
-        setp.lt.or.f32 p, an, 0f0D800000, p;
-        setp.ge.or.f32 p, an, 0f7E800000, p;
-        @p div.rn.f32 $0, $1, $2;
-        }""",
-        "=f,f,f",
-        [n, d],
-        dtype=tl.float32,
-        is_pure=True,
-        pack=1,
-    )
-
-
-@triton.jit
 def sigmoid_rn(g):
     """ATen's fp32 sigmoid, ``div.rn(1, 1 + expf(-g))``, four elements at a time
-    with packed (f32x2) arithmetic: libdevice's expf (non-FTZ), then
-    ``rcp_rn``'s fast path, ``div.rn`` behind one branch."""
+    with packed (f32x2) arithmetic: libdevice's expf (non-FTZ), then the
+    fast path, and ``div.rn`` for all four if any d is at or past 2**126 (or
+    NaN), behind one branch."""
     return tl.inline_asm_elementwise(
         """
         {
@@ -211,242 +137,11 @@ def sigmoid_rn(g):
 
 
 @triton.jit
-def silu_rn(g):
-    """ATen's fp32 SiLU, ``div.rn(g, 1 + expf(-g))``, four elements at a time
-    with packed (f32x2) arithmetic, as ``sigmoid_rn``."""
-    return tl.inline_asm_elementwise(
-        """
-        {
-                .reg .pred p;
-                .reg .b64 gx, x, t, j, nf, r, e, sc, d0, d1, r0, nd, er, r1, q, q0, g0, g1;
-                .reg .b64 NEG1, C252, MAGIC, K127, NL2E, NL2ELO, ONE, ZERO;
-                .reg .f32 ra, rb, ea, eb, da, db, m, ga, lo, hi, ta, tb;
-                .reg .b32 ja, jb;
-                mov.b64 NEG1, {0fBF800000, 0fBF800000};
-                mov.b64 C252, {0f437C0000, 0f437C0000};
-                mov.b64 MAGIC, {0f4B400001, 0f4B400001};
-                mov.b64 K127, {0f4B40007F, 0f4B40007F};
-                mov.b64 NL2E, {0fBFB8AA3B, 0fBFB8AA3B};
-                mov.b64 NL2ELO, {0fB2A57060, 0fB2A57060};
-                mov.b64 ONE, {0f3F800000, 0f3F800000};
-                mov.b64 ZERO, {0f00000000, 0f00000000};
-                mov.b64 gx, {$4, $5};
-                fma.rn.sat.f32 ta, $4, 0fBBBB989D, 0f3F000000;
-                fma.rn.sat.f32 tb, $5, 0fBBBB989D, 0f3F000000;
-                mov.b64 t, {ta, tb};
-                fma.rm.f32x2 j, t, C252, MAGIC;
-                sub.rn.f32x2 nf, K127, j;
-                fma.rn.f32x2 r, gx, NL2E, nf;
-                fma.rn.f32x2 r, gx, NL2ELO, r;
-                mov.b64 {ra, rb}, r;
-                ex2.approx.ftz.f32 ea, ra;
-                ex2.approx.ftz.f32 eb, rb;
-                mov.b64 {ja, jb}, j;
-                shl.b32 ja, ja, 23;
-                shl.b32 jb, jb, 23;
-                mov.b64 e, {ea, eb};
-                mov.b64 sc, {ja, jb};
-                mul.rn.f32x2 e, e, sc;
-                add.rn.f32x2 d0, e, ONE;
-                mov.b64 {da, db}, d0;
-                rcp.approx.ftz.f32 ra, da;
-                rcp.approx.ftz.f32 rb, db;
-                mov.b64 r0, {ra, rb};
-                mul.rn.f32x2 nd, d0, NEG1;
-                fma.rn.f32x2 er, nd, r0, ONE;
-                fma.rn.f32x2 r1, r0, er, r0;
-                fma.rn.f32x2 q0, r1, gx, ZERO;
-                fma.rn.f32x2 er, nd, q0, gx;
-                fma.rn.f32x2 q, r1, er, q0;
-                mov.b64 g0, gx;
-                mov.b64 {$0, $1}, q;
-                mov.b64 gx, {$6, $7};
-                fma.rn.sat.f32 ta, $6, 0fBBBB989D, 0f3F000000;
-                fma.rn.sat.f32 tb, $7, 0fBBBB989D, 0f3F000000;
-                mov.b64 t, {ta, tb};
-                fma.rm.f32x2 j, t, C252, MAGIC;
-                sub.rn.f32x2 nf, K127, j;
-                fma.rn.f32x2 r, gx, NL2E, nf;
-                fma.rn.f32x2 r, gx, NL2ELO, r;
-                mov.b64 {ra, rb}, r;
-                ex2.approx.ftz.f32 ea, ra;
-                ex2.approx.ftz.f32 eb, rb;
-                mov.b64 {ja, jb}, j;
-                shl.b32 ja, ja, 23;
-                shl.b32 jb, jb, 23;
-                mov.b64 e, {ea, eb};
-                mov.b64 sc, {ja, jb};
-                mul.rn.f32x2 e, e, sc;
-                add.rn.f32x2 d1, e, ONE;
-                mov.b64 {da, db}, d1;
-                rcp.approx.ftz.f32 ra, da;
-                rcp.approx.ftz.f32 rb, db;
-                mov.b64 r0, {ra, rb};
-                mul.rn.f32x2 nd, d1, NEG1;
-                fma.rn.f32x2 er, nd, r0, ONE;
-                fma.rn.f32x2 r1, r0, er, r0;
-                fma.rn.f32x2 q0, r1, gx, ZERO;
-                fma.rn.f32x2 er, nd, q0, gx;
-                fma.rn.f32x2 q, r1, er, q0;
-                mov.b64 g1, gx;
-                mov.b64 {$2, $3}, q;
-                mov.b64 {da, db}, d0;
-                max.f32 m, da, db;
-                mov.b64 {da, db}, d1;
-                max.f32 m, m, da;
-                max.f32 m, m, db;
-                abs.f32 ga, $4;
-                min.f32 lo, ga, 0f7F800000;
-                max.f32 hi, ga, 0f00000000;
-                abs.f32 ga, $5;
-                min.f32 lo, lo, ga;
-                max.f32 hi, hi, ga;
-                abs.f32 ga, $6;
-                min.f32 lo, lo, ga;
-                max.f32 hi, hi, ga;
-                abs.f32 ga, $7;
-                min.f32 lo, lo, ga;
-                max.f32 hi, hi, ga;
-                max.f32 m, m, hi;
-                setp.lt.f32 p, lo, 0f0D800000;
-                setp.ge.or.f32 p, m, 0f7E800000, p;
-                @!p bra DONE_${:uid};
-                mov.b64 {da, db}, d0;
-                div.rn.f32 $0, $4, da;
-                div.rn.f32 $1, $5, db;
-                mov.b64 {da, db}, d1;
-                div.rn.f32 $2, $6, da;
-                div.rn.f32 $3, $7, db;
-                DONE_${:uid}:
-                }
-        """,
-        "=f,=f,=f,=f,f,f,f,f",
-        [g],
-        dtype=tl.float32,
-        is_pure=True,
-        pack=4,
-    )
-
-
-@triton.jit
-def sigmoid_gate4(x, r, nw, g):
-    """``(x * r) * w * sigmoid(g)``, each multiply rounded on its own, from
-    ``nw = -w``; ATen's sigmoid as ``sigmoid_rn``."""
-    return tl.inline_asm_elementwise(
-        """
-        {
-                .reg .pred p;
-                .reg .b64 gx, t, j, nf, r, e, sc, d0, d1, rn, er, r1n, q0n, qn0, qn1, ny0, ny1, xx, rr, ww, o;
-                .reg .b64 C252, MAGIC, K127, NL2E, NL2ELO, ONE, NZERO;
-                .reg .f32 ra, rb, ea, eb, da, db, m, ga, lo, hi, ta, tb, qa, qb, nga, ngb;
-                .reg .b32 ja, jb;
-                mov.b64 C252, {0f437C0000, 0f437C0000};
-                mov.b64 MAGIC, {0f4B400001, 0f4B400001};
-                mov.b64 K127, {0f4B40007F, 0f4B40007F};
-                mov.b64 NL2E, {0fBFB8AA3B, 0fBFB8AA3B};
-                mov.b64 NL2ELO, {0fB2A57060, 0fB2A57060};
-                mov.b64 ONE, {0f3F800000, 0f3F800000};
-                mov.b64 NZERO, {0f80000000, 0f80000000};
-                mov.b64 xx, {$4, $5};
-                mov.b64 rr, {$8, $9};
-                mov.b64 ww, {$12, $13};
-                mul.rn.f32x2 ny0, xx, rr;
-                mul.rn.f32x2 ny0, ny0, ww;
-                mov.b64 gx, {$16, $17};
-                fma.rn.sat.f32 ta, $16, 0fBBBB989D, 0f3F000000;
-                fma.rn.sat.f32 tb, $17, 0fBBBB989D, 0f3F000000;
-                mov.b64 t, {ta, tb};
-                fma.rm.f32x2 j, t, C252, MAGIC;
-                sub.rn.f32x2 nf, K127, j;
-                fma.rn.f32x2 r, gx, NL2E, nf;
-                fma.rn.f32x2 r, gx, NL2ELO, r;
-                mov.b64 {ra, rb}, r;
-                ex2.approx.ftz.f32 ea, ra;
-                ex2.approx.ftz.f32 eb, rb;
-                mov.b64 {ja, jb}, j;
-                shl.b32 ja, ja, 23;
-                shl.b32 jb, jb, 23;
-                mov.b64 e, {ea, eb};
-                mov.b64 sc, {ja, jb};
-                mul.rn.f32x2 e, e, sc;
-                add.rn.f32x2 d0, e, ONE;
-                mov.b64 {da, db}, d0;
-                neg.f32 da, da;
-                neg.f32 db, db;
-                rcp.approx.ftz.f32 ra, da;
-                rcp.approx.ftz.f32 rb, db;
-                mov.b64 rn, {ra, rb};
-                fma.rn.f32x2 er, d0, rn, ONE;
-                fma.rn.f32x2 r1n, rn, er, rn;
-                fma.rn.f32x2 er, d0, r1n, ONE;
-                fma.rn.f32x2 qn0, r1n, er, r1n;
-                mov.b64 xx, {$6, $7};
-                mov.b64 rr, {$10, $11};
-                mov.b64 ww, {$14, $15};
-                mul.rn.f32x2 ny1, xx, rr;
-                mul.rn.f32x2 ny1, ny1, ww;
-                mov.b64 gx, {$18, $19};
-                fma.rn.sat.f32 ta, $18, 0fBBBB989D, 0f3F000000;
-                fma.rn.sat.f32 tb, $19, 0fBBBB989D, 0f3F000000;
-                mov.b64 t, {ta, tb};
-                fma.rm.f32x2 j, t, C252, MAGIC;
-                sub.rn.f32x2 nf, K127, j;
-                fma.rn.f32x2 r, gx, NL2E, nf;
-                fma.rn.f32x2 r, gx, NL2ELO, r;
-                mov.b64 {ra, rb}, r;
-                ex2.approx.ftz.f32 ea, ra;
-                ex2.approx.ftz.f32 eb, rb;
-                mov.b64 {ja, jb}, j;
-                shl.b32 ja, ja, 23;
-                shl.b32 jb, jb, 23;
-                mov.b64 e, {ea, eb};
-                mov.b64 sc, {ja, jb};
-                mul.rn.f32x2 e, e, sc;
-                add.rn.f32x2 d1, e, ONE;
-                mov.b64 {da, db}, d1;
-                neg.f32 da, da;
-                neg.f32 db, db;
-                rcp.approx.ftz.f32 ra, da;
-                rcp.approx.ftz.f32 rb, db;
-                mov.b64 rn, {ra, rb};
-                fma.rn.f32x2 er, d1, rn, ONE;
-                fma.rn.f32x2 r1n, rn, er, rn;
-                fma.rn.f32x2 er, d1, r1n, ONE;
-                fma.rn.f32x2 qn1, r1n, er, r1n;
-                mov.b64 {da, db}, d0;
-                max.f32 m, da, db;
-                mov.b64 {da, db}, d1;
-                max.f32 m, m, da;
-                max.f32 m, m, db;
-                setp.ge.f32 p, m, 0f7E800000;
-                @!p bra DONE_${:uid};
-                mov.b64 {da, db}, d0;
-                div.rn.f32 qa, 0fBF800000, da;
-                div.rn.f32 qb, 0fBF800000, db;
-                mov.b64 qn0, {qa, qb};
-                mov.b64 {da, db}, d1;
-                div.rn.f32 qa, 0fBF800000, da;
-                div.rn.f32 qb, 0fBF800000, db;
-                mov.b64 qn1, {qa, qb};
-                DONE_${:uid}:
-                mul.rn.f32x2 o, ny0, qn0;
-                mov.b64 {$0, $1}, o;
-                mul.rn.f32x2 o, ny1, qn1;
-                mov.b64 {$2, $3}, o;
-                }
-        """,
-        "=f,=f,=f,=f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f,f",
-        [x, r, nw, g],
-        dtype=tl.float32,
-        is_pure=True,
-        pack=4,
-    )
-
-
-@triton.jit
 def silu_gate4(x, r, nw, g):
     """``(x * r) * w * silu(g)``, each multiply rounded on its own, from
-    ``nw = -w``; ATen's SiLU as ``silu_rn``."""
+    ``nw = -w``; ATen's SiLU from expf and the fast path, ``div.rn`` for all
+    four behind one branch when any element is outside the fast path's range
+    (module docstring)."""
     return tl.inline_asm_elementwise(
         """
         {
@@ -579,106 +274,1183 @@ def silu_gate4(x, r, nw, g):
 
 
 @triton.jit
-def sigmoid_mul4(ny, g):
-    """``y * sigmoid(g)`` from ``ny = -y``; ATen's sigmoid as ``sigmoid_rn``."""
+def sigmoid_gate_bf16(nyl0, nyh0, g0, nyl1, nyh1, g1):
+    """bf16(y * sigmoid(g)) on bf16 pairs of two row halves: ``g0``, ``g1`` are
+    int32 holding two bf16 gates (low = even column), ``nyl*``, ``nyh*`` the
+    fp32 ``-y`` of their low and high elements; returns the int32 pairs of
+    bf16 outputs. Four pairs of each half per call: the fast path for all,
+    without libdevice's ``.sat`` (a no-op for |g| < 87, where also
+    d < 2**126), then expf with ``.sat`` and ``div.rn`` for all if any |g| is
+    87 or more (or NaN), behind one branch."""
     return tl.inline_asm_elementwise(
         """
         {
-                .reg .pred p;
-                .reg .b64 gx, t, j, nf, r, e, sc, d0, d1, rn, er, r1n, q0n, qn0, qn1, ny0, ny1, xx, rr, ww, o;
-                .reg .b64 C252, MAGIC, K127, NL2E, NL2ELO, ONE, NZERO;
-                .reg .f32 ra, rb, ea, eb, da, db, m, ga, lo, hi, ta, tb, qa, qb, nga, ngb;
-                .reg .b32 ja, jb;
-                mov.b64 C252, {0f437C0000, 0f437C0000};
-                mov.b64 MAGIC, {0f4B400001, 0f4B400001};
-                mov.b64 K127, {0f4B40007F, 0f4B40007F};
-                mov.b64 NL2E, {0fBFB8AA3B, 0fBFB8AA3B};
-                mov.b64 NL2ELO, {0fB2A57060, 0fB2A57060};
-                mov.b64 ONE, {0f3F800000, 0f3F800000};
-                mov.b64 NZERO, {0f80000000, 0f80000000};
-                mov.b64 ny0, {$4, $5};
-                mov.b64 gx, {$8, $9};
-                fma.rn.sat.f32 ta, $8, 0fBBBB989D, 0f3F000000;
-                fma.rn.sat.f32 tb, $9, 0fBBBB989D, 0f3F000000;
-                mov.b64 t, {ta, tb};
-                fma.rm.f32x2 j, t, C252, MAGIC;
-                sub.rn.f32x2 nf, K127, j;
-                fma.rn.f32x2 r, gx, NL2E, nf;
-                fma.rn.f32x2 r, gx, NL2ELO, r;
-                mov.b64 {ra, rb}, r;
-                ex2.approx.ftz.f32 ea, ra;
-                ex2.approx.ftz.f32 eb, rb;
-                mov.b64 {ja, jb}, j;
-                shl.b32 ja, ja, 23;
-                shl.b32 jb, jb, 23;
-                mov.b64 e, {ea, eb};
-                mov.b64 sc, {ja, jb};
-                mul.rn.f32x2 e, e, sc;
-                add.rn.f32x2 d0, e, ONE;
-                mov.b64 {da, db}, d0;
-                neg.f32 da, da;
-                neg.f32 db, db;
-                rcp.approx.ftz.f32 ra, da;
-                rcp.approx.ftz.f32 rb, db;
-                mov.b64 rn, {ra, rb};
-                fma.rn.f32x2 er, d0, rn, ONE;
-                fma.rn.f32x2 r1n, rn, er, rn;
-                fma.rn.f32x2 er, d0, r1n, ONE;
-                fma.rn.f32x2 qn0, r1n, er, r1n;
-                mov.b64 ny1, {$6, $7};
-                mov.b64 gx, {$10, $11};
-                fma.rn.sat.f32 ta, $10, 0fBBBB989D, 0f3F000000;
-                fma.rn.sat.f32 tb, $11, 0fBBBB989D, 0f3F000000;
-                mov.b64 t, {ta, tb};
-                fma.rm.f32x2 j, t, C252, MAGIC;
-                sub.rn.f32x2 nf, K127, j;
-                fma.rn.f32x2 r, gx, NL2E, nf;
-                fma.rn.f32x2 r, gx, NL2ELO, r;
-                mov.b64 {ra, rb}, r;
-                ex2.approx.ftz.f32 ea, ra;
-                ex2.approx.ftz.f32 eb, rb;
-                mov.b64 {ja, jb}, j;
-                shl.b32 ja, ja, 23;
-                shl.b32 jb, jb, 23;
-                mov.b64 e, {ea, eb};
-                mov.b64 sc, {ja, jb};
-                mul.rn.f32x2 e, e, sc;
-                add.rn.f32x2 d1, e, ONE;
-                mov.b64 {da, db}, d1;
-                neg.f32 da, da;
-                neg.f32 db, db;
-                rcp.approx.ftz.f32 ra, da;
-                rcp.approx.ftz.f32 rb, db;
-                mov.b64 rn, {ra, rb};
-                fma.rn.f32x2 er, d1, rn, ONE;
-                fma.rn.f32x2 r1n, rn, er, rn;
-                fma.rn.f32x2 er, d1, r1n, ONE;
-                fma.rn.f32x2 qn1, r1n, er, r1n;
-                mov.b64 {da, db}, d0;
-                max.f32 m, da, db;
-                mov.b64 {da, db}, d1;
-                max.f32 m, m, da;
-                max.f32 m, m, db;
-                setp.ge.f32 p, m, 0f7E800000;
-                @!p bra DONE_${:uid};
-                mov.b64 {da, db}, d0;
-                div.rn.f32 qa, 0fBF800000, da;
-                div.rn.f32 qb, 0fBF800000, db;
-                mov.b64 qn0, {qa, qb};
-                mov.b64 {da, db}, d1;
-                div.rn.f32 qa, 0fBF800000, da;
-                div.rn.f32 qb, 0fBF800000, db;
-                mov.b64 qn1, {qa, qb};
-                DONE_${:uid}:
-                mul.rn.f32x2 o, ny0, qn0;
-                mov.b64 {$0, $1}, o;
-                mul.rn.f32x2 o, ny1, qn1;
-                mov.b64 {$2, $3}, o;
-                }
+        .reg .pred p, q;
+        .reg .b64 gx, t, j, nf, r, ee, sc, d, rn, er, r1n, q0n, ny, o, qn0, qn1, qn2, qn3, qn4, qn5, qn6, qn7;
+        .reg .b64 NC1, HALF, C252, MAGIC, K127, NL2E, NL2ELO, ONE, NZERO;
+        .reg .f32 ra, rb, ea, eb, da, db, ga, gb, aa, ab, m, mn, ta, jf, nff, rf, ef, scf, df, qa, qb, ol, oh;
+        .reg .b32 ja, jb, ji, gi;
+        mov.b64 NC1, {0fBBBB989D, 0fBBBB989D};
+        mov.b64 HALF, {0f3F000000, 0f3F000000};
+        mov.b64 C252, {0f437C0000, 0f437C0000};
+        mov.b64 MAGIC, {0f4B400001, 0f4B400001};
+        mov.b64 K127, {0f4B40007F, 0f4B40007F};
+        mov.b64 NL2E, {0fBFB8AA3B, 0fBFB8AA3B};
+        mov.b64 NL2ELO, {0fB2A57060, 0fB2A57060};
+        mov.b64 ONE, {0f3F800000, 0f3F800000};
+        mov.b64 NZERO, {0f80000000, 0f80000000};
+        shl.b32 gi, $16, 16;
+        mov.b32 ga, gi;
+        and.b32 gi, $16, 0xFFFF0000;
+        mov.b32 gb, gi;
+        abs.f32 aa, ga;
+        abs.f32 ab, gb;
+        max.NaN.f32 m, aa, ab;
+        mov.b64 gx, {ga, gb};
+        fma.rn.f32x2 t, gx, NC1, HALF;
+        fma.rm.f32x2 j, t, C252, MAGIC;
+        sub.rn.f32x2 nf, K127, j;
+        fma.rn.f32x2 r, gx, NL2E, nf;
+        fma.rn.f32x2 r, gx, NL2ELO, r;
+        mov.b64 {ra, rb}, r;
+        ex2.approx.ftz.f32 ea, ra;
+        ex2.approx.ftz.f32 eb, rb;
+        mov.b64 {ja, jb}, j;
+        shl.b32 ja, ja, 23;
+        shl.b32 jb, jb, 23;
+        mov.b64 ee, {ea, eb};
+        mov.b64 sc, {ja, jb};
+        mul.rn.f32x2 ee, ee, sc;
+        add.rn.f32x2 d, ee, ONE;
+        mov.b64 {da, db}, d;
+        neg.f32 da, da;
+        neg.f32 db, db;
+        rcp.approx.ftz.f32 ra, da;
+        rcp.approx.ftz.f32 rb, db;
+        mov.b64 rn, {ra, rb};
+        fma.rn.f32x2 er, d, rn, ONE;
+        fma.rn.f32x2 r1n, rn, er, rn;
+        fma.rn.f32x2 er, d, r1n, ONE;
+        fma.rn.f32x2 qn0, r1n, er, r1n;
+        shl.b32 gi, $17, 16;
+        mov.b32 ga, gi;
+        and.b32 gi, $17, 0xFFFF0000;
+        mov.b32 gb, gi;
+        abs.f32 aa, ga;
+        abs.f32 ab, gb;
+        max.NaN.f32 m, m, aa;
+        max.NaN.f32 m, m, ab;
+        mov.b64 gx, {ga, gb};
+        fma.rn.f32x2 t, gx, NC1, HALF;
+        fma.rm.f32x2 j, t, C252, MAGIC;
+        sub.rn.f32x2 nf, K127, j;
+        fma.rn.f32x2 r, gx, NL2E, nf;
+        fma.rn.f32x2 r, gx, NL2ELO, r;
+        mov.b64 {ra, rb}, r;
+        ex2.approx.ftz.f32 ea, ra;
+        ex2.approx.ftz.f32 eb, rb;
+        mov.b64 {ja, jb}, j;
+        shl.b32 ja, ja, 23;
+        shl.b32 jb, jb, 23;
+        mov.b64 ee, {ea, eb};
+        mov.b64 sc, {ja, jb};
+        mul.rn.f32x2 ee, ee, sc;
+        add.rn.f32x2 d, ee, ONE;
+        mov.b64 {da, db}, d;
+        neg.f32 da, da;
+        neg.f32 db, db;
+        rcp.approx.ftz.f32 ra, da;
+        rcp.approx.ftz.f32 rb, db;
+        mov.b64 rn, {ra, rb};
+        fma.rn.f32x2 er, d, rn, ONE;
+        fma.rn.f32x2 r1n, rn, er, rn;
+        fma.rn.f32x2 er, d, r1n, ONE;
+        fma.rn.f32x2 qn1, r1n, er, r1n;
+        shl.b32 gi, $18, 16;
+        mov.b32 ga, gi;
+        and.b32 gi, $18, 0xFFFF0000;
+        mov.b32 gb, gi;
+        abs.f32 aa, ga;
+        abs.f32 ab, gb;
+        max.NaN.f32 m, m, aa;
+        max.NaN.f32 m, m, ab;
+        mov.b64 gx, {ga, gb};
+        fma.rn.f32x2 t, gx, NC1, HALF;
+        fma.rm.f32x2 j, t, C252, MAGIC;
+        sub.rn.f32x2 nf, K127, j;
+        fma.rn.f32x2 r, gx, NL2E, nf;
+        fma.rn.f32x2 r, gx, NL2ELO, r;
+        mov.b64 {ra, rb}, r;
+        ex2.approx.ftz.f32 ea, ra;
+        ex2.approx.ftz.f32 eb, rb;
+        mov.b64 {ja, jb}, j;
+        shl.b32 ja, ja, 23;
+        shl.b32 jb, jb, 23;
+        mov.b64 ee, {ea, eb};
+        mov.b64 sc, {ja, jb};
+        mul.rn.f32x2 ee, ee, sc;
+        add.rn.f32x2 d, ee, ONE;
+        mov.b64 {da, db}, d;
+        neg.f32 da, da;
+        neg.f32 db, db;
+        rcp.approx.ftz.f32 ra, da;
+        rcp.approx.ftz.f32 rb, db;
+        mov.b64 rn, {ra, rb};
+        fma.rn.f32x2 er, d, rn, ONE;
+        fma.rn.f32x2 r1n, rn, er, rn;
+        fma.rn.f32x2 er, d, r1n, ONE;
+        fma.rn.f32x2 qn2, r1n, er, r1n;
+        shl.b32 gi, $19, 16;
+        mov.b32 ga, gi;
+        and.b32 gi, $19, 0xFFFF0000;
+        mov.b32 gb, gi;
+        abs.f32 aa, ga;
+        abs.f32 ab, gb;
+        max.NaN.f32 m, m, aa;
+        max.NaN.f32 m, m, ab;
+        mov.b64 gx, {ga, gb};
+        fma.rn.f32x2 t, gx, NC1, HALF;
+        fma.rm.f32x2 j, t, C252, MAGIC;
+        sub.rn.f32x2 nf, K127, j;
+        fma.rn.f32x2 r, gx, NL2E, nf;
+        fma.rn.f32x2 r, gx, NL2ELO, r;
+        mov.b64 {ra, rb}, r;
+        ex2.approx.ftz.f32 ea, ra;
+        ex2.approx.ftz.f32 eb, rb;
+        mov.b64 {ja, jb}, j;
+        shl.b32 ja, ja, 23;
+        shl.b32 jb, jb, 23;
+        mov.b64 ee, {ea, eb};
+        mov.b64 sc, {ja, jb};
+        mul.rn.f32x2 ee, ee, sc;
+        add.rn.f32x2 d, ee, ONE;
+        mov.b64 {da, db}, d;
+        neg.f32 da, da;
+        neg.f32 db, db;
+        rcp.approx.ftz.f32 ra, da;
+        rcp.approx.ftz.f32 rb, db;
+        mov.b64 rn, {ra, rb};
+        fma.rn.f32x2 er, d, rn, ONE;
+        fma.rn.f32x2 r1n, rn, er, rn;
+        fma.rn.f32x2 er, d, r1n, ONE;
+        fma.rn.f32x2 qn3, r1n, er, r1n;
+        shl.b32 gi, $28, 16;
+        mov.b32 ga, gi;
+        and.b32 gi, $28, 0xFFFF0000;
+        mov.b32 gb, gi;
+        abs.f32 aa, ga;
+        abs.f32 ab, gb;
+        max.NaN.f32 m, m, aa;
+        max.NaN.f32 m, m, ab;
+        mov.b64 gx, {ga, gb};
+        fma.rn.f32x2 t, gx, NC1, HALF;
+        fma.rm.f32x2 j, t, C252, MAGIC;
+        sub.rn.f32x2 nf, K127, j;
+        fma.rn.f32x2 r, gx, NL2E, nf;
+        fma.rn.f32x2 r, gx, NL2ELO, r;
+        mov.b64 {ra, rb}, r;
+        ex2.approx.ftz.f32 ea, ra;
+        ex2.approx.ftz.f32 eb, rb;
+        mov.b64 {ja, jb}, j;
+        shl.b32 ja, ja, 23;
+        shl.b32 jb, jb, 23;
+        mov.b64 ee, {ea, eb};
+        mov.b64 sc, {ja, jb};
+        mul.rn.f32x2 ee, ee, sc;
+        add.rn.f32x2 d, ee, ONE;
+        mov.b64 {da, db}, d;
+        neg.f32 da, da;
+        neg.f32 db, db;
+        rcp.approx.ftz.f32 ra, da;
+        rcp.approx.ftz.f32 rb, db;
+        mov.b64 rn, {ra, rb};
+        fma.rn.f32x2 er, d, rn, ONE;
+        fma.rn.f32x2 r1n, rn, er, rn;
+        fma.rn.f32x2 er, d, r1n, ONE;
+        fma.rn.f32x2 qn4, r1n, er, r1n;
+        shl.b32 gi, $29, 16;
+        mov.b32 ga, gi;
+        and.b32 gi, $29, 0xFFFF0000;
+        mov.b32 gb, gi;
+        abs.f32 aa, ga;
+        abs.f32 ab, gb;
+        max.NaN.f32 m, m, aa;
+        max.NaN.f32 m, m, ab;
+        mov.b64 gx, {ga, gb};
+        fma.rn.f32x2 t, gx, NC1, HALF;
+        fma.rm.f32x2 j, t, C252, MAGIC;
+        sub.rn.f32x2 nf, K127, j;
+        fma.rn.f32x2 r, gx, NL2E, nf;
+        fma.rn.f32x2 r, gx, NL2ELO, r;
+        mov.b64 {ra, rb}, r;
+        ex2.approx.ftz.f32 ea, ra;
+        ex2.approx.ftz.f32 eb, rb;
+        mov.b64 {ja, jb}, j;
+        shl.b32 ja, ja, 23;
+        shl.b32 jb, jb, 23;
+        mov.b64 ee, {ea, eb};
+        mov.b64 sc, {ja, jb};
+        mul.rn.f32x2 ee, ee, sc;
+        add.rn.f32x2 d, ee, ONE;
+        mov.b64 {da, db}, d;
+        neg.f32 da, da;
+        neg.f32 db, db;
+        rcp.approx.ftz.f32 ra, da;
+        rcp.approx.ftz.f32 rb, db;
+        mov.b64 rn, {ra, rb};
+        fma.rn.f32x2 er, d, rn, ONE;
+        fma.rn.f32x2 r1n, rn, er, rn;
+        fma.rn.f32x2 er, d, r1n, ONE;
+        fma.rn.f32x2 qn5, r1n, er, r1n;
+        shl.b32 gi, $30, 16;
+        mov.b32 ga, gi;
+        and.b32 gi, $30, 0xFFFF0000;
+        mov.b32 gb, gi;
+        abs.f32 aa, ga;
+        abs.f32 ab, gb;
+        max.NaN.f32 m, m, aa;
+        max.NaN.f32 m, m, ab;
+        mov.b64 gx, {ga, gb};
+        fma.rn.f32x2 t, gx, NC1, HALF;
+        fma.rm.f32x2 j, t, C252, MAGIC;
+        sub.rn.f32x2 nf, K127, j;
+        fma.rn.f32x2 r, gx, NL2E, nf;
+        fma.rn.f32x2 r, gx, NL2ELO, r;
+        mov.b64 {ra, rb}, r;
+        ex2.approx.ftz.f32 ea, ra;
+        ex2.approx.ftz.f32 eb, rb;
+        mov.b64 {ja, jb}, j;
+        shl.b32 ja, ja, 23;
+        shl.b32 jb, jb, 23;
+        mov.b64 ee, {ea, eb};
+        mov.b64 sc, {ja, jb};
+        mul.rn.f32x2 ee, ee, sc;
+        add.rn.f32x2 d, ee, ONE;
+        mov.b64 {da, db}, d;
+        neg.f32 da, da;
+        neg.f32 db, db;
+        rcp.approx.ftz.f32 ra, da;
+        rcp.approx.ftz.f32 rb, db;
+        mov.b64 rn, {ra, rb};
+        fma.rn.f32x2 er, d, rn, ONE;
+        fma.rn.f32x2 r1n, rn, er, rn;
+        fma.rn.f32x2 er, d, r1n, ONE;
+        fma.rn.f32x2 qn6, r1n, er, r1n;
+        shl.b32 gi, $31, 16;
+        mov.b32 ga, gi;
+        and.b32 gi, $31, 0xFFFF0000;
+        mov.b32 gb, gi;
+        abs.f32 aa, ga;
+        abs.f32 ab, gb;
+        max.NaN.f32 m, m, aa;
+        max.NaN.f32 m, m, ab;
+        mov.b64 gx, {ga, gb};
+        fma.rn.f32x2 t, gx, NC1, HALF;
+        fma.rm.f32x2 j, t, C252, MAGIC;
+        sub.rn.f32x2 nf, K127, j;
+        fma.rn.f32x2 r, gx, NL2E, nf;
+        fma.rn.f32x2 r, gx, NL2ELO, r;
+        mov.b64 {ra, rb}, r;
+        ex2.approx.ftz.f32 ea, ra;
+        ex2.approx.ftz.f32 eb, rb;
+        mov.b64 {ja, jb}, j;
+        shl.b32 ja, ja, 23;
+        shl.b32 jb, jb, 23;
+        mov.b64 ee, {ea, eb};
+        mov.b64 sc, {ja, jb};
+        mul.rn.f32x2 ee, ee, sc;
+        add.rn.f32x2 d, ee, ONE;
+        mov.b64 {da, db}, d;
+        neg.f32 da, da;
+        neg.f32 db, db;
+        rcp.approx.ftz.f32 ra, da;
+        rcp.approx.ftz.f32 rb, db;
+        mov.b64 rn, {ra, rb};
+        fma.rn.f32x2 er, d, rn, ONE;
+        fma.rn.f32x2 r1n, rn, er, rn;
+        fma.rn.f32x2 er, d, r1n, ONE;
+        fma.rn.f32x2 qn7, r1n, er, r1n;
+        setp.lt.f32 p, m, 0f42AE0000;
+        @p bra DONE_${:uid};
+        shl.b32 gi, $16, 16;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        div.rn.f32 qa, 0fBF800000, df;
+        and.b32 gi, $16, 0xFFFF0000;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        div.rn.f32 qb, 0fBF800000, df;
+        mov.b64 qn0, {qa, qb};
+        shl.b32 gi, $17, 16;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        div.rn.f32 qa, 0fBF800000, df;
+        and.b32 gi, $17, 0xFFFF0000;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        div.rn.f32 qb, 0fBF800000, df;
+        mov.b64 qn1, {qa, qb};
+        shl.b32 gi, $18, 16;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        div.rn.f32 qa, 0fBF800000, df;
+        and.b32 gi, $18, 0xFFFF0000;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        div.rn.f32 qb, 0fBF800000, df;
+        mov.b64 qn2, {qa, qb};
+        shl.b32 gi, $19, 16;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        div.rn.f32 qa, 0fBF800000, df;
+        and.b32 gi, $19, 0xFFFF0000;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        div.rn.f32 qb, 0fBF800000, df;
+        mov.b64 qn3, {qa, qb};
+        shl.b32 gi, $28, 16;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        div.rn.f32 qa, 0fBF800000, df;
+        and.b32 gi, $28, 0xFFFF0000;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        div.rn.f32 qb, 0fBF800000, df;
+        mov.b64 qn4, {qa, qb};
+        shl.b32 gi, $29, 16;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        div.rn.f32 qa, 0fBF800000, df;
+        and.b32 gi, $29, 0xFFFF0000;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        div.rn.f32 qb, 0fBF800000, df;
+        mov.b64 qn5, {qa, qb};
+        shl.b32 gi, $30, 16;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        div.rn.f32 qa, 0fBF800000, df;
+        and.b32 gi, $30, 0xFFFF0000;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        div.rn.f32 qb, 0fBF800000, df;
+        mov.b64 qn6, {qa, qb};
+        shl.b32 gi, $31, 16;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        div.rn.f32 qa, 0fBF800000, df;
+        and.b32 gi, $31, 0xFFFF0000;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        div.rn.f32 qb, 0fBF800000, df;
+        mov.b64 qn7, {qa, qb};
+        DONE_${:uid}:
+        mov.b64 ny, {$8, $12};
+        mul.rn.f32x2 o, ny, qn0;
+        mov.b64 {ol, oh}, o;
+        cvt.rn.bf16x2.f32 $0, oh, ol;
+        mov.b64 ny, {$9, $13};
+        mul.rn.f32x2 o, ny, qn1;
+        mov.b64 {ol, oh}, o;
+        cvt.rn.bf16x2.f32 $1, oh, ol;
+        mov.b64 ny, {$10, $14};
+        mul.rn.f32x2 o, ny, qn2;
+        mov.b64 {ol, oh}, o;
+        cvt.rn.bf16x2.f32 $2, oh, ol;
+        mov.b64 ny, {$11, $15};
+        mul.rn.f32x2 o, ny, qn3;
+        mov.b64 {ol, oh}, o;
+        cvt.rn.bf16x2.f32 $3, oh, ol;
+        mov.b64 ny, {$20, $24};
+        mul.rn.f32x2 o, ny, qn4;
+        mov.b64 {ol, oh}, o;
+        cvt.rn.bf16x2.f32 $4, oh, ol;
+        mov.b64 ny, {$21, $25};
+        mul.rn.f32x2 o, ny, qn5;
+        mov.b64 {ol, oh}, o;
+        cvt.rn.bf16x2.f32 $5, oh, ol;
+        mov.b64 ny, {$22, $26};
+        mul.rn.f32x2 o, ny, qn6;
+        mov.b64 {ol, oh}, o;
+        cvt.rn.bf16x2.f32 $6, oh, ol;
+        mov.b64 ny, {$23, $27};
+        mul.rn.f32x2 o, ny, qn7;
+        mov.b64 {ol, oh}, o;
+        cvt.rn.bf16x2.f32 $7, oh, ol;
+        }
         """,
-        "=f,=f,=f,=f,f,f,f,f,f,f,f,f",
-        [ny, g],
-        dtype=tl.float32,
+        "=r,=r,=r,=r,=r,=r,=r,=r,f,f,f,f,f,f,f,f,r,r,r,r,f,f,f,f,f,f,f,f,r,r,r,r",
+        [nyl0, nyh0, g0, nyl1, nyh1, g1],
+        dtype=(tl.int32, tl.int32),
+        is_pure=True,
+        pack=4,
+    )
+
+
+@triton.jit
+def silu_gate_bf16(nyl0, nyh0, g0, nyl1, nyh1, g1):
+    """``sigmoid_gate_bf16`` for ATen's SiLU, ``div.rn(g, 1 + expf(-g))``: the
+    full path also when any |g| < 2**-100."""
+    return tl.inline_asm_elementwise(
+        """
+        {
+        .reg .pred p, q;
+        .reg .b64 gx, t, j, nf, r, ee, sc, d, rn, er, r1n, q0n, ny, o, qn0, qn1, qn2, qn3, qn4, qn5, qn6, qn7;
+        .reg .b64 NC1, HALF, C252, MAGIC, K127, NL2E, NL2ELO, ONE, NZERO;
+        .reg .f32 ra, rb, ea, eb, da, db, ga, gb, aa, ab, m, mn, ta, jf, nff, rf, ef, scf, df, qa, qb, ol, oh;
+        .reg .b32 ja, jb, ji, gi;
+        mov.b64 NC1, {0fBBBB989D, 0fBBBB989D};
+        mov.b64 HALF, {0f3F000000, 0f3F000000};
+        mov.b64 C252, {0f437C0000, 0f437C0000};
+        mov.b64 MAGIC, {0f4B400001, 0f4B400001};
+        mov.b64 K127, {0f4B40007F, 0f4B40007F};
+        mov.b64 NL2E, {0fBFB8AA3B, 0fBFB8AA3B};
+        mov.b64 NL2ELO, {0fB2A57060, 0fB2A57060};
+        mov.b64 ONE, {0f3F800000, 0f3F800000};
+        mov.b64 NZERO, {0f80000000, 0f80000000};
+        shl.b32 gi, $16, 16;
+        mov.b32 ga, gi;
+        and.b32 gi, $16, 0xFFFF0000;
+        mov.b32 gb, gi;
+        abs.f32 aa, ga;
+        abs.f32 ab, gb;
+        max.NaN.f32 m, aa, ab;
+        min.f32 mn, aa, ab;
+        mov.b64 gx, {ga, gb};
+        fma.rn.f32x2 t, gx, NC1, HALF;
+        fma.rm.f32x2 j, t, C252, MAGIC;
+        sub.rn.f32x2 nf, K127, j;
+        fma.rn.f32x2 r, gx, NL2E, nf;
+        fma.rn.f32x2 r, gx, NL2ELO, r;
+        mov.b64 {ra, rb}, r;
+        ex2.approx.ftz.f32 ea, ra;
+        ex2.approx.ftz.f32 eb, rb;
+        mov.b64 {ja, jb}, j;
+        shl.b32 ja, ja, 23;
+        shl.b32 jb, jb, 23;
+        mov.b64 ee, {ea, eb};
+        mov.b64 sc, {ja, jb};
+        mul.rn.f32x2 ee, ee, sc;
+        add.rn.f32x2 d, ee, ONE;
+        mov.b64 {da, db}, d;
+        neg.f32 da, da;
+        neg.f32 db, db;
+        rcp.approx.ftz.f32 ra, da;
+        rcp.approx.ftz.f32 rb, db;
+        mov.b64 rn, {ra, rb};
+        fma.rn.f32x2 er, d, rn, ONE;
+        fma.rn.f32x2 r1n, rn, er, rn;
+        fma.rn.f32x2 q0n, r1n, gx, NZERO;
+        fma.rn.f32x2 er, d, q0n, gx;
+        fma.rn.f32x2 qn0, r1n, er, q0n;
+        shl.b32 gi, $17, 16;
+        mov.b32 ga, gi;
+        and.b32 gi, $17, 0xFFFF0000;
+        mov.b32 gb, gi;
+        abs.f32 aa, ga;
+        abs.f32 ab, gb;
+        max.NaN.f32 m, m, aa;
+        max.NaN.f32 m, m, ab;
+        min.f32 mn, mn, aa;
+        min.f32 mn, mn, ab;
+        mov.b64 gx, {ga, gb};
+        fma.rn.f32x2 t, gx, NC1, HALF;
+        fma.rm.f32x2 j, t, C252, MAGIC;
+        sub.rn.f32x2 nf, K127, j;
+        fma.rn.f32x2 r, gx, NL2E, nf;
+        fma.rn.f32x2 r, gx, NL2ELO, r;
+        mov.b64 {ra, rb}, r;
+        ex2.approx.ftz.f32 ea, ra;
+        ex2.approx.ftz.f32 eb, rb;
+        mov.b64 {ja, jb}, j;
+        shl.b32 ja, ja, 23;
+        shl.b32 jb, jb, 23;
+        mov.b64 ee, {ea, eb};
+        mov.b64 sc, {ja, jb};
+        mul.rn.f32x2 ee, ee, sc;
+        add.rn.f32x2 d, ee, ONE;
+        mov.b64 {da, db}, d;
+        neg.f32 da, da;
+        neg.f32 db, db;
+        rcp.approx.ftz.f32 ra, da;
+        rcp.approx.ftz.f32 rb, db;
+        mov.b64 rn, {ra, rb};
+        fma.rn.f32x2 er, d, rn, ONE;
+        fma.rn.f32x2 r1n, rn, er, rn;
+        fma.rn.f32x2 q0n, r1n, gx, NZERO;
+        fma.rn.f32x2 er, d, q0n, gx;
+        fma.rn.f32x2 qn1, r1n, er, q0n;
+        shl.b32 gi, $18, 16;
+        mov.b32 ga, gi;
+        and.b32 gi, $18, 0xFFFF0000;
+        mov.b32 gb, gi;
+        abs.f32 aa, ga;
+        abs.f32 ab, gb;
+        max.NaN.f32 m, m, aa;
+        max.NaN.f32 m, m, ab;
+        min.f32 mn, mn, aa;
+        min.f32 mn, mn, ab;
+        mov.b64 gx, {ga, gb};
+        fma.rn.f32x2 t, gx, NC1, HALF;
+        fma.rm.f32x2 j, t, C252, MAGIC;
+        sub.rn.f32x2 nf, K127, j;
+        fma.rn.f32x2 r, gx, NL2E, nf;
+        fma.rn.f32x2 r, gx, NL2ELO, r;
+        mov.b64 {ra, rb}, r;
+        ex2.approx.ftz.f32 ea, ra;
+        ex2.approx.ftz.f32 eb, rb;
+        mov.b64 {ja, jb}, j;
+        shl.b32 ja, ja, 23;
+        shl.b32 jb, jb, 23;
+        mov.b64 ee, {ea, eb};
+        mov.b64 sc, {ja, jb};
+        mul.rn.f32x2 ee, ee, sc;
+        add.rn.f32x2 d, ee, ONE;
+        mov.b64 {da, db}, d;
+        neg.f32 da, da;
+        neg.f32 db, db;
+        rcp.approx.ftz.f32 ra, da;
+        rcp.approx.ftz.f32 rb, db;
+        mov.b64 rn, {ra, rb};
+        fma.rn.f32x2 er, d, rn, ONE;
+        fma.rn.f32x2 r1n, rn, er, rn;
+        fma.rn.f32x2 q0n, r1n, gx, NZERO;
+        fma.rn.f32x2 er, d, q0n, gx;
+        fma.rn.f32x2 qn2, r1n, er, q0n;
+        shl.b32 gi, $19, 16;
+        mov.b32 ga, gi;
+        and.b32 gi, $19, 0xFFFF0000;
+        mov.b32 gb, gi;
+        abs.f32 aa, ga;
+        abs.f32 ab, gb;
+        max.NaN.f32 m, m, aa;
+        max.NaN.f32 m, m, ab;
+        min.f32 mn, mn, aa;
+        min.f32 mn, mn, ab;
+        mov.b64 gx, {ga, gb};
+        fma.rn.f32x2 t, gx, NC1, HALF;
+        fma.rm.f32x2 j, t, C252, MAGIC;
+        sub.rn.f32x2 nf, K127, j;
+        fma.rn.f32x2 r, gx, NL2E, nf;
+        fma.rn.f32x2 r, gx, NL2ELO, r;
+        mov.b64 {ra, rb}, r;
+        ex2.approx.ftz.f32 ea, ra;
+        ex2.approx.ftz.f32 eb, rb;
+        mov.b64 {ja, jb}, j;
+        shl.b32 ja, ja, 23;
+        shl.b32 jb, jb, 23;
+        mov.b64 ee, {ea, eb};
+        mov.b64 sc, {ja, jb};
+        mul.rn.f32x2 ee, ee, sc;
+        add.rn.f32x2 d, ee, ONE;
+        mov.b64 {da, db}, d;
+        neg.f32 da, da;
+        neg.f32 db, db;
+        rcp.approx.ftz.f32 ra, da;
+        rcp.approx.ftz.f32 rb, db;
+        mov.b64 rn, {ra, rb};
+        fma.rn.f32x2 er, d, rn, ONE;
+        fma.rn.f32x2 r1n, rn, er, rn;
+        fma.rn.f32x2 q0n, r1n, gx, NZERO;
+        fma.rn.f32x2 er, d, q0n, gx;
+        fma.rn.f32x2 qn3, r1n, er, q0n;
+        shl.b32 gi, $28, 16;
+        mov.b32 ga, gi;
+        and.b32 gi, $28, 0xFFFF0000;
+        mov.b32 gb, gi;
+        abs.f32 aa, ga;
+        abs.f32 ab, gb;
+        max.NaN.f32 m, m, aa;
+        max.NaN.f32 m, m, ab;
+        min.f32 mn, mn, aa;
+        min.f32 mn, mn, ab;
+        mov.b64 gx, {ga, gb};
+        fma.rn.f32x2 t, gx, NC1, HALF;
+        fma.rm.f32x2 j, t, C252, MAGIC;
+        sub.rn.f32x2 nf, K127, j;
+        fma.rn.f32x2 r, gx, NL2E, nf;
+        fma.rn.f32x2 r, gx, NL2ELO, r;
+        mov.b64 {ra, rb}, r;
+        ex2.approx.ftz.f32 ea, ra;
+        ex2.approx.ftz.f32 eb, rb;
+        mov.b64 {ja, jb}, j;
+        shl.b32 ja, ja, 23;
+        shl.b32 jb, jb, 23;
+        mov.b64 ee, {ea, eb};
+        mov.b64 sc, {ja, jb};
+        mul.rn.f32x2 ee, ee, sc;
+        add.rn.f32x2 d, ee, ONE;
+        mov.b64 {da, db}, d;
+        neg.f32 da, da;
+        neg.f32 db, db;
+        rcp.approx.ftz.f32 ra, da;
+        rcp.approx.ftz.f32 rb, db;
+        mov.b64 rn, {ra, rb};
+        fma.rn.f32x2 er, d, rn, ONE;
+        fma.rn.f32x2 r1n, rn, er, rn;
+        fma.rn.f32x2 q0n, r1n, gx, NZERO;
+        fma.rn.f32x2 er, d, q0n, gx;
+        fma.rn.f32x2 qn4, r1n, er, q0n;
+        shl.b32 gi, $29, 16;
+        mov.b32 ga, gi;
+        and.b32 gi, $29, 0xFFFF0000;
+        mov.b32 gb, gi;
+        abs.f32 aa, ga;
+        abs.f32 ab, gb;
+        max.NaN.f32 m, m, aa;
+        max.NaN.f32 m, m, ab;
+        min.f32 mn, mn, aa;
+        min.f32 mn, mn, ab;
+        mov.b64 gx, {ga, gb};
+        fma.rn.f32x2 t, gx, NC1, HALF;
+        fma.rm.f32x2 j, t, C252, MAGIC;
+        sub.rn.f32x2 nf, K127, j;
+        fma.rn.f32x2 r, gx, NL2E, nf;
+        fma.rn.f32x2 r, gx, NL2ELO, r;
+        mov.b64 {ra, rb}, r;
+        ex2.approx.ftz.f32 ea, ra;
+        ex2.approx.ftz.f32 eb, rb;
+        mov.b64 {ja, jb}, j;
+        shl.b32 ja, ja, 23;
+        shl.b32 jb, jb, 23;
+        mov.b64 ee, {ea, eb};
+        mov.b64 sc, {ja, jb};
+        mul.rn.f32x2 ee, ee, sc;
+        add.rn.f32x2 d, ee, ONE;
+        mov.b64 {da, db}, d;
+        neg.f32 da, da;
+        neg.f32 db, db;
+        rcp.approx.ftz.f32 ra, da;
+        rcp.approx.ftz.f32 rb, db;
+        mov.b64 rn, {ra, rb};
+        fma.rn.f32x2 er, d, rn, ONE;
+        fma.rn.f32x2 r1n, rn, er, rn;
+        fma.rn.f32x2 q0n, r1n, gx, NZERO;
+        fma.rn.f32x2 er, d, q0n, gx;
+        fma.rn.f32x2 qn5, r1n, er, q0n;
+        shl.b32 gi, $30, 16;
+        mov.b32 ga, gi;
+        and.b32 gi, $30, 0xFFFF0000;
+        mov.b32 gb, gi;
+        abs.f32 aa, ga;
+        abs.f32 ab, gb;
+        max.NaN.f32 m, m, aa;
+        max.NaN.f32 m, m, ab;
+        min.f32 mn, mn, aa;
+        min.f32 mn, mn, ab;
+        mov.b64 gx, {ga, gb};
+        fma.rn.f32x2 t, gx, NC1, HALF;
+        fma.rm.f32x2 j, t, C252, MAGIC;
+        sub.rn.f32x2 nf, K127, j;
+        fma.rn.f32x2 r, gx, NL2E, nf;
+        fma.rn.f32x2 r, gx, NL2ELO, r;
+        mov.b64 {ra, rb}, r;
+        ex2.approx.ftz.f32 ea, ra;
+        ex2.approx.ftz.f32 eb, rb;
+        mov.b64 {ja, jb}, j;
+        shl.b32 ja, ja, 23;
+        shl.b32 jb, jb, 23;
+        mov.b64 ee, {ea, eb};
+        mov.b64 sc, {ja, jb};
+        mul.rn.f32x2 ee, ee, sc;
+        add.rn.f32x2 d, ee, ONE;
+        mov.b64 {da, db}, d;
+        neg.f32 da, da;
+        neg.f32 db, db;
+        rcp.approx.ftz.f32 ra, da;
+        rcp.approx.ftz.f32 rb, db;
+        mov.b64 rn, {ra, rb};
+        fma.rn.f32x2 er, d, rn, ONE;
+        fma.rn.f32x2 r1n, rn, er, rn;
+        fma.rn.f32x2 q0n, r1n, gx, NZERO;
+        fma.rn.f32x2 er, d, q0n, gx;
+        fma.rn.f32x2 qn6, r1n, er, q0n;
+        shl.b32 gi, $31, 16;
+        mov.b32 ga, gi;
+        and.b32 gi, $31, 0xFFFF0000;
+        mov.b32 gb, gi;
+        abs.f32 aa, ga;
+        abs.f32 ab, gb;
+        max.NaN.f32 m, m, aa;
+        max.NaN.f32 m, m, ab;
+        min.f32 mn, mn, aa;
+        min.f32 mn, mn, ab;
+        mov.b64 gx, {ga, gb};
+        fma.rn.f32x2 t, gx, NC1, HALF;
+        fma.rm.f32x2 j, t, C252, MAGIC;
+        sub.rn.f32x2 nf, K127, j;
+        fma.rn.f32x2 r, gx, NL2E, nf;
+        fma.rn.f32x2 r, gx, NL2ELO, r;
+        mov.b64 {ra, rb}, r;
+        ex2.approx.ftz.f32 ea, ra;
+        ex2.approx.ftz.f32 eb, rb;
+        mov.b64 {ja, jb}, j;
+        shl.b32 ja, ja, 23;
+        shl.b32 jb, jb, 23;
+        mov.b64 ee, {ea, eb};
+        mov.b64 sc, {ja, jb};
+        mul.rn.f32x2 ee, ee, sc;
+        add.rn.f32x2 d, ee, ONE;
+        mov.b64 {da, db}, d;
+        neg.f32 da, da;
+        neg.f32 db, db;
+        rcp.approx.ftz.f32 ra, da;
+        rcp.approx.ftz.f32 rb, db;
+        mov.b64 rn, {ra, rb};
+        fma.rn.f32x2 er, d, rn, ONE;
+        fma.rn.f32x2 r1n, rn, er, rn;
+        fma.rn.f32x2 q0n, r1n, gx, NZERO;
+        fma.rn.f32x2 er, d, q0n, gx;
+        fma.rn.f32x2 qn7, r1n, er, q0n;
+        setp.lt.f32 p, m, 0f42AE0000;
+        setp.ge.and.f32 p, mn, 0f0D800000, p;
+        @p bra DONE_${:uid};
+        shl.b32 gi, $16, 16;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        neg.f32 ga, ga;
+        div.rn.f32 qa, ga, df;
+        and.b32 gi, $16, 0xFFFF0000;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        neg.f32 ga, ga;
+        div.rn.f32 qb, ga, df;
+        mov.b64 qn0, {qa, qb};
+        shl.b32 gi, $17, 16;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        neg.f32 ga, ga;
+        div.rn.f32 qa, ga, df;
+        and.b32 gi, $17, 0xFFFF0000;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        neg.f32 ga, ga;
+        div.rn.f32 qb, ga, df;
+        mov.b64 qn1, {qa, qb};
+        shl.b32 gi, $18, 16;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        neg.f32 ga, ga;
+        div.rn.f32 qa, ga, df;
+        and.b32 gi, $18, 0xFFFF0000;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        neg.f32 ga, ga;
+        div.rn.f32 qb, ga, df;
+        mov.b64 qn2, {qa, qb};
+        shl.b32 gi, $19, 16;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        neg.f32 ga, ga;
+        div.rn.f32 qa, ga, df;
+        and.b32 gi, $19, 0xFFFF0000;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        neg.f32 ga, ga;
+        div.rn.f32 qb, ga, df;
+        mov.b64 qn3, {qa, qb};
+        shl.b32 gi, $28, 16;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        neg.f32 ga, ga;
+        div.rn.f32 qa, ga, df;
+        and.b32 gi, $28, 0xFFFF0000;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        neg.f32 ga, ga;
+        div.rn.f32 qb, ga, df;
+        mov.b64 qn4, {qa, qb};
+        shl.b32 gi, $29, 16;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        neg.f32 ga, ga;
+        div.rn.f32 qa, ga, df;
+        and.b32 gi, $29, 0xFFFF0000;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        neg.f32 ga, ga;
+        div.rn.f32 qb, ga, df;
+        mov.b64 qn5, {qa, qb};
+        shl.b32 gi, $30, 16;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        neg.f32 ga, ga;
+        div.rn.f32 qa, ga, df;
+        and.b32 gi, $30, 0xFFFF0000;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        neg.f32 ga, ga;
+        div.rn.f32 qb, ga, df;
+        mov.b64 qn6, {qa, qb};
+        shl.b32 gi, $31, 16;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        neg.f32 ga, ga;
+        div.rn.f32 qa, ga, df;
+        and.b32 gi, $31, 0xFFFF0000;
+        mov.b32 ga, gi;
+        fma.rn.sat.f32 ta, ga, 0fBBBB989D, 0f3F000000;
+        fma.rm.f32 jf, ta, 0f437C0000, 0f4B400001;
+        sub.rn.f32 nff, 0f4B40007F, jf;
+        fma.rn.f32 rf, ga, 0fBFB8AA3B, nff;
+        fma.rn.f32 rf, ga, 0fB2A57060, rf;
+        ex2.approx.ftz.f32 ef, rf;
+        mov.b32 ji, jf;
+        shl.b32 ji, ji, 23;
+        mov.b32 scf, ji;
+        mul.rn.f32 ef, ef, scf;
+        add.rn.f32 df, ef, 0f3F800000;
+        neg.f32 ga, ga;
+        div.rn.f32 qb, ga, df;
+        mov.b64 qn7, {qa, qb};
+        DONE_${:uid}:
+        mov.b64 ny, {$8, $12};
+        mul.rn.f32x2 o, ny, qn0;
+        mov.b64 {ol, oh}, o;
+        cvt.rn.bf16x2.f32 $0, oh, ol;
+        mov.b64 ny, {$9, $13};
+        mul.rn.f32x2 o, ny, qn1;
+        mov.b64 {ol, oh}, o;
+        cvt.rn.bf16x2.f32 $1, oh, ol;
+        mov.b64 ny, {$10, $14};
+        mul.rn.f32x2 o, ny, qn2;
+        mov.b64 {ol, oh}, o;
+        cvt.rn.bf16x2.f32 $2, oh, ol;
+        mov.b64 ny, {$11, $15};
+        mul.rn.f32x2 o, ny, qn3;
+        mov.b64 {ol, oh}, o;
+        cvt.rn.bf16x2.f32 $3, oh, ol;
+        mov.b64 ny, {$20, $24};
+        mul.rn.f32x2 o, ny, qn4;
+        mov.b64 {ol, oh}, o;
+        cvt.rn.bf16x2.f32 $4, oh, ol;
+        mov.b64 ny, {$21, $25};
+        mul.rn.f32x2 o, ny, qn5;
+        mov.b64 {ol, oh}, o;
+        cvt.rn.bf16x2.f32 $5, oh, ol;
+        mov.b64 ny, {$22, $26};
+        mul.rn.f32x2 o, ny, qn6;
+        mov.b64 {ol, oh}, o;
+        cvt.rn.bf16x2.f32 $6, oh, ol;
+        mov.b64 ny, {$23, $27};
+        mul.rn.f32x2 o, ny, qn7;
+        mov.b64 {ol, oh}, o;
+        cvt.rn.bf16x2.f32 $7, oh, ol;
+        }
+        """,
+        "=r,=r,=r,=r,=r,=r,=r,=r,f,f,f,f,f,f,f,f,r,r,r,r,f,f,f,f,f,f,f,f,r,r,r,r",
+        [nyl0, nyh0, g0, nyl1, nyh1, g1],
+        dtype=(tl.int32, tl.int32),
         is_pure=True,
         pack=4,
     )

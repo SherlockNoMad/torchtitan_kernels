@@ -45,7 +45,7 @@ import torch
 import triton
 import triton.language as tl
 
-from torchtitan_kernels.kernels.triton.exact_div import sigmoid_gate4, sigmoid_rn
+from torchtitan_kernels.kernels.triton.exact_div import sigmoid_gate_bf16, sigmoid_rn
 from torchtitan_kernels.kernels.triton.rmsnorm_order import (
     backward_lanes,
     forward_lanes,
@@ -63,12 +63,6 @@ _LANES = tl.constexpr(forward_lanes(V))
 # The backward's lanes are the forward's at this width: one row layout, and
 # 128 / 16 = 8 rows per tile of the weight gradient.
 assert backward_lanes(V, 4) == forward_lanes(V)
-
-
-@triton.jit
-def _sigmoid(g):
-    # ATen's: 1 / (1 + exp(-g)), CUDA's expf, IEEE division
-    return sigmoid_rn(g)
 
 
 @triton.jit
@@ -107,30 +101,67 @@ def _row_dot2(a0, a1, b0, b1, BM: tl.constexpr):
 
 
 @triton.jit
+def _pair_cols():
+    # [16, 2]: lane c's bf16 pairs in one half of a row, int32 index 2 c + j
+    # (columns 4 c + 2 j and 4 c + 2 j + 1)
+    return tl.arange(0, _LANES)[:, None] * 2 + tl.arange(0, 2)[None, :]
+
+
+@triton.jit
+def _unpack(p):
+    # int32 holding two bf16 -> (low, high) as fp32
+    return (p << 16).to(tl.float32, bitcast=True), (p & -65536).to(
+        tl.float32, bitcast=True
+    )
+
+
+@triton.jit
+def _chain_pairs(lo, hi, s):
+    # s = fma(a, a, s) over a lane's 4 columns of one half, in column order
+    lo0, lo1 = tl.split(lo)
+    hi0, hi1 = tl.split(hi)
+    s = tl.fma(lo0, lo0, s)
+    s = tl.fma(hi0, hi0, s)
+    s = tl.fma(lo1, lo1, s)
+    return tl.fma(hi1, hi1, s)
+
+
+@triton.jit
 def _forward_kernel(X, G, W, OUT, RSTD, eps, M, BM: tl.constexpr):
+    # Rows of 64 int32 (bf16 pairs); lane c holds pairs 2 c + j of each half.
     N: tl.constexpr = 128
+    P: tl.constexpr = N // 2
     rows = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
     rmask = rows < M
-    cols = _half_cols()
+    pc = _pair_cols()
     m3 = rmask[:, None, None]
-    offs = rows[:, None, None] * N + cols[None, :, :]
-    x0 = tl.load(X + offs, mask=m3, other=0.0).to(tl.float32)
-    x1 = tl.load(X + offs + N // 2, mask=m3, other=0.0).to(tl.float32)
-    g0 = tl.load(G + offs, mask=m3, other=0.0).to(tl.float32)
-    g1 = tl.load(G + offs + N // 2, mask=m3, other=0.0).to(tl.float32)
-    rstd = rsqrt_approx_ftz(
-        tl.math.div_rn(_row_dot2(x0, x1, x0, x1, BM), tl.full([BM], N, tl.float32))
-        + eps
-    )
+    offs = rows[:, None, None] * P + pc[None, :, :]
+    X2 = X.to(tl.pointer_type(tl.int32))
+    G2 = G.to(tl.pointer_type(tl.int32))
+    O2 = OUT.to(tl.pointer_type(tl.int32))
+    xa = tl.load(X2 + offs, mask=m3, other=0)
+    xb = tl.load(X2 + offs + P // 2, mask=m3, other=0)
+    ga = tl.load(G2 + offs, mask=m3, other=0)
+    gb = tl.load(G2 + offs + P // 2, mask=m3, other=0)
+    xal, xah = _unpack(xa)
+    xbl, xbh = _unpack(xb)
+    s = _chain_pairs(xal, xah, tl.zeros([BM, _LANES], tl.float32))
+    s = _chain_pairs(xbl, xbh, s)
+    rstd = rsqrt_approx_ftz(tl.math.div_rn(tl.sum(s, axis=1), tl.full([BM], N, tl.float32)) + eps)
     tl.store(RSTD + rows, rstd, mask=rmask)
-    r3 = rstd[:, None, None] + tl.zeros([BM, _LANES, _VEC], tl.float32)
-    nw0 = -tl.load(W + cols).to(tl.float32)[None, :, :]
-    nw1 = -tl.load(W + cols + N // 2).to(tl.float32)[None, :, :]
-    # out = bf16(((x * rstd) * w) * sigmoid(g)), packed (exact_div)
-    out0 = sigmoid_gate4(x0, r3, nw0 + tl.zeros_like(x0), g0)
-    out1 = sigmoid_gate4(x1, r3, nw1 + tl.zeros_like(x1), g1)
-    tl.store(OUT + offs, out0.to(OUT.dtype.element_ty), mask=m3)
-    tl.store(OUT + offs + N // 2, out1.to(OUT.dtype.element_ty), mask=m3)
+    r3 = rstd[:, None, None]
+    wc = (2 * pc)[None, :, :]
+    # out = bf16(((x * rstd) * w) * sigmoid(g)) from -((x * rstd) * w)
+    oa, ob = sigmoid_gate_bf16(
+        (xal * r3) * -tl.load(W + wc).to(tl.float32),
+        (xah * r3) * -tl.load(W + wc + 1).to(tl.float32),
+        ga,
+        (xbl * r3) * -tl.load(W + wc + N // 2).to(tl.float32),
+        (xbh * r3) * -tl.load(W + wc + N // 2 + 1).to(tl.float32),
+        gb,
+    )
+    tl.store(O2 + offs, oa, mask=m3)
+    tl.store(O2 + offs + P // 2, ob, mask=m3)
 
 
 @triton.jit
@@ -236,11 +267,9 @@ def forward(x_THV, gate_THV, weight_V, *, eps):
     num_rows = x_MV.shape[0]
     out_MV = torch.empty_like(x_MV)
     rstd_M = torch.empty(num_rows, device=x_MV.device, dtype=torch.float32)
-    # Rows don't interact in the forward: any block of rows (tuned at 64k
-    # tokens).
-    # Rows don't interact in the forward: any block of rows (tuned at 4k and
-    # 16k tokens; persistent grids, with or without prefetching the next
-    # block, were slower).
+    # Rows don't interact in the forward: any block of rows (tuned at 4k, 16k
+    # and 64k tokens: 48 registers let more blocks hide the loads; persistent
+    # grids, with or without prefetching the next block, were slower).
     block_rows = 8
     _forward_kernel[(triton.cdiv(num_rows, block_rows),)](
         x_MV,
@@ -252,6 +281,7 @@ def forward(x_THV, gate_THV, weight_V, *, eps):
         num_rows,
         BM=block_rows,
         num_warps=2,
+        maxnreg=48,
         **_LAUNCH,
     )
     return out_MV.view(x_THV.shape), rstd_M

@@ -65,7 +65,7 @@ from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
     row_pieces,
 )
-from torchtitan_kernels.kernels.triton.exact_div import sigmoid_mul4, sigmoid_rn
+from torchtitan_kernels.kernels.triton.exact_div import sigmoid_gate_bf16, sigmoid_rn
 from torchtitan_kernels.kernels.triton.rmsnorm_order import (
     backward_lanes,
     forward_lanes,
@@ -117,33 +117,93 @@ def _row_dot2(a0, a1, b0, b1, BM: tl.constexpr):
 
 
 @triton.jit
+def _pair_cols():
+    # [16, 2]: lane c's bf16 pairs in one half of a row, int32 index 2 c + j
+    # (columns 4 c + 2 j and 4 c + 2 j + 1)
+    return tl.arange(0, _LANES)[:, None] * 2 + tl.arange(0, 2)[None, :]
+
+
+@triton.jit
+def _unpack(p):
+    # int32 holding two bf16 -> (low, high) as fp32
+    return (p << 16).to(tl.float32, bitcast=True), (p & -65536).to(
+        tl.float32, bitcast=True
+    )
+
+
+@triton.jit
+def _chain_pairs(lo, hi, s):
+    # s = fma(a, a, s) over a lane's 4 columns of one half, in column order
+    lo0, lo1 = tl.split(lo)
+    hi0, hi1 = tl.split(hi)
+    s = tl.fma(lo0, lo0, s)
+    s = tl.fma(hi0, hi0, s)
+    s = tl.fma(lo1, lo1, s)
+    return tl.fma(hi1, hi1, s)
+
+
+@triton.jit
+def _bf16_round2(lo, hi):
+    # (lo, hi) rounded to bf16 (round to nearest even) and back to fp32, one
+    # packed convert for both
+    return tl.inline_asm_elementwise(
+        """{
+        .reg .b32 p, t;
+        cvt.rn.bf16x2.f32 p, $3, $2;
+        shl.b32 t, p, 16;
+        mov.b32 $0, t;
+        and.b32 t, p, 0xFFFF0000;
+        mov.b32 $1, t;
+        }""",
+        "=f,=f,f,f",
+        [lo, hi],
+        dtype=(tl.float32, tl.float32),
+        is_pure=True,
+        pack=1,
+    )
+
+
+@triton.jit
 def _forward_kernel(X, G, W, OUT, RSTD, eps, M, BM: tl.constexpr):
+    # Rows of 64 int32 (bf16 pairs); lane c holds pairs 2 c + j of each half.
     N: tl.constexpr = 128
+    P: tl.constexpr = N // 2
     rows = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
     rmask = rows < M
-    cols = _half_cols()
+    pc = _pair_cols()
     m3 = rmask[:, None, None]
-    offs = rows[:, None, None] * N + cols[None, :, :]
-    x0 = tl.load(X + offs, mask=m3, other=0.0).to(tl.float32)
-    x1 = tl.load(X + offs + N // 2, mask=m3, other=0.0).to(tl.float32)
-    g0 = tl.load(G + offs, mask=m3, other=0.0).to(tl.float32)
-    g1 = tl.load(G + offs + N // 2, mask=m3, other=0.0).to(tl.float32)
+    offs = rows[:, None, None] * P + pc[None, :, :]
+    X2 = X.to(tl.pointer_type(tl.int32))
+    G2 = G.to(tl.pointer_type(tl.int32))
+    O2 = OUT.to(tl.pointer_type(tl.int32))
+    xa = tl.load(X2 + offs, mask=m3, other=0)
+    xb = tl.load(X2 + offs + P // 2, mask=m3, other=0)
+    ga = tl.load(G2 + offs, mask=m3, other=0)
+    gb = tl.load(G2 + offs + P // 2, mask=m3, other=0)
+    xal, xah = _unpack(xa)
+    xbl, xbh = _unpack(xb)
+    s = _chain_pairs(xal, xah, tl.zeros([BM, _LANES], tl.float32))
+    s = _chain_pairs(xbl, xbh, s)
     rstd = rsqrt_approx_ftz(
-        tl.math.div_rn(_row_dot2(x0, x1, x0, x1, BM), tl.full([BM], N, tl.float32))
-        + eps
+        tl.math.div_rn(tl.sum(s, axis=1), tl.full([BM], N, tl.float32)) + eps
     )
     tl.store(RSTD + rows, rstd, mask=rmask)
-    r3 = rstd[:, None, None] + tl.zeros([BM, _LANES, _VEC], tl.float32)
-    nw0 = -tl.load(W + cols).to(tl.float32)[None, :, :] + tl.zeros_like(x0)
-    nw1 = -tl.load(W + cols + N // 2).to(tl.float32)[None, :, :] + tl.zeros_like(x1)
+    r3 = rstd[:, None, None]
+    wc = (2 * pc)[None, :, :]
     # nb = bf16(x * rstd), nbw = bf16(nb * w): -nbw from -w (rounding is
-    # symmetric); out = bf16(nbw * sigmoid(g)), packed (exact_div)
-    nnbw0 = ((x0 * r3).to(tl.bfloat16).to(tl.float32) * nw0).to(tl.bfloat16)
-    nnbw1 = ((x1 * r3).to(tl.bfloat16).to(tl.float32) * nw1).to(tl.bfloat16)
-    out0 = sigmoid_mul4(nnbw0.to(tl.float32), g0)
-    out1 = sigmoid_mul4(nnbw1.to(tl.float32), g1)
-    tl.store(OUT + offs, out0.to(OUT.dtype.element_ty), mask=m3)
-    tl.store(OUT + offs + N // 2, out1.to(OUT.dtype.element_ty), mask=m3)
+    # symmetric); out = bf16(nbw * sigmoid(g)) (exact_div)
+    nal, nah = _bf16_round2(xal * r3, xah * r3)
+    nbl, nbh = _bf16_round2(xbl * r3, xbh * r3)
+    nal, nah = _bf16_round2(
+        nal * -tl.load(W + wc).to(tl.float32), nah * -tl.load(W + wc + 1).to(tl.float32)
+    )
+    nbl, nbh = _bf16_round2(
+        nbl * -tl.load(W + wc + N // 2).to(tl.float32),
+        nbh * -tl.load(W + wc + N // 2 + 1).to(tl.float32),
+    )
+    oa, ob = sigmoid_gate_bf16(nal, nah, ga, nbl, nbh, gb)
+    tl.store(O2 + offs, oa, mask=m3)
+    tl.store(O2 + offs + P // 2, ob, mask=m3)
 
 
 @triton.jit
