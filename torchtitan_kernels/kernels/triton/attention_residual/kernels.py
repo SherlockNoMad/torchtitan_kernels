@@ -514,10 +514,22 @@ def _product(
     sp_t,
     HAS_PARTIAL: tl.constexpr,
 ):
-    # native's score-weight-gradient product: grad_scores * keys, keys = v * rstd
+    # native's score-weight-gradient product: grad_scores * keys, keys = v * rstd.
+    # Each source loads its own rows: through a select between the two row
+    # pointers (_row_base) the compiler can't see their alignment and loads
+    # one value at a time.
     mask = row_mask[:, None] & cmask[None, :]
-    base = _row_base(BRES, PART, rows, M, N, sb_t, sb_m, sp_t, HAS_PARTIAL)
-    x = tl.load(base[:, None] + cols[None, :], mask=mask, other=0.0).to(tl.float32)
+    t = (rows // M).to(tl.int64)
+    m = (rows % M).to(tl.int64)
+    offs = (t * sb_t + m * sb_m)[:, None] + cols[None, :]
+    if HAS_PARTIAL:
+        in_part = (m == N)[:, None]
+        x = tl.load(BRES + offs, mask=mask & ~in_part, other=0.0)
+        poffs = (t * sp_t)[:, None] + cols[None, :]
+        x = tl.where(in_part, tl.load(PART + poffs, mask=mask & in_part, other=0.0), x)
+    else:
+        x = tl.load(BRES + offs, mask=mask, other=0.0)
+    x = x.to(tl.float32)
     rstd = tl.load(RSTD + rows, mask=row_mask, other=0.0)
     gscore = tl.load(GSCORE + rows, mask=row_mask, other=0.0)
     return gscore[:, None] * (x * rstd[:, None])
