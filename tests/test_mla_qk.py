@@ -117,9 +117,8 @@ class TestMLAQK(OpContract, unittest.TestCase):
                 )
 
     def test_int64_indexing(self):
-        # Shapes only: meta tensors. At 1M tokens, queries spanning 2^31
-        # elements overflow the int32 specialization's indexing, a guard it
-        # checks, so the int64 one runs.
+        # Shapes only: meta tensors. At 1M tokens queries span 2^31 elements;
+        # the specialization indexes with int64 and runs them.
         num_tokens = 2**20
         kw = dict(device="meta", dtype=torch.bfloat16)
         for dims in op.MODEL_DIMS.values():
@@ -138,9 +137,7 @@ class TestMLAQK(OpContract, unittest.TestCase):
                 ),
             ]
             with self.subTest(dims=dims):
-                self.assertEqual(
-                    REGION.specialization(primals), "bf16_n128_r64_int64_indexing"
-                )
+                self.assertEqual(REGION.specialization(primals), "bf16_n128_r64")
 
 
 if __name__ == "__main__":

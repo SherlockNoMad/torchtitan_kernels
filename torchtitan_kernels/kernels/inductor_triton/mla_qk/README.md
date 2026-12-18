@@ -17,17 +17,17 @@ take a gradient: `positions_T` is int64, and the cache is a buffer.
 
 ## Specializations
 
-The token and head counts are symbolic in each, so it runs any number of
-them. Every model's nope and rope widths (N = 128, R = 64) and the cache's R / 2
-are constants in the first two: with them symbolic, the kernels split each head
+The token and head counts are symbolic in each, and indexing is int64
+(`avoid_32bit_indexing_guards`), so it runs any number of them. Every model's
+nope and rope widths (N = 128, R = 64) and the cache's R / 2 are constants in
+`bf16_n128_r64`: with them symbolic, the kernels split each head
 with masks and offsets they can't prove aligned and load unvectorized, up to
 1.38x `torch.compile`'s time.
 
 | Name | `q_THK` | `k_pe_TR` | Used by |
 |---|---|---|---|
-| `bf16_n128_r64` | contiguous, N = 128, R = 64 | the last R columns of wkv_a's `[T, kv_lora_rank + R]` output | DeepSeek-V3, Kimi K2.7 |
-| `bf16_n128_r64_int64_indexing` | as `bf16_n128_r64`, queries of 2^31 elements or more | as `bf16_n128_r64` | the same, at long sequences (from 87k tokens at 128 heads, 699k at 16) |
-| `bf16` | contiguous, any N and R, below 2^31 elements | as `bf16_n128_r64` | no model |
+| `bf16_n128_r64` | contiguous, N = 128, R = 64, any size (past 2^31 elements from 87k tokens at 128 heads, 699k at 16) | the last R columns of wkv_a's `[T, kv_lora_rank + R]` output | DeepSeek-V3, Kimi K2.7 |
+| `bf16` | contiguous, any N and R | as `bf16_n128_r64` | no model |
 
 `positions_T` is `[T]` int64 and the cache `[P, R / 2]` complex64, both
 contiguous. Other dtypes or layouts, calls without `positions_T`, a cache that

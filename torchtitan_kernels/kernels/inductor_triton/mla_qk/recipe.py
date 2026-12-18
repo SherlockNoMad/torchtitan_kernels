@@ -22,7 +22,14 @@ NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 # math, bf16 rounding between ops). generate rewrites the complex multiply as
 # eager's fp32 FMAs. Inductor keeps its bounds checks on positions_T
 # (assert_indirect_indexing), as eager indexing does.
-INDUCTOR_CONFIG = {"strict_pointwise": True, "triton.prefer_nd_tiling": True}
+# avoid_32bit_indexing_guards indexes with int64 wherever a size can't be
+# proven to fit in int32, so each specialization runs every size (AGENTS.md,
+# index width).
+INDUCTOR_CONFIG = {
+    "strict_pointwise": True,
+    "triton.prefer_nd_tiling": True,
+    "avoid_32bit_indexing_guards": True,
+}
 
 # torchtitan's cache length: the run's max context length.
 _CONTEXT_LENGTH = 4096
@@ -52,17 +59,13 @@ _MODEL_SHAPES = sorted({(d["H"], d["N"], d["R"]) for d in MODEL_DIMS.values()})
 # Every model's nope and rope widths (N = 128, R = 64) and its cache's R / 2
 # are compiled as constants: with them symbolic, the kernels split each head
 # with masks and offsets they can't prove aligned, and load unvectorized.
-# Token and head counts stay symbolic. An int64-indexed copy covers queries
-# of 2^31 elements or more
-# (DeepSeek-V3 671B's at 87k tokens), compiled where every kernel's index space
-# (down to T * H * R / 2, the rotation's) exceeds 2^31 - 1, so none keeps an
-# int32 guard that 1M tokens would fail. One more has every dim symbolic for
-# widths no model uses, up to 2^31 - 1 elements. Sizes are the hints Inductor
-# picks launch configs for. Calls without positions_T, which no model's case
+# Token and head counts stay symbolic, and indexing is int64, so it covers
+# queries of 2^31 elements or more (DeepSeek-V3 671B's from 87k tokens). One
+# more has every dim symbolic for widths no model uses. Sizes are the hints
+# Inductor picks launch configs for. Calls without positions_T, which no model's case
 # makes, have none.
 SPECIALIZATIONS = {
     "bf16_n128_r64": _case(4096, 128, 128, 64),
-    "bf16_n128_r64_int64_indexing": _case(2**19, 128, 128, 64),
     "bf16": _case(4096, 16, 96, 32),
 }
 _PINNED = [name for name in SPECIALIZATIONS if name != "bf16"]
@@ -71,8 +74,7 @@ SPECIALIZATION_STATIC_DIMS = {name: [(0, 2), (1, 1), (3, 1)] for name in _PINNED
 
 # Shapes the launch configs are tuned at: every model's shape at 4k to 256k
 # tokens, up to queries of 2^32 elements (tuning holds copies of every
-# launch's arguments and outputs); those over 2^31 run
-# bf16_n128_r64_int64_indexing.
+# launch's arguments and outputs), past 2^31 included.
 # generate also tunes each specialization at its own sizes.
 # TODO: add 512k and 1M tokens.
 TUNE_CASES = [
