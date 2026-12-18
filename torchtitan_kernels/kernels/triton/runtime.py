@@ -65,7 +65,14 @@ class _TritonOpFunction(torch.autograd.Function):
             else op.backward_op
         )
         grads = backward(primals, results, list(tangents), **ctx.scalars)
-        return (None, None, *(None if i is None else grads[i] for i in op.grads))
+
+        def grad(g: int | tuple[str, int] | None) -> torch.Tensor | None:
+            if g is None:
+                return None
+            # ("tangent", i): the op's tangent i, passed on as eager's is.
+            return tangents[g[1]] if isinstance(g, tuple) else grads[g]
+
+        return (None, None, *(grad(g) for g in op.grads))
 
 
 class TritonOp:
@@ -77,9 +84,13 @@ class TritonOp:
         backward, backward_fake: ``(primals, results, tangents, **scalars) ->
             grads``, one tangent per op output.
         num_outputs: How many leading ``results`` are the op's outputs.
-        grads: For each primal, the index of its gradient in ``grads``, or
-            None if it takes none. Two primals can share one gradient tensor
-            (``a`` and ``b`` in ``a + b``), as eager autograd passes them.
+        grads: For each primal, the index of its gradient in ``grads``,
+            ``("tangent", i)`` if its gradient is the op's tangent ``i``
+            itself (``x``'s in ``x + f(y)``; passed on without a copy, as
+            eager autograd does, since a custom op can't return its input),
+            or None if it takes none. Two primals can share one gradient
+            tensor (``a`` and ``b`` in ``a + b``), as eager autograd passes
+            them.
     """
 
     def __init__(
@@ -91,7 +102,7 @@ class TritonOp:
         backward: Callable,
         backward_fake: Callable,
         num_outputs: int,
-        grads: Sequence[int | None],
+        grads: Sequence[int | tuple[str, int] | None],
     ) -> None:
         self.forward_op = define_op(
             _OP_NAMESPACE, f"{name}_forward", forward, forward_fake
