@@ -28,6 +28,13 @@ runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - TRITON: hand-written Triton kernels (``kernels/triton/ple_gate``) whose
+      three norms add in the order of native's fp32 RMSNorm, torch's fused
+      CuTe-DSL kernel (``torch._native``), and whose other sums add in the
+      order of the ATen reductions native runs. Bitwise with native on GB300
+      (sm_103) with torch 2.17.0.dev20261215+cu132, nvidia-cutlass-dsl 4.8.1
+      and Triton 3.9.0; other builds or GPUs can change native's order.
+      Nothing checks the target at run time.
 """
 
 import enum
@@ -35,6 +42,7 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.ple_gate import ple_gate as _triton_ple_gate
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -45,12 +53,17 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -118,7 +131,7 @@ def ple_gate(
             ``[C]``.
         norm_conv_weight_C: The output norm's weight, ``[C]``.
         eps: The three norms' eps.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         ``(gated_TC, normed_TC)``, each ``[T, C]`` in the inputs' dtype,
@@ -131,7 +144,18 @@ def ple_gate(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_ple_gate(
+    if backend == Backend.NATIVE.value:
+        return native_ple_gate(
+            key_TC,
+            x_TC,
+            value_TD,
+            norm_key_weight_C,
+            norm_query_weight_C,
+            norm_conv_weight_C,
+            eps=eps,
+        )
+    _NUMERICS[backend].check()
+    return _triton_ple_gate(
         key_TC,
         x_TC,
         value_TD,

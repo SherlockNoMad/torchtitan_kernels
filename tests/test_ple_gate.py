@@ -80,6 +80,34 @@ class TestPLEGate(OpContract, unittest.TestCase):
         tangents = [torch.randn(num_tokens, channels, **kw) for _ in range(2)]
         return [key_TC, x_TC, value_TD, *weights_C], tangents
 
+    def unsupported_inputs(self, backend):
+        key_TC, x_TC, value_TD, *weights_C = self.make_inputs(CASES[0])[0]
+        return [
+            [
+                key_TC.float(),
+                x_TC.float(),
+                value_TD.float(),
+                *(w.float() for w in weights_C),
+            ],
+            [key_TC.t().contiguous().t(), x_TC, value_TD, *weights_C],  # column-major
+            [key_TC[:, :-4].contiguous(), x_TC[:, :-4].contiguous(), value_TD]
+            + [w[:-4] for w in weights_C],  # C % D != 0
+            [key_TC[:0], x_TC[:0], value_TD[:0], *weights_C],  # no tokens
+            self._narrowed(key_TC, x_TC, value_TD, weights_C, 8, 256),  # S > 4
+            self._narrowed(key_TC, x_TC, value_TD, weights_C, 4, 1020),  # D % 8
+            self._narrowed(key_TC, x_TC, value_TD, weights_C, 4, 64),  # D < 128
+        ]
+
+    @staticmethod
+    def _narrowed(key_TC, x_TC, value_TD, weights_C, num_streams, dim):
+        channels = num_streams * dim
+        return [
+            key_TC[:, :channels].contiguous(),
+            x_TC[:, :channels].contiguous(),
+            value_TD[:, :dim].contiguous(),
+            *(w[:channels] for w in weights_C),
+        ]
+
     def _reference(self, method):
         """``method(ple_layer, key_TC, x_TC, value_TD)`` with native's signature."""
         layers = _ple_layers()
