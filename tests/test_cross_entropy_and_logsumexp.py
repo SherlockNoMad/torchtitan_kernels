@@ -56,6 +56,42 @@ class TestCrossEntropyAndLogsumexp(OpContract, unittest.TestCase):
         grad_lse_T = torch.randn(num_tokens, device="cuda") / num_tokens
         return [pred_TV, labels_T], [grad_ce, grad_lse_T]
 
+    def test_triton_label_gradient(self):
+        # The label's gradient adds native's scatter-add of -grad_ce into
+        # zeros. ATen's atomic add flushes a denormal to zero, and under
+        # deterministic algorithms index_put's plain add keeps it. A denormal
+        # grad_ce shows the flush, and a zero one the sign of the label's zero
+        # (tiny grad_lse makes the softmax term +-0). Aligned rows and
+        # unaligned ones (V % 4 != 0), which run the other backward kernel.
+        (pred_TV, labels_T), (_, grad_lse_T) = self.make_inputs(CASES[0])
+        vocab_size = pred_TV.shape[1]
+        unaligned_labels_T = torch.where(labels_T == vocab_size - 1, 0, labels_T)
+        unaligned_pred_TV = pred_TV.detach()[:, :-1].contiguous().requires_grad_(True)
+        unaligned = [unaligned_pred_TV, unaligned_labels_T]
+        for primals in ([pred_TV, labels_T], unaligned):
+            for grad_ce in (1e-39, 0.0):
+                tangents = [torch.tensor(grad_ce, device="cuda"), grad_lse_T * 1e-40]
+                for deterministic in (False, True):
+                    with self.subTest(
+                        V=primals[0].shape[1],
+                        grad_ce=grad_ce,
+                        deterministic=deterministic,
+                    ):
+                        before = torch.are_deterministic_algorithms_enabled()
+                        torch.use_deterministic_algorithms(deterministic)
+                        try:
+                            got = forward_backward(
+                                self._op, primals, tangents, backend="triton"
+                            )
+                            want = forward_backward(
+                                op.native_cross_entropy_and_logsumexp,
+                                primals,
+                                tangents,
+                            )
+                        finally:
+                            torch.use_deterministic_algorithms(before)
+                        self.assert_bitwise(got, want)
+
     def test_triton_falls_back_to_native(self):
         # The model shapes run the kernels; inputs they don't take (V outside
         # [16384, 262144], fp16 logits) run native, through the triton backend
