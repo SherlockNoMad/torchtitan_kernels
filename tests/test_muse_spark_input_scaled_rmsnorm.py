@@ -46,12 +46,19 @@ class TestMuseSparkInputScaledRMSNorm(OpContract, unittest.TestCase):
 
     def unsupported_inputs(self, backend):
         x_TD, weight_D = self.make_inputs(CASES[0])[0]
-        return [
+        unsupported = [
             [x_TD.float(), weight_D.float()],
             [x_TD.t().contiguous().t(), weight_D],  # column-major
-            # Inductor compiles each symbolic size as >= 2.
-            [x_TD[:1], weight_D],
         ]
+        if backend == "triton":
+            num_tokens, dim = x_TD.shape
+            unaligned_TD = x_TD.flatten()[4 : 4 + (num_tokens - 1) * dim]
+            return unsupported + [
+                [x_TD[:, :-4].contiguous(), weight_D[:-4]],  # D % 8 != 0
+                [unaligned_TD.view(num_tokens - 1, dim), weight_D],  # 8-byte offset
+            ]
+        # Inductor compiles each symbolic size as >= 2.
+        return unsupported + [[x_TD[:1], weight_D]]
 
     def test_int64_indexing(self):
         # Shapes only: meta tensors. From 2^31 / D rows the [T, D] tensors
