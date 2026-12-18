@@ -15,8 +15,13 @@ from contract import HAS_TORCHTITAN, OpContract
 from torchtitan_kernels.interfaces import gdn_split_projections as op
 from torchtitan_kernels.kernels.inductor_triton.gdn_split_projections import REGION
 
-# (num_tokens, dims): every model's dims at a few token counts.
-CASES = [(t, dims) for dims in op.MODEL_DIMS.values() for t in (256, 129, 2)]
+# (num_tokens, dims): every model's dims at a few token counts, then each
+# model's TP 2 shard (half the key and value heads; TP must divide the
+# attention's 2 KV heads), which runs the _tp kernels.
+CASES = [(t, dims) for dims in op.MODEL_DIMS.values() for t in (256, 129, 2)] + [
+    (256, dict(dims, G=dims["G"] // 2, H=dims["H"] // 2))
+    for dims in op.MODEL_DIMS.values()
+]
 
 
 def _split_sizes(dims):
