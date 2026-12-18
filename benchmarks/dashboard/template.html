@@ -126,6 +126,9 @@ button.link:hover { text-decoration: underline; }
 }
 .card-head { display: flex; align-items: baseline; gap: 12px; margin-bottom: 10px; flex-wrap: wrap; }
 .card-head .spacer { flex: 1; }
+.section-title { display: flex; align-items: baseline; gap: 8px; font-size: 18px; margin: 8px 0 12px; }
+.section-title .key { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
+.kernel-section + .kernel-section { margin-top: 32px; }
 .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; margin-bottom: 16px; }
 .kpi { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
 .kpi .label { color: var(--text-secondary); font-size: 12px; }
@@ -217,8 +220,9 @@ details > summary::marker { color: var(--text-secondary); }
 // Data logic (pure; runs in node for tests: module.exports at the bottom).
 // ===========================================================================
 const INDUCTOR = "inductor_triton", TRITON = "triton", COMPILE = "torch.compile", NATIVE = "native";
-// An op's kernel (M.kernel): its hand-written triton backend when a run
-// measured one, else its inductor_triton backend.
+// The kernel backends, each its own section of the overview: an op with both
+// is in both. M.kernel(op) is the one an op page opens on when the route
+// doesn't name one: the hand-written triton backend when a run measured it.
 const KERNELS = [TRITON, INDUCTOR];
 const SERIES_ORDER = [NATIVE, COMPILE, INDUCTOR, TRITON];
 const STD_TOKENS = [4096, 16384, 65536, 262144];
@@ -275,12 +279,14 @@ function makeModel(D) {
     if (pass === "fwd+bwd" && c.has(k("fwd")) && c.has(k("bwd"))) return c.get(k("fwd")) + c.get(k("bwd"));
     return null;
   };
-  M.kernel = op => {
+  // The kernel backends a run measured for the op, in KERNELS order.
+  M.kernelsOf = op => {
     const o = M.byOp[op];
-    if (!o) return INDUCTOR;
-    if (o.kernel == null) o.kernel = o.records.some(r => r.series === TRITON && r.metric === "gpu_us") ? TRITON : INDUCTOR;
-    return o.kernel;
+    if (!o) return [];
+    if (o.kernels == null) o.kernels = KERNELS.filter(k => o.records.some(r => r.series === k && r.metric === "gpu_us"));
+    return o.kernels;
   };
+  M.kernel = op => M.kernelsOf(op)[0] || INDUCTOR;
   M.metric = (op, src, cs, tokens, series, pass, metric) => {
     const r = M.byOp[op].records.find(r => r.src === src && r.case === cs && r.tokens === tokens
       && r.series === series && r.pass === pass && r.metric === metric);
@@ -309,23 +315,23 @@ function makeModel(D) {
     return true;
   };
 
-  // The kernel's speedup over `base` at `tokens`, over the cases of the
-  // newest run that measured both there: one run, so every speedup divides
-  // two times from the same process.
-  M.pick = (op, tokens, pass, base, filt) => {
+  // `kernel`'s speedup over `base` at `tokens`, over the cases of the newest
+  // run that measured both there: one run, so every speedup divides two times
+  // from the same process.
+  M.pick = (op, tokens, pass, base, filt, kernel = M.kernel(op)) => {
     if (filt && filt.keys && !filt.keys.size) return null;
     const recs = M.byOp[op].records.filter(r => r.tokens === tokens && r.metric === "gpu_us" && r.value != null);
     for (const src of M.sourceOrder(recs.map(r => r.src))) {
       const items = [];
       for (const cs of new Set(recs.filter(r => r.src === src).map(r => r.case))) {
         if (!M.caseAllowed(op, cs, filt)) continue;
-        const k = M.value(op, src, cs, tokens, M.kernel(op), pass);
+        const k = M.value(op, src, cs, tokens, kernel, pass);
         const b = M.value(op, src, cs, tokens, base, pass);
         if (k != null && b != null && k > 0) items.push({ case: cs, speedup: b / k, kernel: k, base: b });
       }
       if (items.length) {
         const sorted = [...items].sort((a, b) => a.speedup - b.speedup);
-        return { src, items, n: items.length, geo: geomean(items.map(x => x.speedup)),
+        return { src, kernel, items, n: items.length, geo: geomean(items.map(x => x.speedup)),
           min: sorted[0].speedup, max: sorted[sorted.length - 1].speedup,
           minCase: sorted[0].case, maxCase: sorted[sorted.length - 1].case };
       }
@@ -509,7 +515,9 @@ function parseHash() {
   state.model = qs.get("model") || "";
   if (state.family && !M.families[state.family]) { state.family = ""; state.model = ""; }
   const parts = (path || "").split("/").map(decodeURIComponent);
-  return parts[0] === "op" && D.ops[parts[1]] ? { page: "op", op: parts[1], open: parts[2] === "case" ? parts.slice(3).join("/") : null } : { page: "overview" };
+  return parts[0] === "op" && D.ops[parts[1]]
+    ? { page: "op", op: parts[1], kernel: qs.get("kernel") || null, open: parts[2] === "case" ? parts.slice(3).join("/") : null }
+    : { page: "overview" };
 }
 function hashFor(route) {
   const qs = new URLSearchParams();
@@ -519,6 +527,7 @@ function hashFor(route) {
   if (state.q) qs.set("q", state.q);
   if (state.family) qs.set("family", state.family);
   if (state.model) qs.set("model", state.model);
+  if (route.page === "op" && route.kernel) qs.set("kernel", route.kernel);
   const path = route.page === "op" ? "/op/" + encodeURIComponent(route.op) : "/";
   const q = qs.toString();
   return "#" + path + (q ? "?" + q : "");
@@ -598,7 +607,7 @@ function heatCell(res, tokens, op, extraTip) {
 function cellTip(op, tokens, res, extra) {
   const base = BASELINES[state.base];
   const out = [el("div", { class: "tv" }, `${fmtX(res.geo)} geomean`),
-    el("div", {}, `${op} · ${fmtTokens(tokens)} tokens · ${state.pass} · ${M.kernel(op)} vs ${base}`)];
+    el("div", {}, `${op} · ${fmtTokens(tokens)} tokens · ${state.pass} · ${res.kernel} vs ${base}`)];
   if (extra) out.push(el("div", {}, extra));
   else if (selLabel()) out.push(el("div", {}, `Only cases on ${selLabel()}'s shapes`));
   out.push(el("div", { class: "muted" }, res.n > 1
@@ -623,73 +632,89 @@ function shapesText(op, keys) {
   const dims = [...new Set([...keys].map(k => Object.entries(md[k] || {}).map(([d, v]) => `${d}=${v}`).join(" ")))];
   return `${keys.size} shape${keys.size > 1 ? "s" : ""}: ${truncate(dims.join(" · "), 60)}`;
 }
-function kpis(rows, unmeasured) {
+function kpis(rows, kernel) {
   const base = BASELINES[state.base];
   const caseSet = new Set();
   for (const { op } of rows) for (const r of M.byOp[op].records)
-    if (r.series === M.kernel(op) && r.metric === "gpu_us" && M.caseAllowed(op, r.case, filtFor(op))) caseSet.add(op + "\u0001" + r.case);
-  const at = rows.map(({ op }) => M.pick(op, state.tokens, state.pass, base, filtFor(op))).filter(Boolean);
+    if (r.series === kernel && r.metric === "gpu_us" && M.caseAllowed(op, r.case, filtFor(op))) caseSet.add(op + "\u0001" + r.case);
+  const at = rows.map(({ op }) => M.pick(op, state.tokens, state.pass, base, filtFor(op), kernel)).filter(Boolean);
   const g = geomean(at.map(r => r.geo));
   const parity = at.filter(r => r.geo >= 1).length;
   const tile = (label, value, note) => el("div", { class: "kpi" }, el("div", { class: "label" }, label),
     el("div", { class: "value" }, value), el("div", { class: "note" }, note));
   const who = selLabel();
   return el("div", { class: "kpis" },
-    who ? tile(`Interfaces ${who} uses`, String(rows.length + unmeasured.length), `${rows.length} with kernel numbers · ${unmeasured.length} without`)
-        : tile("Ops with kernel numbers", String(rows.length), `of ${Object.keys(D.ops).length} interfaces`),
+    tile(who ? `Interfaces ${who} uses with ${kernel} numbers` : `Ops with ${kernel} numbers`, String(rows.length), `of ${Object.keys(D.ops).length} interfaces`),
     tile("Model cases measured", String(caseSet.size), who ? `on ${who}'s shapes, any token count` : "distinct (op, case) pairs, any token count"),
     tile(`Geomean speedup vs ${base}`, g ? fmtX(g) : "–", `${state.pass} at ${fmtTokens(state.tokens)} tokens, over ${at.length} ops' geomeans`),
     tile(`Ops at or above ${base}'s speed`, at.length ? `${parity} of ${at.length}` : "–", `geomean ≥ 1× · ${state.pass} · ${fmtTokens(state.tokens)} tokens`));
 }
-function renderOverview() {
+const KERNEL_ABOUT = {
+  [TRITON]: "Hand-written Triton kernels (kernels/triton).",
+  [INDUCTOR]: "Kernels generated by Inductor from the op's recipe (kernels/inductor_triton).",
+};
+const tokenHeads = () => STD_TOKENS.map(t => el("th", { class: "num" + (t === state.tokens ? " selcol" : "") }, fmtTokens(t) + " tokens"));
+// One section per kernel backend: its ops' speedups over the baseline.
+function kernelSection(kernel, used, qMatchOp) {
   const base = BASELINES[state.base];
-  const used = op => { const k = M.selKeys(op, sel()); return k == null || k.size > 0; };
-  const qMatchOp = op => !state.q || norm(op).includes(norm(state.q));
   const rows = [];
   for (const op of M.opNames) {
-    if (!used(op)) continue;
-    const res = STD_TOKENS.map(t => M.pick(op, t, state.pass, base, filtFor(op)));
+    if (!used(op) || !M.kernelsOf(op).includes(kernel)) continue;
+    const res = STD_TOKENS.map(t => M.pick(op, t, state.pass, base, filtFor(op), kernel));
     if (!qMatchOp(op) && res.every(r => !r)) continue;
     rows.push({ op, res });
   }
-  // Interfaces no run measured a kernel for: listed under a model filter so
-  // the model's gaps show; otherwise named below the table.
-  const unmeasured = Object.keys(D.ops).filter(op => !M.opNames.includes(op) && used(op) && qMatchOp(op)).sort();
-  const ncols = 1 + STD_TOKENS.length;
+  if (!rows.length) return null;
   const tbody = el("tbody");
   for (const { op, res } of rows) {
     const info = D.ops[op];
     const keys = M.selKeys(op, sel());
-    tbody.appendChild(el("tr", { class: "clickable", onclick: () => go({ page: "op", op }) },
-      el("td", {}, el("a", { class: "opname", href: hashFor({ page: "op", op }), onclick: e => { e.preventDefault(); } }, op),
-        numericsTags(op, M.kernel(op)), M.kernel(op) === TRITON ? el("span", { class: "tag" }, TRITON) : null,
+    const r = { page: "op", op, kernel };
+    const other = M.kernelsOf(op).filter(k => k !== kernel);
+    tbody.appendChild(el("tr", { class: "clickable", onclick: () => go(r) },
+      el("td", {}, el("a", { class: "opname", href: hashFor(r), onclick: e => { e.preventDefault(); } }, op),
+        numericsTags(op, kernel), other.length ? el("span", { class: "tag", title: `${op} also has a ${other.join(", ")} kernel, in its section` }, `also ${other.join(", ")}`) : null,
         el("div", { class: "small muted", title: info.models }, keys ? shapesText(op, keys) : info.region + " · " + truncate(info.models, 70))),
       ...res.map((r, i) => heatCell(r, STD_TOKENS[i], op))));
   }
-  if (selLabel() && unmeasured.length) {
-    tbody.appendChild(el("tr", { class: "group" }, el("td", { colspan: ncols }, `No kernel numbers (${unmeasured.length})`)));
-    for (const op of unmeasured) {
-      tbody.appendChild(el("tr", {},
-        el("td", {}, el("span", { class: "opname mono" }, op), el("div", { class: "small muted" }, shapesText(op, M.selKeys(op, sel())))),
-        el("td", { colspan: STD_TOKENS.length, class: "small muted" }, D.ops[op].merged ? "kernel not in these runs" : "no generated kernel")));
-    }
-  }
-  const table = el("table", { class: "grid-table" },
-    el("thead", {}, el("tr", {}, el("th", {}, selLabel() ? `Op · ${selLabel()}'s shapes` : "Op · torchtitan region · models"),
-      ...STD_TOKENS.map(t => el("th", { class: "num" + (t === state.tokens ? " selcol" : "") }, fmtTokens(t) + " tokens")))),
-    tbody);
   const who = selLabel();
-  view.replaceChildren(
-    kpis(rows, unmeasured),
+  const table = el("table", { class: "grid-table" },
+    el("thead", {}, el("tr", {}, el("th", {}, who ? `Op · ${who}'s shapes` : "Op · torchtitan region · models"), ...tokenHeads())),
+    tbody);
+  return el("section", { class: "kernel-section" },
+    el("h2", { class: "section-title" }, el("span", { class: "key", style: `background:${seriesColor(kernel)}` }), `${kernel} kernels`,
+      el("span", { class: "muted small" }, ` · ${rows.length} op${rows.length > 1 ? "s" : ""} · ${KERNEL_ABOUT[kernel]}`)),
+    kpis(rows, kernel),
     el("section", { class: "card" },
       el("div", { class: "card-head" },
-        el("h2", {}, `Speedup of each op's kernel over ${base}, by sequence length` + (who ? ` · ${who}` : "")),
+        el("h2", {}, `Speedup of ${kernel} over ${base}, by sequence length` + (who ? ` · ${who}` : "")),
         el("span", { class: "spacer" }), scaleLegend(base)),
       el("p", { class: "muted small", style: "margin:0 0 8px" },
         (who ? `Interfaces ${who} runs, and only the cases on its shapes. ` : "")
-        + `An op's kernel is its triton backend (tagged) when a run measured one, else its inductor_triton backend. Geomean over the model cases (each model's real dims, rank-local) the newest run measured at that token count; below it the slowest–fastest case and the case count. ${state.pass === "fwd+bwd" ? "fwd + bwd sums each case's two times. " : ""}Click a row for every shape, case and run.`),
-      rows.length || unmeasured.length ? table : el("div", { class: "empty-note" }, "No op or model case matches the filter."),
-      !who && unmeasured.length ? el("div", { class: "src" }, `No kernel numbers for ${unmeasured.length} interfaces: ${unmeasured.join(", ")}.`) : null));
+        + `Geomean over the model cases (each model's real dims, rank-local) the newest run measured at that token count; below it the slowest–fastest case and the case count. ${state.pass === "fwd+bwd" ? "fwd + bwd sums each case's two times. " : ""}Click a row for every shape, case and run.`),
+      table));
+}
+function renderOverview() {
+  const used = op => { const k = M.selKeys(op, sel()); return k == null || k.size > 0; };
+  const qMatchOp = op => !state.q || norm(op).includes(norm(state.q));
+  const sections = KERNELS.map(k => kernelSection(k, used, qMatchOp)).filter(Boolean);
+  // Interfaces no run measured a kernel for: listed under a model filter so
+  // the model's gaps show; otherwise named at the bottom.
+  const unmeasured = Object.keys(D.ops).filter(op => !M.opNames.includes(op) && used(op) && qMatchOp(op)).sort();
+  const who = selLabel();
+  let gaps = null;
+  if (who && unmeasured.length) {
+    gaps = el("section", { class: "card" },
+      el("div", { class: "card-head" }, el("h2", {}, `No kernel numbers · ${who} (${unmeasured.length})`)),
+      el("table", { class: "grid-table" }, el("tbody", {}, unmeasured.map(op => el("tr", {},
+        el("td", {}, el("span", { class: "opname mono" }, op), el("div", { class: "small muted" }, shapesText(op, M.selKeys(op, sel())))),
+        el("td", { class: "small muted" }, D.ops[op].merged ? "kernel not in these runs" : "no kernel"))))));
+  } else if (unmeasured.length) {
+    gaps = el("div", { class: "src" }, `No kernel numbers for ${unmeasured.length} interfaces: ${unmeasured.join(", ")}.`);
+  }
+  view.replaceChildren(...sections,
+    sections.length ? null : el("section", { class: "card" }, el("div", { class: "empty-note" }, "No op or model case matches the filter.")),
+    gaps);
 }
 // Declared numerics (interfaces/numerics.py) as labeled tags: a check mark
 // when the backend (or kernel) claims the property, a cross when it doesn't.
@@ -772,10 +797,15 @@ function timeTicks(lo, hi) {
 }
 function fmtTick(v) { return v >= 1000 ? (v / 1000) + "k" : String(+v.toPrecision(3)); }
 
+// The kernel an op page shows: the route's, else the op's default.
+function opKernel(op) {
+  const ks = M.kernelsOf(op);
+  return route.page === "op" && route.op === op && ks.includes(route.kernel) ? route.kernel : M.kernel(op);
+}
 // Speedup vs tokens: one line (geomean) with a min–max band.
 function speedupChart(op, base, title) {
-  const toks = M.tokensFor(op);
-  const pts = toks.map(t => ({ t, r: M.pick(op, t, state.pass, base, filtFor(op)) })).filter(p => p.r);
+  const toks = M.tokensFor(op), K = opKernel(op);
+  const pts = toks.map(t => ({ t, r: M.pick(op, t, state.pass, base, filtFor(op), K) })).filter(p => p.r);
   const wrap = el("div", {});
   wrap.appendChild(el("h3", {}, title));
   if (!pts.length) { wrap.appendChild(el("div", { class: "empty-note" }, "No numbers for this pass.")); return wrap; }
@@ -784,7 +814,7 @@ function speedupChart(op, base, title) {
   let lo = Math.min(1, ...vals) / 1.08, hi = Math.max(1, ...vals) * 1.08;
   const x = i => m.l + (pts.length === 1 ? (W - m.l - m.r) / 2 : i * (W - m.l - m.r) / (pts.length - 1));
   const y = v => m.t + (Math.log(hi) - Math.log(v)) / (Math.log(hi) - Math.log(lo)) * (H - m.t - m.b);
-  const color = seriesColor(M.kernel(op));
+  const color = seriesColor(K);
   const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, width: "100%", role: "img",
     "aria-label": `${title}: geomean speedup by token count` });
   for (const v of logTicks(lo, hi)) {
@@ -913,7 +943,12 @@ function caseChart(op, src, cs, pass) {
 
 // -- op page -------------------------------------------------------------------
 function renderOp(op) {
-  const info = D.ops[op];
+  const info = D.ops[op], K = opKernel(op), ks = M.kernelsOf(op);
+  // An op with both kernel backends: pick the one the page's speedups use.
+  const pickKernel = ks.length > 1 ? el("div", { class: "filter", style: "margin-top:10px" }, el("span", {}, "Kernel"),
+    el("div", { class: "seg", role: "group", "aria-label": "Kernel" },
+      ks.map(k => el("button", { type: "button", "aria-pressed": String(k === K),
+        onclick: () => { route = { ...route, kernel: k }; setHash(hashFor(route), false); render(); } }, k)))) : null;
   const link = (path, text) => el("a", { href: `${GH}/blob/main/${path}`, target: "_blank", rel: "noopener" }, text);
   const header = el("section", { class: "card" },
     el("div", { class: "small" }, el("a", { href: hashFor({ page: "overview" }), onclick: e => { e.preventDefault(); go({ page: "overview" }); } }, "← All kernels")),
@@ -923,11 +958,12 @@ function renderOp(op) {
       (info.kernel_dirs || []).map(b => link(`torchtitan_kernels/kernels/${b}/${op}/README.md`, info.kernel_dirs.length > 1 ? `${b} README` : "kernel README"))),
     el("div", {}, info.doc),
     el("div", { class: "small muted", style: "margin-top:6px" }, `torchtitan region: ${info.region} · models: ${info.models}`),
+    pickKernel,
     numericsTable(op));
   const charts = el("section", { class: "card" },
     el("div", { class: "card-head" }, el("h2", {}, "Speedup across sequence lengths" + (selLabel() ? ` · ${selLabel()}` : "")),
       el("span", { class: "muted small" }, `${state.pass} · geomean over model cases, with the slowest–fastest band`)),
-    el("div", { class: "charts2" }, speedupChart(op, COMPILE, `${M.kernel(op)} vs torch.compile`), speedupChart(op, NATIVE, `${M.kernel(op)} vs native`)));
+    el("div", { class: "charts2" }, speedupChart(op, COMPILE, `${K} vs torch.compile`), speedupChart(op, NATIVE, `${K} vs native`)));
   view.replaceChildren(header, charts, byShapeCard(op), casesCard(op), measurementsCard(op));
 }
 
@@ -941,7 +977,7 @@ function byShapeCard(op) {
   const card = el("section", { class: "card" });
   card.appendChild(el("div", { class: "card-head" },
     el("h2", {}, "By model shape" + (selLabel() ? ` · ${selLabel()}` : "")),
-    el("span", { class: "muted small" }, `each shape a model runs ${op} at (MODEL_DIMS, rank-local), and the ${state.pass} speedup over ${base} on the measured case that covers it`)));
+    el("span", { class: "muted small" }, `each shape a model runs ${op} at (MODEL_DIMS, rank-local), and ${opKernel(op)}'s ${state.pass} speedup over ${base} on the measured case that covers it`)));
   if (!keys.length) { card.appendChild(el("div", { class: "empty-note" }, "This model doesn't run this op.")); return card; }
   let lastFam = null;
   const tbody = el("tbody");
@@ -951,7 +987,7 @@ function byShapeCard(op) {
     if (fam !== lastFam && !selected) { tbody.appendChild(el("tr", { class: "group" }, el("td", { colspan: 2 + STD_TOKENS.length }, fam || "other"))); lastFam = fam; }
     const dims = Object.entries(md[k] || {}).map(([d, v]) => `${d}=${v}`).join(" ");
     const cells = STD_TOKENS.map(t => {
-      const res = M.pick(op, t, state.pass, base, { q: "", keys: new Set([k]) });
+      const res = M.pick(op, t, state.pass, base, { q: "", keys: new Set([k]) }, opKernel(op));
       return heatCell(res, t, op, res ? `Shape ${k} (${dims}), measured as “${res.items.map(i => i.case).join("”, “")}”` : null);
     });
     if (cells.some(c => !c.querySelector(".empty"))) measured++;
@@ -966,7 +1002,8 @@ function byShapeCard(op) {
 
 function casesCard(op) {
   const tokens = state.tokens, pass = state.pass, base = BASELINES[state.base];
-  const res = M.pick(op, tokens, pass, base, filtFor(op));
+  const K = opKernel(op);
+  const res = M.pick(op, tokens, pass, base, filtFor(op), K);
   const card = el("section", { class: "card" });
   card.appendChild(el("div", { class: "card-head" }, el("h2", {}, `Model cases at ${fmtTokens(tokens)} tokens`),
     el("span", { class: "muted small" }, `${pass} GPU time per call (µs): CUDA-graph replays, L2 flushed`)));
@@ -974,7 +1011,6 @@ function casesCard(op) {
   const src = res.src;
   const cases = [...new Set(M.byOp[op].records.filter(r => r.src === src && r.tokens === tokens).map(r => r.case))]
     .filter(cs => M.caseAllowed(op, cs, filtFor(op)));
-  const K = M.kernel(op);
   const roof = cs => (pass === "fwd+bwd" ? null : M.metric(op, src, cs, tokens, K, pass, "pct_roofline"));
   const hasRoof = cases.some(cs => roof(cs) != null);
   const hostSeries = SERIES_ORDER.filter(s => cases.some(cs => M.metric(op, src, cs, tokens, s, "fwd", "host_us") != null));
@@ -990,7 +1026,7 @@ function casesCard(op) {
   const shown = SERIES_ORDER.filter(s => rows.some(r => r.v[s] != null));
   const cols = [
     ["Model case", r => r.cs], ...shown.map(s => [s, r => r.v[s]]),
-    ["vs torch.compile", r => r.vsC], ["vs native", r => r.vsN]];
+    [`${K} vs torch.compile`, r => r.vsC], [`${K} vs native`, r => r.vsN]];
   const ncols = cols.length + 1 + (hasRoof ? 1 : 0) + (hostSeries.length ? 1 : 0);
   let sortState = { i: -1, dir: 1 };
   const tbody = el("tbody");

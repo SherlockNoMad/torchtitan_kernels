@@ -21,22 +21,23 @@ it makes no network requests.
 
 ## What the page shows
 
-- **Overview.** One row per op and one column per token count (4K, 16K, 64K,
-  256K). Each cell holds the geomean speedup of the op's kernel over the
-  model cases measured there, the slowest-to-fastest case, and the case count.
-  An op's kernel is its hand-written `triton` backend when a run measured one
-  (tagged `triton`), else its `inductor_triton` backend.
-  Filters set the model, the pass (fwd, bwd, or fwd + bwd summed per case),
+- **Overview.** One section per kernel backend: hand-written `triton`
+  kernels, then `inductor_triton` kernels. An op with both is in both, tagged
+  with the other. Each section has its own summary tiles and a table with one
+  row per op and one column per token count (4K, 16K, 64K, 256K). Each cell
+  holds the geomean speedup of that backend over the model cases measured
+  there, the slowest-to-fastest case, and the case count. Filters set the model, the pass (fwd, bwd, or fwd + bwd summed per case),
   the baseline, the token count, and a search. Next to each op name, tags
   give its kernel's declared numerics (`interfaces/numerics.py`):
   deterministic, bitwise with native, batch-invariant (a check mark when it
   claims one, a cross in red when it doesn't; a backend that doesn't claim
   one counts its kernels that do). Interfaces with no kernel numbers are
-  listed below the table.
+  listed below the sections.
 - **Model filter.** It keeps only the interfaces the model runs (from
   `MODEL_DIMS`), including those with no numbers yet, and only the cases that
   cover its shapes.
-- **Op page.** Speedup by token count. A grid of every `MODEL_DIMS` shape by
+- **Op page.** For one kernel backend (the section the op was opened from;
+  an op with both has a switch). Speedup by token count. A grid of every `MODEL_DIMS` shape by
   token count. Each backend's declared numerics, and under `inductor_triton`
   each of its kernels (specializations): what it declares
   (`FrozenRegion.numerics`) and the measured cases dispatched to it. The model
