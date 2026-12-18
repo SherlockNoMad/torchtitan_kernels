@@ -27,6 +27,14 @@ compress_ratio``; B is smaller only for a microbatch of fewer than
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - TRITON: native's einsum (the same cuBLAS GEMM), then hand-written
+      Triton kernels (``kernels/triton/qsa_selected_block_scores``) for the
+      ReLU, the head sum in the order of ATen's sum, the scale, gather and
+      mask, and their backward into the einsum's; autograd runs native's
+      einsum backward. Bitwise with native on GB300 (sm_103) with torch
+      2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
+      change native's order. Nothing checks the target at run time. Inputs
+      the kernels don't take (see ``kernels.covers``) run native.
 """
 
 import enum
@@ -34,6 +42,10 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.qsa_selected_block_scores import (
+    covers as _triton_covers,
+    qsa_selected_block_scores as _triton_qsa_selected_block_scores,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -44,6 +56,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -55,6 +68,10 @@ _NUMERICS: dict[str, Numerics] = {
     # pick their kernel by the query count, so a query's scores and gradient
     # change with the chunk size: not batch invariant.
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Bitwise on the target above; native's GEMM, so not batch invariant.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
@@ -96,7 +113,7 @@ def qsa_selected_block_scores(
         blocks_QB: Each query's selected blocks, ``[Q, B]`` int64, ascending
             distinct ids in ``[0, G)`` followed by -1.
         scale: The score scale, ``1 / sqrt(K)``.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         The scores, ``[Q, B]`` fp32, -inf in unused slots, forward and
@@ -108,4 +125,14 @@ def qsa_selected_block_scores(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_qsa_selected_block_scores(query_QHK, key_GK, blocks_QB, scale=scale)
+    if backend == Backend.NATIVE.value:
+        return native_qsa_selected_block_scores(
+            query_QHK, key_GK, blocks_QB, scale=scale
+        )
+    _NUMERICS[backend].check()
+    if not _triton_covers(query_QHK, key_GK, blocks_QB, scale=scale):
+        # Inputs the kernels don't take: native, which is bitwise with itself.
+        return native_qsa_selected_block_scores(
+            query_QHK, key_GK, blocks_QB, scale=scale
+        )
+    return _triton_qsa_selected_block_scores(query_QHK, key_GK, blocks_QB, scale=scale)
