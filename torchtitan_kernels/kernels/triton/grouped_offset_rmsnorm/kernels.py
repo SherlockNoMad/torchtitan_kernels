@@ -347,22 +347,23 @@ def _weight_grad(grad_TC, x_TC, rstd_R, d: int) -> torch.Tensor:
     return out
 
 
-def check_inputs(x_TC: torch.Tensor, weight_C: torch.Tensor, group_size: int) -> None:
-    """Raise ValueError for inputs these kernels don't cover."""
-    if x_TC.dtype != torch.bfloat16 or weight_C.dtype != torch.bfloat16:
-        raise ValueError("triton grouped_offset_rmsnorm takes bf16 x and weight")
-    if x_TC.dim() != 2 or weight_C.shape != (x_TC.shape[1],):
-        raise ValueError("expected x [T, C] and weight [C]")
-    if x_TC.shape[1] % group_size:
-        raise ValueError(
-            f"C = {x_TC.shape[1]} is not a multiple of group_size = {group_size}"
-        )
-    if group_size % _VEC or 4 * group_size >= 48 * 1024:
-        raise ValueError(
-            f"group_size = {group_size}: needs a multiple of {_VEC}, below 12288"
-        )
-    if not (x_TC.is_contiguous() and weight_C.is_contiguous()):
-        raise ValueError("expected contiguous x and weight")
+def covers(x_TC: torch.Tensor, weight_C: torch.Tensor, group_size: int) -> bool:
+    """Whether these kernels take the inputs: contiguous bf16 ``x_TC``
+    [T, C] with T >= 1 and ``weight_C`` [C], C a multiple of ``group_size``,
+    and ``group_size`` a multiple of 4 below 12288."""
+    return (
+        x_TC.dtype == torch.bfloat16
+        and weight_C.dtype == torch.bfloat16
+        and x_TC.dim() == 2
+        and weight_C.shape == (x_TC.shape[1],)
+        and x_TC.shape[0] >= 1
+        and group_size > 0
+        and group_size % _VEC == 0
+        and 4 * group_size < 48 * 1024
+        and x_TC.shape[1] % group_size == 0
+        and x_TC.is_contiguous()
+        and weight_C.is_contiguous()
+    )
 
 
 def _launch(lanes, rows_per_program, num_warps):

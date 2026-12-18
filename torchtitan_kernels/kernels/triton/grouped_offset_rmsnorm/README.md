@@ -40,8 +40,9 @@ The launch shape (rows per program, warps) never changes the bits.
 
 Contiguous bf16 `x_TC` `[T, C]` (any T >= 1) and `weight_C` `[C]`, with C a
 multiple of `group_size` and `group_size` a multiple of 4 below 12288.
-`group_size` and `eps` are runtime arguments. Other inputs raise
-`ValueError`.
+`group_size` and `eps` are runtime arguments. `kernels.covers` checks these;
+the interface runs native on other inputs (no model's): native is bitwise
+with itself.
 
 ## Numerics
 
