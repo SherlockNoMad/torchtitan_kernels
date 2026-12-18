@@ -87,6 +87,13 @@ def _row_dot(a, b, BM: tl.constexpr):
 
 
 @triton.jit
+def _over_v(s):
+    # div.rn(s, 128): 128 = 2**7, so this multiply rounds the same exact
+    # quotient (subnormal, infinite and NaN included)
+    return s * 0.0078125
+
+
+@triton.jit
 def _half_cols():
     # [16, 4]: lane c's vector in one half of a row, columns 4 c + e
     return tl.arange(0, _LANES)[:, None] * _VEC + tl.arange(0, _VEC)[None, :]
@@ -130,15 +137,29 @@ def _silu_backward(dy, g):
 
 
 @triton.jit
-def _forward_kernel(X, G, W, OUT, RSTD, eps, M, BM: tl.constexpr):
+def _forward_kernel(
+    X, G, W, OUT, RSTD, eps, M, T, H, BM: tl.constexpr, TOKEN_MINOR: tl.constexpr
+):
     N: tl.constexpr = 128
-    rows = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
-    rmask = rows < M
     cols = _half_cols()
+    if TOKEN_MINOR:
+        # x's storage is [H, V, T]: a program takes BM tokens of one head, and
+        # its loads run along the tokens.
+        t = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
+        h = tl.program_id(1).to(tl.int64)
+        rows = t * H + h
+        rmask = t < T
+        xoffs = h * N * T + cols[None, :, :] * T + t[:, None, None]
+        xhalf = (N // 2) * T
+    else:
+        rows = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
+        rmask = rows < M
+        xoffs = rows[:, None, None] * N + cols[None, :, :]
+        xhalf = N // 2
     m3 = rmask[:, None, None]
     offs = rows[:, None, None] * N + cols[None, :, :]
-    x0 = tl.load(X + offs, mask=m3, other=0.0).to(tl.float32)
-    x1 = tl.load(X + offs + N // 2, mask=m3, other=0.0).to(tl.float32)
+    x0 = tl.load(X + xoffs, mask=m3, other=0.0).to(tl.float32)
+    x1 = tl.load(X + xoffs + xhalf, mask=m3, other=0.0).to(tl.float32)
     g0 = tl.load(G + offs, mask=m3, other=0.0).to(tl.float32)
     g1 = tl.load(G + offs + N // 2, mask=m3, other=0.0).to(tl.float32)
     rstd = rsqrt_approx_ftz(
@@ -193,7 +214,7 @@ def _backward_kernel(X, G, W, DY, RSTD, DX, DG, PART, M, NPROG):
         ds = dy * (xh * w)
         tl.store(DG + offs, _silu_backward(ds, g).to(DG.dtype.element_ty), mask=m2)
         wdy = dn * w
-        mean = tl.math.div_rn(_row_dot(xh, wdy, BM), tl.full([BM], N, tl.float32))
+        mean = _over_v(_row_dot(xh, wdy, BM))
         dx = tl.fma(-xh, mean[:, None], wdy) * rstd
         tl.store(DX + offs, dx.to(DX.dtype.element_ty), mask=m2)
         # Rows past M add fma(0, 0, acc) == acc (acc starts at +0 and stays
@@ -229,25 +250,33 @@ def covers(x_THV, gate_THV, weight_V) -> bool:
 
 def forward(x_THV, gate_THV, weight_V, *, eps):
     """``out_THV`` (bf16) and ``rstd_M`` (fp32, one per row of V)."""
-    x_MV = x_THV.contiguous().view(-1, V)
+    T, H, _ = x_THV.shape
+    token_minor = not x_THV.is_contiguous()
     gate_MV = gate_THV.contiguous().view(-1, V)
     weight_V = weight_V.contiguous()
-    num_rows = x_MV.shape[0]
-    out_MV = torch.empty_like(x_MV)
-    rstd_M = torch.empty(num_rows, device=x_MV.device, dtype=torch.float32)
-    # Rows don't interact in the forward: any block of rows (tuned at 64k
-    # tokens).
-    block_rows = 16
-    _forward_kernel[(triton.cdiv(num_rows, block_rows),)](
-        x_MV,
+    num_rows = gate_MV.shape[0]
+    out_MV = torch.empty_like(gate_MV)
+    rstd_M = torch.empty(num_rows, device=gate_MV.device, dtype=torch.float32)
+    # Rows don't interact in the forward: any block of rows.
+    block_rows, warps = 16, 4  # tuned for both layouts at 4k and 16k tokens
+    grid = (
+        (triton.cdiv(T, block_rows), H)
+        if token_minor
+        else (triton.cdiv(num_rows, block_rows),)
+    )
+    _forward_kernel[grid](
+        x_THV,
         gate_MV,
         weight_V,
         out_MV,
         rstd_M,
         eps,
         num_rows,
+        T,
+        H,
         BM=block_rows,
-        num_warps=4,
+        TOKEN_MINOR=token_minor,
+        num_warps=warps,
         **_LAUNCH,
     )
     return out_MV.view(x_THV.shape), rstd_M
