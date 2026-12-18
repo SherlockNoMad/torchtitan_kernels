@@ -25,12 +25,8 @@ reproduce its orders:
   the vectors x, x + bw, ... in order; each lane chains its 4 accumulators,
   then the lanes combine by a halving tree. From 16 rows up, ``bw = 32``.
 - The sum over all N = T B slots (ATen's sum of a contiguous fp32 vector,
-  N >= 2048): ``full_sum_ctas(N)`` CTAs of 512 threads; thread x of CTA z adds
-  element e of the 16-byte vectors ``z * 512 + x + k * 512 * ctas`` into its
-  accumulator e (from +0), chains its 4 accumulators, the CTA's threads
-  combine by a halving tree, and the last CTA to finish adds the CTAs' sums
-  (thread x adds CTAs x, x + 512, x + 1024, .. in order, then a halving
-  tree).
+  N >= 2048): CTAs of 512 threads in the order
+  ``kernels/triton/full_sum_order.py`` states.
 - The gradient is ``fma(-exp(log_q), S, -g * t)`` on used slots (native's
   multiply and subtraction contracted to one fma), 0 elsewhere.
 
@@ -80,7 +76,14 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
-from torchtitan_kernels.kernels.triton.mse_loss.kernels import full_sum_ctas
+from torchtitan_kernels.kernels.triton.full_sum_order import (
+    combine,
+    config,
+    cta_sum,
+    MAX_VALUES,
+)
+from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain, tree
+from torchtitan_kernels.kernels.triton.softmax_order import lane_offsets, lane_sum
 
 # B values native's kernels run in the orders above.
 NUM_BLOCKS = (256, 512, 1024)
@@ -90,9 +93,8 @@ _FP32_LOWEST = tl.constexpr(-3.4028234663852886e38)
 _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 
 # The fused forward's range: the teacher sum's 32-lane order from 16 rows
-# up, ATen's sum of N >= 2048 values in 32-bit indexing.
+# up, ATen's sum of N >= 2048 values (to MAX_VALUES).
 _FUSED_MIN_TOKENS = 16
-_FUSED_MAX_VALUES = 2**29
 _BLOCK = tl.constexpr(2048)  # values a sum CTA's 512 threads add per step
 _STATS = tl.constexpr(4)  # per row: max, log(sum), clamped teacher sum, 1 / sum or 0
 
@@ -172,59 +174,6 @@ def _xlogy(x, y):
     return tl.where(y != y, float("nan"), r)
 
 
-@triton.jit
-def _halve(v, R: tl.constexpr, L: tl.constexpr):
-    """[R, L] -> [R]: a halving tree, ``v[l] + v[l + L / 2]`` for l < L / 2,
-    then L / 4, .., 1 (L a power of 2 up to 512). Each step adds pairs, so
-    the layout doesn't change the order."""
-    if L >= 512:
-        v = tl.sum(tl.reshape(v, [R, 2, 256]), axis=1)
-    if L >= 256:
-        v = tl.sum(tl.reshape(v, [R, 2, 128]), axis=1)
-    if L >= 128:
-        v = tl.sum(tl.reshape(v, [R, 2, 64]), axis=1)
-    if L >= 64:
-        v = tl.sum(tl.reshape(v, [R, 2, 32]), axis=1)
-    if L >= 32:
-        v = tl.sum(tl.reshape(v, [R, 2, 16]), axis=1)
-    if L >= 16:
-        v = tl.sum(tl.reshape(v, [R, 2, 8]), axis=1)
-    if L >= 8:
-        v = tl.sum(tl.reshape(v, [R, 2, 4]), axis=1)
-    if L >= 4:
-        v = tl.sum(tl.reshape(v, [R, 2, 2]), axis=1)
-    if L >= 2:
-        v = tl.sum(tl.reshape(v, [R, 2, 1]), axis=1)
-    return tl.reshape(v, [R])
-
-
-@triton.jit
-def _chain4(v, S0: tl.constexpr, S1: tl.constexpr):
-    """[S0, S1, 4] -> [S0, S1]: ``((v0 + v1) + v2) + v3`` along the last dim."""
-    e0, e1 = tl.split(tl.reshape(v, [S0, S1, 2, 2]))
-    a0, a2 = tl.split(e0)
-    a1, a3 = tl.split(e1)
-    return ((a0 + a1) + a2) + a3
-
-
-@triton.jit
-def _lane_offsets(one, NUM_ITERS: tl.constexpr):
-    """[NUM_ITERS, 32] offsets 32 i + l. The runtime stride ``one`` (= 1)
-    keeps Triton from vectorizing the lane axis, so lane l holds its slots
-    in registers, in order."""
-    return tl.arange(0, NUM_ITERS)[:, None] * 32 + tl.arange(0, 32)[None, :] * one
-
-
-@triton.jit
-def _lane_sum(v, NUM_ITERS: tl.constexpr):
-    """Each lane's slots in order (a sequential in-thread cumsum; the +0 of
-    the where is native's starting +0), then a butterfly over the 32
-    lanes."""
-    cumsum = tl.cumsum(v, axis=0)
-    last = tl.arange(0, NUM_ITERS)[:, None] == NUM_ITERS - 1
-    return tl.sum(tl.sum(tl.where(last, cumsum, 0.0), axis=0), axis=0)
-
-
 @triton.jit(do_not_specialize=["one"])
 def _forward_kernel(
     SCORES,
@@ -248,7 +197,7 @@ def _forward_kernel(
     z = tl.program_id(0) // R
     r = tl.program_id(0) % R
     # Lane l's slots: a [1, 32] base plus constant offsets 32 i, so the
-    # loads take immediate offsets (see _lane_offsets for ``one``).
+    # loads take immediate offsets (see lane_offsets for ``one``).
     lane = r * B + tl.arange(0, 32)[None, :] * one
     iters = tl.arange(0, NUM_ITERS)[:, None] * 32
     # The teacher sum's accumulator e of lane x (of 32) chains slots
@@ -280,15 +229,13 @@ def _forward_kernel(
             x = tl.maximum(x, _FP32_LOWEST, propagate_nan=tl.PropagateNan.ALL)
             mx = tl.max(tl.max(x, axis=0), axis=0)
             x = x - mx
-            log_sum = libdevice.log(_lane_sum(libdevice.exp(x), NUM_ITERS))
+            log_sum = libdevice.log(lane_sum(libdevice.exp(x), NUM_ITERS))
             t = t * used.to(tl.float32)
             cumsum = tl.cumsum(tl.reshape(t, [B // 128, 4, 32]), axis=0)
             lane_acc = tl.sum(tl.where(last_k, cumsum, 0.0), axis=0)  # [g, l]
-            teacher_sum = _chain4(
-                tl.reshape(lane_acc, [4, 8, 4]), 4, 8
-            )  # lane 8 g + l // 4
+            teacher_sum = lane_chain(lane_acc, 4, 8, 4)  # lane 8 g + l // 4
             teacher_sum = tl.sum(
-                _halve(tl.reshape(teacher_sum, [1, 32]), 1, 32), axis=0
+                tree(tl.reshape(teacher_sum, [1, 32]), 1, 32), axis=0
             )
             # clamp_min(1e-30), which keeps a NaN.
             teacher_sum = tl.where(
@@ -317,25 +264,16 @@ def _forward_kernel(
         v = tl.load(
             PARTS + z.to(tl.int64) * _BLOCK + tl.arange(0, _BLOCK), cache_modifier=".cg"
         )
-        cta_sum = _halve(_chain4(tl.reshape(v, [1, 512, 4]), 1, 512), 1, 512)
+        total = cta_sum(v, 512)
         if ctas == 1:
-            tl.store(LOSS + tl.arange(0, 1), cta_sum)
+            tl.store(LOSS + tl.arange(0, 1), total)
         else:
-            tl.store(PART + z + tl.arange(0, 1), cta_sum)
-            # The last CTA adds the CTAs' sums: thread x adds CTAs x, x + 512,
-            # x + 1024, .. in order. Its first add, +0 + CTA x, is CTA x's sum.
+            tl.store(PART + z + tl.arange(0, 1), total)
+            # The last CTA adds the CTAs' sums.
             tl.debug_barrier()
             if tl.atomic_add(SEMAPHORES + ctas, 1, sem="acq_rel") == ctas - 1:
                 tl.store(SEMAPHORES + ctas, 0)
-                x = tl.arange(0, 512)
-                s = tl.load(PART + x, mask=x < ctas, other=0.0, cache_modifier=".cg")
-                for c in range(512, ctas, 512):
-                    s += tl.load(
-                        PART + c + x, mask=c + x < ctas, other=0.0, cache_modifier=".cg"
-                    )
-                tl.store(
-                    LOSS + tl.arange(0, 1), _halve(tl.reshape(s, [1, 512]), 1, 512)
-                )
+                tl.store(LOSS + tl.arange(0, 1), combine(PART, ctas, 512, ".cg"))
 
 
 @triton.jit(do_not_specialize=["one"])
@@ -360,16 +298,16 @@ def _row_forward_kernel(
         x = tl.load(SCORES + base + c + offs)
         m = tl.maximum(m, tl.where(x != _NEG_INF, x, _FP32_LOWEST))
     mx = tl.max(m, axis=0)
-    x = tl.load(SCORES + base + _lane_offsets(one, NUM_ITERS))
+    x = tl.load(SCORES + base + lane_offsets(one, NUM_ITERS))
     x = tl.where(x != _NEG_INF, x, _FP32_LOWEST)
-    log_sum = libdevice.log(_lane_sum(libdevice.exp(x - mx), NUM_ITERS))
+    log_sum = libdevice.log(lane_sum(libdevice.exp(x - mx), NUM_ITERS))
     offs4 = tl.arange(0, 4 * BW)
     acc = tl.zeros([4 * BW], tl.float32)
     for c in tl.static_range(0, B, 4 * BW):
         used = tl.load(SCORES + base + c + offs4) != _NEG_INF
         acc = acc + tl.load(TEACHER + base + c + offs4) * used.to(tl.float32)
-    lane_acc = _chain4(tl.reshape(acc, [1, BW, 4]), 1, BW)
-    teacher_sum = tl.sum(_halve(lane_acc, 1, BW), axis=0)
+    lane_acc = lane_chain(tl.reshape(acc, [1, 4 * BW]), 1, BW, 4)
+    teacher_sum = tl.sum(tree(lane_acc, 1, BW), axis=0)
     teacher_sum = tl.where(
         teacher_sum != teacher_sum, teacher_sum, tl.maximum(teacher_sum, 1e-30)
     )
@@ -437,7 +375,7 @@ def _backward_kernel(SCORES, TEACHER, STATS, GRAD, GRAD_SCORES, B: tl.constexpr)
         chain = tl.sum(
             tl.sum(tl.where(last & (half == h), cumsum, -0.0), axis=0), axis=0
         )
-    row_sum = tl.sum(_halve(tl.reshape(chain, [1, 32]), 1, 32), axis=0)
+    row_sum = tl.sum(tree(tl.reshape(chain, [1, 32]), 1, 32), axis=0)
     log_q = (
         tl.maximum(x, _FP32_LOWEST, propagate_nan=tl.PropagateNan.ALL) - mx
     ) - log_sum
@@ -466,13 +404,13 @@ _SEMAPHORES: dict[tuple[torch.device, int], torch.Tensor] = {}
 def _semaphores(device: torch.device) -> torch.Tensor:
     """The fused forward's counters, zero between launches (the kernel resets
     them): one per sum CTA plus the last CTA's, for the most CTAs a fused
-    launch takes (``_FUSED_MAX_VALUES`` slots). One buffer per device and
+    launch takes (``MAX_VALUES`` slots). One buffer per device and
     stream, as launches on one stream don't overlap; a zeroed buffer per
     launch would cost a memset, 2 us at 4k tokens. A CUDA graph captured
     before its stream has one zeroes its own at each replay."""
     key = (device, torch.cuda.current_stream(device).cuda_stream)
     if key not in _SEMAPHORES:
-        size = full_sum_ctas(_FUSED_MAX_VALUES, device) + 1
+        size = config(MAX_VALUES, device).ctas + 1
         counters = torch.zeros(size, device=device, dtype=torch.int32)
         if torch.cuda.is_current_stream_capturing():
             return counters
@@ -488,7 +426,7 @@ def forward(scores_QB, teacher_QB):
     n = num_tokens * num_blocks
     f32 = dict(device=scores_QB.device, dtype=torch.float32)
     stats_Q4 = torch.empty(num_tokens, _STATS.value, **f32)
-    if num_tokens < _FUSED_MIN_TOKENS or n > _FUSED_MAX_VALUES:
+    if num_tokens < _FUSED_MIN_TOKENS or n > MAX_VALUES:
         out_QB = torch.empty_like(scores_QB)
         _row_forward_kernel[(num_tokens,)](
             scores_QB,
@@ -505,7 +443,7 @@ def forward(scores_QB, teacher_QB):
         )
         # The same ATen sum over every slot as native's.
         return out_QB.sum(), stats_Q4
-    ctas = full_sum_ctas(n, scores_QB.device)
+    ctas = config(n, scores_QB.device).ctas
     semaphores = _semaphores(scores_QB.device)
     assert ctas < semaphores.numel(), (ctas, semaphores.numel())
     loss = torch.empty((), **f32)

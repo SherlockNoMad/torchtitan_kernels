@@ -36,9 +36,10 @@ The orders, which `kernels.py`'s docstring spells out:
   and B, 4 accumulators per lane over the 4-vectors at stride `bw` vectors,
   chained per lane, then a halving tree over the lanes (32 lanes from 16
   rows up).
-- The loss: ATen's sum over all Q B slots (`full_sum_ctas` CTAs from the
-  slot count and the SM count; per CTA, 4 accumulators per thread, chained,
-  then a halving tree over 512 threads; the CTAs' sums by another).
+- The loss: ATen's sum over all Q B slots, in
+  [`full_sum_order.py`](../full_sum_order.py)'s order (CTAs from the slot
+  count and the SM count; per CTA, 4 accumulators per thread, chained, then a
+  halving tree over 512 threads; the CTAs' sums by another).
 
 Two exact shortcuts give native's bits with fewer instructions. A zero
 dividend sends `div_rn` (native's correctly rounded division) down its slow

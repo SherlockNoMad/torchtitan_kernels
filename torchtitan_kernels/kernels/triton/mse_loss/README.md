@@ -18,18 +18,17 @@ kernels:
 
 Both passes read the inputs with `evict_first` (each value is read once).
 
-ATen's order for a contiguous fp32 vector of N >= 2048 values (`kernels.py`'s
-docstring spells it out): 512-thread CTAs, each thread adding the 16-byte
-vectors `z * 512 + x + k * 512 * ctas` into 4 accumulators, then
+ATen's order for a contiguous fp32 vector of N >= 2048 values is
+[`full_sum_order.py`](../full_sum_order.py)'s, shared with `qsa_block_kl` and
+`sparse_indexer_kl`: 512-thread CTAs, each thread adding the 16-byte vectors
+`z * 512 + x + k * 512 * ctas` into 4 accumulators, then
 `((a0 + a1) + a2) + a3` and a halving tree over the CTA's 512 threads. Once
 a thread would hold 256 values or more, ATen splits the vector over
-`full_sum_ctas(N)` CTAs (from N and the SM count: up to 4 CTAs per SM, and
-more once a thread would still hold over 256 values, up to 4096 at N =
-2^29), and its last CTA adds the CTAs' sums: thread x adds CTAs x, x + 512,
-x + 1024, ... in order, then the same tree. The order reuses `row_sum_order.lane_chain` and
-`column_sum_order.warp_tree`; the CTA count stays in this op until a second
-op needs ATen's full reduction. No fma contraction; the launch shapes don't
-change the bits.
+`full_sum_order.config(N)`'s CTAs (from N and the SM count: up to 4 CTAs per
+SM, and more once a thread would still hold over 256 values, up to 4096 at
+N = 2^29), and its last CTA adds the CTAs' sums: thread x adds CTAs x,
+x + 512, x + 1024, ... in order, then the same tree. No fma contraction; the
+launch shapes don't change the bits.
 
 ## Inputs
 

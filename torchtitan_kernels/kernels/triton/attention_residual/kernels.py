@@ -63,6 +63,7 @@ from torchtitan_kernels.kernels.triton.column_sum_order import (
     row_pieces,
     store_partials,
 )
+from torchtitan_kernels.kernels.triton.row_sum_order import tree
 
 _VEC = 4  # fp32 elements per 16-byte vector in ATen's row sums
 _MAX_THREADS = 512  # ATen's reduction block for fp32
@@ -102,30 +103,6 @@ def _rsqrt(v):
 
 
 @triton.jit
-def _tree(s, B: tl.constexpr, N: tl.constexpr):
-    # [B, N] -> [B]: a halving tree (lane i takes lane i + N / 2 first)
-    if N >= 512:
-        s = tl.reshape(tl.sum(tl.reshape(s, [B, 2, 256]), axis=1), [B, 256])
-    if N >= 256:
-        s = tl.reshape(tl.sum(tl.reshape(s, [B, 2, 128]), axis=1), [B, 128])
-    if N >= 128:
-        s = tl.reshape(tl.sum(tl.reshape(s, [B, 2, 64]), axis=1), [B, 64])
-    if N >= 64:
-        s = tl.reshape(tl.sum(tl.reshape(s, [B, 2, 32]), axis=1), [B, 32])
-    if N >= 32:
-        s = tl.reshape(tl.sum(tl.reshape(s, [B, 2, 16]), axis=1), [B, 16])
-    if N >= 16:
-        s = tl.reshape(tl.sum(tl.reshape(s, [B, 2, 8]), axis=1), [B, 8])
-    if N >= 8:
-        s = tl.reshape(tl.sum(tl.reshape(s, [B, 2, 4]), axis=1), [B, 4])
-    if N >= 4:
-        s = tl.reshape(tl.sum(tl.reshape(s, [B, 2, 2]), axis=1), [B, 2])
-    if N >= 2:
-        s = tl.reshape(tl.sum(tl.reshape(s, [B, 2, 1]), axis=1), [B, 1])
-    return tl.reshape(s, [B])
-
-
-@triton.jit
 def _lane_total(acc, BR: tl.constexpr, W: tl.constexpr):
     # acc: [BR, W, 4] per-lane accumulators -> [BR]: ((a0 + a1) + a2) + a3,
     # then the halving tree over the W lanes
@@ -133,7 +110,7 @@ def _lane_total(acc, BR: tl.constexpr, W: tl.constexpr):
     c0, c1 = tl.split(u)
     a0, a2 = tl.split(c0)
     a1, a3 = tl.split(c1)
-    return _tree(((a0 + a1) + a2) + a3, BR, W)
+    return tree(((a0 + a1) + a2) + a3, BR, W)
 
 
 @triton.jit
@@ -231,7 +208,7 @@ def _softmax(s, mask, P: tl.constexpr):
     # s: [P] scores (padded entries masked) -> ATen's warp softmax
     s = tl.where(mask, s, float("-inf"))
     e = libdevice.exp(s - tl.max(s, axis=0))
-    total = tl.sum(_tree(tl.reshape(e, [1, P]), 1, P), axis=0)  # one element
+    total = tl.sum(tree(tl.reshape(e, [1, P]), 1, P), axis=0)  # one element
     return tl.math.div_rn(e, tl.zeros([P], tl.float32) + total)
 
 
@@ -372,7 +349,7 @@ def _grad_values_kernel(
     toffs = t[:, None] * M + j[None, :]
     probs_all = tl.load(PROBS + toffs, mask=tmask, other=0.0)
     tmp = tl.load(GPROBS + toffs, mask=tmask, other=0.0) * probs_all
-    total = _tree(tmp, BR, P)
+    total = tree(tmp, BR, P)
     # nvcc's fma(-probs, sum, tmp); a multiply negates zeros too (Triton's
     # unary minus is 0 - x)
     gscore_all = tl.fma(probs_all * -1.0, total[:, None], tmp)

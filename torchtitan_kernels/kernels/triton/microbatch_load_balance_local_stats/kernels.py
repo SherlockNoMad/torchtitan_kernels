@@ -62,7 +62,7 @@ from torchtitan_kernels.kernels.triton.column_sum_order import (
     row_pieces,
     store_partials,
 )
-from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain
+from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain, tree
 
 EXPERTS = (64, 160, 256)  # every model's E (MODEL_DIMS)
 EPS = 1e-12  # normalize's eps, which native's clamp_min takes as fp32
@@ -123,27 +123,6 @@ def covers(scores_TE, routing_map_TE, padding_mask_T) -> bool:
 
 
 @triton.jit
-def _halving_tree(w, BM: tl.constexpr, W: tl.constexpr):
-    """``[BM, W]`` -> ``[BM]``: ``w[x] += w[x + o]`` for o = W / 2, .., 1
-    (ATen's ``block_x_reduce`` on CUDA; W <= 64). At 64 lanes the warps
-    combine first (``row_sum_order``'s ``lane_tree`` adds within each warp
-    first, ATen's order where warps split a row, not lanes)."""
-    if W >= 64:
-        w = tl.sum(tl.reshape(w, [BM, 2, 32]), axis=1)
-    if W >= 32:
-        w = tl.sum(tl.reshape(w, [BM, 2, 16]), axis=1)
-    if W >= 16:
-        w = tl.sum(tl.reshape(w, [BM, 2, 8]), axis=1)
-    if W >= 8:
-        w = tl.sum(tl.reshape(w, [BM, 2, 4]), axis=1)
-    if W >= 4:
-        w = tl.sum(tl.reshape(w, [BM, 2, 2]), axis=1)
-    if W >= 2:
-        w = tl.sum(tl.reshape(w, [BM, 2, 1]), axis=1)
-    return tl.reshape(w, [BM])
-
-
-@triton.jit
 def _row_sum(
     t,
     R: tl.constexpr,
@@ -172,7 +151,10 @@ def _row_sum(
             lane = tl.sum(tl.reshape(t2, [BM, 2, W]), axis=1)
         else:
             lane = t2
-    return _halving_tree(lane, BM, W)
+    # w[x] += w[x + o] for o = W / 2, .., 1 (ATen's block_x_reduce; W <= 64):
+    # at 64 lanes the warps combine first (lane_tree adds within each warp
+    # first, ATen's order where warps split a row, not lanes).
+    return tree(lane, BM, W)
 
 
 @triton.jit
