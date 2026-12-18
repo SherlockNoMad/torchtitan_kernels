@@ -23,11 +23,15 @@ NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 # torchtitan's fused_binary_activation options: the backward writes the gate
 # and up gradients into their halves of ``[T, 2, F]``, not through a second
 # kernel that picks a half per element.
+# avoid_32bit_indexing_guards indexes with int64 wherever a size can't be
+# proven to fit in int32, so each specialization runs every size (AGENTS.md,
+# index width).
 INDUCTOR_CONFIG = {
     "strict_pointwise": True,
     "triton.prefer_nd_tiling": True,
     "max_pointwise_cat_inputs": 0,
     "max_complex_pointwise_cat_inputs": 0,
+    "avoid_32bit_indexing_guards": True,
 }
 
 # Every flavor's SiTU-GLU config: the only values models use.
@@ -36,16 +40,11 @@ KIMI_SCALARS = {"beta": 4.0, "linear_beta": 25.0}
 # but the tests cover it.
 UNBOUNDED_UP_SCALARS = {"beta": 4.0, "linear_beta": None}
 
-# Every dim is symbolic, so one specialization covers every token count and
-# hidden dim up to 2^31 - 1 elements per tensor. The int64-indexed copy is
-# compiled where the smallest tensor, the ``[T, F]`` output, reaches 2^31
-# elements (T = 2^16 at the dense F = 33792), so no tensor keeps int32
-# indexing guards. ``gate_up_T2F`` is w13's output, contiguous.
+# Every dim is symbolic and indexing is int64, so one specialization per
+# scalar config covers every token count and hidden dim. ``gate_up_T2F`` is
+# w13's output, contiguous.
 SPECIALIZATIONS = {
     "bf16": dict(num_tokens=4096, hidden_dim=3072, scalars=KIMI_SCALARS),
-    "bf16_int64_indexing": dict(
-        num_tokens=2**16, hidden_dim=33792, scalars=KIMI_SCALARS
-    ),
     "bf16_unbounded_up": dict(
         num_tokens=4096, hidden_dim=3072, scalars=UNBOUNDED_UP_SCALARS
     ),
