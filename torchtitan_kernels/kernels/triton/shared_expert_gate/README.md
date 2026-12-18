@@ -27,14 +27,15 @@ are, and the sigmoid backward's `(g * (1 - s)) * s`. Kernels launch with fp
 fusion off, so nothing is contracted that native doesn't contract.
 
 The sum over D follows ATen's reduction over the last dim of a contiguous bf16
-`[T, D]` (`kernels.py`'s docstring spells it out):
+`[T, D]`, as `kernels/triton/row_sum_order.py` models it for 16-bit rows (its
+docstring spells it out):
 - Each row is split into 8-element (16-byte) vectors.
-- `lanes x warps` threads share a row (`row_sum_layout`): from 16 rows, 32
-  lanes, and 16 warps from D = 8192; below 16 rows, more lanes (up to 512),
-  since a block then holds fewer rows.
+- `config` gives the threads that share a row: from 16 rows, 32 lanes, and
+  16 warps from D = 8192; below 16 rows, more lanes (up to 512), since a
+  block then holds fewer rows.
 - Each thread keeps one accumulator per vector element and adds them in
-  order at the end.
-- The lanes, then the warps, combine by halving trees.
+  order at the end (`lane_chain`).
+- A row's lanes, then its warps, combine by halving trees (`lane_tree`).
 
 The launch shapes never change the bits.
 
