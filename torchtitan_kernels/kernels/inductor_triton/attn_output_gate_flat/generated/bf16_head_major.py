@@ -25,19 +25,19 @@ INPUTS = [(('s47', 's96', 's94'), ('s94', 's47 * s94', 1), None, torch.bfloat16)
 OUTPUTS = [0]
 TANGENTS = [0]
 GRADS = [0, 1]
-GUARDS = ['s47*s94*s96 <= 2147483647']
+GUARDS = []
 SCALARS = {}
 
 
 # Topologically Sorted Source Nodes: [flatten, sigmoid, mul], Original ATen: [aten.clone, aten._unsafe_view, aten.sigmoid, aten.mul]
 @frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=256, YBLOCK=8)
 @triton.jit
-def triton_poi_fused__unsafe_view_clone_mul_sigmoid_0(in_ptr0, in_ptr1, out_ptr0, ks0, ks1, ks2, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
-    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)) * YBLOCK
-    yindex = yoffset + tl.arange(0, YBLOCK)[:, None]
+def triton_poi_fused__unsafe_view_clone_mul_sigmoid_0(in_ptr0, in_ptr1, out_ptr0, ks0: tl.int64, ks1: tl.int64, ks2: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
+    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
+    yindex = yoffset + tl.arange(0, YBLOCK)[:, None].to(tl.int64)
     ymask = yindex < ynumel
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[None, :]
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[None, :].to(tl.int64)
     xmask = xindex < xnumel
     x1 = xindex
     y0 = yindex
@@ -57,14 +57,14 @@ def triton_poi_fused__unsafe_view_clone_mul_sigmoid_0(in_ptr0, in_ptr1, out_ptr0
 
 
 # Topologically Sorted Source Nodes: [flatten, mul_17, sigmoid, mul_18, convert_element_type, convert_element_type_1, sub, mul_19, mul_20, convert_element_type_2], Original ATen: [aten.clone, aten._unsafe_view, aten.mul, aten.sigmoid, aten.sigmoid_backward]
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128, YBLOCK=16)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=256, YBLOCK=4)
 @triton.jit
-def triton_poi_fused__unsafe_view_clone_mul_sigmoid_sigmoid_backward_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, out_ptr1, ks0, ks1, ks2, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
-    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)) * YBLOCK
-    yindex = yoffset + tl.arange(0, YBLOCK)[:, None]
+def triton_poi_fused__unsafe_view_clone_mul_sigmoid_sigmoid_backward_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, out_ptr1, ks0: tl.int64, ks1: tl.int64, ks2: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
+    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
+    yindex = yoffset + tl.arange(0, YBLOCK)[:, None].to(tl.int64)
     ymask = yindex < ynumel
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[None, :]
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[None, :].to(tl.int64)
     xmask = xindex < xnumel
     x1 = xindex
     y0 = yindex

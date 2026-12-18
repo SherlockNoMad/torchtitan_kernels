@@ -20,32 +20,36 @@ NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 
 # strict_pointwise makes Inductor round and compute as CUDA eager does (bf16
 # rounding between ops, accurate exp and division).
-INDUCTOR_CONFIG = {"strict_pointwise": True, "triton.prefer_nd_tiling": True}
+# avoid_32bit_indexing_guards indexes with int64 wherever a size can't be
+# proven to fit in int32, so each specialization runs every size (AGENTS.md,
+# index width).
+INDUCTOR_CONFIG = {
+    "strict_pointwise": True,
+    "triton.prefer_nd_tiling": True,
+    "avoid_32bit_indexing_guards": True,
+}
 
 # out_THV layouts torchtitan's attentions produce (see make_primals).
 LAYOUTS = ("token_major", "head_major")
 
-# Every dim is symbolic, so one specialization per layout covers every token
-# count, head count and head dim up to 2^31 - 1 elements, and one with int64
-# indexing covers the rest, compiled at Kimi K3's dims at 256k tokens (3.2e9
-# elements). Their sizes are the hints Inductor picks launch configs for.
+# Every dim is symbolic and indexing is int64, so one specialization per
+# layout covers every token count, head count and head dim. Their sizes are
+# the hints Inductor picks launch configs for.
 SPECIALIZATIONS = {
-    ("bf16" if layout == "token_major" else f"bf16_{layout}")
-    + suffix: dict(
-        num_tokens=num_tokens,
+    ("bf16" if layout == "token_major" else f"bf16_{layout}"): dict(
+        num_tokens=4096,
         num_heads=96,
         head_dim=128,
         dtype=torch.bfloat16,
         layout=layout,
     )
     for layout in LAYOUTS
-    for suffix, num_tokens in (("", 4096), ("_int64_indexing", 2**18))
 }
 
 # Shapes the launch configs are tuned at: every model's head shape, in every
 # layout, at 4k to 256k tokens up to 2^31 elements (tuning holds copies of
-# every launch's arguments and outputs), and at the fewest tokens that run the
-# int64-indexed specializations (just over 2^31 elements).
+# every launch's arguments and outputs), and just over 2^31 elements, where
+# the int64 index math must still be fast.
 # TODO: add 256k tokens and up.
 TUNE_CASES = [
     dict(

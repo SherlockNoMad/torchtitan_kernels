@@ -85,16 +85,16 @@ class TestAttnOutputGateFlat(OpContract, unittest.TestCase):
             self.assertEqual(REGION.specialization(primals), names[case[3]])
 
     def test_int64_indexing(self):
-        # Shapes only: meta tensors. 2**31 elements overflow the int32
-        # specializations' indexing, a guard they check, so the int64 ones run.
+        # Shapes only: meta tensors. Each layout's specialization indexes with
+        # int64, so it runs past 2**31 elements too.
         kw = dict(device="meta", dtype=torch.bfloat16)
         num_tokens = 2**31 // (96 * 128) + 1
         out_THV = torch.empty(num_tokens, 96, 128, **kw)
         out_HTV = torch.empty(96, num_tokens, 128, **kw)
         gate_TD = torch.empty(num_tokens, 96 * 128, **kw)
         for primals, name in [
-            ([out_THV, gate_TD], "bf16_int64_indexing"),
-            ([out_HTV.transpose(0, 1), gate_TD], "bf16_head_major_int64_indexing"),
+            ([out_THV, gate_TD], "bf16"),
+            ([out_HTV.transpose(0, 1), gate_TD], "bf16_head_major"),
             ([out_THV[:-1], gate_TD[:-1]], "bf16"),
         ]:
             self.assertEqual(REGION.specialization(primals), name)
