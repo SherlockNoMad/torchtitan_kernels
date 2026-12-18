@@ -52,8 +52,10 @@ from torchtitan_kernels.kernels.triton.column_sum_order import (
 )
 
 # Launch shapes, tuned on GB300; they don't change the bits.
-_COLUMNS = 128  # columns per program
-_FORWARD_ROWS = 16  # rows per forward program
+_COLUMNS = 128  # columns per backward program
+_FORWARD_ROWS = 8  # rows per forward program
+_FORWARD_COLUMNS = 256  # columns per forward program
+_FORWARD_WARPS = 8
 _BACKWARD_WARPS = 4
 _OPTIONS = dict(enable_fp_fusion=False)
 
@@ -90,14 +92,17 @@ def _forward_kernel(
     BR: tl.constexpr,
     CB: tl.constexpr,
 ):
-    cols = tl.program_id(0) * CB + tl.arange(0, CB)
-    rows = tl.program_id(1).to(tl.int64) * BR + tl.arange(0, BR)
+    # program p: column block p % cdiv(D, CB) of row block p // cdiv(D, CB)
+    p = tl.program_id(0)
+    cols = (p % tl.cdiv(D, CB)) * CB + tl.arange(0, CB)
+    rows = (p // tl.cdiv(D, CB)).to(tl.int64) * BR + tl.arange(0, BR)
     cmask = cols < D
-    alpha, beta, _, _, _ = _coefficients(GATE, cols, cmask, temperature, eps)
     mask = (rows < T)[:, None] & cmask[None, :]
     offs = rows[:, None] * D + cols[None, :]
+    # the tile's loads first, so they are in flight during the coefficients
     stream = tl.load(STREAM + offs, mask=mask, other=0.0)
     branch = tl.load(BRANCH + offs, mask=mask, other=0.0).to(tl.float32)
+    alpha, beta, _, _, _ = _coefficients(GATE, cols, cmask, temperature, eps)
     out = alpha[None, :] * stream + beta[None, :] * branch
     tl.store(OUT + offs, out, mask=mask)
 
@@ -237,7 +242,8 @@ def forward(stream_TD, branch_TD, gate_D, *, temperature: float, eps: float):
     """``alpha * stream_TD + beta * branch_TD``, fp32 ``[T, D]``."""
     t, d = stream_TD.shape
     out = torch.empty_like(stream_TD)
-    grid = (triton.cdiv(d, _COLUMNS), triton.cdiv(t, _FORWARD_ROWS))
+    # one grid axis: a second one would cap T at 65535 row blocks
+    grid = (triton.cdiv(d, _FORWARD_COLUMNS) * triton.cdiv(t, _FORWARD_ROWS),)
     _forward_kernel[grid](
         stream_TD,
         branch_TD,
@@ -248,8 +254,8 @@ def forward(stream_TD, branch_TD, gate_D, *, temperature: float, eps: float):
         eps,
         D=d,
         BR=_FORWARD_ROWS,
-        CB=_COLUMNS,
-        num_warps=4,
+        CB=_FORWARD_COLUMNS,
+        num_warps=_FORWARD_WARPS,
         **_OPTIONS,
     )
     return out
