@@ -12,6 +12,7 @@ See README.md for the kernels, their numerics and the target they hold on.
 import torch
 
 from torchtitan_kernels.kernels.triton.cross_entropy_and_logsumexp import kernels
+from torchtitan_kernels.kernels.triton.cross_entropy_and_logsumexp.kernels import covers
 from torchtitan_kernels.kernels.triton.runtime import TritonOp
 
 
@@ -78,7 +79,12 @@ def cross_entropy_and_logsumexp(
     pred_TV: torch.Tensor, labels_T: torch.Tensor, *, ignore_index: int
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """``(ce, lse_T)``; raises ``ValueError`` for inputs the kernels don't
-    take."""
-    kernels.check_inputs(pred_TV, labels_T)
+    take (``covers``)."""
+    if not covers(pred_TV, labels_T):
+        raise ValueError(
+            "triton cross_entropy_and_logsumexp takes contiguous bf16 or fp32 "
+            f"[T, V] logits with T >= 1 and {kernels.MIN_VOCAB} <= V <= "
+            f"{kernels.MAX_VOCAB}, and int64 labels [T]"
+        )
     ce, lse_T = _OP(pred_TV, labels_T, ignore_index=ignore_index)
     return ce, lse_T
