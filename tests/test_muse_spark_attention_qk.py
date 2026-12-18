@@ -9,6 +9,7 @@
 import inspect
 import math
 import unittest
+from unittest import mock
 
 import torch
 
@@ -67,17 +68,44 @@ class TestMuseSparkAttentionQK(OpContract, unittest.TestCase):
         ]
         return [qkv_TC, packed_positions(num_tokens), cache_PF], tangents
 
-    def unsupported_inputs(self, backend):
-        # CASES[0] is a RoPE layer: (qkv_TC, positions_T, cache_PF).
-        qkv_TC, positions_T, cache_PF = self.make_inputs(CASES[0])[0]
-        return [
-            [qkv_TC.float(), positions_T, cache_PF],
-            [qkv_TC.t().contiguous().t(), positions_T, cache_PF],  # column-major
-            [qkv_TC, positions_T.int(), cache_PF],
-            [qkv_TC, positions_T, cache_PF[:, :-1].contiguous()],  # not H / 2 pairs
-            # The kernels take no cache gradient.
-            [qkv_TC, positions_T, cache_PF.detach().requires_grad_(True)],
-        ]
+    def test_triton_falls_back_to_native(self):
+        # The model shapes run the kernels; inputs they don't take run native,
+        # through the triton backend too. CASES[0] is a RoPE layer.
+        (qkv_TC, positions_T, cache_PF), tangents = self.make_inputs(CASES[0])
+        kw = self.scalars(CASES[0])
+        native = op.native_muse_spark_attention_qk
+        for name, primals, tangents_, uses_native in [
+            ("model case", [qkv_TC, positions_T, cache_PF], tangents, False),
+            (
+                "fp32",
+                [qkv_TC.float(), positions_T, cache_PF],
+                [t.float() for t in tangents],
+                True,
+            ),
+            (
+                "column-major",
+                [qkv_TC.t().contiguous().t(), positions_T, cache_PF],
+                tangents,
+                True,
+            ),
+            ("int32 positions", [qkv_TC, positions_T.int(), cache_PF], tangents, True),
+            (
+                "cache gradient",
+                [qkv_TC, positions_T, cache_PF.detach().requires_grad_(True)],
+                tangents,
+                True,
+            ),
+        ]:
+            with self.subTest(name), mock.patch.object(
+                op, "native_muse_spark_attention_qk", wraps=native
+            ) as spy:
+                got = forward_backward(
+                    self._op, primals, tangents_, backend="triton", **kw
+                )
+                self.assertEqual(spy.called, uses_native)
+                self.assert_bitwise(
+                    got, forward_backward(native, primals, tangents_, **kw)
+                )
 
     def test_triton_without_positions(self):
         # RoPE without positions rotates token t by the cache's row t.

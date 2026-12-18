@@ -37,7 +37,8 @@ Backends:
       fused CuTe-DSL kernel (``torch._native``). Bitwise with native on GB300
       (sm_103) with torch 2.17.0.dev20261215+cu132, nvidia-cutlass-dsl 4.8.1
       and Triton 3.9.0; other builds or GPUs can change native's order.
-      Nothing checks the target at run time.
+      Nothing checks the target at run time. Inputs the kernels don't take
+      run native.
 """
 
 import enum
@@ -47,6 +48,7 @@ import torch
 from torchtitan_kernels.interfaces.complex_rope import native_complex_rope
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.triton.muse_spark_attention_qk import (
+    covers as _triton_covers,
     muse_spark_attention_qk as _triton_muse_spark_attention_qk,
 )
 
@@ -175,7 +177,15 @@ def muse_spark_attention_qk(
         implementation = native_muse_spark_attention_qk
     else:
         _NUMERICS[backend].check()
-        implementation = _triton_muse_spark_attention_qk
+        covered = _triton_covers(
+            qkv_TC, positions_T, cache_PF, heads_per_kv=heads_per_kv, head_dim=head_dim
+        )
+        # Inputs the kernels don't take: native, which is bitwise with itself.
+        implementation = (
+            _triton_muse_spark_attention_qk
+            if covered
+            else native_muse_spark_attention_qk
+        )
     return implementation(
         qkv_TC,
         positions_T,

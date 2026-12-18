@@ -45,7 +45,8 @@ forward's. `positions_T` is int64 `[T]`; without positions, RoPE rotates
 token t by the cache's row t, as native does. `cache_PF` is a contiguous
 complex64 `[P, H / 2]` that takes no gradient. The kernels compile once per
 `heads_per_kv`, KV head count and `head_dim`; the epsilon and the scales are
-runtime arguments. Other inputs raise `ValueError`.
+runtime arguments. `kernels.covers` checks these; the interface runs native
+on other inputs, which is bitwise with itself.
 
 ## Numerics
 
