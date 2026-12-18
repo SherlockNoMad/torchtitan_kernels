@@ -25,7 +25,9 @@ passes:
   each cast to the parameter's dtype).
 
 The elementwise math is ATen's: fp32 opmath, CUDA's accurate `exp` and
-`log1p` (libdevice), IEEE division, softplus's threshold 20.
+`log1p` (libdevice, compiled without flushing denormals: `exp(a + dt_bias)`
+below about -87 is a denormal that native keeps), IEEE division, softplus's
+threshold 20.
 
 The column sums follow ATen's reduction over dim 0 of a contiguous fp32
 `[T, H]`: its warps and CTAs per T, H and SM count, each thread's four
