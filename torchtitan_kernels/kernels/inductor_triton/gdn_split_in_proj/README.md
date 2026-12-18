@@ -18,11 +18,9 @@ TP N shard (TP2: 8, TP4: 4), so their kernels index with constant strides and
 copy each output in one pass. `bf16_<R>_heads_per_key_tp` keeps the key head
 count symbolic, so it runs any other shard (compiled at 12 key heads, which
 no model's shard has). The
-token count is symbolic in all. Each has an int64-indexed copy
-(`..._int64_indexing`) for 2^31 elements and more, compiled where `gate_THV`,
-the smallest tensor that can reach 2^31 elements at 1M tokens, does (128k
-tokens to 2M, depending on G and R), so it keeps no int32 guard that a model's
-shape could fail.
+token count is symbolic in all, and indexing is int64
+(`avoid_32bit_indexing_guards`), so each covers 2^31 elements and more (from
+128k tokens to 2M, depending on G and R).
 
 | R | Used by |
 |---|---|
