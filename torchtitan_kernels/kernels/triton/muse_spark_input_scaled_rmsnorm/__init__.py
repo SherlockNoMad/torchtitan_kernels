@@ -81,9 +81,8 @@ def muse_spark_input_scaled_rmsnorm(
     inputs the kernels don't take (``covers``)."""
     if not covers(x_TD, weight_D):
         raise ValueError(
-            "triton muse_spark_input_scaled_rmsnorm takes contiguous bf16 x [T, D] "
-            "with T >= 1, 16-byte aligned, and weight [D], with D a multiple of 8 "
-            "up to 16384"
+            "triton muse_spark_input_scaled_rmsnorm takes contiguous bf16 x [T, D], "
+            "16-byte aligned, and weight [D], with D a multiple of 8 up to 16384"
         )
     (out_TD,) = _OP(x_TD, weight_D, gain_center=gain_center, eps=eps)
     return out_TD

@@ -66,6 +66,9 @@ class TestMuseSparkInputScaledRMSNorm(OpContract, unittest.TestCase):
         kw = self.scalars(CASES[0])
         for name, primals, tangents, uses_native in [
             ("model case", [x_TD, weight_D], [grad_TD], False),
+            # The rank's routed experts got no tokens: empty outputs and a +0
+            # weight gradient.
+            ("zero rows", [x_TD[:0], weight_D], [grad_TD[:0]], False),
             ("fp32", [x_TD.float(), weight_D.float()], [grad_TD.float()], True),
             ("column-major", [x_TD.t().contiguous().t(), weight_D], [grad_TD], True),
             (
