@@ -18,13 +18,23 @@ fixed dims of each use in each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/offset_rmsnorm``), with each row's
+      reductions in ATen's order; the weight gradient (a sum over rows), and
+      inputs no specialization covers (fewer than 16 rows, other dims), run
+      native.
 """
 
 import enum
+from typing import Any
 
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.offset_rmsnorm import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor and use, including observed TP cases. attention_norm,
 # ffn_norm and the final norm normalize the residual stream; q_norm and k_norm
@@ -89,6 +99,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -99,6 +110,12 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 # to 8192, T 7 to 2048; not at the per-head dims).
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # The frozen kernels add each row in ATen's order (at 16 rows or more,
+    # where its schedule is fixed); everything else runs native. Bitwise with
+    # native, so batch invariant only where native is.
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
@@ -113,11 +130,55 @@ def native_offset_rmsnorm(
     x_TD: torch.Tensor, weight_D: torch.Tensor, *, eps: float
 ) -> torch.Tensor:
     """Reference implementation: the same ops as torchtitan's region."""
+    return native_offset_rmsnorm_with_rsqrt(x_TD, weight_D, eps=eps)[0]
+
+
+def native_offset_rmsnorm_with_rsqrt(
+    x_TD: torch.Tensor, weight_D: torch.Tensor, *, eps: float
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """``native_offset_rmsnorm``, and each row's ``rsqrt(mean(x^2) + eps)``
+    (fp32, ``[T, 1]`` or ``[T, H, 1]``, no gradient), which the
+    ``inductor_triton`` backend's weight gradient reads."""
     input_dtype = x_TD.dtype
     x_TD = x_TD.float()
     variance_T1 = x_TD.pow(2).mean(-1, keepdim=True)
-    x_TD = x_TD * torch.rsqrt(variance_T1 + eps)
-    return ((1.0 + weight_D.float()) * x_TD).to(input_dtype)
+    rsqrt_T1 = torch.rsqrt(variance_T1 + eps)
+    x_TD = x_TD * rsqrt_T1
+    return ((1.0 + weight_D.float()) * x_TD).to(input_dtype), rsqrt_T1.detach()
+
+
+class _NativeWeightGrad(torch.autograd.Function):
+    """The identity on the norm's output, whose backward adds ``weight_D``'s
+    gradient as native's autograd computes it. That sum over rows adds in an
+    order ATen picks from the row count (and the GPU's SM count), so no frozen
+    kernel computes it.
+
+    The output is a view of the input, which autograd doesn't let a caller
+    modify in place.
+    """
+
+    @staticmethod
+    def forward(  # pyrefly: ignore [bad-override]
+        ctx: Any,
+        out_TD: torch.Tensor,
+        x_TD: torch.Tensor,
+        weight_D: torch.Tensor,
+        rsqrt_T1: torch.Tensor,
+    ) -> torch.Tensor:
+        ctx.save_for_backward(x_TD, rsqrt_T1)
+        ctx.weight_dtype = weight_D.dtype
+        return out_TD.view_as(out_TD)
+
+    @staticmethod
+    def backward(ctx: Any, grad_TD: torch.Tensor) -> tuple[torch.Tensor | None, ...]:
+        x_TD, rsqrt_T1 = ctx.saved_tensors
+        # Native's ops: the backward of (1 + weight.float()) * x_normed sums
+        # grad.float() * x_normed to [D] (at::sum_to: keepdim, then a view),
+        # and weight.float()'s casts it back. bf16 times fp32 computes what
+        # .float() then the product would, without the fp32 copies.
+        rows = tuple(range(grad_TD.dim() - 1))
+        grad_D = (grad_TD * (x_TD * rsqrt_T1)).sum(rows, keepdim=True)
+        return grad_TD, None, grad_D.view(-1).to(ctx.weight_dtype), None
 
 
 def offset_rmsnorm(
@@ -133,7 +194,7 @@ def offset_rmsnorm(
         x_TD: The input, ``[T, D]`` or ``[T, H, D]``.
         weight_D: The offset weight, ``[D]``.
         eps: Added to the mean square before the reciprocal square root.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"`` (``eps=1e-6`` only).
 
     Returns:
         ``(1 + weight_D) * x_TD * rsqrt(mean(x_TD^2, -1) + eps)`` in ``x_TD``'s
@@ -141,9 +202,20 @@ def offset_rmsnorm(
         ``get_numerics(backend)`` declares.
 
     Raises:
-        ValueError: An unknown backend, a mode the backend doesn't support
-            (deterministic, batch invariant), or inputs it doesn't support.
+        ValueError: An unknown backend, or a mode the backend doesn't support
+            (deterministic, batch invariant).
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_offset_rmsnorm(x_TD, weight_D, eps=eps)
+    if backend == Backend.NATIVE.value:
+        return native_offset_rmsnorm(x_TD, weight_D, eps=eps)
+    _NUMERICS[backend].check()
+    spec = _INDUCTOR_TRITON_REGION.covering_specialization([x_TD, weight_D], eps=eps)
+    if spec is None:  # fewer than 16 rows, or dims no model uses: the same bits
+        return native_offset_rmsnorm(x_TD, weight_D, eps=eps)
+    out_TD, rsqrt_T1 = _INDUCTOR_TRITON_REGION.run(
+        spec, x_TD, weight_D.detach(), eps=eps
+    )
+    if torch.is_grad_enabled() and weight_D.requires_grad:
+        out_TD = _NativeWeightGrad.apply(out_TD, x_TD, weight_D, rsqrt_T1)
+    return out_TD
