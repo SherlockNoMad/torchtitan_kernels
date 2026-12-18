@@ -15,7 +15,7 @@ by keyword (the ``scalars``, such as an epsilon):
 - ``forward(primals, **scalars) -> results``: the op's outputs, then the other
   tensors its backward needs (an RMSNorm's per-row rstd).
 - ``backward(primals, results, tangents, **scalars) -> grads``: the gradients,
-  from the tangents of the op's outputs.
+  from the tangents of the op's outputs that take a gradient.
 
 and a fake implementation of each, which only allocates the outputs (shapes,
 dtypes and strides). ``TritonOp`` registers them as
@@ -50,7 +50,11 @@ class _TritonOpFunction(torch.autograd.Function):
         ctx.scalars = scalars
         ctx.num_primals = len(primals)
         ctx.save_for_backward(*primals, *results)
-        return tuple(results[: op.num_outputs])
+        outputs = tuple(results[: op.num_outputs])
+        ctx.mark_non_differentiable(
+            *(o for i, o in enumerate(outputs) if i not in op.tangents)
+        )
+        return outputs
 
     @staticmethod
     def backward(ctx: Any, *tangents: torch.Tensor) -> tuple[torch.Tensor | None, ...]:
@@ -64,12 +68,14 @@ class _TritonOpFunction(torch.autograd.Function):
             if plain_eager((*primals, *results, *tangents))
             else op.backward_op
         )
-        grads = backward(primals, results, list(tangents), **ctx.scalars)
+        # The tangents of the outputs that take a gradient (``tangents``).
+        tangents = [tangents[i] for i in op.tangents]
+        grads = backward(primals, results, tangents, **ctx.scalars)
 
         def grad(g: int | tuple[str, int] | None) -> torch.Tensor | None:
             if g is None:
                 return None
-            # ("tangent", i): the op's tangent i, passed on as eager's is.
+            # ("tangent", i): the backward's tangent i, passed on as eager's is.
             return tangents[g[1]] if isinstance(g, tuple) else grads[g]
 
         return (None, None, *(grad(g) for g in op.grads))
@@ -82,8 +88,11 @@ class TritonOp:
         name: Op name prefix, unique in ``torchtitan_kernels_triton``.
         forward, forward_fake: ``(primals, **scalars) -> results``.
         backward, backward_fake: ``(primals, results, tangents, **scalars) ->
-            grads``, one tangent per op output.
+            grads``, one tangent per output in ``tangents``.
         num_outputs: How many leading ``results`` are the op's outputs.
+        tangents: The outputs that take a gradient (default: every output),
+            in order; the backward gets their tangents. The others don't
+            require grad, as native's (counts, for example).
         grads: For each primal, the index of its gradient in ``grads``,
             ``("tangent", i)`` if its gradient is tangent ``i`` itself (``i``
             indexes the backward's tangents; ``x``'s in ``x + f(y)``, passed
@@ -93,8 +102,9 @@ class TritonOp:
             eager autograd passes them.
 
     Raises:
-        ValueError: A ``grads`` entry that is a tuple but not
-            ``("tangent", i)`` with ``i`` a tangent's index.
+        ValueError: ``tangents`` that aren't distinct output indices, or a
+            ``grads`` entry that is a tuple but not ``("tangent", i)`` with
+            ``i`` a tangent's index.
     """
 
     def __init__(
@@ -107,17 +117,27 @@ class TritonOp:
         backward_fake: Callable,
         num_outputs: int,
         grads: Sequence[int | tuple[str, int] | None],
+        tangents: Sequence[int] | None = None,
     ) -> None:
+        # Checked before the custom ops are defined, so a bad op defines none.
+        self.tangents = tuple(range(num_outputs) if tangents is None else tangents)
+        if not set(self.tangents) <= set(range(num_outputs)) or len(
+            set(self.tangents)
+        ) != len(self.tangents):
+            raise ValueError(
+                f"{name}: tangents must be distinct output indices below "
+                f"{num_outputs}, got {self.tangents}"
+            )
         for g in grads:
             if isinstance(g, tuple) and not (
                 len(g) == 2
                 and g[0] == "tangent"
                 and type(g[1]) is int
-                and 0 <= g[1] < num_outputs
+                and 0 <= g[1] < len(self.tangents)
             ):
                 raise ValueError(
                     f"{name}: grads entry {g!r} is not ('tangent', i) with i a "
-                    f"tangent's index (0 to {num_outputs - 1})"
+                    f"tangent's index (0 to {len(self.tangents) - 1})"
                 )
         self.forward_op = define_op(
             _OP_NAMESPACE, f"{name}_forward", forward, forward_fake
