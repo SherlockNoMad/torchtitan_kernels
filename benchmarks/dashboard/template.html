@@ -224,6 +224,8 @@ const INDUCTOR = "inductor_triton", TRITON = "triton", COMPILE = "torch.compile"
 // is in both. M.kernel(op) is the one an op page opens on when the route
 // doesn't name one: the hand-written triton backend when a run measured it.
 const KERNELS = [TRITON, INDUCTOR];
+// The overview's sections, in page order.
+const SECTIONS = [INDUCTOR, TRITON];
 const SERIES_ORDER = [NATIVE, COMPILE, INDUCTOR, TRITON];
 const STD_TOKENS = [4096, 16384, 65536, 262144];
 const BASELINES = { compile: COMPILE, native: NATIVE };
@@ -697,7 +699,7 @@ function kernelSection(kernel, used, qMatchOp) {
 function renderOverview() {
   const used = op => { const k = M.selKeys(op, sel()); return k == null || k.size > 0; };
   const qMatchOp = op => !state.q || norm(op).includes(norm(state.q));
-  const sections = KERNELS.map(k => kernelSection(k, used, qMatchOp)).filter(Boolean);
+  const sections = SECTIONS.map(k => kernelSection(k, used, qMatchOp)).filter(Boolean);
   // Interfaces no run measured a kernel for: listed under a model filter so
   // the model's gaps show; otherwise named at the bottom.
   const unmeasured = Object.keys(D.ops).filter(op => !M.opNames.includes(op) && used(op) && qMatchOp(op)).sort();

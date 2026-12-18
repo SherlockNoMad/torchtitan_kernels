@@ -21,8 +21,8 @@ it makes no network requests.
 
 ## What the page shows
 
-- **Overview.** One section per kernel backend: hand-written `triton`
-  kernels, then `inductor_triton` kernels. An op with both is in both, tagged
+- **Overview.** One section per kernel backend: `inductor_triton` kernels,
+  then hand-written `triton` kernels. An op with both is in both, tagged
   with the other. Each section has its own summary tiles and a table with one
   row per op and one column per token count (4K, 16K, 64K, 256K). Each cell
   holds the geomean speedup of that backend over the model cases measured
