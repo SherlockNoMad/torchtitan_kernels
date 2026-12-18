@@ -18,6 +18,15 @@ fixed dims of each use in each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - TRITON: hand-written Triton kernels (``kernels/triton/offset_rmsnorm``)
+      that add each row's squares, the backward's sum over D, and the
+      weight gradient's sum over rows in the orders of native's ATen
+      reductions, and round every op as native's does. Bitwise with native on
+      GB300 (sm_103) with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0;
+      other builds or GPUs can change native's order. Nothing checks the
+      target at run time. Inputs the kernels don't take (fewer than 16 rows,
+      among others) run native.
 """
 
 import enum
@@ -25,6 +34,10 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.offset_rmsnorm import (
+    covers as _triton_covers,
+    offset_rmsnorm as _triton_offset_rmsnorm,
+)
 
 # Fixed dims per model flavor and use, including observed TP cases. attention_norm,
 # ffn_norm and the final norm normalize the residual stream; q_norm and k_norm
@@ -89,6 +102,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -99,6 +113,10 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 # to 8192, T 7 to 2048; not at the per-head dims).
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Bitwise on the target above, so batch variant as native.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
@@ -133,7 +151,7 @@ def offset_rmsnorm(
         x_TD: The input, ``[T, D]`` or ``[T, H, D]``.
         weight_D: The offset weight, ``[D]``.
         eps: Added to the mean square before the reciprocal square root.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         ``(1 + weight_D) * x_TD * rsqrt(mean(x_TD^2, -1) + eps)`` in ``x_TD``'s
@@ -146,4 +164,10 @@ def offset_rmsnorm(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_offset_rmsnorm(x_TD, weight_D, eps=eps)
+    if backend == Backend.NATIVE.value:
+        return native_offset_rmsnorm(x_TD, weight_D, eps=eps)
+    _NUMERICS[backend].check()
+    if not _triton_covers(x_TD, weight_D):
+        # Inputs the kernels don't take: native, which is bitwise with itself.
+        return native_offset_rmsnorm(x_TD, weight_D, eps=eps)
+    return _triton_offset_rmsnorm(x_TD, weight_D, eps=eps)
