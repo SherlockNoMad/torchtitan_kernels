@@ -34,10 +34,12 @@ The launch shape (rows per program, warps) never changes the bits.
 
 ## Inputs
 
-Contiguous bf16 `x_TD` `[T, D]` (any T >= 1) and `weight_D` `[D]`, with D a
+Contiguous bf16 `x_TD` `[T, D]` (any T) and `weight_D` `[D]`, with D a
 multiple of 8 up to 16384, and `x_TD` 16-byte aligned (native's RMSNorm takes
-another path otherwise). `gain_center` and `eps` are runtime arguments.
-`kernels.covers` checks these; the interface runs native on other inputs,
+another path otherwise). T = 0 happens in `routed_experts.output_postprocess`
+when a rank's routed experts receive no tokens: the outputs are empty and the
+weight gradient, a sum over no rows, is +0, as native's. `gain_center` and
+`eps` are runtime arguments. `kernels.covers` checks these; the interface runs native on other inputs,
 which is bitwise with itself.
 
 ## Numerics
@@ -57,7 +59,7 @@ run time.
 Verified bitwise against native on that target:
 - forward and backward at both uses' D (4096, 8192; `gain_center=1.0`,
   `eps=1e-8`), at T in {1, 2, 17, 129, 256, 4096, 65536}, 14 seeds each,
-  including extreme values;
+  including extreme values, and at T = 0;
 - D in {64, 128, 1024, 2880, 3584, 16384}, with other `gain_center` and `eps`,
   at T in {1, 17, 4096}, 4 seeds each;
 - the weight gradient's column sum against ATen's `sum_to_size` of the same

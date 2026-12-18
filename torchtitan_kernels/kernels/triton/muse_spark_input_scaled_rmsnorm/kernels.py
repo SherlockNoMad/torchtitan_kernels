@@ -233,6 +233,10 @@ def _weight_grad(prod_TD, weight_D):
     order: per row piece, fp32 partials, combined in fp32; the last piece's
     combine casts to bf16."""
     t, d = prod_TD.shape
+    if t == 0:
+        # The sum over no rows (the rank's routed experts got no tokens): +0,
+        # as ATen's sum_to_size gives.
+        return torch.zeros_like(weight_D)
     dev = prod_TD.device
     grad_w = torch.empty_like(weight_D)
     pieces = row_pieces(t, d, element_size=2)
@@ -273,9 +277,9 @@ def _weight_grad(prod_TD, weight_D):
 
 
 def covers(x_TD, weight_D) -> bool:
-    """Whether these kernels take the inputs: contiguous bf16 x [T, D] with
-    T >= 1, 16-byte aligned (native's RMSNorm takes another path otherwise),
-    and weight [D], with D a multiple of 8 up to 16384."""
+    """Whether these kernels take the inputs: contiguous bf16 x [T, D] (any
+    T, zero included), 16-byte aligned (native's RMSNorm takes another path
+    otherwise), and weight [D], with D a multiple of 8 up to 16384."""
     return (
         x_TD.dtype == torch.bfloat16
         and weight_D.dtype == torch.bfloat16
@@ -283,7 +287,6 @@ def covers(x_TD, weight_D) -> bool:
         and weight_D.shape == (x_TD.shape[1],)
         and x_TD.shape[1] % _VEC == 0
         and x_TD.shape[1] <= 16384
-        and x_TD.shape[0] >= 1
         and x_TD.is_contiguous()
         and weight_D.is_contiguous()
         and x_TD.storage_offset() % _VEC == 0
