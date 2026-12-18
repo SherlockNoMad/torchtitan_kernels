@@ -28,7 +28,7 @@ Backends:
       Bitwise with native on GB300 (sm_103) with torch
       2.17.0.dev20261215+cu132, nvidia-cutlass-dsl 4.8.1 and Triton 3.9.0;
       other builds or GPUs can change native's order. Nothing checks the
-      target at run time.
+      target at run time. Inputs the kernels don't take run native.
 """
 
 import enum
@@ -37,6 +37,7 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.triton.input_dtype_sigmoid_gated_rmsnorm import (
+    covers as _triton_covers,
     input_dtype_sigmoid_gated_rmsnorm as _triton_input_dtype_sigmoid_gated_rmsnorm,
 )
 
@@ -101,8 +102,7 @@ def input_dtype_sigmoid_gated_rmsnorm(
         gate_THV: The gate logits, ``[T, H, V]``.
         weight_V: The norm weight, ``[V]``, in ``x_THV``'s dtype.
         eps: The RMSNorm epsilon.
-        backend: ``"native"`` or ``"triton"`` (V = 128, bf16 ``x_THV``,
-            ``gate_THV`` and ``weight_V``).
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         ``(rms_norm(x_THV).to(x_THV.dtype) * weight_V) * sigmoid(gate_THV)``,
@@ -118,4 +118,9 @@ def input_dtype_sigmoid_gated_rmsnorm(
     if backend == Backend.NATIVE.value:
         return native_input_dtype_sigmoid_gated_rmsnorm(x_THV, gate_THV, weight_V, eps=eps)
     _NUMERICS[backend].check()
+    if not _triton_covers(x_THV, gate_THV, weight_V):
+        # Inputs the kernels don't take: native, which is bitwise with itself.
+        return native_input_dtype_sigmoid_gated_rmsnorm(
+            x_THV, gate_THV, weight_V, eps=eps
+        )
     return _triton_input_dtype_sigmoid_gated_rmsnorm(x_THV, gate_THV, weight_V, eps=eps)

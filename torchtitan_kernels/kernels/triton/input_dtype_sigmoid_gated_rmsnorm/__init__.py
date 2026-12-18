@@ -12,6 +12,9 @@ See README.md for the kernels, their numerics and the target they hold on.
 import torch
 
 from torchtitan_kernels.kernels.triton.input_dtype_sigmoid_gated_rmsnorm import kernels
+from torchtitan_kernels.kernels.triton.input_dtype_sigmoid_gated_rmsnorm.kernels import (
+    covers,
+)
 from torchtitan_kernels.kernels.triton.runtime import TritonOp
 
 
@@ -70,11 +73,11 @@ def input_dtype_sigmoid_gated_rmsnorm(
     x_THV: torch.Tensor, gate_THV: torch.Tensor, weight_V: torch.Tensor, *, eps: float
 ) -> torch.Tensor:
     """``(rms_norm(x_THV).to(x.dtype) * weight_V) * sigmoid(gate_THV)``;
-    raises ``ValueError`` for inputs the kernels don't take."""
-    kernels.check_inputs(x_THV, gate_THV, weight_V)
-    if x_THV.numel() == 0:
+    raises ``ValueError`` for inputs the kernels don't take (``covers``)."""
+    if not covers(x_THV, gate_THV, weight_V):
         raise ValueError(
-            "triton input_dtype_sigmoid_gated_rmsnorm takes at least one row"
+            "triton input_dtype_sigmoid_gated_rmsnorm takes bf16 x and gate [T, H, 128] with T, H >= 1, "
+            "x contiguous, and a bf16 weight [128]"
         )
     (out_THV,) = _OP(x_THV, gate_THV, weight_V, eps=eps)
     return out_THV
