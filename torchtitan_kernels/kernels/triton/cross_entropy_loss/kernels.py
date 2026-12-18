@@ -50,22 +50,14 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from torchtitan_kernels.kernels.triton.softmax_order import add_vectors
+
 # Native's log_softmax takes other kernels (another order) for shorter rows.
 MIN_VOCAB = 16384
 
 _FP32_LOWEST = tl.constexpr(-3.4028234663852886e38)
 _NEG_INF = tl.constexpr(float("-inf"))
 _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
-
-
-@triton.jit
-def _add_vectors(acc, v, LANES: tl.constexpr):
-    """acc[t] + v[4 t] + v[4 t + 1] + v[4 t + 2] + v[4 t + 3], in order."""
-    e = tl.reshape(v, [LANES, 2, 2])
-    e0, e1 = tl.split(e)
-    a0, a2 = tl.split(e0)
-    a1, a3 = tl.split(e1)
-    return (((acc + a0) + a1) + a2) + a3
 
 
 @triton.jit
@@ -111,7 +103,7 @@ def _row_sum_exp(
         num_main = V - V % 4096
         for c in tl.range(0, num_main, 4096, loop_unroll_factor=UNROLL):
             x = tl.load(x_row + c + offs4).to(tl.float32)
-            acc = _add_vectors(acc, libdevice.exp(x - mx), 1024)
+            acc = add_vectors(acc, libdevice.exp(x - mx), 1024)
         for c in range(num_main, V, 1024):
             x = tl.load(x_row + c + offs1, mask=c + offs1 < V, other=_NEG_INF)
             acc = acc + libdevice.exp(x.to(tl.float32) - mx)
@@ -127,7 +119,7 @@ def _row_sum_exp(
         num_main = size - size % 4096
         for c in tl.range(0, num_main, 4096, loop_unroll_factor=UNROLL):
             x = tl.load(body + c + offs4).to(tl.float32)
-            acc = _add_vectors(acc, libdevice.exp(x - mx), 1024)
+            acc = add_vectors(acc, libdevice.exp(x - mx), 1024)
         for c in range(num_main, size, 1024):
             x = tl.load(
                 x_row + start + c + offs1, mask=c + offs1 < size, other=_NEG_INF

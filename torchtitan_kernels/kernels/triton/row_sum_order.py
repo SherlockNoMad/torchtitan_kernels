@@ -48,6 +48,8 @@ Neither the rows per program nor the kernel's warps change the result.
 
 Fewer fp32 rows, and rows longer than ``config``'s range (where ATen also
 splits a row across CTAs), aren't modeled; a kernel leaves those to native.
+``tree`` is one halving tree over a row of threads, for kernels that model
+those layouts themselves.
 A ``mean`` multiplies the sum by ``mean_factor(rows, D)``, ``fp32(rows) /
 fp32(rows * D)``: fp32(1 / D) unless ``rows * D`` is inexact in fp32.
 
@@ -61,7 +63,7 @@ from typing import NamedTuple
 import triton
 import triton.language as tl
 
-from torchtitan_kernels.kernels.triton.rmsnorm_order import split8
+from torchtitan_kernels.kernels.triton.rmsnorm_order import halving_tree, split8
 
 # ATen's order is fixed from this many fp32 rows (outputs) up; fewer fp32
 # rows aren't modeled.
@@ -122,39 +124,6 @@ def mean_factor(rows: int, row_len: int) -> float:
 
 
 @triton.jit
-def _halve(s, ROWS: tl.constexpr, G: tl.constexpr, N: tl.constexpr):
-    # [ROWS, G * N] -> [ROWS, G * N / 2]: in each group of N, lane i gets
-    # s[i] + s[i + N / 2].
-    s = tl.sum(tl.reshape(s, [ROWS, G, 2, N // 2]), axis=2)
-    return tl.reshape(s, [ROWS, G * (N // 2)])
-
-
-@triton.jit
-def _halving_tree(s, ROWS: tl.constexpr, G: tl.constexpr, N: tl.constexpr):
-    # [ROWS, G * N] -> [ROWS, G], N a power of 2 up to 512: halving steps of
-    # N, N / 2, .., 2 in each group (ATen's block_x_reduce, block_y_reduce).
-    if N >= 512:
-        s = _halve(s, ROWS, G, 512)
-    if N >= 256:
-        s = _halve(s, ROWS, G, 256)
-    if N >= 128:
-        s = _halve(s, ROWS, G, 128)
-    if N >= 64:
-        s = _halve(s, ROWS, G, 64)
-    if N >= 32:
-        s = _halve(s, ROWS, G, 32)
-    if N >= 16:
-        s = _halve(s, ROWS, G, 16)
-    if N >= 8:
-        s = _halve(s, ROWS, G, 8)
-    if N >= 4:
-        s = _halve(s, ROWS, G, 4)
-    if N >= 2:
-        s = _halve(s, ROWS, G, 2)
-    return s
-
-
-@triton.jit
 def lane_chain(acc, ROWS: tl.constexpr, LANES: tl.constexpr, VEC: tl.constexpr):
     """``[ROWS, VEC * LANES]`` accumulators -> ``[ROWS, LANES]``: each lane's
     ``VEC`` (adjacent columns) added in order, ``((a0 + a1) + a2) + ...``."""
@@ -181,7 +150,35 @@ def lane_tree(s, ROWS: tl.constexpr, LANES: tl.constexpr, WARPS: tl.constexpr = 
     left out, it's ``LANES / 32`` past 32 lanes (fp32's 16 warps of 32), else
     1."""
     W: tl.constexpr = WARPS if WARPS > 0 else (LANES // 32 if LANES > 32 else 1)
-    s = _halving_tree(s, ROWS, W, LANES // W)
+    s = halving_tree(s, ROWS, W, LANES // W)
     if W > 1:
-        s = _halving_tree(s, ROWS, 1, W)
+        s = halving_tree(s, ROWS, 1, W)
+    return tl.reshape(s, [ROWS])
+
+
+@triton.jit
+def tree(s, ROWS: tl.constexpr, N: tl.constexpr):
+    """``[ROWS, N]`` -> ``[ROWS]``: one halving tree over N lanes (a power of
+    2 up to 512), lane i taking lane i + N / 2 first, down to 1: ATen's
+    ``block_x_reduce`` over one row of threads, and ``lane_tree`` with one
+    warp. Written as ``[ROWS, 2, N / 2]`` steps; some kernels compile to
+    other code with ``lane_tree``'s."""
+    if N >= 512:
+        s = tl.reshape(tl.sum(tl.reshape(s, [ROWS, 2, 256]), axis=1), [ROWS, 256])
+    if N >= 256:
+        s = tl.reshape(tl.sum(tl.reshape(s, [ROWS, 2, 128]), axis=1), [ROWS, 128])
+    if N >= 128:
+        s = tl.reshape(tl.sum(tl.reshape(s, [ROWS, 2, 64]), axis=1), [ROWS, 64])
+    if N >= 64:
+        s = tl.reshape(tl.sum(tl.reshape(s, [ROWS, 2, 32]), axis=1), [ROWS, 32])
+    if N >= 32:
+        s = tl.reshape(tl.sum(tl.reshape(s, [ROWS, 2, 16]), axis=1), [ROWS, 16])
+    if N >= 16:
+        s = tl.reshape(tl.sum(tl.reshape(s, [ROWS, 2, 8]), axis=1), [ROWS, 8])
+    if N >= 8:
+        s = tl.reshape(tl.sum(tl.reshape(s, [ROWS, 2, 4]), axis=1), [ROWS, 4])
+    if N >= 4:
+        s = tl.reshape(tl.sum(tl.reshape(s, [ROWS, 2, 2]), axis=1), [ROWS, 2])
+    if N >= 2:
+        s = tl.reshape(tl.sum(tl.reshape(s, [ROWS, 2, 1]), axis=1), [ROWS, 1])
     return tl.reshape(s, [ROWS])

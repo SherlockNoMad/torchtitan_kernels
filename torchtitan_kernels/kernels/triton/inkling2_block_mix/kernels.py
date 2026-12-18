@@ -57,9 +57,10 @@ partial block's gradient; then the query's column sums.
 
 The row sums use ``kernels/triton/row_sum_order.py``'s ``lane_chain`` and
 ``mean_factor``. That module models 16 rows or more; with fewer, ATen widens a
-row to 64 to 512 lanes in one halving tree, which ``row_lanes`` and ``_tree``
-model. Those two, ``_rsqrt``, ``_chunk`` and ``_pick`` are copies of
-``attention_residual``'s (``kernels/triton/attention_residual/kernels.py``).
+row to 64 to 512 lanes in one halving tree, which ``row_lanes`` and
+``row_sum_order.tree`` model. ``row_lanes``, ``_rsqrt``, ``_chunk`` and
+``_pick`` are copies of ``attention_residual``'s
+(``kernels/triton/attention_residual/kernels.py``).
 
 Validated environment: torch 2.17.0.dev20261215+cu132, NVIDIA GB300 (sm_103,
 152 SMs), Triton 3.9.0. The orders are ATen's (and the reduction layouts its
@@ -80,7 +81,7 @@ from torchtitan_kernels.kernels.triton.column_sum_order import (
     row_pieces,
     store_partials,
 )
-from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain, mean_factor
+from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain, mean_factor, tree
 
 _VEC = 4  # fp32 elements per 16-byte vector in ATen's row sums
 _MAX_THREADS = 512  # ATen's reduction block for fp32
@@ -120,34 +121,10 @@ def _rsqrt(v):
 
 
 @triton.jit
-def _tree(s, B: tl.constexpr, N: tl.constexpr):
-    # [B, N] -> [B]: a halving tree (lane i takes lane i + N / 2 first)
-    if N >= 512:
-        s = tl.reshape(tl.sum(tl.reshape(s, [B, 2, 256]), axis=1), [B, 256])
-    if N >= 256:
-        s = tl.reshape(tl.sum(tl.reshape(s, [B, 2, 128]), axis=1), [B, 128])
-    if N >= 128:
-        s = tl.reshape(tl.sum(tl.reshape(s, [B, 2, 64]), axis=1), [B, 64])
-    if N >= 64:
-        s = tl.reshape(tl.sum(tl.reshape(s, [B, 2, 32]), axis=1), [B, 32])
-    if N >= 32:
-        s = tl.reshape(tl.sum(tl.reshape(s, [B, 2, 16]), axis=1), [B, 16])
-    if N >= 16:
-        s = tl.reshape(tl.sum(tl.reshape(s, [B, 2, 8]), axis=1), [B, 8])
-    if N >= 8:
-        s = tl.reshape(tl.sum(tl.reshape(s, [B, 2, 4]), axis=1), [B, 4])
-    if N >= 4:
-        s = tl.reshape(tl.sum(tl.reshape(s, [B, 2, 2]), axis=1), [B, 2])
-    if N >= 2:
-        s = tl.reshape(tl.sum(tl.reshape(s, [B, 2, 1]), axis=1), [B, 1])
-    return tl.reshape(s, [B])
-
-
-@triton.jit
 def _lane_total(acc, BR: tl.constexpr, W: tl.constexpr):
     # acc: [BR, W, 4] per-lane accumulators -> [BR]: ((a0 + a1) + a2) + a3,
     # then the halving tree over the W lanes
-    return _tree(lane_chain(tl.reshape(acc, [BR, W * 4]), BR, W, 4), BR, W)
+    return tree(lane_chain(tl.reshape(acc, [BR, W * 4]), BR, W, 4), BR, W)
 
 
 @triton.jit
@@ -190,7 +167,7 @@ def _softmax(s, jmask, R: tl.constexpr, P: tl.constexpr):
     # s: [R, P] scores (padded states masked) -> ATen's warp softmax per row
     s = tl.where(jmask[None, :], s, float("-inf"))
     e = libdevice.exp(s - tl.max(s, axis=1)[:, None])
-    total = _tree(e, R, P)  # from +0: e >= +0
+    total = tree(e, R, P)  # from +0: e >= +0
     return tl.math.div_rn(e, total[:, None])
 
 
@@ -455,7 +432,7 @@ def _grad_scores_kernel(
         probs = tl.load(PROBS + poffs, mask=pmask, other=0.0)
         tmp = grad_probs * probs
         # each lane adds its value to +0 first
-        total = _tree(tmp + 0.0, QP, P)
+        total = tree(tmp + 0.0, QP, P)
         # nvcc's fma(-probs, sum, tmp); a multiply negates zeros too (Triton's
         # unary minus is 0 - x)
         grad_score = tl.fma(probs * -1.0, total[:, None], tmp) * scale

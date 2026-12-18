@@ -65,6 +65,9 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain
+from torchtitan_kernels.kernels.triton.softmax_order import add_vectors
+
 # Native's softmax takes other kernels (another order) for shorter rows.
 MIN_VOCAB = 16384
 # Up to here logsumexp's reduction splits a row over at most 32 programs.
@@ -106,26 +109,6 @@ def _max_propagate_nan(a, b):
 
 
 @triton.jit
-def _chain4(v, LANES: tl.constexpr):
-    """[4 LANES] -> [LANES]: ((v[4 t] + v[4 t + 1]) + v[4 t + 2]) + v[4 t + 3]."""
-    e = tl.reshape(v, [LANES, 2, 2])
-    e0, e1 = tl.split(e)
-    a0, a2 = tl.split(e0)
-    a1, a3 = tl.split(e1)
-    return ((a0 + a1) + a2) + a3
-
-
-@triton.jit
-def _add_vectors(acc, v, LANES: tl.constexpr):
-    """acc[t] + v[4 t] + v[4 t + 1] + v[4 t + 2] + v[4 t + 3], in order."""
-    e = tl.reshape(v, [LANES, 2, 2])
-    e0, e1 = tl.split(e)
-    a0, a2 = tl.split(e0)
-    a1, a3 = tl.split(e1)
-    return (((acc + a0) + a1) + a2) + a3
-
-
-@triton.jit
 def _row_amax(x_row, V, UNROLL: tl.constexpr):
     # The max in the logits' dtype, then upcast: exact and monotonic, so the
     # same max (a bf16 row's NaN keeps bf16's payload; only arithmetic, which
@@ -141,7 +124,7 @@ def _row_amax(x_row, V, UNROLL: tl.constexpr):
 @triton.jit
 def _lse_tree(acc, BW: tl.constexpr, BH: tl.constexpr):
     """A program's 512 lanes' accumulators [2048] -> its partial sum."""
-    lane_sums = _chain4(acc, 512)
+    lane_sums = lane_chain(tl.reshape(acc, [1, 2048]), 1, 512, 4)
     r = tl.reshape(lane_sums, [BH, BW // 32, 32])
     r = tl.sum(r, axis=1)
     r = tl.sum(r, axis=1)
@@ -228,8 +211,8 @@ def _softmax_sum16(x_row, V, mx, UNROLL: tl.constexpr):
     for c in tl.range(0, num_main, 4096, loop_unroll_factor=UNROLL):
         a = tl.load(x_row + c + offs2).to(tl.float32)
         b = tl.load(x_row + c + 2048 + offs2).to(tl.float32)
-        chain_a = _add_vectors(chain_a, libdevice.exp(a - mx), 512)
-        chain_b = _add_vectors(chain_b, libdevice.exp(b - mx), 512)
+        chain_a = add_vectors(chain_a, libdevice.exp(a - mx), 512)
+        chain_b = add_vectors(chain_b, libdevice.exp(b - mx), 512)
     for c in range(num_main, V, 1024):
         a = tl.load(x_row + c + offs5, mask=c + offs5 < V, other=_NEG_INF)
         b = tl.load(x_row + c + 512 + offs5, mask=c + 512 + offs5 < V, other=_NEG_INF)
@@ -256,7 +239,7 @@ def _softmax_sum32(x_row, V, mx, shift, UNROLL: tl.constexpr):
     num_main = size - size % 4096
     for c in tl.range(0, num_main, 4096, loop_unroll_factor=UNROLL):
         x = tl.load(x_row + start + c + offs4).to(tl.float32)
-        acc = _add_vectors(acc, libdevice.exp(x - mx), 1024)
+        acc = add_vectors(acc, libdevice.exp(x - mx), 1024)
     for c in range(num_main, size, 1024):
         x = tl.load(x_row + start + c + offs1, mask=c + offs1 < size, other=_NEG_INF)
         acc = acc + libdevice.exp(x.to(tl.float32) - mx)
@@ -306,8 +289,8 @@ def _forward_aligned_kernel(
         exp_b = libdevice.exp(b.to(tl.float32) - max_lse)
         acc = acc + exp_a
         acc = acc + exp_b
-        chain_a = _add_vectors(chain_a, exp_a, 512)
-        chain_b = _add_vectors(chain_b, exp_b, 512)
+        chain_a = add_vectors(chain_a, exp_a, 512)
+        chain_b = add_vectors(chain_b, exp_b, 512)
     for c in range(num_main, V, 2048):  # logsumexp's last chunks
         x = tl.load(x_row + c + offs2, mask=c + offs2 < V, other=_NEG_INF)
         acc = acc + libdevice.exp(x.to(tl.float32) - max_lse)

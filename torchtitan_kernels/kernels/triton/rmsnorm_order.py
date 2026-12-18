@@ -197,8 +197,13 @@ def _halve(s, BM: tl.constexpr, G: tl.constexpr, N: tl.constexpr):
 
 
 @triton.jit
-def _halving_tree(s, BM: tl.constexpr, G: tl.constexpr, N: tl.constexpr):
-    # [BM, G * N] -> [BM, G]
+def halving_tree(s, BM: tl.constexpr, G: tl.constexpr, N: tl.constexpr):
+    """``[BM, G * N]`` -> ``[BM, G]``, N a power of 2 up to 512: halving
+    steps of N, N / 2, .., 2 in each group of N lanes (lane i gets ``s[i] +
+    s[i + N / 2]``). A warp's butterfly is one, and so are ATen's
+    ``block_x_reduce`` and ``block_y_reduce``."""
+    if N >= 512:
+        s = _halve(s, BM, G, 512)
     if N >= 256:
         s = _halve(s, BM, G, 256)
     if N >= 128:
@@ -224,9 +229,9 @@ def row_sum(s, BM: tl.constexpr, L: tl.constexpr):
     the warps."""
     LANES: tl.constexpr = 32 if L > 32 else L
     W: tl.constexpr = L // LANES
-    s = _halving_tree(s, BM, W, LANES)
+    s = halving_tree(s, BM, W, LANES)
     if W > 1:
-        s = _halving_tree(s, BM, 1, W)
+        s = halving_tree(s, BM, 1, W)
     return tl.reshape(s, [BM])
 
 

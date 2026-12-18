@@ -11,18 +11,8 @@ Native upcasts both inputs to fp32, writes the squared errors
 ``(a - b) * (a - b)`` (``mse_kernel``) and sums all N of them to one value
 (``.sum()``, ATen's ``Reduce.cuh``). For a contiguous fp32 operand of N >=
 2048 values (a multiple of 4), ATen's configuration (``setReduceConfig``)
-depends only on N and the GPU (``full_sum_ctas``):
-
-- CTAs of 512 threads. Thread ``x`` of CTA ``z`` reads the 16-byte vectors
-  ``z * 512 + x + k * 512 * ctas`` (``k = 0, 1, ...``) and adds element ``e``
-  of each into its accumulator ``e`` (from +0), then adds them as
-  ``((a0 + a1) + a2) + a3``.
-- A CTA's 512 threads combine by a halving tree (``s[x] + s[x + 256]``,
-  then 128, .., 1).
-- With several CTAs (once a thread would read 256 values or more), each
-  stores its sum, and the last CTA to finish adds them: thread ``x`` adds
-  CTAs ``x, x + 512, x + 1024, ...`` in order (from +0), then the same
-  halving tree.
+depends only on N and the GPU: CTAs of 512 threads, in the order
+``kernels/triton/full_sum_order.py`` states.
 
 These kernels compute the squared errors from the bf16 inputs where they
 sum them: program z is CTA z and visits its vectors as 2048-value blocks
@@ -39,15 +29,13 @@ import torch
 import triton
 import triton.language as tl
 
-from torchtitan_kernels.kernels.triton.column_sum_order import warp_tree
-from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain
+from torchtitan_kernels.kernels.triton.full_sum_order import (
+    combine,
+    config,
+    cta_sum,
+    MAX_VALUES,
+)
 
-_THREADS = 512  # ATen's reduction block, from 2048 values up
-_BLOCK = 4 * _THREADS  # values a CTA's threads read per step
-# A thread's values past which the CTAs split the values, and the fewest a
-# thread keeps then (setReduceConfig's max and min values per thread).
-_MAX_VALUES_PER_THREAD = 256
-_MIN_VALUES_PER_THREAD = 16
 _BLOCKS_IN_FLIGHT = 4  # a CTA's steps unrolled, for loads in flight
 # Launch shapes only (tuned on GB300): a program computes its CTA's 512
 # threads in ATen's order with any number of warps.
@@ -56,22 +44,6 @@ _COMBINE_WARPS = 1
 _BACKWARD_BLOCK = 2048
 _BACKWARD_WARPS = 4
 _OPTIONS = dict(enable_fp_fusion=False)
-
-
-def full_sum_ctas(n: int, device: torch.device) -> int:
-    """CTAs of ATen's sum of a contiguous fp32 vector of ``n`` >= 2048
-    values."""
-    values_per_thread = -(-n // _THREADS)
-    if values_per_thread < _MAX_VALUES_PER_THREAD:
-        return 1
-    props = torch.cuda.get_device_properties(device)
-    target = props.multi_processor_count * (
-        props.max_threads_per_multi_processor // _THREADS
-    )
-    return max(
-        min(target, -(-values_per_thread // _MIN_VALUES_PER_THREAD)),
-        -(-values_per_thread // _MAX_VALUES_PER_THREAD),
-    )
 
 
 @triton.jit
@@ -89,20 +61,14 @@ def _sum_kernel(PRED, LABELS, OUT, N, ctas, UNROLL: tl.constexpr):
         q = tl.load(LABELS + e, mask=m, other=0.0, eviction_policy="evict_first")
         d = p.to(tl.float32) - q.to(tl.float32)
         acc += d * d
-    threads = tl.reshape(lane_chain(tl.reshape(acc, [1, 4 * 512]), 1, 512, 4), [512, 1])
-    tl.store(OUT + z + tl.arange(0, 1), warp_tree(threads, 512, 1))
+    total = cta_sum(acc, 512)
+    tl.store(OUT + z + tl.arange(0, 1), total)
 
 
 @triton.jit
 def _combine_kernel(PART, OUT, ctas):
-    # The last CTA's sum of the CTAs': thread x adds CTAs x, x + 512,
-    # x + 1024, ... in order. Its first add, +0 + CTA x, is CTA x's sum (a sum
-    # of squares, never -0).
-    x = tl.arange(0, 512)
-    s = tl.load(PART + x, mask=x < ctas, other=0.0)
-    for c in range(512, ctas, 512):
-        s += tl.load(PART + c + x, mask=c + x < ctas, other=0.0)
-    tl.store(OUT + tl.arange(0, 1), warp_tree(tl.reshape(s, [512, 1]), 512, 1))
+    # The last CTA's sum of the CTAs' (a separate launch: plain loads).
+    tl.store(OUT + tl.arange(0, 1), combine(PART, ctas, 512, ""))
 
 
 @triton.jit
@@ -126,7 +92,7 @@ def covers(pred_BLC, labels_BLC) -> bool:
         and labels_BLC.dtype == torch.bfloat16
         and labels_BLC.shape == pred_BLC.shape
         and n % 4 == 0
-        and 2048 <= n <= 2**29
+        and 2048 <= n <= MAX_VALUES
         and pred_BLC.is_contiguous()
         and labels_BLC.is_contiguous()
     )
@@ -135,7 +101,7 @@ def covers(pred_BLC, labels_BLC) -> bool:
 def forward(pred_BLC, labels_BLC):
     """The summed squared error, an fp32 scalar."""
     n = pred_BLC.numel()
-    ctas = full_sum_ctas(n, pred_BLC.device)
+    ctas = config(n, pred_BLC.device).ctas
     loss = pred_BLC.new_empty((), dtype=torch.float32)
     part = loss if ctas == 1 else pred_BLC.new_empty(ctas, dtype=torch.float32)
     _sum_kernel[(ctas,)](
