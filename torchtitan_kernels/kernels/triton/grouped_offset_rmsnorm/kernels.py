@@ -58,6 +58,17 @@ _VEC = 4  # fp32 elements per 16-byte vector
 
 
 @triton.jit
+def _widen(x):
+    # bf16 -> fp32 from the bits, the same value as x.to(tl.float32). The
+    # compiler merges two .to(tl.float32) of one value, which keeps the fp32
+    # row live between the forward's passes instead of the bf16 one (154
+    # registers a thread instead of 82 at D = 2048).
+    return (x.to(tl.uint16, bitcast=True).to(tl.uint32) << 16).to(
+        tl.float32, bitcast=True
+    )
+
+
+@triton.jit
 def _forward_kernel(
     X,
     W,
@@ -71,33 +82,33 @@ def _forward_kernel(
     K: tl.constexpr,
     BM: tl.constexpr,
 ):
-    # rows r = t * S + s of D channels; weight offset s * D
+    # rows r = t * S + s of D channels; weight offset s * D. The first pass
+    # loads the row and its weights, which stay in registers as bf16 for the
+    # second.
     rows = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
     row_mask = rows < R
     wbase = (rows % S) * D
     lane = tl.arange(0, L)
     e = tl.arange(0, 4)
     s = tl.zeros([BM, L], tl.float32)
-    blocks = ()
+    xs = ()
+    ws = ()
     for k in tl.static_range(K):
         col = (k * L + lane)[None, :, None] * 4 + e[None, None, :]
         mask = row_mask[:, None, None] & (col < D)
-        x = tl.load(X + rows[:, None, None] * D + col, mask=mask, other=0.0).to(
-            tl.float32
-        )
-        blocks = blocks + (x,)
-        s = fma_chain(x, x, s, BM, L, 4)
+        x = tl.load(X + rows[:, None, None] * D + col, mask=mask, other=0.0)
+        xs = xs + (x,)
+        ws = ws + (tl.load(W + wbase[:, None, None] + col, mask=mask, other=0.0),)
+        xf = x.to(tl.float32)
+        s = fma_chain(xf, xf, s, BM, L, 4)
     total = row_sum(s, BM, L)
     rstd = rsqrt_approx_ftz(tl.math.div_rn(total, tl.full([BM], D, tl.float32)) + eps)
     tl.store(RSTD + rows, rstd, mask=row_mask)
     for k in tl.static_range(K):
         col = (k * L + lane)[None, :, None] * 4 + e[None, None, :]
         mask = row_mask[:, None, None] & (col < D)
-        w1 = (
-            tl.load(W + wbase[:, None, None] + col, mask=mask, other=0.0).to(tl.float32)
-            + 1.0
-        )
-        out = (blocks[k] * rstd[:, None, None]) * w1
+        w1 = ws[k].to(tl.float32) + 1.0
+        out = (_widen(xs[k]) * rstd[:, None, None]) * w1
         tl.store(
             OUT + rows[:, None, None] * D + col, out.to(OUT.dtype.element_ty), mask=mask
         )
@@ -208,14 +219,20 @@ def _product(GRAD, X, RSTD, rows, row_mask, cols, cmask, group, C, S):
     return g * (x * rstd)
 
 
-def _weight_grad(grad_TC, x_TC, rstd_R, d: int) -> torch.Tensor:
+def _weight_grad(grad_TC, x_TC, rstd_R, d: int, dtype: torch.dtype) -> torch.Tensor:
     """``(grad.float() * normed).sum_to_size(C)`` in ATen's order, from the
-    inputs: native's autograd sums that fp32 product over T with ATen's
-    reduction; this runs the same reduction without forming the product."""
+    inputs, cast to ``dtype``: native's autograd sums that fp32 product over T
+    with ATen's reduction; this runs the same reduction without forming the
+    product."""
     t, c = x_TC.shape
-    out = torch.empty(1, c, device=x_TC.device, dtype=torch.float32)
+    pieces = row_pieces(t, c, element_size=4)
+    # With one row piece, the last step's store rounds the fp32 sum to dtype
+    # (to nearest even, as .to(dtype) does), which saves the cast's kernel.
+    out = torch.empty(
+        1, c, device=x_TC.device, dtype=dtype if len(pieces) == 1 else torch.float32
+    )
     cols_per_program = 128
-    for k, (row0, n) in enumerate(row_pieces(t, c, element_size=4)):
+    for k, (row0, n) in enumerate(pieces):
         height, ctas, stride = column_sum_config(n, c, x_TC.device)
         part = partials(1, c, height, ctas, x_TC.device)
         _weight_grad_partial_kernel[(triton.cdiv(c, cols_per_program), ctas)](
@@ -236,7 +253,7 @@ def _weight_grad(grad_TC, x_TC, rstd_R, d: int) -> torch.Tensor:
             enable_fp_fusion=False,
         )
         combine(part, out, ctas, accumulate=k > 0)
-    return out[0]
+    return out[0].to(dtype)
 
 
 def covers(x_TC: torch.Tensor, weight_C: torch.Tensor, group_size: int) -> bool:
@@ -332,4 +349,4 @@ def backward(
         num_warps=warps,
         enable_fp_fusion=False,
     )
-    return grad_x, _weight_grad(grad_TC, x_TC, rstd_R, d).to(weight_C.dtype)
+    return grad_x, _weight_grad(grad_TC, x_TC, rstd_R, d, weight_C.dtype)
