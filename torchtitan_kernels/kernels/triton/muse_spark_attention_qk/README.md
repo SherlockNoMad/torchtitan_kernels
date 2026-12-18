@@ -41,8 +41,8 @@ launch shape never changes the bits.
 
 bf16 `qkv_TC` `[T, C]` (T >= 1) with contiguous rows (any row stride), and
 `head_dim` a multiple of 8 up to 256, so that the backward's lanes are the
-forward's. `positions_T` is int64 `[T]`; without positions, RoPE rotates
-token t by the cache's row t, as native does. `cache_PF` is a contiguous
+forward's. `positions_T` is contiguous int64 `[T]`; without positions, RoPE
+rotates token t by the cache's row t, as native does. `cache_PF` is a contiguous
 complex64 `[P, H / 2]` that takes no gradient. The kernels compile once per
 `heads_per_kv`, KV head count and `head_dim`; the epsilon and the scales are
 runtime arguments. `kernels.covers` checks these; the interface runs native

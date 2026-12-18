@@ -143,8 +143,8 @@ def muse_spark_attention_qk(
     ):
         raise ValueError(
             "triton muse_spark_attention_qk takes bf16 qkv_TC [T, C] with T >= 1 "
-            "and contiguous rows, head_dim a multiple of 8, int64 positions_T, and "
-            "a contiguous complex64 cache_PF without a gradient"
+            "and contiguous rows, head_dim a multiple of 8, contiguous int64 "
+            "positions_T, and a contiguous complex64 cache_PF without a gradient"
         )
     temperature = (
         position_temperature_floor_scale is not None
