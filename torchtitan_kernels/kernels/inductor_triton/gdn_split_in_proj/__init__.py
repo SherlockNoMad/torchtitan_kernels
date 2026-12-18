@@ -1,0 +1,14 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Inductor-Triton backend of ``torchtitan_kernels.interfaces.gdn_split_in_proj``.
+
+See README.md for the specializations, target, and performance.
+"""
+
+from torchtitan_kernels.kernels.inductor_triton.runtime import FrozenRegion
+
+REGION = FrozenRegion("gdn_split_in_proj", __name__)

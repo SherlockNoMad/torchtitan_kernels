@@ -26,6 +26,9 @@ the fixed dims of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/gdn_split_in_proj``).
 """
 
 import enum
@@ -33,6 +36,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.gdn_split_in_proj import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, including observed tensor-parallel cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -57,12 +63,17 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Copies only.
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -110,7 +121,7 @@ def gdn_split_in_proj(
             head as ``[q K | k K | v E | z E | a R | b R]``.
         split_sizes: ``[K, K, E, E, R, R]``, one key head's channels.
         value_head_dim: V.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         ``(mixed_qkv_TQ, a_TH, b_TH, gate_THV)``, contiguous, forward and
@@ -122,4 +133,7 @@ def gdn_split_in_proj(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_gdn_split_in_proj(projected_TC, split_sizes, value_head_dim)
+    if backend == Backend.NATIVE.value:
+        return native_gdn_split_in_proj(projected_TC, split_sizes, value_head_dim)
+    _NUMERICS[backend].check()
+    return _INDUCTOR_TRITON_REGION(projected_TC, split_sizes, value_head_dim)
