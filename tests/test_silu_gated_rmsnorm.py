@@ -47,6 +47,14 @@ class TestSiluGatedRMSNorm(OpContract, unittest.TestCase):
     def scalars(self, case):
         return {"eps": 1e-6}  # GatedDeltaNet's norm in every Qwen3.5 flavor
 
+    def unsupported_inputs(self, backend):
+        x_THV, gate_THV, weight_V = self.make_inputs(CASES[0])[0]
+        return [
+            [x_THV.float(), gate_THV.float(), weight_V],
+            [x_THV[..., :64], gate_THV[..., :64], weight_V[:64]],  # V != 128
+            [x_THV, gate_THV, weight_V.half()],
+        ]
+
     def torchtitan_reference(self):
         from torchtitan.models.common.activation import SiLU
         from torchtitan.models.common.norm import GatedRMSNorm
