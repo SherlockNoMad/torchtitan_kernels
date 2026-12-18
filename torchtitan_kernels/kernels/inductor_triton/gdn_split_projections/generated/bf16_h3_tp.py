@@ -63,26 +63,20 @@ GUARDS = ['s97 == 640 or (s97 % 640) == 0',
  '(640*(s97 // 640)) == s97',
  '384*(s57 // 390) > 384',
  '(128 % (384*(s57 // 390))) != 0',
- '(1 % (3*(s57 // 390))) != 0',
- '3*s9*(s57 // 390) <= 2147483647',
- 's57*s9 <= 2147483647',
- '384*s9*(s57 // 390) <= 2147483647',
- '640*s9*(s97 // 640) <= 2147483647',
- 's9*s97 <= 2147483647',
- '390*s9*(s57 // 390) <= 2147483647']
+ '(1 % (3*(s57 // 390))) != 0']
 SCALARS = {2: [128, 128, 384, 384, 3, 3], 3: 128}
 
 
 # Topologically Sorted Source Nodes: [unflatten_1, split_1, flatten_3], Original ATen: [aten.view, aten.split_with_sizes, aten.clone]
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=32, YBLOCK=32)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=32, YBLOCK=32)
 @triton.jit
-def triton_poi_fused_clone_split_with_sizes_view_0(in_ptr0, out_ptr0, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
+def triton_poi_fused_clone_split_with_sizes_view_0(in_ptr0, out_ptr0, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     xnumel = 3
-    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)) * YBLOCK
-    yindex = yoffset + tl.arange(0, YBLOCK)[:, None]
+    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
+    yindex = yoffset + tl.arange(0, YBLOCK)[:, None].to(tl.int64)
     ymask = yindex < ynumel
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[None, :]
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[None, :].to(tl.int64)
     xmask = xindex < xnumel
     x1 = xindex
     y0 = yindex
@@ -93,13 +87,13 @@ def triton_poi_fused_clone_split_with_sizes_view_0(in_ptr0, out_ptr0, ynumel, xn
 # Topologically Sorted Source Nodes: [unflatten_1, split_1, flatten_4], Original ATen: [aten.view, aten.split_with_sizes, aten.clone]
 @frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=32, YBLOCK=32)
 @triton.jit
-def triton_poi_fused_clone_split_with_sizes_view_1(in_ptr0, out_ptr0, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
+def triton_poi_fused_clone_split_with_sizes_view_1(in_ptr0, out_ptr0, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     xnumel = 3
-    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)) * YBLOCK
-    yindex = yoffset + tl.arange(0, YBLOCK)[:, None]
+    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
+    yindex = yoffset + tl.arange(0, YBLOCK)[:, None].to(tl.int64)
     ymask = yindex < ynumel
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[None, :]
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[None, :].to(tl.int64)
     xmask = xindex < xnumel
     x1 = xindex
     y0 = yindex
@@ -108,15 +102,15 @@ def triton_poi_fused_clone_split_with_sizes_view_1(in_ptr0, out_ptr0, ynumel, xn
 
 
 # Topologically Sorted Source Nodes: [unflatten_1, split_1, gate_THV], Original ATen: [aten.view, aten.split_with_sizes, aten.clone]
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128, YBLOCK=32)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512, YBLOCK=8)
 @triton.jit
-def triton_poi_fused_clone_split_with_sizes_view_2(in_ptr0, out_ptr0, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
+def triton_poi_fused_clone_split_with_sizes_view_2(in_ptr0, out_ptr0, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     xnumel = 384
-    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)) * YBLOCK
-    yindex = yoffset + tl.arange(0, YBLOCK)[:, None]
+    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
+    yindex = yoffset + tl.arange(0, YBLOCK)[:, None].to(tl.int64)
     ymask = yindex < ynumel
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[None, :]
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[None, :].to(tl.int64)
     xmask = xindex < xnumel
     x1 = xindex
     y0 = yindex
@@ -125,15 +119,15 @@ def triton_poi_fused_clone_split_with_sizes_view_2(in_ptr0, out_ptr0, ynumel, xn
 
 
 # Topologically Sorted Source Nodes: [unflatten_1, split_1, gate_THV], Original ATen: [aten.view, aten.split_with_sizes, aten.clone, aten._unsafe_view]
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128, YBLOCK=32)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128, YBLOCK=8)
 @triton.jit
-def triton_poi_fused__unsafe_view_clone_split_with_sizes_view_3(in_ptr0, out_ptr0, ks0, ks1, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
+def triton_poi_fused__unsafe_view_clone_split_with_sizes_view_3(in_ptr0, out_ptr0, ks0: tl.int64, ks1: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     xnumel = 128
-    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)) * YBLOCK
-    yindex = yoffset + tl.arange(0, YBLOCK)[:, None]
+    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
+    yindex = yoffset + tl.arange(0, YBLOCK)[:, None].to(tl.int64)
     ymask = yindex < ynumel
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[None, :]
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[None, :].to(tl.int64)
     xmask = xindex < xnumel
     x2 = xindex
     y0 = (yindex % ks0)
@@ -144,86 +138,79 @@ def triton_poi_fused__unsafe_view_clone_split_with_sizes_view_3(in_ptr0, out_ptr
 
 
 # Topologically Sorted Source Nodes: [unflatten, split, flatten, flatten_1, flatten_2, mixed_qkv_TQ], Original ATen: [aten.view, aten.split_with_sizes, aten.clone, aten._unsafe_view, aten.cat]
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512, YBLOCK=2)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=256, YBLOCK=8)
 @triton.jit
-def triton_poi_fused__unsafe_view_cat_clone_split_with_sizes_view_4(in_ptr0, out_ptr0, ks0, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
-    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)) * YBLOCK
-    yindex = yoffset + tl.arange(0, YBLOCK)[:, None]
+def triton_poi_fused__unsafe_view_cat_clone_split_with_sizes_view_4(in_ptr0, out_ptr0, ks0: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
+    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
+    yindex = yoffset + tl.arange(0, YBLOCK)[:, None].to(tl.int64)
     ymask = yindex < ynumel
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[None, :]
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[None, :].to(tl.int64)
     xmask = xindex < xnumel
     x1 = xindex
     y0 = yindex
-    tmp0 = (x1).to(tl.int32)
+    tmp0 = (x1).to(tl.int64)
     tmp1 = tl.full([1, 1], 0, tl.int64)
     tmp2 = tmp0 >= tmp1
-    tmp3 = (x1).to(tl.int64)
-    tmp4 = (tmp3).to(tl.int64)
-    tmp5 = (128*ks0).to(tl.int64)
-    tmp6 = (tmp5).to(tl.int64)
-    tmp7 = tmp4 < tmp6
-    tmp8 = tl.load(in_ptr0 + (640*((((x1) // 128) % ks0)) + 640*ks0*y0 + (((x1) % 128))), tmp7 & xmask & ymask, eviction_policy='evict_last', other=0.0).to(tl.float32)
-    tmp9 = tmp4 >= tmp6
-    tmp10 = (256*ks0).to(tl.int64)
-    tmp11 = (tmp10).to(tl.int64)
-    tmp12 = tmp4 < tmp11
-    tmp13 = tmp9 & tmp12
-    tmp14 = tl.load(in_ptr0 + (128 + 640*((((x1 + ((-128)*ks0)) // 128) % ks0)) + 640*ks0*y0 + (((x1 + ((-128)*ks0)) % 128))), tmp13 & xmask & ymask, eviction_policy='evict_last', other=0.0).to(tl.float32)
-    tmp15 = (256*ks0).to(tl.int32)
-    tmp16 = tmp0 >= tmp15
-    tmp17 = (640*ks0).to(tl.int32)
-    tmp18 = tmp0 < tmp17
-    tmp19 = tl.load(in_ptr0 + (256 + 640*((((x1 + ((-256)*ks0)) // 384) % ks0)) + 640*ks0*y0 + (((x1 + ((-256)*ks0)) % 384))), tmp16 & xmask & ymask, eviction_policy='evict_last', other=0.0).to(tl.float32)
-    tmp20 = tl.where(tmp13, tmp14, tmp19)
-    tmp21 = tl.where(tmp7, tmp8, tmp20)
-    tl.store(out_ptr0 + (x1 + y0*((1) * ((1) >= (640*ks0)) + (640*ks0) * ((640*ks0) > (1)))), tmp21, xmask & ymask)
+    tmp3 = (128*ks0).to(tl.int64)
+    tmp4 = tmp0 < tmp3
+    tmp5 = tl.load(in_ptr0 + (640*((((x1) // 128) % ks0)) + 640*ks0*y0 + (((x1) % 128))), tmp4 & xmask & ymask, eviction_policy='evict_last', other=0.0).to(tl.float32)
+    tmp6 = tmp0 >= tmp3
+    tmp7 = (256*ks0).to(tl.int64)
+    tmp8 = tmp0 < tmp7
+    tmp9 = tmp6 & tmp8
+    tmp10 = tl.load(in_ptr0 + (128 + 640*((((x1 + ((-128)*ks0)) // 128) % ks0)) + 640*ks0*y0 + (((x1 + ((-128)*ks0)) % 128))), tmp9 & xmask & ymask, eviction_policy='evict_last', other=0.0).to(tl.float32)
+    tmp11 = tmp0 >= tmp7
+    tmp12 = (640*ks0).to(tl.int64)
+    tmp13 = tmp0 < tmp12
+    tmp14 = tl.load(in_ptr0 + (256 + 640*((((x1 + ((-256)*ks0)) // 384) % ks0)) + 640*ks0*y0 + (((x1 + ((-256)*ks0)) % 384))), tmp11 & xmask & ymask, eviction_policy='evict_last', other=0.0).to(tl.float32)
+    tmp15 = tl.where(tmp9, tmp10, tmp14)
+    tmp16 = tl.where(tmp4, tmp5, tmp15)
+    tl.store(out_ptr0 + (x1 + y0*((1) * ((1) >= (640*ks0)) + (640*ks0) * ((640*ks0) > (1)))), tmp16, xmask & ymask)
 
 
 # Topologically Sorted Source Nodes: [view_8, view_9, view_10, cat_1], Original ATen: [aten.view, aten.cat]
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512, YBLOCK=8)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=256, YBLOCK=8)
 @triton.jit
-def triton_poi_fused_cat_view_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
+def triton_poi_fused_cat_view_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     xnumel = 390
-    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)) * YBLOCK
-    yindex = yoffset + tl.arange(0, YBLOCK)[:, None]
+    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
+    yindex = yoffset + tl.arange(0, YBLOCK)[:, None].to(tl.int64)
     ymask = yindex < ynumel
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[None, :]
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[None, :].to(tl.int64)
     xmask = xindex < xnumel
     x1 = xindex
     y0 = yindex
-    tmp0 = (x1).to(tl.int32)
+    tmp0 = (x1).to(tl.int64)
     tmp1 = tl.full([1, 1], 0, tl.int64)
     tmp2 = tmp0 >= tmp1
-    tmp3 = (x1).to(tl.int64)
-    tmp4 = (tmp3).to(tl.int64)
-    tmp5 = tl.full([1, 1], 384, tl.int64)
-    tmp6 = tmp4 < tmp5
-    tmp7 = tl.load(in_ptr0 + (384*y0 + (x1)), tmp6 & xmask & ymask, other=0.0).to(tl.float32)
-    tmp8 = tmp4 >= tmp5
-    tmp9 = tl.full([1, 1], 387, tl.int64)
-    tmp10 = tmp4 < tmp9
-    tmp11 = tmp8 & tmp10
-    tmp12 = tl.load(in_ptr1 + (3*y0 + ((-384) + x1)), tmp11 & xmask & ymask, other=0.0).to(tl.float32)
-    tmp13 = tmp0 >= tmp9
-    tmp14 = tl.full([1, 1], 390, tl.int64)
-    tmp15 = tmp0 < tmp14
-    tmp16 = tl.load(in_ptr2 + (3*y0 + ((-387) + x1)), tmp13 & xmask & ymask, other=0.0).to(tl.float32)
-    tmp17 = tl.where(tmp11, tmp12, tmp16)
-    tmp18 = tl.where(tmp6, tmp7, tmp17)
-    tl.store(out_ptr0 + (x1 + 390*y0), tmp18, xmask & ymask)
+    tmp3 = tl.full([1, 1], 384, tl.int64)
+    tmp4 = tmp0 < tmp3
+    tmp5 = tl.load(in_ptr0 + (384*y0 + (x1)), tmp4 & xmask & ymask, other=0.0).to(tl.float32)
+    tmp6 = tmp0 >= tmp3
+    tmp7 = tl.full([1, 1], 387, tl.int64)
+    tmp8 = tmp0 < tmp7
+    tmp9 = tmp6 & tmp8
+    tmp10 = tl.load(in_ptr1 + (3*y0 + ((-384) + x1)), tmp9 & xmask & ymask, other=0.0).to(tl.float32)
+    tmp11 = tmp0 >= tmp7
+    tmp12 = tl.full([1, 1], 390, tl.int64)
+    tmp13 = tmp0 < tmp12
+    tmp14 = tl.load(in_ptr2 + (3*y0 + ((-387) + x1)), tmp11 & xmask & ymask, other=0.0).to(tl.float32)
+    tmp15 = tl.where(tmp9, tmp10, tmp14)
+    tmp16 = tl.where(tmp4, tmp5, tmp15)
+    tl.store(out_ptr0 + (x1 + 390*y0), tmp16, xmask & ymask)
 
 
 # Topologically Sorted Source Nodes: [view_8, view_9, view_10, cat_1, view_14], Original ATen: [aten.view, aten.cat]
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=256, YBLOCK=8)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512, YBLOCK=4)
 @triton.jit
-def triton_poi_fused_cat_view_1(in_ptr0, out_ptr0, ks0, ks1, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
-    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)) * YBLOCK
-    yindex = yoffset + tl.arange(0, YBLOCK)[:, None]
+def triton_poi_fused_cat_view_1(in_ptr0, out_ptr0, ks0: tl.int64, ks1: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
+    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
+    yindex = yoffset + tl.arange(0, YBLOCK)[:, None].to(tl.int64)
     ymask = yindex < ynumel
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[None, :]
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[None, :].to(tl.int64)
     xmask = xindex < xnumel
     x1 = xindex
     y0 = yindex
@@ -234,49 +221,47 @@ def triton_poi_fused_cat_view_1(in_ptr0, out_ptr0, ks0, ks1, ynumel, xnumel, YBL
 # Topologically Sorted Source Nodes: [slice_1, slice_2, slice_3, view_11, view_12, view_13, cat_2], Original ATen: [aten.slice, aten.view, aten.cat]
 @frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128, YBLOCK=8)
 @triton.jit
-def triton_poi_fused_cat_slice_view_2(in_ptr0, out_ptr0, ks0, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
+def triton_poi_fused_cat_slice_view_2(in_ptr0, out_ptr0, ks0: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     xnumel = 640
-    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)) * YBLOCK
-    yindex = yoffset + tl.arange(0, YBLOCK)[:, None]
+    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
+    yindex = yoffset + tl.arange(0, YBLOCK)[:, None].to(tl.int64)
     ymask = yindex < ynumel
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[None, :]
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[None, :].to(tl.int64)
     xmask = xindex < xnumel
     x2 = xindex
     y0 = (yindex % ks0)
     y1 = yindex // ks0
     y3 = yindex
-    tmp0 = (x2).to(tl.int32)
+    tmp0 = (x2).to(tl.int64)
     tmp1 = tl.full([1, 1], 0, tl.int64)
     tmp2 = tmp0 >= tmp1
-    tmp3 = (x2).to(tl.int64)
-    tmp4 = (tmp3).to(tl.int64)
-    tmp5 = tl.full([1, 1], 128, tl.int64)
-    tmp6 = tmp4 < tmp5
-    tmp7 = tl.load(in_ptr0 + (128*y0 + y1*((1) * ((1) >= (640*ks0)) + (640*ks0) * ((640*ks0) > (1))) + (x2)), tmp6 & xmask & ymask, other=0.0).to(tl.float32)
-    tmp8 = tmp4 >= tmp5
-    tmp9 = tl.full([1, 1], 256, tl.int64)
-    tmp10 = tmp4 < tmp9
-    tmp11 = tmp8 & tmp10
-    tmp12 = tl.load(in_ptr0 + (128*ks0 + 128*y0 + y1*((1) * ((1) >= (640*ks0)) + (640*ks0) * ((640*ks0) > (1))) + ((-128) + x2)), tmp11 & xmask & ymask, other=0.0).to(tl.float32)
-    tmp13 = tmp0 >= tmp9
-    tmp14 = tl.full([1, 1], 640, tl.int64)
-    tmp15 = tmp0 < tmp14
-    tmp16 = tl.load(in_ptr0 + (256*ks0 + 384*y0 + y1*((1) * ((1) >= (640*ks0)) + (640*ks0) * ((640*ks0) > (1))) + ((-256) + x2)), tmp13 & xmask & ymask, other=0.0).to(tl.float32)
-    tmp17 = tl.where(tmp11, tmp12, tmp16)
-    tmp18 = tl.where(tmp6, tmp7, tmp17)
-    tl.store(out_ptr0 + (x2 + 640*y3), tmp18, xmask & ymask)
+    tmp3 = tl.full([1, 1], 128, tl.int64)
+    tmp4 = tmp0 < tmp3
+    tmp5 = tl.load(in_ptr0 + (128*y0 + y1*((1) * ((1) >= (640*ks0)) + (640*ks0) * ((640*ks0) > (1))) + (x2)), tmp4 & xmask & ymask, other=0.0).to(tl.float32)
+    tmp6 = tmp0 >= tmp3
+    tmp7 = tl.full([1, 1], 256, tl.int64)
+    tmp8 = tmp0 < tmp7
+    tmp9 = tmp6 & tmp8
+    tmp10 = tl.load(in_ptr0 + (128*ks0 + 128*y0 + y1*((1) * ((1) >= (640*ks0)) + (640*ks0) * ((640*ks0) > (1))) + ((-128) + x2)), tmp9 & xmask & ymask, other=0.0).to(tl.float32)
+    tmp11 = tmp0 >= tmp7
+    tmp12 = tl.full([1, 1], 640, tl.int64)
+    tmp13 = tmp0 < tmp12
+    tmp14 = tl.load(in_ptr0 + (256*ks0 + 384*y0 + y1*((1) * ((1) >= (640*ks0)) + (640*ks0) * ((640*ks0) > (1))) + ((-256) + x2)), tmp11 & xmask & ymask, other=0.0).to(tl.float32)
+    tmp15 = tl.where(tmp9, tmp10, tmp14)
+    tmp16 = tl.where(tmp4, tmp5, tmp15)
+    tl.store(out_ptr0 + (x2 + 640*y3), tmp16, xmask & ymask)
 
 
 # Topologically Sorted Source Nodes: [slice_1, slice_2, slice_3, view_11, view_12, view_13, cat_2, view_15], Original ATen: [aten.slice, aten.view, aten.cat]
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128, YBLOCK=16)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=64, YBLOCK=16)
 @triton.jit
-def triton_poi_fused_cat_slice_view_3(in_ptr0, out_ptr0, ks0, ks1, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
-    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)) * YBLOCK
-    yindex = yoffset + tl.arange(0, YBLOCK)[:, None]
+def triton_poi_fused_cat_slice_view_3(in_ptr0, out_ptr0, ks0: tl.int64, ks1: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
+    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
+    yindex = yoffset + tl.arange(0, YBLOCK)[:, None].to(tl.int64)
     ymask = yindex < ynumel
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[None, :]
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[None, :].to(tl.int64)
     xmask = xindex < xnumel
     x1 = xindex
     y0 = yindex
