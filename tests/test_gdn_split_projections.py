@@ -66,6 +66,28 @@ class TestGdnSplitProjections(OpContract, unittest.TestCase):
 
         return inspect.unwrap(SplitInProjGDN._split_projections_with_grad)
 
+    def uncovered_inputs(self, backend):
+        primals, tangents = self.make_inputs(CASES[0])
+        projection_TQ, gates_TZ, split_sizes, value_head_dim = primals
+        return [
+            (
+                [projection_TQ.half(), gates_TZ.half(), split_sizes, value_head_dim],
+                [t.half() for t in tangents],
+            ),
+            # Column-major projections.
+            (
+                [
+                    projection_TQ.t().contiguous().t(),
+                    gates_TZ.t().contiguous().t(),
+                    split_sizes,
+                    value_head_dim,
+                ],
+                tangents,
+            ),
+            # Inductor compiles each symbolic size as >= 2.
+            self.make_inputs((1, CASES[0][1])),
+        ]
+
     def test_int64_indexing(self):
         # Shapes only: meta tensors. The specializations index with int64, so
         # a tensor of 2^31 elements or more runs the same one, at TP 1 and in

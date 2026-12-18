@@ -25,9 +25,9 @@ an intermediate copy. T is symbolic in all, and indexing is int64
 | `bf16_h2` | Qwen4 | `[128, 128, 256, 256, 2, 2]` | 4k tokens, 16 key heads | 16 key heads, any size (past 2^31 elements from 256k tokens) |
 | `bf16_h2_tp` | Qwen4 | same | 4k tokens, 8 key heads | any key head count, any size |
 
-Both projections are
-contiguous bf16; other dtypes, layouts or split sizes, and a symbolic size
-below 2, raise `ValueError`.
+Both projections are contiguous bf16. Other dtypes or layouts, and a
+symbolic size below 2, run native, which the backend is bitwise with; other
+split sizes raise `ValueError`.
 
 ## Numerics
 
