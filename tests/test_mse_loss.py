@@ -50,15 +50,15 @@ class TestMseLoss(OpContract, unittest.TestCase):
         grad_loss = torch.rand((), device="cuda") / (num_images * num_patches)
         return [pred_BLC, labels_BLC], [grad_loss]
 
-    def unsupported_inputs(self, backend):
-        if backend == "triton":  # runs native on inputs its kernels don't take
+    def uncovered_inputs(self, backend):
+        if backend == "triton":  # see test_triton_falls_back_to_native
             return []
-        pred_BLC, labels_BLC = self.make_inputs(CASES[0])[0]
+        (pred_BLC, labels_BLC), tangents = self.make_inputs(CASES[0])
         return [
-            [pred_BLC.float(), labels_BLC.float()],
-            [pred_BLC.transpose(1, 2), labels_BLC.transpose(1, 2)],
+            ([pred_BLC.float(), labels_BLC.float()], tangents),
+            ([pred_BLC.transpose(1, 2), labels_BLC.transpose(1, 2)], tangents),
             # Inductor compiles each symbolic size as >= 2.
-            [pred_BLC[:1], labels_BLC[:1]],
+            self.make_inputs((1, 256, CASES[0][2])),
         ]
 
     def test_triton_falls_back_to_native(self):
@@ -95,8 +95,6 @@ class TestMseLoss(OpContract, unittest.TestCase):
         # Not bitwise: Inductor's sum adds in its own order. The loss agrees
         # to fp32 rounding; the elementwise gradient is bitwise.
         for case in self.CASES:
-            if case[0] < 2:  # one image: see unsupported_inputs
-                continue
             with self.subTest(case=case):
                 primals, tangents = self.make_inputs(case)
                 got_loss, got_grad = forward_backward(

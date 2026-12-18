@@ -17,7 +17,7 @@ Inductor splits the sum into 512 ranges of consecutive elements and indexes
 | Name | `pred_BLC`, `labels_BLC` | Used by |
 |---|---|---|
 | `bf16` | contiguous bf16 `[B, 256, 64]`, B symbolic | Flux Dev and Schnell at 256 pixels (C = 64, L = 256), as their recipes train |
-| `bf16_any_shape` | contiguous bf16 `[B, L, C]`, every dim symbolic | other image sizes |
+| `bf16_any_shape` | contiguous bf16 `[B, L, C]`, every dim symbolic | other image sizes, and context-parallel shards (L / CP) |
 
 In `bf16` each range is a whole number of 16-byte vectors (the element count
 is 16384 B), so Triton loads 8 elements at a time and computes the modulo once
@@ -25,7 +25,7 @@ per vector. With every dim symbolic it loads one element at a time, at 1.7x
 `torch.compile`'s time at 256k tokens. Every model case is far below 2^31
 elements (2^26 at 1M tokens), so there is no int64-indexed copy. Other dtypes
 or layouts, and `B < 2`, `L < 2` or `C < 2` (Inductor compiles a symbolic size
-as at least 2), raise `ValueError`.
+as at least 2), run native.
 
 ## Numerics
 

@@ -23,7 +23,8 @@ Backends:
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
       frozen (``kernels/inductor_triton/mse_loss``). Its loss sums in
       Inductor's order, not eager's, so it isn't bitwise with native; its
-      gradient is.
+      gradient is. Inputs no specialization fits (other dtypes or layouts, a
+      dim of size 1) run native.
     - TRITON: hand-written Triton kernels (``kernels/triton/mse_loss``) that
       sum the squared errors in the order of ATen's full reduction. Bitwise
       with native on GB300 (sm_103) with torch 2.17.0.dev20261215+cu132 and
@@ -104,8 +105,8 @@ def mse_loss(
         numerics ``get_numerics(backend)`` declares.
 
     Raises:
-        ValueError: An unknown backend, a mode the backend doesn't support
-            (deterministic, batch invariant), or inputs it doesn't support.
+        ValueError: An unknown backend, or a mode the backend doesn't support
+            (deterministic, batch invariant).
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
@@ -118,5 +119,8 @@ def mse_loss(
             # native, which is bitwise with itself.
             return native_mse_loss(pred_BLC, labels_BLC)
         return _triton_mse_loss(pred_BLC, labels_BLC)
+    if not _INDUCTOR_TRITON_REGION.covers([pred_BLC, labels_BLC]):
+        # Inputs no specialization fits: native, which is bitwise with itself.
+        return native_mse_loss(pred_BLC, labels_BLC)
     (loss,) = _INDUCTOR_TRITON_REGION(pred_BLC, labels_BLC)
     return loss
