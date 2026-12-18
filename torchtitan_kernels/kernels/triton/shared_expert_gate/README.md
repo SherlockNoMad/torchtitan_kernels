@@ -16,9 +16,10 @@ and four backward:
 These kernels do it in one pass each way:
 
 - Forward: one pointwise pass computes each row's `s = sigmoid(gate)` and
-  writes `s * out`.
-- Backward: a program takes a block of rows. It writes their `out` gradient
-  and sums their products in the order of ATen's reduction, then applies
+  writes `s * out`. Consecutive programs take consecutive blocks of memory.
+- Backward: a program takes a block of rows. It loads their `dy` and `out`
+  (all of a model's row at once), writes their `out` gradient and sums their
+  products in the order of ATen's reduction, then applies
   `sigmoid_backward`. It recomputes `s` from the gate rather than saving it.
 
 The elementwise math is ATen's: fp32 opmath, CUDA's accurate `exp` and IEEE
@@ -95,19 +96,20 @@ tokens:
 
 | Models | D | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| Qwen3.5 35B-A3B (+2) | 2048 | 301.4 / 470.3 | 83.5 / 120.6 | 84.2 / 122.3 |
-| Qwen3.8 Flash Next 125B-A6B | 2560 | 374.2 / 580.4 | 102.1 / 155.9 | 105.2 / 150.3 |
-| Qwen3.5 122B-A10B | 3072 | 446.4 / 691.7 | 121.0 / 178.3 | 123.6 / 176.4 |
-| Qwen3.5 397B-A17B | 4096 | 590.1 / 905.7 | 158.3 / 231.8 | 160.1 / 232.6 |
-| Qwen3.8 2.4T-A95B | 8192 | 1166.8 / 1918.9 | 309.2 / 475.7 | 314.5 / 453.4 |
+| Qwen3.5 35B-A3B (+2) | 2048 | 291.7 / 460.9 | 83.0 / 122.0 | 82.6 / 121.0 |
+| Qwen3.8 Flash Next 125B-A6B | 2560 | 362.4 / 568.7 | 101.5 / 154.6 | 101.4 / 147.8 |
+| Qwen3.5 122B-A10B | 3072 | 431.4 / 676.4 | 120.3 / 175.2 | 120.4 / 176.2 |
+| Qwen3.5 397B-A17B | 4096 | 570.8 / 885.8 | 158.0 / 229.7 | 157.0 / 231.7 |
+| Qwen3.8 2.4T-A95B | 8192 | 1128.9 / 1876.8 | 307.4 / 475.5 | 306.4 / 457.8 |
 
-Over every model at 4k to 256k tokens:
-- forward: 2.3x to 3.8x native's speed (geomean 3.27x), and 1.02x
-  `torch.compile`'s time (geomean, up to 1.05x at D = 2560 and 4k tokens);
-- backward: 2.7x to 4.5x native's speed (geomean 3.64x), and 0.99x
-  `torch.compile`'s time (geomean, up to 1.12x at D = 4096 and 4k tokens).
+Over every model at 4k to 256k tokens (two runs):
+- forward: 2.4x to 3.7x native's speed (geomean 3.27x), and 0.99x to 1.00x
+  `torch.compile`'s time (geomean; single cases up to 1.03x at 4k and 16k
+  tokens, which compile's own time also varies by between runs);
+- backward: 2.8x to 4.4x native's speed (geomean 3.64x), and 0.98x
+  `torch.compile`'s time (geomean; single cases up to 1.04x at 16k tokens).
 
 Native runs at about 23% of the DRAM roofline (bench.py's `%roofline`) in
 either direction. Its forward product broadcasts `s` over D, and its backward
 makes three passes over `[T, D]` where these kernels make one. These kernels
-reach 80% to 92% of the roofline from 64k tokens.
+reach 81% to 91% of the roofline from 64k tokens.
