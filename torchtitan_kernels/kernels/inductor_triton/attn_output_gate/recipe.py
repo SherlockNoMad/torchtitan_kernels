@@ -23,7 +23,7 @@ NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 INDUCTOR_CONFIG = {"strict_pointwise": True, "triton.prefer_nd_tiling": True}
 
 # Input layouts torchtitan's attentions produce (see make_primals).
-LAYOUTS = ("packed", "contiguous_gate", "qsa")
+LAYOUTS = ("packed", "qsa")
 
 # Every dim is symbolic, so one specialization per layout covers every token
 # count, head count, head dim, and gate head stride up to 2^31 - 1 elements,
@@ -93,8 +93,6 @@ def make_primals(
     - ``packed``: ``out_THV`` contiguous; ``gate_THV`` the second half of the
       ``[T, H, 2V]`` query/gate projection, a strided view (torchtitan's
       ``Qwen35Attention``).
-    - ``contiguous_gate``: both contiguous (a separate gate projection, or a
-      dense copy of the packed one).
     - ``qsa``: ``out_THV`` head-major, a ``[H, T, V]`` attention output
       transposed; ``gate_THV`` contiguous (Qwen3.8 Flash Next, Qwen4-MoE).
     """

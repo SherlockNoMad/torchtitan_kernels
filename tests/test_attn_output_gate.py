@@ -45,9 +45,6 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
     CASES = CASES
     # The kernel computes as eager does; default torch.compile doesn't.
     COMPILE_OPTIONS = {"strict_pointwise": True}
-    # TODO: no model passes a contiguous gate (Qwen3.5's is packed, QSA's
-    # output head-major); delete this kernel or add the model that needs it.
-    UNRUN_KERNELS = ("bf16_contiguous_gate",)
 
     def model_case(self, model, dims, num_tokens):
         return (num_tokens, dims["H"], dims["V"], _model_layout(model))
@@ -65,6 +62,19 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
         tangent = torch.randn(num_tokens, num_heads * head_dim, device="cuda")
         return primals, [tangent.to(dtype)]
 
+    def slice_tokens(self, tensors, k):
+        # The layout a k-token batch has: the default's dense copy, except
+        # that a packed gate stays the second half of a [k, H, 2V]
+        # projection. (A dense gate is a layout no model passes.)
+        sliced = super().slice_tokens(tensors, k)
+        for i, t in enumerate(tensors):
+            if isinstance(t, torch.Tensor) and t.dim() == 3:
+                _, num_heads, head_dim = t.shape
+                if t.stride() == (num_heads * 2 * head_dim, 2 * head_dim, 1):
+                    xq_gate_THC = t.new_empty(k, num_heads, 2 * head_dim)
+                    sliced[i] = xq_gate_THC[..., head_dim:].copy_(t[:k])
+        return sliced
+
     def torchtitan_reference(self):
         from torchtitan.models.qwen3_5.model import Qwen35Attention
 
@@ -76,6 +86,9 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
         return [
             self.make_inputs((64, 4, 64, "packed"), dtype=torch.float16)[0],
             [out_HTV.transpose(0, 1), primals[1]],  # head-major out, packed gate
+            # Both contiguous: no model passes this layout (Qwen3.5's gate is
+            # packed, QSA's output head-major).
+            [p.contiguous() for p in primals],
             # Inductor compiles each symbolic size as >= 2.
             self.make_inputs((1, 4, 64, "packed"))[0],
             self.make_inputs((64, 1, 64, "packed"))[0],
@@ -100,8 +113,6 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
         for case in CASES:
             primals, _ = self.make_inputs(case)
             self.assertEqual(REGION.specialization(primals), names[case[3]])
-            dense = [p.contiguous() for p in primals]
-            self.assertEqual(REGION.specialization(dense), "bf16_contiguous_gate")
 
     def test_cached_specialization_checks_offset(self):
         # specialization() remembers its answer per call layout. A gate that
@@ -122,20 +133,9 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
         out_HTV = torch.empty(4, 2**21, 256, **kw)
         for primals, name in [
             ([out_THV, xq_gate_THC[..., 256:]], "bf16_int64_indexing"),
-            ([out_THV, out_THV], "bf16_contiguous_gate_int64_indexing"),
             ([out_HTV.transpose(0, 1), out_THV], "bf16_qsa_int64_indexing"),
         ]:
             self.assertEqual(REGION.specialization(primals), name)
-
-    def test_contiguous_gate(self):
-        # A contiguous gate (as from a separate gate projection) runs its own
-        # specialization: the packed one is compiled for a head stride != V.
-        primals, tangents = self.make_inputs((2048, 4, 64, "contiguous_gate"))
-        self.assertEqual(REGION.specialization(primals), "bf16_contiguous_gate")
-        self.assert_bitwise(
-            forward_backward(op.attn_output_gate, primals, tangents),
-            forward_backward(op.native_attn_output_gate, primals, tangents),
-        )
 
     @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
     def test_override_kernels_routes_to_kernel(self):
