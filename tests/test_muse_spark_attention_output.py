@@ -64,11 +64,20 @@ class TestMuseSparkAttentionOutput(OpContract, unittest.TestCase):
 
     def unsupported_inputs(self, backend):
         output_TNH, output_gate_TO = self.make_inputs(CASES[0])[0]
-        return [
+        unsupported = [
             [output_TNH.float(), output_gate_TO.float()],
             [output_TNH.transpose(1, 2), output_gate_TO],
             [output_TNH[..., :32], output_gate_TO[:, ::2]],  # another head dim
         ]
+        if backend == "triton":
+            # A contiguous output_TNH 8 bytes past alignment.
+            num_tokens, num_heads, head_dim = output_TNH.shape
+            numel = (num_tokens - 1) * num_heads * head_dim
+            unaligned_TNH = output_TNH.flatten()[4 : 4 + numel]
+            unsupported.append(
+                [unaligned_TNH.view(-1, num_heads, head_dim), output_gate_TO[1:]]
+            )
+        return unsupported
 
     def test_int64_indexing(self):
         # Shapes only: meta tensors at 1M tokens. 2^31 elements or more
@@ -110,6 +119,26 @@ class TestMuseSparkAttentionOutput(OpContract, unittest.TestCase):
                         op.native_muse_spark_attention_output, primals, tangents, **kw
                     ),
                 )
+
+    def test_triton_every_bf16_gate(self):
+        # The triton kernels compute the sigmoid with Triton's fast exp and
+        # division, which give ATen's bf16 sigmoid for every bf16 input on the
+        # target; the gate here takes every bf16 value but NaN.
+        bits_G = torch.arange(-(2**15), 2**15, device="cuda", dtype=torch.int32)
+        gate_G = bits_G.to(torch.int16).view(torch.bfloat16)
+        gate_G = gate_G[~gate_G.isnan()]
+        num_tokens = -(-gate_G.numel() // (16 * 64))
+        gate_TO = gate_G.repeat(2)[: num_tokens * 16 * 64].view(num_tokens, -1)
+        dims = op.MODEL_DIMS["Muse Spark 816B-A42B (TP8)"]
+        (output_TNH, _), tangents = self.make_inputs(
+            (num_tokens, dims, "token_major", False)
+        )
+        primals = [output_TNH, gate_TO.clone().requires_grad_(True)]
+        kw = self.scalars(None)
+        self.assert_bitwise(
+            forward_backward(self._op, primals, tangents, backend="triton", **kw),
+            forward_backward(self.NATIVE, primals, tangents, **kw),
+        )
 
     def torchtitan_reference(self):
         from torchtitan.config.parallelism import ParallelismConfig
