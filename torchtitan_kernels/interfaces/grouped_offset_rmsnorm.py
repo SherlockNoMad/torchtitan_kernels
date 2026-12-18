@@ -18,6 +18,13 @@ the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/grouped_offset_rmsnorm``) that add in the order of
+      native's fp32 RMSNorm, torch's fused CuTe-DSL kernel (``torch._native``).
+      Bitwise with native on GB300 (sm_103) with torch
+      2.17.0.dev20261215+cu132, nvidia-cutlass-dsl 4.8.1 and Triton 3.9.0;
+      other builds or GPUs can change native's order. Nothing checks the
+      target at run time.
 """
 
 import enum
@@ -25,6 +32,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.grouped_offset_rmsnorm import (
+    grouped_offset_rmsnorm as _triton_grouped_offset_rmsnorm,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1). Every use has the same dims: the
 # gated residuals' hc_norm and the PLE layer's norm_key, norm_query and
@@ -41,12 +51,17 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -81,7 +96,7 @@ def grouped_offset_rmsnorm(
         weight_C: The offset weight, ``[C]``.
         group_size: The channels each RMSNorm reduces over (D).
         eps: Added to the mean square before the reciprocal square root.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         ``rms_norm(x_TSD).flatten(-2) * (1 + weight_C)``, ``[T, C]`` in
@@ -94,4 +109,11 @@ def grouped_offset_rmsnorm(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_grouped_offset_rmsnorm(x_TC, weight_C, group_size=group_size, eps=eps)
+    if backend == Backend.NATIVE.value:
+        return native_grouped_offset_rmsnorm(
+            x_TC, weight_C, group_size=group_size, eps=eps
+        )
+    _NUMERICS[backend].check()
+    return _triton_grouped_offset_rmsnorm(
+        x_TC, weight_C, group_size=group_size, eps=eps
+    )

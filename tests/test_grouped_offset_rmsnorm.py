@@ -40,6 +40,15 @@ class TestGroupedOffsetRMSNorm(OpContract, unittest.TestCase):
         weight_C = (0.1 * torch.randn(num_channels, **kw)).requires_grad_(True)
         return [x_TC, weight_C], [torch.randn(x_TC.shape, **kw)]
 
+    def unsupported_inputs(self, backend):
+        x_TC, weight_C = self.make_inputs(CASES[0])[0]
+        return [
+            [x_TC.float(), weight_C.float()],
+            [x_TC.t().contiguous().t(), weight_C],  # column-major
+            [x_TC[:, :-4].contiguous(), weight_C[:-4]],  # C % group_size != 0
+            [x_TC[:0], weight_C],  # no tokens
+        ]
+
     def scalars(self, case):
         # eps: every GroupedOffsetRMSNorm in torchtitan's flavors.
         return {"group_size": case[1]["D"], "eps": 1e-6}
