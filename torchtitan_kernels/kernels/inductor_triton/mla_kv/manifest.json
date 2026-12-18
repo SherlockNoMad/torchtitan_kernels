@@ -2,7 +2,8 @@
   "reference": "torchtitan_kernels.interfaces.mla_kv.native_mla_kv_by_nope_dim",
   "inductor_config": {
     "strict_pointwise": true,
-    "triton.prefer_nd_tiling": true
+    "triton.prefer_nd_tiling": true,
+    "avoid_32bit_indexing_guards": true
   },
   "decompositions": [
     "aten.sum.dim_IntList"
@@ -19,39 +20,19 @@
   "specializations": {
     "bf16_contiguous_h16": {
       "file": "generated/bf16_contiguous_h16.py",
-      "sha256": "30d5dc14278af057c26676b109b68c36c72e4c62be87beef7c18786f84366e86"
-    },
-    "bf16_contiguous_h16_int64_indexing": {
-      "file": "generated/bf16_contiguous_h16_int64_indexing.py",
-      "sha256": "f7ed435a3429178b0597d2468e3bba8e1823ac40f0471b9fc5df530582e366da",
-      "compile_case_sha256": "bfd8e7f1e4077290bd5c85b845359a0d075ba343a64f7f066ab90742eaea9609"
+      "sha256": "4b9567d7a179a89766e6d1c1ed8a010d9014af9b214971f6f2e5ca708c1f9640"
     },
     "bf16_contiguous_h64": {
       "file": "generated/bf16_contiguous_h64.py",
-      "sha256": "7196bceafacd687bd17018cf32fd326bffa80990a20ed1c8202dce8c305bf277"
-    },
-    "bf16_contiguous_h64_int64_indexing": {
-      "file": "generated/bf16_contiguous_h64_int64_indexing.py",
-      "sha256": "c8bca6516e2647b4fcc0952e9da47850f332de3b807b0b8cf25d3215acee44cc",
-      "compile_case_sha256": "a94afa2a5a5ccc873e09d1d8c3d2aead789bc54f63edcd2dc98a7134b0d6976a"
+      "sha256": "20e00b2e4a913484b0d5de2bf06cedc484de901b71e4cf26c3a05e972b7515ab"
     },
     "bf16_contiguous_h128": {
       "file": "generated/bf16_contiguous_h128.py",
-      "sha256": "18848eeefce692a4a701a8817d9000c6990a13eec4c93a1a0a959db10ac58aeb"
-    },
-    "bf16_contiguous_h128_int64_indexing": {
-      "file": "generated/bf16_contiguous_h128_int64_indexing.py",
-      "sha256": "89a23a10dd70bc70b90c5a4174bba846f1850eae6193027b66eef706746e0ba1",
-      "compile_case_sha256": "6a155cec97943a402e814eb519f9e0fdd329e15f110275e4ed443f6ca6bf6d99"
+      "sha256": "16b656b7b8b30ceafc84c0f280a6f11b6c299a1a0a61b430a9f259f5f7de5b5f"
     },
     "bf16_kv_lora_slice_h96": {
       "file": "generated/bf16_kv_lora_slice_h96.py",
-      "sha256": "ffccaef0b248672dee97053e056542b3630728a0371bf89ac70d665db8357372"
-    },
-    "bf16_kv_lora_slice_h96_int64_indexing": {
-      "file": "generated/bf16_kv_lora_slice_h96_int64_indexing.py",
-      "sha256": "236b4efd7c1304d6eb5818f3498599e9a7fa0b202270f5e10a8a861eefe8bbb4",
-      "compile_case_sha256": "53a5afba11cceb1bdb737c472f0dc75c6a9924764b7537cb4bf7a37a99c53b24"
+      "sha256": "145282dc9ae9c13d89bb5776e82177103a908c83c0d39b9cc4808f428cbfc189"
     }
   },
   "tune_cases_sha256": "cd93c5efa736dc3df67475170ab1e7b0ac123d1a97e4b2e2b5dac54823dd1a20"
