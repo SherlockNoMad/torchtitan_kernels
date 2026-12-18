@@ -49,7 +49,9 @@ bitwise, determinism and batch-invariance checks run each kernel on every case
 it can run (including cases dispatch gives another kernel) and check that
 kernel's own claims; ``REGION`` takes the op's primals and scalars. The
 backend's batch invariance also runs each case as dispatched, where a batch and
-its first tokens can run different kernels.
+its first tokens can run different kernels. Every kernel must run on some test
+case, except the int64-indexed copies and ``UNRUN_KERNELS`` (kernels no model
+input dispatches to).
 
 A larger batch can dispatch to another ``inductor_triton`` specialization (an
 int64-indexed copy). For each model, the specializations its case reaches at
@@ -112,6 +114,8 @@ class OpContract:
     CASES = ()
     NON_TOKEN_PRIMALS: tuple[int, ...] = ()
     COMPILE_OPTIONS: dict[str, object] = {}
+    # Kernels no test case runs: no model input dispatches to them.
+    UNRUN_KERNELS: tuple[str, ...] = ()
 
     def make_inputs(self, case, seed=0):
         raise NotImplementedError
@@ -408,7 +412,13 @@ class OpContract:
                     and all(getattr(k, claim) for k in kernels),
                     "every kernel declares it: declare it for the backend",
                 )
-        unchecked = set(own)
+        # Every kernel, too, runs on some test case.
+        # TODO: int64-indexed copies are exempt until it's decided whether
+        # they stay.
+        unchecked = set(own) | (
+            {s for s in region.specializations if not s.endswith("_int64_indexing")}
+            - set(type(self).UNRUN_KERNELS)
+        )
         for case in self.CASES:
             primals, _ = self.make_inputs(case)
             unchecked -= set(self._fitting(primals, self.scalars(case)))
