@@ -72,6 +72,13 @@ def _sigmoid(g):
 
 
 @triton.jit
+def _over_v(s):
+    # div.rn(s, 128): 128 = 2**7, so this multiply rounds the same exact
+    # quotient (subnormal, infinite and NaN included)
+    return s * 0.0078125
+
+
+@triton.jit
 def _half_cols():
     # [16, 4]: lane c's vector in one half of a row, columns 4 c + e
     return tl.arange(0, _LANES)[:, None] * _VEC + tl.arange(0, _VEC)[None, :]
@@ -181,9 +188,7 @@ def _backward_kernel(X, G, W, DY, RSTD, DX, DG, PART, M, NPROG):
         xh1, dn1, wdy1, gg1 = _bwd_half(x1, g1, dy1, r3, w1)
         tl.store(DG + offs, gg0.to(DG.dtype.element_ty), mask=m3)
         tl.store(DG + offs + N // 2, gg1.to(DG.dtype.element_ty), mask=m3)
-        mean = tl.math.div_rn(
-            _row_dot2(xh0, xh1, wdy0, wdy1, BM), tl.full([BM], N, tl.float32)
-        )
+        mean = _over_v(_row_dot2(xh0, xh1, wdy0, wdy1, BM))
         m3d = mean[:, None, None]
         dx0 = tl.fma(-xh0, m3d, wdy0) * r3
         dx1 = tl.fma(-xh1, m3d, wdy1) * r3
