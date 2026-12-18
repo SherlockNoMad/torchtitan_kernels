@@ -17,18 +17,18 @@ take a gradient: `positions_T` is int64, and the cache is a buffer.
 
 ## Specializations
 
-Each is compiled with every dim symbolic, so it runs any token count, head
-count, rotary width R, row width and cache length. There is one per call-site
-layout, and an int64-indexed copy for the layouts whose query rows span 2^31
-elements or more at 1M tokens:
+Each is compiled with every dim symbolic and int64 indexing
+(`avoid_32bit_indexing_guards`), so it runs any token count, head count,
+rotary width R, row width and cache length, past 2^31 elements included.
+There is one per call-site layout:
 
 | Name | `query_TNR` | `key_TKR` | `inverse` | Used by |
 |---|---|---|---|---|
-| `bf16` (+ `_int64_indexing`) | contiguous | contiguous, K >= 2 | False | Llama 3, Muse Glimmer, Muse Spark |
+| `bf16` | contiguous | contiguous, K >= 2 | False | Llama 3, Muse Glimmer, Muse Spark |
 | `bf16_one_kv_head` | contiguous | contiguous, K = 1 | False | Llama 3 70B at TP8 |
-| `bf16_rows` (+ `_int64_indexing`) | last R columns of wider rows | last R columns of the shared key's row, K = 1 | False | MLA (DeepSeek-V3, Kimi K2.7), DeepSeek-V4 attention |
-| `bf16_query_rows` (+ `_int64_indexing`) | last R columns of wider rows | None | False | DeepSeek-V4 indexer |
-| `bf16_query_rows_inverse` (+ `_int64_indexing`) | last R columns of wider rows | None | True | DeepSeek-V4 attention output |
+| `bf16_rows` | last R columns of wider rows | last R columns of the shared key's row, K = 1 | False | MLA (DeepSeek-V3, Kimi K2.7), DeepSeek-V4 attention |
+| `bf16_query_rows` | last R columns of wider rows | None | False | DeepSeek-V4 indexer |
+| `bf16_query_rows_inverse` | last R columns of wider rows | None | True | DeepSeek-V4 attention output |
 | `bf16_query_rows_one_head` | last R columns of wider rows, N = 1 | None | False | DeepSeek-V4 compressor |
 
 `positions_T` is `[T]` int64 and the cache `[P, R / 2]` complex64, both

@@ -116,20 +116,17 @@ class TestComplexRoPE(OpContract, unittest.TestCase):
                 )
 
     def test_int64_indexing(self):
-        # Shapes only: meta tensors. At 1M tokens, query rows spanning 2^31
-        # elements overflow the int32 specializations' indexing, a guard they
-        # check, so the int64 ones run.
+        # Shapes only: meta tensors. At 1M tokens query rows span 2^31
+        # elements or more; every layout's specialization indexes with int64
+        # and runs them.
         num_tokens = 2**20
         for model, name in [
-            ("Llama 3 405B", "bf16_int64_indexing"),
-            ("Muse Spark 816B-A42B", "bf16_int64_indexing"),
-            ("DeepSeek-V3 671B", "bf16_rows_int64_indexing"),
-            ("DeepSeek-V4 deepseek_v4_pro attention", "bf16_rows_int64_indexing"),
-            ("DeepSeek-V4 deepseek_v4_pro indexer", "bf16_query_rows_int64_indexing"),
-            (
-                "DeepSeek-V4 deepseek_v4_pro attention output",
-                "bf16_query_rows_inverse_int64_indexing",
-            ),
+            ("Llama 3 405B", "bf16"),
+            ("Muse Spark 816B-A42B", "bf16"),
+            ("DeepSeek-V3 671B", "bf16_rows"),
+            ("DeepSeek-V4 deepseek_v4_pro attention", "bf16_rows"),
+            ("DeepSeek-V4 deepseek_v4_pro indexer", "bf16_query_rows"),
+            ("DeepSeek-V4 deepseek_v4_pro attention output", "bf16_query_rows_inverse"),
             ("Llama 3 70B (TP8)", "bf16_one_kv_head"),
             ("DeepSeek-V4 deepseek_v4_pro compressor", "bf16_query_rows_one_head"),
         ]:
