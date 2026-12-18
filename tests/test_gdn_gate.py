@@ -117,6 +117,18 @@ class TestGdnGate(OpContract, unittest.TestCase):
                 self.assertEqual(spy.called, uses_native)
                 self.assert_bitwise(got, forward_backward(native, primals, tangents))
 
+    def test_triton_keeps_denormals(self):
+        # exp(a + dt_bias) below about -87 is a denormal, which native keeps
+        # (g is then a denormal too); libdevice must not flush it to zero.
+        primals, tangents = self.make_inputs((4096, {"H": 16}, torch.float32))
+        with torch.no_grad():
+            a_TH = primals[0]
+            a_TH.copy_(torch.linspace(-100, -80, a_TH.numel()).view_as(a_TH))
+        self.assert_bitwise(
+            forward_backward(self._op, primals, tangents, backend="triton"),
+            forward_backward(op.native_gdn_gate, primals, tangents),
+        )
+
     def torchtitan_reference(self):
         from torchtitan.models.common.attention.gdn import InnerGDN
 

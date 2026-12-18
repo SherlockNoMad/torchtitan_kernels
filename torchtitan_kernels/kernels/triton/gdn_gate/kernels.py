@@ -45,7 +45,8 @@ which depends on T and the SM count (as in
 - rows past 2^31 bytes are split into halves summed in order.
 
 Validated environment: torch 2.17.0.dev20261215+cu132, NVIDIA GB300 (sm_103,
-152 SMs), Triton 3.9.0. The elementwise math is CUDA's libdevice. The column
+152 SMs), Triton 3.9.0. The elementwise math is CUDA's libdevice, compiled
+without flushing denormals (``enable_reflect_ftz=False``). The column
 sums' order is ATen's reduction on the GPU's SM count; other torch builds or
 GPUs can change it.
 """
@@ -57,6 +58,9 @@ from triton.language.extra.cuda import libdevice
 
 # softplus's default threshold: above it, softplus(x) = x and its gradient is 1.
 _THRESHOLD = tl.constexpr(20.0)
+# No fma contraction, and libdevice without flushing denormals: exp(a + dt)
+# below about -87 is a denormal that native keeps.
+_OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 # The column sums are chains of dependent adds, so each thread loads ahead to
 # hide the memory latency: up to 64 values per thread in the two-pass sums (4
 # accumulators, 2 sums, unrolled rows), 16 loads of 4 CTAs in the final one.
@@ -496,7 +500,7 @@ def forward(a_TH, b_TH, A_log_H, dt_bias_H):
         BLOCK=_BLOCK,
         INT64=n + _BLOCK > 2**31 - 1,
         num_warps=_BLOCK // 256,
-        enable_fp_fusion=False,
+        **_OPTIONS,
     )
     return g, beta
 
@@ -534,7 +538,7 @@ def backward(grad_g_TH, grad_beta_TH, a_TH, beta_TH, A_log_H, dt_bias_H):
             BLOCK=_BLOCK,
             INT64=n + _BLOCK > 2**31 - 1,
             num_warps=4,
-            enable_fp_fusion=False,
+            **_OPTIONS,
         )
     grad_A_log = torch.empty_like(A_log_H)
     grad_dt = torch.empty_like(dt_bias_H)
@@ -565,7 +569,7 @@ def backward(grad_g_TH, grad_beta_TH, a_TH, beta_TH, A_log_H, dt_bias_H):
                 BH=warps,
                 CB=fused_cb,
                 num_warps=max(1, min(4, warps * fused_cb // 64)),
-                enable_fp_fusion=False,
+                **_OPTIONS,
             )
         else:
             num_warps = max(1, min(16, warps * cb // 32))
@@ -582,7 +586,7 @@ def backward(grad_g_TH, grad_beta_TH, a_TH, beta_TH, A_log_H, dt_bias_H):
                 CB=cb,
                 UNROLL=max(1, _PARTIAL_LOADS // (8 * per_thread)),
                 num_warps=num_warps,
-                enable_fp_fusion=False,
+                **_OPTIONS,
             )
         # Narrow column blocks, one chain per thread: each chain of adds over
         # the CTAs is long, so it keeps many loads in flight.
@@ -602,6 +606,6 @@ def backward(grad_g_TH, grad_beta_TH, a_TH, beta_TH, A_log_H, dt_bias_H):
             ACCUMULATE=k > 0,
             TAIL=k == len(pieces) - 1,
             num_warps=max(1, min(16, warps * final_cb // 32)),
-            enable_fp_fusion=False,
+            **_OPTIONS,
         )
     return grad_a, grad_b, grad_A_log, grad_dt
