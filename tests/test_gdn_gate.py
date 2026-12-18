@@ -26,9 +26,10 @@ CASES = [
     for t in (256, 129, 2)
 ]
 # The triton backend's one-pass backward, which runs where ATen's sum over
-# tokens has many CTAs (the cases above run its two-pass backward): H a power
-# of 2, and H = 48 in column blocks of 16.
-CASES += [(16384, {"H": 128}, torch.float32), (65536, {"H": 48}, torch.bfloat16)]
+# tokens has many CTAs, and its forward's tile kernel, which runs from 2^22
+# elements on (the cases above run the two-pass backward and the flat
+# forward): H a power of 2 (one column group), and H = 48 (three of 16).
+CASES += [(32768, {"H": 128}, torch.float32), (131072, {"H": 48}, torch.bfloat16)]
 
 
 class TestGdnGate(OpContract, unittest.TestCase):

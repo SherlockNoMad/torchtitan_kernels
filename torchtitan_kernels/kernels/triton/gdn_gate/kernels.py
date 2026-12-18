@@ -24,17 +24,20 @@ It also sums two fp32 products over T for the parameters:
 Both sums use ATen's reduction over dim 0 of a contiguous fp32 ``[T, H]``
 (``sum_to_size``).
 
-These kernels run the forward as one pointwise pass. The backward sums both
-products in the order of ATen's reduction, in one of two ways:
+These kernels run the forward as one pointwise pass: with many elements, a
+tile kernel whose threads compute exp(A_log) once per column they hold, and
+otherwise a flat kernel. The backward sums both products in the order of
+ATen's reduction, in one of two ways:
 - one pass (many tokens): one program per CTA of that reduction computes its
   rows' ``grad_a`` and ``grad_b`` and sums their products as the CTA would;
 - two passes (few tokens, where the reduction has few CTAs): a pointwise pass
   writes ``grad_a``, ``grad_b`` and the two fp32 products, then a kernel sums
   them per CTA.
 
-A last kernel combines the CTAs' sums and applies the per-head tail. The
-column sum follows Reduce.cuh's configuration for a contiguous fp32 ``[T, H]``,
-which depends on T and the SM count (``kernels/triton/column_sum_order.py``).
+A last kernel combines the CTAs' sums and applies the per-head tail; with a
+single CTA, the two-pass sum kernel applies it. The column sum follows
+Reduce.cuh's configuration for a contiguous fp32 ``[T, H]``, which depends on
+T and the SM count (``kernels/triton/column_sum_order.py``).
 
 Validated environment: torch 2.17.0.dev20261215+cu132, NVIDIA GB300 (sm_103,
 152 SMs), Triton 3.9.0. The elementwise math is CUDA's libdevice, compiled
@@ -54,6 +57,7 @@ from torchtitan_kernels.kernels.triton.column_sum_order import (
     partials,
     row_pieces,
     store_partials,
+    warp_tree,
 )
 
 # softplus's default threshold: above it, softplus(x) = x and its gradient is 1.
@@ -71,6 +75,10 @@ _FINAL_UNROLL = 16
 # validated GPU; few tokens), the two-pass backward, whose pointwise pass
 # runs over every element at once, is faster.
 _MIN_FUSED_PROGRAMS = 128
+# Its column blocks: at most this many columns. Narrower blocks give each
+# program fewer registers and the grid more programs; at H = 128, 16 columns
+# take 0.82x the time of 128 at 256k tokens (GB300).
+_FUSED_COLUMNS = 16
 
 
 @triton.jit
@@ -94,12 +102,50 @@ def _forward_kernel(
     N,
     H: tl.constexpr,
     BLOCK: tl.constexpr,
+):
+    # Fewer than _TILE_MIN elements: 32-bit offsets.
+    offs, mask, h = _flat(N, H, BLOCK, False)
+    neg_exp = -libdevice.exp(tl.load(A_LOG + h, mask=mask, other=0.0).to(tl.float32))
+    dt = tl.load(DT + h, mask=mask, other=0.0).to(tl.float32)
+    _gates(A, B, G, BETA, offs, mask, neg_exp, dt)
+
+
+@triton.jit
+def _forward_tile_kernel(
+    A,
+    B,
+    A_LOG,
+    DT,
+    G,
+    BETA,
+    T,
+    H: tl.constexpr,
+    CB: tl.constexpr,
+    ROWS: tl.constexpr,
     INT64: tl.constexpr,
 ):
-    offs, mask, h = _flat(N, H, BLOCK, INT64)
-    neg_exp = -libdevice.exp(tl.load(A_LOG + h, mask=mask, other=0.0).to(tl.float32))
-    x = tl.load(A + offs, mask=mask, other=0.0).to(tl.float32)
-    x = x + tl.load(DT + h, mask=mask, other=0.0).to(tl.float32)
+    # ROWS rows, in column groups of CB (a power-of-2 factor of H): each
+    # thread computes exp(A_log) and loads dt once per column it holds, for
+    # all of its rows.
+    if INT64:
+        rows = tl.program_id(0).to(tl.int64) * ROWS + tl.arange(0, ROWS)
+    else:
+        rows = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
+    mask = rows[:, None] < T
+    for grp in range(H // CB):
+        cols = grp * CB + tl.arange(0, CB)
+        neg_exp = -libdevice.exp(tl.load(A_LOG + cols).to(tl.float32))
+        dt = tl.load(DT + cols).to(tl.float32)
+        # 4 adjacent values per thread, one 16-byte store of g: the loads
+        # take the stores' layout, with no exchange through shared memory.
+        offs = tl.max_contiguous(rows[:, None] * H + cols[None, :], [1, 4])
+        _gates(A, B, G, BETA, offs, mask, neg_exp[None, :], dt[None, :])
+
+
+@triton.jit
+def _gates(A, B, G, BETA, offs, mask, neg_exp, dt):
+    # g = neg_exp * softplus(a + dt) and beta = sigmoid(b) at offs.
+    x = tl.load(A + offs, mask=mask, other=0.0).to(tl.float32) + dt
     # ATen's softplus with beta 1: x > 20 ? x : log1p(exp(x))
     sp = tl.where(x > _THRESHOLD, x, libdevice.log1p(libdevice.exp(x)))
     tl.store(G + offs, neg_exp * sp, mask=mask)
@@ -273,13 +319,18 @@ def _column_partial_kernel(
     stride,
     H,
     part_strides,
+    A_LOG,
+    GRAD_A_LOG,
+    GRAD_DT,
     BH: tl.constexpr,
     CB: tl.constexpr,
     UNROLL: tl.constexpr,
+    TAIL: tl.constexpr,
 ):
     # CTA z of ATen's column sums of two fp32 [T, H] (T < 2^31 bytes / H):
     # warp y adds rows y + z * BH + (4 j + i) * stride into accumulator i, j
-    # in order.
+    # in order. With TAIL (one CTA, one piece of rows) its sums are final,
+    # and it writes the parameters' gradients itself.
     cols = tl.program_id(0) * CB + tl.arange(0, CB)
     z = tl.program_id(1)
     cmask = cols < H
@@ -308,9 +359,29 @@ def _column_partial_kernel(
             mask = (r + 3 * stride < T)[:, None] & cmask[None, :]
             a3 += tl.load(P0 + offs + 3 * stride * H, mask=mask, other=0.0)
             b3 += tl.load(P1 + offs + 3 * stride * H, mask=mask, other=0.0)
-    _store_both(
-        PART, a0, a1, a2, a3, b0, b1, b2, b3, z, cols, cmask, part_strides, BH, CB
-    )
+    if TAIL:
+        s = warp_tree(((a0 + a1) + a2) + a3, BH, CB)
+        _param_grad(A_LOG, GRAD_A_LOG, GRAD_DT, cols, cmask, s, 0)
+        s = warp_tree(((b0 + b1) + b2) + b3, BH, CB)
+        _param_grad(A_LOG, GRAD_A_LOG, GRAD_DT, cols, cmask, s, 1)
+    else:
+        _store_both(
+            PART, a0, a1, a2, a3, b0, b1, b2, b3, z, cols, cmask, part_strides, BH, CB
+        )
+
+
+@triton.jit
+def _param_grad(A_LOG, GRAD_A_LOG, GRAD_DT, cols, cmask, s, w):
+    # Native's per-head tail of sum w (0: A_log's, 1: dt_bias's): A_log's
+    # gradient is -sum * exp(A_log) (neg's and exp's backward), each cast to
+    # its parameter's dtype.
+    if w == 0:
+        e = libdevice.exp(tl.load(A_LOG + cols, mask=cmask, other=0.0).to(tl.float32))
+        tl.store(
+            GRAD_A_LOG + cols, (-s * e).to(GRAD_A_LOG.dtype.element_ty), mask=cmask
+        )
+    else:
+        tl.store(GRAD_DT + cols, s.to(GRAD_DT.dtype.element_ty), mask=cmask)
 
 
 @triton.jit
@@ -333,9 +404,7 @@ def _column_final_kernel(
     # dt_bias's): warp y adds CTAs y, y + BH, .. in order, then a halving
     # tree over the warps (one CTA's sums are final). A later
     # 32-bit-indexed piece of the rows adds into the running fp32 sums.
-    # After the last piece, native's per-head tail: A_log's gradient is
-    # -sum * exp(A_log) (neg's and exp's backward), each cast to its
-    # parameter's dtype.
+    # After the last piece, native's per-head tail (_param_grad).
     cols = tl.program_id(0) * CB + tl.arange(0, CB)
     w = tl.program_id(1)
     cmask = cols < H
@@ -344,15 +413,7 @@ def _column_final_kernel(
     if ACCUMULATE:
         s = tl.load(SUMS + w * H + cols, mask=cmask, other=0.0) + s
     if TAIL:
-        if w == 0:
-            e = libdevice.exp(
-                tl.load(A_LOG + cols, mask=cmask, other=0.0).to(tl.float32)
-            )
-            tl.store(
-                GRAD_A_LOG + cols, (-s * e).to(GRAD_A_LOG.dtype.element_ty), mask=cmask
-            )
-        else:
-            tl.store(GRAD_DT + cols, s.to(GRAD_DT.dtype.element_ty), mask=cmask)
+        _param_grad(A_LOG, GRAD_A_LOG, GRAD_DT, cols, cmask, s, w)
     else:
         tl.store(SUMS + w * H + cols, s, mask=cmask)
 
@@ -375,8 +436,19 @@ def covers(a_TH, b_TH, A_log_H, dt_bias_H) -> bool:
     return t >= 1 and h >= 2 and all(p.shape == (h,) for p in params)
 
 
-# Elements per program of the pointwise kernels.
+# Elements per program of the backward's pointwise kernel.
 _BLOCK = 1024
+# The forward's launch shapes, tuned on GB300. From _TILE_MIN elements on
+# (the models' H from 64k tokens on), the forward is bound by its math: the
+# tile kernel computes exp(A_log) per column rather than per element, with
+# _TILE_ELEMENTS per program when a column group is all of H, and
+# _GROUP_ELEMENTS per group otherwise. With fewer elements, the flat
+# kernel's small programs finish sooner.
+_TILE_MIN = 2**22
+_TILE_ELEMENTS = 1024
+_GROUP_ELEMENTS = 512
+_FLAT_BLOCK = 256
+_FORWARD_WARPS = 2
 
 
 def forward(a_TH, b_TH, A_log_H, dt_bias_H):
@@ -385,20 +457,24 @@ def forward(a_TH, b_TH, A_log_H, dt_bias_H):
     g = torch.empty(t, h, device=a_TH.device, dtype=torch.float32)
     beta = torch.empty_like(b_TH)
     n = t * h
-    _forward_kernel[(triton.cdiv(n, _BLOCK),)](
-        a_TH,
-        b_TH,
-        A_log_H,
-        dt_bias_H,
-        g,
-        beta,
-        n,
-        H=h,
-        BLOCK=_BLOCK,
-        INT64=n + _BLOCK > 2**31 - 1,
-        num_warps=_BLOCK // 256,
-        **_OPTIONS,
-    )
+    args = (a_TH, b_TH, A_log_H, dt_bias_H, g, beta)
+    opts = dict(num_warps=_FORWARD_WARPS, **_OPTIONS)
+    if n >= _TILE_MIN:
+        cb = min(h & -h, 128)
+        rows = (_TILE_ELEMENTS if cb == h else _GROUP_ELEMENTS) // cb
+        _forward_tile_kernel[(triton.cdiv(t, rows),)](
+            *args,
+            t,
+            H=h,
+            CB=cb,
+            ROWS=rows,
+            INT64=(t + rows) * h > 2**31 - 1,
+            **opts,
+        )
+    else:
+        _forward_kernel[(triton.cdiv(n, _FLAT_BLOCK),)](
+            *args, n, H=h, BLOCK=_FLAT_BLOCK, **opts
+        )
     return g, beta
 
 
@@ -410,9 +486,10 @@ def backward(grad_g_TH, grad_beta_TH, a_TH, beta_TH, A_log_H, dt_bias_H):
     grad_b = torch.empty_like(beta_TH)
     pieces = row_pieces(t, h, element_size=4)
     configs = [column_sum_config(rows, h, device) for _, rows in pieces]
-    # Column blocks of the one-pass kernel: H's largest power-of-2 factor, so
-    # no lane is masked for the models' H (12, 48, and powers of 2).
-    fused_cb = min(h & -h, 128)
+    # Column blocks of the one-pass kernel: H's largest power-of-2 factor up
+    # to _FUSED_COLUMNS, so no lane is masked for the models' H (12, 48, and
+    # powers of 2).
+    fused_cb = min(h & -h, _FUSED_COLUMNS)
     # Pieces only exist when the rows are many, so the first decides.
     fused = configs[0][1] * (h // fused_cb) >= _MIN_FUSED_PROGRAMS
     if not fused:
@@ -467,6 +544,8 @@ def backward(grad_g_TH, grad_beta_TH, a_TH, beta_TH, A_log_H, dt_bias_H):
         else:
             num_warps = max(1, min(16, warps * cb // 32))
             per_thread = max(1, warps * cb // (32 * num_warps))
+            # One CTA and one piece: the partial sums are final.
+            tail = ctas == 1 and len(pieces) == 1
             _column_partial_kernel[(triton.cdiv(h, cb), ctas)](
                 prod_sp[piece],
                 prod_dt[piece],
@@ -475,12 +554,18 @@ def backward(grad_g_TH, grad_beta_TH, a_TH, beta_TH, A_log_H, dt_bias_H):
                 stride,
                 h,
                 part.stride(),
+                A_log_H,
+                grad_A_log,
+                grad_dt,
                 BH=warps,
                 CB=cb,
                 UNROLL=max(1, _PARTIAL_LOADS // (8 * per_thread)),
+                TAIL=tail,
                 num_warps=num_warps,
                 **_OPTIONS,
             )
+            if tail:
+                break
         # Narrow column blocks, one chain per thread: each chain of adds over
         # the CTAs is long, so it keeps many loads in flight.
         final_cb = min(cb, max(1, 32 // warps))
