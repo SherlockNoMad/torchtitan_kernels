@@ -109,6 +109,24 @@ class TestOffsetRMSNorm(OpContract, unittest.TestCase):
                     got, forward_backward(native, primals, tangents, **kw)
                 )
 
+    def test_triton_keeps_denormals(self):
+        # With eps = 0, a row below about 1e-19 has a denormal mean(x^2) + eps,
+        # whose rsqrt native keeps finite; libdevice must not flush it to zero.
+        # Both forward kernels: D = 4096, and heads of D = 256.
+        for use in ("Qwen3.5 9B attention_norm/ffn_norm/norm", "Qwen3.5 9B k_norm"):
+            with self.subTest(use):
+                primals, tangents = self.make_inputs((256, use))
+                with torch.no_grad():
+                    primals[0].mul_(1e-20)
+                self.assert_bitwise(
+                    forward_backward(
+                        self._op, primals, tangents, backend="triton", eps=0.0
+                    ),
+                    forward_backward(
+                        op.native_offset_rmsnorm, primals, tangents, eps=0.0
+                    ),
+                )
+
     def test_native_not_batch_invariant(self):
         # Why native claims no batch invariance; the contract's splits at the
         # production token counts happen to agree. At D 8192 the first k of 32
