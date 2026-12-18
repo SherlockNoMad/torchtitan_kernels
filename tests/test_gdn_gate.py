@@ -8,10 +8,11 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import gdn_gate as op
 
 # Models that keep A_log and dt_bias in bf16 (the others keep them in fp32).
@@ -24,6 +25,10 @@ CASES = [
     for model, dims in op.MODEL_DIMS.items()
     for t in (256, 129, 2)
 ]
+# The triton backend's one-pass backward, which runs where ATen's sum over
+# tokens has many CTAs (the cases above run its two-pass backward): H a power
+# of 2, and H = 48 in column blocks of 16.
+CASES += [(16384, {"H": 128}, torch.float32), (65536, {"H": 48}, torch.bfloat16)]
 
 
 class TestGdnGate(OpContract, unittest.TestCase):
@@ -62,6 +67,55 @@ class TestGdnGate(OpContract, unittest.TestCase):
             torch.randn(num_tokens, num_heads, **kw),
         ]
         return primals, tangents
+
+    def test_triton_falls_back_to_native(self):
+        # The model shapes run the kernels; inputs they don't take (fp32 a and
+        # b, fp16 parameters, a column-major a, one head, no tokens) run
+        # native, through the triton backend too.
+        model_primals, model_tangents = self.make_inputs(CASES[0])
+        a_TH, b_TH, A_log_H, dt_bias_H = model_primals
+        grad_g_TH, grad_beta_TH = model_tangents
+        one_head = [x[:, :1].contiguous() for x in (a_TH, b_TH)]
+        native = op.native_gdn_gate
+        for name, primals, tangents, uses_native in [
+            ("model case", model_primals, model_tangents, False),
+            (
+                "fp32 a and b",
+                [a_TH.float(), b_TH.float(), A_log_H, dt_bias_H],
+                [grad_g_TH, grad_beta_TH.float()],
+                True,
+            ),
+            (
+                "fp16 parameters",
+                [a_TH, b_TH, A_log_H.half(), dt_bias_H],
+                model_tangents,
+                True,
+            ),
+            (
+                "column-major a",
+                [a_TH.t().contiguous().t(), b_TH, A_log_H, dt_bias_H],
+                model_tangents,
+                True,
+            ),
+            (
+                "one head",
+                one_head + [A_log_H[:1], dt_bias_H[:1]],
+                [x[:, :1].contiguous() for x in model_tangents],
+                True,
+            ),
+            (
+                "no tokens",
+                [a_TH[:0], b_TH[:0], A_log_H, dt_bias_H],
+                [x[:0] for x in model_tangents],
+                True,
+            ),
+        ]:
+            with self.subTest(name), mock.patch.object(
+                op, "native_gdn_gate", wraps=native
+            ) as spy:
+                got = forward_backward(self._op, primals, tangents, backend="triton")
+                self.assertEqual(spy.called, uses_native)
+                self.assert_bitwise(got, forward_backward(native, primals, tangents))
 
     def torchtitan_reference(self):
         from torchtitan.models.common.attention.gdn import InnerGDN
