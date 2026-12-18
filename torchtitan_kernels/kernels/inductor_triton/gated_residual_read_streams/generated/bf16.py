@@ -50,9 +50,6 @@ GUARDS = ['s2 == 4 or (s2 % 4) == 0',
  '(4*s0*(s2 // 4)) == (s0*s69)',
  '((4*(s2 // 4)) % s69) == 0',
  '(4*(s2 // 4)) == s69',
- 's0*(s2 // 4) <= 2147483647',
- 's0*s2 <= 2147483647',
- 's0*s69 <= 2147483647',
  's69 != (s2 // 4)',
  's69 >= (s2 // 4)',
  's69 > (s2 // 4)']
@@ -60,11 +57,11 @@ SCALARS = {2: 4}
 
 
 # Topologically Sorted Source Nodes: [sigmoid, read_TSD, unflatten_1, mul, mean], Original ATen: [aten.sigmoid, aten.view, aten.mul, aten.mean]
-@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=256)
+@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128)
 @triton.jit
-def triton_poi_fused_mean_mul_sigmoid_view_0(in_ptr0, in_ptr1, out_ptr0, ks0, ks1, ks2, xnumel, XBLOCK : tl.constexpr):
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[:]
+def triton_poi_fused_mean_mul_sigmoid_view_0(in_ptr0, in_ptr1, out_ptr0, ks0: tl.int64, ks1: tl.int64, ks2: tl.int64, xnumel: tl.int64, XBLOCK : tl.constexpr):
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[:].to(tl.int64)
     xmask = xindex < xnumel
     x0 = (xindex % ks0)
     x1 = xindex // ks0
@@ -132,11 +129,11 @@ def triton_poi_fused_mean_mul_sigmoid_view_0(in_ptr0, in_ptr1, out_ptr0, ks0, ks
 
 
 # Topologically Sorted Source Nodes: [div, unsqueeze, expand, sigmoid, read_TSD, mul_3], Original ATen: [aten.div, aten.unsqueeze, aten.expand, aten.sigmoid, aten.view, aten.mul]
-@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=2048)
+@frozen_kernel(grid='Grid1D', num_warps=16, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=4096)
 @triton.jit
-def triton_poi_fused_div_expand_mul_sigmoid_unsqueeze_view_0(in_ptr0, in_ptr1, out_ptr0, ks0, ks1, ks2, xnumel, XBLOCK : tl.constexpr):
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[:]
+def triton_poi_fused_div_expand_mul_sigmoid_unsqueeze_view_0(in_ptr0, in_ptr1, out_ptr0, ks0: tl.int64, ks1: tl.int64, ks2: tl.int64, xnumel: tl.int64, XBLOCK : tl.constexpr):
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[:].to(tl.int64)
     xmask = xindex < xnumel
     x0 = (xindex % ks0)
     x2 = xindex // ks1
@@ -164,11 +161,11 @@ def triton_poi_fused_div_expand_mul_sigmoid_unsqueeze_view_0(in_ptr0, in_ptr1, o
 
 
 # Topologically Sorted Source Nodes: [div, unsqueeze, expand, sigmoid, read_TSD, mul_3, view_2], Original ATen: [aten.div, aten.unsqueeze, aten.expand, aten.sigmoid, aten.view, aten.mul]
-@frozen_kernel(grid='Grid1D', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512)
+@frozen_kernel(grid='Grid1D', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=256)
 @triton.jit
-def triton_poi_fused_div_expand_mul_sigmoid_unsqueeze_view_1(in_ptr0, out_ptr0, ks0, ks1, ks2, xnumel, XBLOCK : tl.constexpr):
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[:]
+def triton_poi_fused_div_expand_mul_sigmoid_unsqueeze_view_1(in_ptr0, out_ptr0, ks0: tl.int64, ks1: tl.int64, ks2: tl.int64, xnumel: tl.int64, XBLOCK : tl.constexpr):
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[:].to(tl.int64)
     xmask = xindex < xnumel
     x0 = (xindex % ks0)
     x1 = xindex // ks0
@@ -177,11 +174,11 @@ def triton_poi_fused_div_expand_mul_sigmoid_unsqueeze_view_1(in_ptr0, out_ptr0, 
     tl.store(out_ptr0 + (x2), tmp0, xmask)
 
 
-@frozen_kernel(grid='Grid1D', num_warps=16, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=4096)
+@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128)
 @triton.jit
-def triton_poi_fused_div_expand_mul_sigmoid_sigmoid_backward_unsqueeze_view_2(in_ptr0, in_ptr1, in_ptr2, out_ptr0, ks0, ks1, ks2, ks3, xnumel, XBLOCK : tl.constexpr):
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[:]
+def triton_poi_fused_div_expand_mul_sigmoid_sigmoid_backward_unsqueeze_view_2(in_ptr0, in_ptr1, in_ptr2, out_ptr0, ks0: tl.int64, ks1: tl.int64, ks2: tl.int64, ks3: tl.int64, xnumel: tl.int64, XBLOCK : tl.constexpr):
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[:].to(tl.int64)
     xmask = xindex < xnumel
     x0 = (xindex % ks0)
     x1 = xindex // ks0
