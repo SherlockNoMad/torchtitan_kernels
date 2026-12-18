@@ -38,13 +38,9 @@ the order of the native kernel that does it:
 - ATen's sum over S (the gate's gradient for the value): one thread per
   output adds the S products in order.
 - The weight gradients add their fp32 products over T in the order of ATen's
-  reduction over dim 0 (Reduce.cuh's configuration for a contiguous fp32
-  ``[T, C]``, which depends on T and the SM count): 4 outputs per thread;
-  warp y of CTA z sums rows y + 4 z + (4 j + i) * stride into accumulator i
-  and adds the four in order; warps combine by a halving tree; the CTAs' sums
-  are added per warp (CTAs y, y + 4, ...) and combined by the same tree; rows
-  past 2^31 bytes are split into halves summed in order. They recompute each
-  product instead of storing it.
+  reduction over dim 0 of a contiguous ``[T, C]``
+  (``kernels/triton/column_sum_order.py``). They recompute each product
+  instead of storing it.
 
 The [T, S] score ops round to bf16 after each op as native's do, with
 ``sqrt.rn``, ``div.rn`` and libdevice's ``expf``; their backward follows eager
@@ -62,6 +58,13 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from torchtitan_kernels.kernels.triton.column_sum_order import (
+    column_sum_config,
+    combine,
+    partials,
+    row_pieces,
+    store_partials,
+)
 from torchtitan_kernels.kernels.triton.rmsnorm_order import (
     backward_lanes,
     fma_chain,
@@ -433,26 +436,6 @@ def _scores_backward_kernel(
 
 
 @triton.jit
-def _warp_tree(w, BH: tl.constexpr, CB: tl.constexpr):
-    # [BH, CB] -> [CB]: ATen's block_y_reduce, w[y] += w[y + o] for o = BH/2 .. 1
-    if BH >= 128:
-        w = tl.sum(tl.reshape(w, [2, BH // 2, CB]), axis=0)
-    if BH >= 64:
-        w = tl.sum(tl.reshape(w, [2, min(BH, 64) // 2, CB]), axis=0)
-    if BH >= 32:
-        w = tl.sum(tl.reshape(w, [2, min(BH, 32) // 2, CB]), axis=0)
-    if BH >= 16:
-        w = tl.sum(tl.reshape(w, [2, min(BH, 16) // 2, CB]), axis=0)
-    if BH >= 8:
-        w = tl.sum(tl.reshape(w, [2, min(BH, 8) // 2, CB]), axis=0)
-    if BH >= 4:
-        w = tl.sum(tl.reshape(w, [2, min(BH, 4) // 2, CB]), axis=0)
-    if BH >= 2:
-        w = tl.sum(tl.reshape(w, [2, 1, CB]), axis=0)
-    return tl.reshape(w, [CB])
-
-
-@triton.jit
 def _weight_products(
     args,
     rows,
@@ -510,6 +493,7 @@ def _weight_grad_partial_kernel(
     row0,
     T,
     stride,
+    part_strides,
     C: tl.constexpr,
     S: tl.constexpr,
     D: tl.constexpr,
@@ -519,8 +503,7 @@ def _weight_grad_partial_kernel(
 ):
     # One CTA z of ATen's column sum over T rows (from row0) of the third
     # weight's product, or (SCORE) of the key's and the query's: warp y sums
-    # rows y + z * BH + (4 j + i) * stride into accumulator i, then
-    # ((a0 + a1) + a2) + a3, then a halving tree over the BH warps.
+    # rows y + z * BH + (4 j + i) * stride into accumulator i.
     cols = tl.program_id(0) * CB + tl.arange(0, CB)
     z = tl.program_id(1)
     cmask = cols < C
@@ -551,89 +534,11 @@ def _weight_grad_partial_kernel(
         p, q = _weight_products(args, row0 + r, r < T, cols, cmask, C, S, D, SCORE)
         a3 += p
         b3 += q
-    part = PART + z.to(tl.int64) * C + cols
-    tl.store(part, _warp_tree(((a0 + a1) + a2) + a3, BH, CB), mask=cmask)
+    store_partials(PART, a0, a1, a2, a3, z, cols, cmask, part_strides, BH, CB)
     if SCORE:
-        part += tl.num_programs(1).to(tl.int64) * C
-        tl.store(part, _warp_tree(((b0 + b1) + b2) + b3, BH, CB), mask=cmask)
-
-
-@triton.jit
-def _weight_grad_final_kernel(
-    PART,
-    OUT,
-    CTAS,
-    C: tl.constexpr,
-    BH: tl.constexpr,
-    CB: tl.constexpr,
-    ACCUMULATE: tl.constexpr,
-):
-    # The last step of ATen's column sum: warp y adds CTAs y, y + BH, .. in
-    # order, then a halving tree over the warps; a later 32-bit-indexed piece
-    # of the rows adds into the output. Grid axis 1 picks one of the sums.
-    cols = tl.program_id(0) * CB + tl.arange(0, CB)
-    cmask = cols < C
-    PART += tl.program_id(1).to(tl.int64) * CTAS * C
-    OUT += tl.program_id(1) * C
-    y = tl.arange(0, BH)
-    acc = tl.zeros([BH, CB], tl.float32)
-    for k in range(0, tl.cdiv(CTAS, BH)):
-        z = y + k * BH
-        mask = (z < CTAS)[:, None] & cmask[None, :]
-        acc += tl.load(
-            PART + z.to(tl.int64)[:, None] * C + cols[None, :], mask=mask, other=0.0
+        store_partials(
+            PART + part_strides[0], b0, b1, b2, b3, z, cols, cmask, part_strides, BH, CB
         )
-    out = _warp_tree(acc, BH, CB)
-    if ACCUMULATE:
-        out = tl.load(OUT + cols, mask=cmask, other=0.0) + out
-    tl.store(OUT + cols, out, mask=cmask)
-
-
-def _column_sum_config(t: int, c: int, device: torch.device) -> tuple[int, int, int]:
-    """``(warps along T, CTAs along T, row stride)`` of ATen's reduction over
-    dim 0 of a contiguous fp32 ``[t, c]`` (Reduce.cuh's setReduceConfig: 512
-    threads at most, 4 outputs per thread, 4 accumulators)."""
-    props = torch.cuda.get_device_properties(device)
-    out_vec = 4 if c % 4 == 0 else 2 if c % 2 == 0 else 1
-    max_threads = _MAX_THREADS // out_vec
-    dim0 = c // out_vec
-    d0p = _last_pow2(dim0) if dim0 < max_threads else max_threads
-    d1p = _last_pow2(t) if t < max_threads else max_threads
-    width = min(d0p, 32)
-    height = min(d1p, max_threads // width)
-    width = min(d0p, max_threads // height)
-    step_output = width
-    if t >= min(height * 16, 256):  # warps split the rows
-        warps, stride = height, height
-    else:
-        warps, stride = 1, 1
-        step_output *= height
-    ctas = 1
-    grid = -(-dim0 // step_output)
-    target = props.multi_processor_count * (
-        props.max_threads_per_multi_processor // (width * height)
-    )
-    per_thread = -(-t // stride)
-    if warps > 1 and per_thread >= 256 and grid <= target:
-        ctas = min(max(-(-target // grid), -(-per_thread // 256)), -(-per_thread // 16))
-        stride *= ctas
-    return warps, ctas, stride
-
-
-def _row_pieces(t: int, c: int) -> list[tuple[int, int]]:
-    """The row ranges ATen splits a contiguous fp32 ``[t, c]`` into so each
-    one's byte offsets fit in 32 bits (halving the rows), summed in order."""
-    pieces = []
-
-    def split(start: int, n: int) -> None:
-        if n * c * 4 - 3 <= 2**31 - 1:
-            pieces.append((start, n))
-        else:
-            split(start, n // 2)
-            split(start + n // 2, n - n // 2)
-
-    split(0, t)
-    return pieces
 
 
 def _weight_grads(args, t: int, c: int, d: int, *, score: bool) -> torch.Tensor:
@@ -645,36 +550,26 @@ def _weight_grads(args, t: int, c: int, d: int, *, score: bool) -> torch.Tensor:
     dev = args[0].device
     out = torch.empty(num_sums, c, device=dev, dtype=torch.float32)
     cols_per_program = 128
-    for k, (row0, n) in enumerate(_row_pieces(t, c)):
-        warps, ctas, stride = _column_sum_config(n, c, dev)
-        part = torch.empty(num_sums, ctas, c, device=dev, dtype=torch.float32)
+    for k, (row0, n) in enumerate(row_pieces(t, c, element_size=4)):
+        height, ctas, stride = column_sum_config(n, c, dev)
+        part = partials(num_sums, c, height, ctas, dev)
         _weight_grad_partial_kernel[(triton.cdiv(c, cols_per_program), ctas)](
             *args,
             part,
             row0,
             n,
             stride,
+            part.stride(),
             C=c,
             S=c // d,
             D=d,
-            BH=warps,
+            BH=height,
             CB=cols_per_program,
             SCORE=score,
             num_warps=4,
             enable_fp_fusion=False,
         )
-        # With one CTA its value is final: the final step adds only +0s.
-        _weight_grad_final_kernel[(triton.cdiv(c, cols_per_program), num_sums)](
-            part,
-            out,
-            ctas,
-            C=c,
-            BH=warps if ctas > 1 else 1,
-            CB=cols_per_program,
-            ACCUMULATE=k > 0,
-            num_warps=4,
-            enable_fp_fusion=False,
-        )
+        combine(part, out, ctas, accumulate=k > 0)
     return out
 
 
