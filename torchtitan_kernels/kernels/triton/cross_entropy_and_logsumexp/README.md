@@ -25,9 +25,12 @@ backward:
   `evict_first`, which leaves more of L2 to rows still between their two
   reads.
 - Backward: elementwise, `div.rn(exp(x - max), softmax_sum) * G` plus
-  `-g_ce` at the label (`G`: lse's gradient, zeroed where lse isn't finite,
-  as native's logsumexp backward does). On unaligned rows a program per row
-  first recomputes the softmax's row sum.
+  `0 + -g_ce` at the label (`G`: lse's gradient, zeroed where lse isn't
+  finite, as native's logsumexp backward does). The label's term is native's
+  gather backward, a scatter-add into zeros: ATen's atomic add flushes a
+  denormal `-g_ce` to zero, and under deterministic algorithms index_put's
+  plain add keeps it, so the kernels do the same in each mode. On unaligned
+  rows a program per row first recomputes the softmax's row sum.
 
 The orders, which `kernels.py`'s docstring spells out:
 - logsumexp's sum: 512 lanes per program, 4 accumulators per lane over the

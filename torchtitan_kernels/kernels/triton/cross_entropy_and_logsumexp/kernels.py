@@ -13,8 +13,10 @@ by 0, then ATen's generic sum (Reduce.cuh) of ``exp(x - m')`` into a fresh
 tensor, ``lse = log(sum) + m'``. Then ``ce_T = where(valid, lse - x[label],
 0)``, summed by ATen, and ``lse_T = where(valid, lse, 0)``. Its backward is
 ``softmax(x) * (G * isfinite(lse))`` (``G``, lse's gradient: the two
-outputs' ``where(valid, ., 0)`` gradients added) plus ``-g_ce`` at each
-labeled token's label; the softmax is ATen's (SoftMax.cu, its row max
+outputs' ``where(valid, ., 0)`` gradients added) plus ``0 + -g_ce`` at
+each labeled token's label, the gather's backward (a scatter-add into zeros:
+ATen's atomic add flushes a denormal ``-g_ce`` to zero, except under
+deterministic algorithms, where it is index_put's plain add); the softmax is ATen's (SoftMax.cu, its row max
 NaN-ignoring), ``div.rn(exp(x - max), sum)``. These kernels reproduce both
 sums' orders:
 
@@ -67,6 +69,8 @@ from triton.language.extra.cuda import libdevice
 MIN_VOCAB = 16384
 # Up to here logsumexp's reduction splits a row over at most 32 programs.
 MAX_VOCAB = 262144
+# fp32's smallest normal: ATen's atomic add flushes smaller magnitudes to zero.
+_FP32_TINY = tl.constexpr(1.1754943508222875e-38)
 
 _NEG_INF = tl.constexpr(float("-inf"))
 _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
@@ -420,15 +424,29 @@ def _softmax_sum_kernel(X, V, AMAX, SOFTMAX_SUM, UNROLL: tl.constexpr):
 
 
 @triton.jit
-def _grad_row_scale(LABELS, LSE, GRAD_CE, GRAD_LSE, row, IGNORE_INDEX: tl.constexpr):
-    """``(label, labeled, grad_ce on labeled rows, G * isfinite(lse))``."""
+def _grad_row_scale(
+    LABELS,
+    LSE,
+    GRAD_CE,
+    GRAD_LSE,
+    row,
+    IGNORE_INDEX: tl.constexpr,
+    ATOMIC: tl.constexpr,
+):
+    """``(label, labeled, the label's term, G * isfinite(lse))``. The label's
+    term is native's scatter-add of ``-grad_ce`` into zeros, ``0 + -grad_ce``;
+    with ATOMIC (ATen's atomic add, ``red.add.f32``), a denormal ``-grad_ce``
+    is flushed to zero first."""
     label = tl.load(LABELS + row)
     labeled = label != IGNORE_INDEX
     grad_ce = tl.where(labeled, tl.load(GRAD_CE), 0.0)
     grad_lse = tl.where(labeled, tl.load(GRAD_LSE + row), 0.0)
     lse = tl.load(LSE + row)
     scale = (grad_ce + grad_lse) * tl.where(tl.abs(lse) < float("inf"), 1.0, 0.0)
-    return label, labeled, grad_ce, scale
+    neg_grad_ce = -grad_ce
+    if ATOMIC:
+        neg_grad_ce = tl.where(tl.abs(neg_grad_ce) < _FP32_TINY, 0.0, neg_grad_ce)
+    return label, labeled, 0.0 + neg_grad_ce, scale
 
 
 @triton.jit
@@ -443,20 +461,21 @@ def _backward_kernel(
     GRAD_X,
     V,
     IGNORE_INDEX: tl.constexpr,
+    ATOMIC: tl.constexpr,
     BLOCK: tl.constexpr,
 ):
-    """Aligned rows, elementwise: softmax * scale, then -grad_ce at the label."""
+    """Aligned rows, elementwise: softmax * scale, then the label's term."""
     row = tl.program_id(0).to(tl.int64)
     offs = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
     mask = offs < V
     x = tl.load(X + row * V + offs, mask=mask, other=0.0).to(tl.float32)
     amax = tl.load(AMAX + row)
     softmax_sum = tl.load(SOFTMAX_SUM + row)
-    label, labeled, grad_ce, scale = _grad_row_scale(
-        LABELS, LSE, GRAD_CE, GRAD_LSE, row, IGNORE_INDEX
+    label, labeled, label_term, scale = _grad_row_scale(
+        LABELS, LSE, GRAD_CE, GRAD_LSE, row, IGNORE_INDEX, ATOMIC
     )
     grad_x = tl.div_rn(libdevice.exp(x - amax), softmax_sum) * scale
-    grad_x = grad_x + tl.where(labeled & (offs == label), -grad_ce, 0.0)
+    grad_x = grad_x + tl.where(labeled & (offs == label), label_term, 0.0)
     tl.store(GRAD_X + row * V + offs, grad_x.to(GRAD_X.dtype.element_ty), mask=mask)
 
 
@@ -472,6 +491,7 @@ def _backward_unaligned_kernel(
     V,
     base_shift,
     IGNORE_INDEX: tl.constexpr,
+    ATOMIC: tl.constexpr,
     UNROLL: tl.constexpr,
 ):
     """One program per row (32 warps): the softmax's sum, then the gradient."""
@@ -480,8 +500,8 @@ def _backward_unaligned_kernel(
     amax = tl.load(AMAX + row)
     shift = ((base_shift + row * V) % 4).to(tl.int32)
     softmax_sum = _softmax_sum32(x_row, V, amax, shift, UNROLL)
-    label, labeled, grad_ce, scale = _grad_row_scale(
-        LABELS, LSE, GRAD_CE, GRAD_LSE, row, IGNORE_INDEX
+    label, labeled, label_term, scale = _grad_row_scale(
+        LABELS, LSE, GRAD_CE, GRAD_LSE, row, IGNORE_INDEX, ATOMIC
     )
     offs = tl.arange(0, 4096)
     grad_row = GRAD_X + row * V
@@ -489,7 +509,7 @@ def _backward_unaligned_kernel(
         mask = c + offs < V
         x = tl.load(x_row + c + offs, mask=mask, other=0.0).to(tl.float32)
         grad_x = tl.div_rn(libdevice.exp(x - amax), softmax_sum) * scale
-        grad_x = grad_x + tl.where(labeled & (c + offs == label), -grad_ce, 0.0)
+        grad_x = grad_x + tl.where(labeled & (c + offs == label), label_term, 0.0)
         tl.store(grad_row + c + offs, grad_x.to(GRAD_X.dtype.element_ty), mask=mask)
 
 
@@ -625,6 +645,9 @@ def backward(
     grad_TV = torch.empty_like(pred_TV)
     grad_ce, grad_lse_T = grad_ce.contiguous(), grad_lse_T.contiguous()
     base_shift = _base_shift(pred_TV)
+    # Native's gather backward adds with atomics unless deterministic
+    # algorithms are on.
+    atomic = not torch.are_deterministic_algorithms_enabled()
     if vocab_size % 4 == 0 and base_shift == 0:
         # Launch shape only: tuned on GB300.
         block = 4096
@@ -639,6 +662,7 @@ def backward(
             grad_TV,
             vocab_size,
             IGNORE_INDEX=ignore_index,
+            ATOMIC=atomic,
             BLOCK=block,
             num_warps=4,
             **_OPTIONS,
@@ -655,6 +679,7 @@ def backward(
             vocab_size,
             base_shift,
             IGNORE_INDEX=ignore_index,
+            ATOMIC=atomic,
             UNROLL=1,
             num_warps=32,
             **_OPTIONS,
