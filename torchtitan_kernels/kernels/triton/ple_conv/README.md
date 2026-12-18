@@ -29,9 +29,8 @@ backward, plus small kernels:
   their sources skip the masks.
 - Backward:
   1. `grad_conv`: the same walk, recomputing the conv, then
-     `silu_backward`. It also writes the gated input's gradient, a copy of
-     the output gradient (a custom op can't return its input; native
-     returns the gradient tensor itself).
+     `silu_backward`. The gated input's gradient is the output gradient
+     itself, passed on as native does (`TritonOp`'s `("tangent", 0)`).
   2. `normed`'s gradient: a walk up the tokens with the next R rows of
      `grad_conv` in registers, rounding each tap's term and the taps' adds
      as native's `index_put` and autograd do.
@@ -104,17 +103,17 @@ at 4096 tokens, and that uncovered inputs run native.
 
 | Model | Dims | native fwd / bwd | torch.compile fwd / bwd | inductor_triton fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|---|
-| Qwen3.8 Flash Next 125B-A6B-text | C=10240 W=4 | 6396.3 / 8538.0 | 466.6 / 1801.7 | 454.1 / 1617.8 | 211.4 / 722.7 |
-| Qwen4 35B-A3B | C=8192 W=4 | 5146.8 / 6902.3 | 362.3 / 1962.7 | 364.7 / 1483.7 | 173.9 / 571.3 |
+| Qwen3.8 Flash Next 125B-A6B-text | C=10240 W=4 | 6390.8 / 8529.0 | 465.5 / 1775.2 | 453.8 / 1615.2 | 210.7 / 698.6 |
+| Qwen4 35B-A3B | C=8192 W=4 | 5148.2 / 6907.1 | 362.1 / 1961.3 | 362.9 / 1479.0 | 173.2 / 555.5 |
 
 Over both models at 4k to 256k tokens:
-- forward: 22.9x to 32.7x native's speed (geomean 29.3x), and 0.46x
+- forward: 23.2x to 32.7x native's speed (geomean 29.4x), and 0.46x
   `torch.compile`'s time (geomean, up to 0.60x at 4k tokens);
-- backward: 10.2x to 13.1x native's speed (geomean 11.9x), and 0.34x
-  `torch.compile`'s time (geomean, up to 0.48x at 4k tokens);
-- together: 13.1x to 17.6x native (geomean 15.9x), and 1.8x to 2.7x
-  `inductor_triton` (geomean 2.35x).
+- backward: 10.5x to 13.6x native's speed (geomean 12.3x), and 0.34x
+  `torch.compile`'s time (geomean, up to 0.47x at 4k tokens);
+- together: 13.4x to 18.0x native (geomean 16.3x), and 1.9x to 2.8x
+  `inductor_triton` (geomean 2.40x).
 
 The backward's largest kernels at 16k tokens and C = 10240 are
-`grad_conv` (313 us), the weight's column sums (228 us) and `normed`'s
+`grad_conv` (290 us), the weight's column sums (229 us) and `normed`'s
 gradient (167 us); the forward is 202 us.
