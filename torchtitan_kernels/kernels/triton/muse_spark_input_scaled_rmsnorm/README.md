@@ -33,8 +33,9 @@ The launch shape (rows per program, warps) never changes the bits.
 
 Contiguous bf16 `x_TD` `[T, D]` (any T >= 1) and `weight_D` `[D]`, with D a
 multiple of 8 up to 16384, and `x_TD` 16-byte aligned (native's RMSNorm takes
-another path otherwise). `gain_center` and `eps` are runtime arguments. Other
-inputs raise `ValueError`.
+another path otherwise). `gain_center` and `eps` are runtime arguments.
+`kernels.covers` checks these; the interface runs native on other inputs,
+which is bitwise with itself.
 
 ## Numerics
 

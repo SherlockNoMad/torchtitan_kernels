@@ -28,7 +28,8 @@ Backends:
       (``torch._native``). Bitwise with native on GB300 (sm_103) with torch
       2.17.0.dev20261215+cu132, nvidia-cutlass-dsl 4.8.1 and Triton 3.9.0;
       other builds or GPUs can change native's order (on H100, D = 8192
-      differs). Nothing checks the target at run time.
+      differs). Nothing checks the target at run time. Inputs the kernels
+      don't take run native.
 """
 
 import enum
@@ -40,6 +41,7 @@ from torchtitan_kernels.kernels.inductor_triton.muse_spark_input_scaled_rmsnorm 
     REGION as _INDUCTOR_TRITON_REGION,
 )
 from torchtitan_kernels.kernels.triton.muse_spark_input_scaled_rmsnorm import (
+    covers as _triton_covers,
     muse_spark_input_scaled_rmsnorm as _triton_muse_spark_input_scaled_rmsnorm,
 )
 
@@ -128,6 +130,12 @@ def muse_spark_input_scaled_rmsnorm(
         )
     _NUMERICS[backend].check()
     if backend == Backend.TRITON.value:
+        if not _triton_covers(x_TD, weight_D):
+            # Inputs the kernels don't take: native, which is bitwise with
+            # itself.
+            return native_muse_spark_input_scaled_rmsnorm(
+                x_TD, weight_D, gain_center=gain_center, eps=eps
+            )
         return _triton_muse_spark_input_scaled_rmsnorm(
             x_TD, weight_D, gain_center=gain_center, eps=eps
         )

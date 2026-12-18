@@ -151,19 +151,22 @@ def _backward_kernel(
         )
 
 
-def check_inputs(x_TD, weight_D):
-    """Raise ValueError for inputs these kernels don't cover."""
-    if x_TD.dtype != torch.bfloat16 or weight_D.dtype != torch.bfloat16:
-        raise ValueError(
-            "triton muse_spark_input_scaled_rmsnorm takes bf16 x and weight"
-        )
-    if x_TD.dim() != 2 or weight_D.shape != (x_TD.shape[1],):
-        raise ValueError("expected x [T, D] and weight [D]")
-    d = x_TD.shape[1]
-    if d % _VEC or d > 16384:
-        raise ValueError(f"D = {d}: needs a multiple of {_VEC}, at most 16384")
-    if not (x_TD.is_contiguous() and weight_D.is_contiguous()):
-        raise ValueError("expected contiguous x and weight")
+def covers(x_TD, weight_D) -> bool:
+    """Whether these kernels take the inputs: contiguous bf16 x [T, D] with
+    T >= 1, 16-byte aligned (native's RMSNorm takes another path otherwise),
+    and weight [D], with D a multiple of 8 up to 16384."""
+    return (
+        x_TD.dtype == torch.bfloat16
+        and weight_D.dtype == torch.bfloat16
+        and x_TD.dim() == 2
+        and weight_D.shape == (x_TD.shape[1],)
+        and x_TD.shape[1] % _VEC == 0
+        and x_TD.shape[1] <= 16384
+        and x_TD.shape[0] >= 1
+        and x_TD.is_contiguous()
+        and weight_D.is_contiguous()
+        and x_TD.storage_offset() % _VEC == 0
+    )
 
 
 def forward(
