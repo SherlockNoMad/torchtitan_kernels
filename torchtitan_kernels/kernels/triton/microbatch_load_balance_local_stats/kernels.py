@@ -200,7 +200,7 @@ def _forward_kernel(
     PART,
     num_rows,
     stride,
-    ctas_per_warp,
+    part_strides,
     eps,
     E: tl.constexpr,
     R: tl.constexpr,
@@ -242,10 +242,10 @@ def _forward_kernel(
     cols = tl.arange(0, R * C)
     cmask2 = cols < E
     c0, c1, c2, c3 = _split4(acc_c, R, BH, C)
-    store_partials(PART, c0, c1, c2, c3, z, cols, cmask2, E, ctas_per_warp, BH, R * C)
+    store_partials(PART, c0, c1, c2, c3, z, cols, cmask2, part_strides, BH, R * C)
     p0, p1, p2, p3 = _split4(acc_p, R, BH, C)
     store_partials(
-        PART + E * BH * ctas_per_warp,
+        PART + part_strides[0],
         p0,
         p1,
         p2,
@@ -253,8 +253,7 @@ def _forward_kernel(
         z,
         cols,
         cmask2,
-        E,
-        ctas_per_warp,
+        part_strides,
         BH,
         R * C,
     )
@@ -266,7 +265,7 @@ def _final_kernel(
     COUNTS,
     PROB_SUMS,
     ctas,
-    ctas_per_warp,
+    part_strides,
     E: tl.constexpr,
     BH: tl.constexpr,
     CB: tl.constexpr,
@@ -280,11 +279,11 @@ def _final_kernel(
     cmask = cols < E
     which = tl.program_id(1)
     s = combine_partials(
-        PART + which * E * BH * ctas_per_warp,
+        PART + which * part_strides[0],
         ctas,
-        ctas_per_warp,
         cols,
         cmask,
+        part_strides,
         BH,
         CB,
         UNROLL,
@@ -383,7 +382,7 @@ def forward(scores_TE, routing_map_TE, padding_mask_T):
             part,
             n,
             stride,
-            part.shape[-1],
+            part.stride(),
             EPS,
             E=num_experts,
             R=r,
@@ -401,7 +400,7 @@ def forward(scores_TE, routing_map_TE, padding_mask_T):
             counts_E,
             prob_sums_E,
             ctas,
-            part.shape[-1],
+            part.stride(),
             E=num_experts,
             BH=height,
             CB=cb,
