@@ -12,6 +12,7 @@ See README.md for the kernels, their numerics and the target they hold on.
 import torch
 
 from torchtitan_kernels.kernels.triton.muse_spark_attention_output import kernels
+from torchtitan_kernels.kernels.triton.muse_spark_attention_output.kernels import covers
 from torchtitan_kernels.kernels.triton.runtime import TritonOp
 
 
@@ -82,8 +83,13 @@ def muse_spark_attention_output(
     norm_eps: float,
 ) -> torch.Tensor:
     """``rms_norm(output_TNH).reshape(T, N * H) * sigmoid(output_gate_TO)``;
-    raises ``ValueError`` for inputs the kernels don't take."""
-    kernels.check_inputs(output_TNH, output_gate_TO)
+    raises ``ValueError`` for inputs the kernels don't take (``covers``)."""
+    if not covers(output_TNH, output_gate_TO):
+        raise ValueError(
+            "triton muse_spark_attention_output takes bf16 output_TNH [T, N, H] "
+            "with T, N >= 1, contiguous heads, H a multiple of 8, 16-byte aligned "
+            "if contiguous, and a contiguous bf16 gate [T, N * H] or None"
+        )
     if output_gate_TO is None:
         (out_TO,) = _UNGATED_OP(output_TNH, norm_eps=norm_eps)
     else:

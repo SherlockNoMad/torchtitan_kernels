@@ -8,6 +8,7 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
@@ -69,15 +70,57 @@ class TestMuseSparkAttentionOutput(OpContract, unittest.TestCase):
             [output_TNH.transpose(1, 2), output_gate_TO],
             [output_TNH[..., :32], output_gate_TO[:, ::2]],  # another head dim
         ]
-        if backend == "triton":
-            # A contiguous output_TNH 8 bytes past alignment.
-            num_tokens, num_heads, head_dim = output_TNH.shape
-            numel = (num_tokens - 1) * num_heads * head_dim
-            unaligned_TNH = output_TNH.flatten()[4 : 4 + numel]
-            unsupported.append(
-                [unaligned_TNH.view(-1, num_heads, head_dim), output_gate_TO[1:]]
-            )
+        if backend == "triton":  # runs native on inputs its kernels don't take
+            return []
         return unsupported
+
+    def test_triton_falls_back_to_native(self):
+        # The model shapes run the kernels; inputs they don't take run native,
+        # through the triton backend too.
+        (output_TNH, output_gate_TO), (tangent_TO,) = self.make_inputs(CASES[0])
+        # A contiguous output_TNH 8 bytes past alignment.
+        num_tokens, num_heads, head_dim = output_TNH.shape
+        numel = (num_tokens - 1) * num_heads * head_dim
+        unaligned_TNH = output_TNH.flatten()[4 : 4 + numel]
+        native = op.native_muse_spark_attention_output
+        kw = self.scalars(CASES[0])
+        for name, primals, tangents, uses_native in [
+            ("model case", [output_TNH, output_gate_TO], [tangent_TO], False),
+            (
+                "fp32",
+                [output_TNH.float(), output_gate_TO.float()],
+                [tangent_TO.float()],
+                True,
+            ),
+            (
+                "strided head dim",
+                [output_TNH.transpose(1, 2), output_gate_TO],
+                [tangent_TO],
+                True,
+            ),
+            (
+                "strided gate",
+                [output_TNH[..., : head_dim // 2], output_gate_TO[:, ::2]],
+                [tangent_TO[:, ::2]],
+                True,
+            ),
+            (
+                "8-byte offset",
+                [unaligned_TNH.view(-1, num_heads, head_dim), output_gate_TO[1:]],
+                [tangent_TO[1:]],
+                True,
+            ),
+        ]:
+            with self.subTest(name), mock.patch.object(
+                op, "native_muse_spark_attention_output", wraps=native
+            ) as spy:
+                got = forward_backward(
+                    self._op, primals, tangents, backend="triton", **kw
+                )
+                self.assertEqual(spy.called, uses_native)
+                self.assert_bitwise(
+                    got, forward_backward(native, primals, tangents, **kw)
+                )
 
     def test_int64_indexing(self):
         # Shapes only: meta tensors at 1M tokens. 2^31 elements or more

@@ -180,31 +180,30 @@ def _backward_kernel(
         )
 
 
-def check_inputs(output_TNH: torch.Tensor, output_gate_TO: torch.Tensor | None) -> None:
-    """Raise ValueError for inputs these kernels don't cover."""
+def covers(output_TNH: torch.Tensor, output_gate_TO: torch.Tensor | None) -> bool:
+    """Whether these kernels take the inputs: bf16 output_TNH [T, N, H] with
+    T, N >= 1 and each head contiguous, H a multiple of 8 up to
+    _MAX_HEAD_DIM, 16-byte aligned if contiguous (native's RMSNorm takes
+    another path otherwise), and a contiguous bf16 gate [T, N * H] or None."""
     if output_TNH.dtype != torch.bfloat16 or output_TNH.dim() != 3:
-        raise ValueError("triton muse_spark_attention_output takes bf16 [T, N, H]")
+        return False
     t, n, h = output_TNH.shape
-    if h % _VEC or h > _MAX_HEAD_DIM or output_TNH.stride(2) != 1:
-        raise ValueError(
-            f"H = {h} with stride {output_TNH.stride(2)}: needs a multiple of "
-            f"{_VEC}, at most {_MAX_HEAD_DIM}, contiguous within a head"
+    return (
+        h % _VEC == 0
+        and h <= _MAX_HEAD_DIM
+        and output_TNH.stride(2) == 1
+        and t >= 1
+        and n >= 1
+        and not (output_TNH.is_contiguous() and output_TNH.storage_offset() % _VEC)
+        and (
+            output_gate_TO is None
+            or (
+                output_gate_TO.dtype == torch.bfloat16
+                and output_gate_TO.shape == (t, n * h)
+                and output_gate_TO.is_contiguous()
+            )
         )
-    if t < 1 or n < 1:
-        raise ValueError("triton muse_spark_attention_output takes T, N >= 1")
-    # Native's RMSNorm takes another path for a contiguous input that isn't
-    # 16-byte aligned, which these kernels don't follow.
-    if output_TNH.is_contiguous() and output_TNH.storage_offset() % _VEC:
-        raise ValueError(
-            "triton muse_spark_attention_output takes a contiguous output_TNH "
-            f"16-byte aligned, got storage offset {output_TNH.storage_offset()}"
-        )
-    if output_gate_TO is not None and (
-        output_gate_TO.dtype != torch.bfloat16
-        or output_gate_TO.shape != (t, n * h)
-        or not output_gate_TO.is_contiguous()
-    ):
-        raise ValueError("expected a contiguous bf16 gate [T, N * H]")
+    )
 
 
 def _launch(lanes: int, lanes_per_program: int, lanes_per_warp: int) -> tuple[int, int]:

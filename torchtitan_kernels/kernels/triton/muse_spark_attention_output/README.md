@@ -39,7 +39,8 @@ bf16 `output_TNH` `[T, N, H]` (T, N >= 1) with each head contiguous (token-
 or head-major), and either a contiguous bf16 `output_gate_TO` `[T, N * H]` or
 None. H must be a multiple of 8 up to 16384. A contiguous `output_TNH` must be
 16-byte aligned, since native's RMSNorm takes another path for unaligned
-inputs. `norm_eps` is a runtime argument. Other inputs raise `ValueError`.
+inputs. `norm_eps` is a runtime argument. `kernels.covers` checks these; the
+interface runs native on other inputs, which is bitwise with itself.
 
 ## Numerics
 
