@@ -65,12 +65,28 @@ class TestTritonOp(unittest.TestCase):
         grad_x, grad_y = torch.autograd.grad(out, (x, y), tangent)
         self.assertEqual(grad_x.data_ptr(), tangent.data_ptr())
         self.assertTrue(torch.equal(grad_y, 2 * tangent))
-        compiled = torch.compile(
-            lambda x, y: _ADD_TWICE(x, y)[0], backend="aot_eager", fullgraph=True
-        )
-        grads = torch.autograd.grad(compiled(x, y), (x, y), tangent)
-        self.assertTrue(torch.equal(grads[0], tangent))
-        self.assertTrue(torch.equal(grads[1], 2 * tangent))
+        for backend in ("aot_eager", "inductor"):
+            with self.subTest(backend=backend):
+                torch._dynamo.reset()
+                compiled = torch.compile(
+                    lambda x, y: _ADD_TWICE(x, y)[0], backend=backend, fullgraph=True
+                )
+                grads = torch.autograd.grad(compiled(x, y), (x, y), tangent)
+                self.assertTrue(torch.equal(grads[0], tangent))
+                self.assertTrue(torch.equal(grads[1], 2 * tangent))
+
+    def test_bad_tangent_gradient_raises(self):
+        for bad in [("tangnet", 0), ("tangent", 1), ("tangent", -1), ("tangent",)]:
+            with self.subTest(grads=bad), self.assertRaises(ValueError):
+                TritonOp(
+                    "test_bad_tangent_gradient",
+                    forward=_forward,
+                    forward_fake=_forward_fake,
+                    backward=_backward,
+                    backward_fake=_backward_fake,
+                    num_outputs=1,
+                    grads=(bad, 0),
+                )
 
 
 if __name__ == "__main__":
