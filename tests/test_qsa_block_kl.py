@@ -60,6 +60,9 @@ class TestQsaBlockKl(OpContract, unittest.TestCase):
         native = op.native_qsa_block_kl
         for case, uses_native in [
             (CASES[0], False),
+            # The fewest slots whose sum takes more than 1024 CTAs (1025): the
+            # last CTA's threads each add three CTAs' sums.
+            ((262160, {"B": 512}), False),
             ((129, {"B": 384}), True),
             ((129, {"B": 100}), True),
         ]:

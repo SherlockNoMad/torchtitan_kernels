@@ -29,7 +29,8 @@ reproduce its orders:
   element e of the 16-byte vectors ``z * 512 + x + k * 512 * ctas`` into its
   accumulator e (from +0), chains its 4 accumulators, the CTA's threads
   combine by a halving tree, and the last CTA to finish adds the CTAs' sums
-  (thread x takes CTAs x and x + 512, then a halving tree).
+  (thread x adds CTAs x, x + 512, x + 1024, .. in order, then a halving
+  tree).
 - The gradient is ``fma(-exp(log_q), S, -g * t)`` on used slots (native's
   multiply and subtraction contracted to one fma), 0 elsewhere.
 
@@ -321,15 +322,17 @@ def _forward_kernel(
             tl.store(LOSS + tl.arange(0, 1), cta_sum)
         else:
             tl.store(PART + z + tl.arange(0, 1), cta_sum)
-            # The last CTA adds the CTAs' sums: thread x takes x and x + 512.
+            # The last CTA adds the CTAs' sums: thread x adds CTAs x, x + 512,
+            # x + 1024, .. in order. Its first add, +0 + CTA x, is CTA x's sum.
             tl.debug_barrier()
             if tl.atomic_add(SEMAPHORES + ctas, 1, sem="acq_rel") == ctas - 1:
                 tl.store(SEMAPHORES + ctas, 0)
                 x = tl.arange(0, 512)
                 s = tl.load(PART + x, mask=x < ctas, other=0.0, cache_modifier=".cg")
-                s += tl.load(
-                    PART + 512 + x, mask=x + 512 < ctas, other=0.0, cache_modifier=".cg"
-                )
+                for c in range(512, ctas, 512):
+                    s += tl.load(
+                        PART + c + x, mask=c + x < ctas, other=0.0, cache_modifier=".cg"
+                    )
                 tl.store(
                     LOSS + tl.arange(0, 1), _halve(tl.reshape(s, [1, 512]), 1, 512)
                 )
@@ -462,12 +465,15 @@ _SEMAPHORES: dict[tuple[torch.device, int], torch.Tensor] = {}
 
 def _semaphores(device: torch.device) -> torch.Tensor:
     """The fused forward's counters, zero between launches (the kernel resets
-    them): one buffer per device and stream, as launches on one stream don't
-    overlap. A CUDA graph captured before its stream has one zeroes its own
-    at each replay."""
+    them): one per sum CTA plus the last CTA's, for the most CTAs a fused
+    launch takes (``_FUSED_MAX_VALUES`` slots). One buffer per device and
+    stream, as launches on one stream don't overlap; a zeroed buffer per
+    launch would cost a memset, 2 us at 4k tokens. A CUDA graph captured
+    before its stream has one zeroes its own at each replay."""
     key = (device, torch.cuda.current_stream(device).cuda_stream)
     if key not in _SEMAPHORES:
-        counters = torch.zeros(1025, device=device, dtype=torch.int32)
+        size = full_sum_ctas(_FUSED_MAX_VALUES, device) + 1
+        counters = torch.zeros(size, device=device, dtype=torch.int32)
         if torch.cuda.is_current_stream_capturing():
             return counters
         _SEMAPHORES[key] = counters
@@ -500,6 +506,8 @@ def forward(scores_QB, teacher_QB):
         # The same ATen sum over every slot as native's.
         return out_QB.sum(), stats_Q4
     ctas = full_sum_ctas(n, scores_QB.device)
+    semaphores = _semaphores(scores_QB.device)
+    assert ctas < semaphores.numel(), (ctas, semaphores.numel())
     loss = torch.empty((), **f32)
     parts = torch.empty(ctas * _BLOCK.value, **f32)
     part = torch.empty(ctas, **f32)
@@ -513,7 +521,7 @@ def forward(scores_QB, teacher_QB):
         parts,
         part,
         loss,
-        _semaphores(scores_QB.device),
+        semaphores,
         num_tokens,
         triton.cdiv(n, _BLOCK.value),
         ctas,
