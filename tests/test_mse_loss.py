@@ -71,6 +71,9 @@ class TestMseLoss(OpContract, unittest.TestCase):
         for name, (primals, case_tangents), uses_native in [
             ("model case", self.make_inputs(CASES[0]), False),
             ("2048 elements", self.make_inputs((1, 32, {"C": 64})), False),
+            # The fewest elements with more than 1024 CTAs (1025): the last
+            # CTA's threads each add three CTAs' sums.
+            ("1025 CTAs", self.make_inputs((1, 2**21 + 32, {"C": 64})), False),
             ("1984 elements", self.make_inputs((1, 31, {"C": 64})), True),
             ("fp32", ([pred_BLC.float(), labels_BLC.float()], tangents), True),
             (

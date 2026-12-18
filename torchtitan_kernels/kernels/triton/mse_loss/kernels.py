@@ -20,8 +20,9 @@ depends only on N and the GPU (``full_sum_ctas``):
 - A CTA's 512 threads combine by a halving tree (``s[x] + s[x + 256]``,
   then 128, .., 1).
 - With several CTAs (once a thread would read 256 values or more), each
-  stores its sum, and the last CTA to finish adds them: thread ``x`` takes
-  CTAs ``x`` and ``x + 512``, then the same halving tree.
+  stores its sum, and the last CTA to finish adds them: thread ``x`` adds
+  CTAs ``x, x + 512, x + 1024, ...`` in order (from +0), then the same
+  halving tree.
 
 These kernels compute the squared errors from the bf16 inputs where they
 sum them: program z is CTA z and visits its vectors as 2048-value blocks
@@ -88,10 +89,13 @@ def _sum_kernel(PRED, LABELS, OUT, N, ctas, UNROLL: tl.constexpr):
 
 @triton.jit
 def _combine_kernel(PART, OUT, ctas):
-    # The last CTA's sum of the CTAs': thread x adds CTAs x and x + 512.
+    # The last CTA's sum of the CTAs': thread x adds CTAs x, x + 512,
+    # x + 1024, ... in order. Its first add, +0 + CTA x, is CTA x's sum (a sum
+    # of squares, never -0).
     x = tl.arange(0, 512)
     s = tl.load(PART + x, mask=x < ctas, other=0.0)
-    s += tl.load(PART + 512 + x, mask=x + 512 < ctas, other=0.0)
+    for c in range(512, ctas, 512):
+        s += tl.load(PART + c + x, mask=c + x < ctas, other=0.0)
     tl.store(OUT + tl.arange(0, 1), warp_tree(tl.reshape(s, [512, 1]), 512, 1))
 
 

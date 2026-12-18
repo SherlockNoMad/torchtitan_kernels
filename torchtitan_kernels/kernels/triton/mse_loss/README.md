@@ -21,9 +21,10 @@ docstring spells it out): 512-thread CTAs, each thread adding the 16-byte
 vectors `z * 512 + x + k * 512 * ctas` into 4 accumulators, then
 `((a0 + a1) + a2) + a3` and a halving tree over the CTA's 512 threads. Once
 a thread would hold 256 values or more, ATen splits the vector over
-`full_sum_ctas(N)` CTAs (from N and the SM count, up to 4 CTAs per SM), and
-its last CTA adds the CTAs' sums: thread x takes CTAs x and x + 512, then the
-same tree. The order reuses `row_sum_order.lane_chain` and
+`full_sum_ctas(N)` CTAs (from N and the SM count: up to 4 CTAs per SM, and
+more once a thread would still hold over 256 values, up to 4096 at N =
+2^29), and its last CTA adds the CTAs' sums: thread x adds CTAs x, x + 512,
+x + 1024, ... in order, then the same tree. The order reuses `row_sum_order.lane_chain` and
 `column_sum_order.warp_tree`; the CTA count stays in this op until a second
 op needs ATen's full reduction. No fma contraction; the launch shapes don't
 change the bits.
@@ -52,7 +53,9 @@ Verified bitwise against native on that target (the loss and the gradient):
 `[B, L, 64]` with (B, L) in {(1, 32), (3, 129), (7, 291), (8, 256),
 (16, 256), (32, 256), (64, 256), (256, 256), (300, 256), (1024, 256)}, plus
 `[5, 1000, 68]` and `[2, 3, 1364]`: 1 to 608 CTAs, with normal, wide-range
-(scaled by 2^-20 to 2^19) and mostly-zero squared errors, 1 seed each.
+(scaled by 2^-20 to 2^19) and mostly-zero squared errors, 1 seed each; and
+`[1, L, 64]` with L in {2^21, 2^21 + 32, 3 x 2^20, 2^23}: 1024, 1025, 1536 and
+4096 CTAs (N = 2^29, the kernels' limit), normal and wide-range.
 
 `tests/test_mse_loss.py` checks each claim at the test cases and every model
 at 4096 tokens.
