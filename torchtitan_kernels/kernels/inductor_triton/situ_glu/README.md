@@ -19,17 +19,17 @@ linear_beta=None` (`recipe.UNBOUNDED_UP_SCALARS`). Other values, or ints, raise
 
 ## Specializations
 
-Each is compiled with every dim symbolic, so it runs any token count and
-hidden dim:
+Each is compiled with every dim symbolic and int64 indexing
+(`avoid_32bit_indexing_guards`), so it runs any token count and hidden dim,
+past 2^31 elements included:
 
 | Name | `gate_up_T2F` | Scalars | Used by |
 |---|---|---|---|
-| `bf16` | contiguous `[T, 2, F]` (w13's output), every tensor under 2^31 elements | `KIMI_SCALARS` | Kimi K3, Kimi K3.1, Inkling 2 |
-| `bf16_int64_indexing` | the same, larger (int64 indexing); compiled where the `[T, F]` output reaches 2^31 elements | `KIMI_SCALARS` | the dense FFNs from 64k tokens |
-| `bf16_unbounded_up` | contiguous `[T, 2, F]`, every tensor under 2^31 elements | `UNBOUNDED_UP_SCALARS` | no flavor (tests) |
+| `bf16` | contiguous `[T, 2, F]` (w13's output), any size | `KIMI_SCALARS` | Kimi K3, Kimi K3.1, Inkling 2 (the dense FFNs pass 2^31 elements from 31,776 tokens per rank) |
+| `bf16_unbounded_up` | contiguous `[T, 2, F]`, any size | `UNBOUNDED_UP_SCALARS` | no flavor (tests) |
 
-Other dtypes or layouts, `T < 2` or `F < 2` (Inductor compiles a symbolic size
-as at least 2), and `linear_beta=None` past 2^31 elements raise `ValueError`.
+Other dtypes or layouts, and `T < 2` or `F < 2` (Inductor compiles a symbolic
+size as at least 2), raise `ValueError`.
 
 ## Numerics
 
