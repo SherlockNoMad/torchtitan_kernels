@@ -55,7 +55,12 @@ along a symbolic row; a key ``(input index, "stride", dim)`` makes it a
 stride, e.g. a view's row stride; default none) and
 ``DECOMPOSITIONS`` (aten op ->
 decomposition, on top of Inductor's and ``_SCALAR_DECOMPOSITIONS``, e.g. to
-round as an eager kernel does; default none). A case is ``make_primals``
+round as an eager kernel does; default none) and ``REDUCTION_ORDER``
+(``"inductor"``, the default, or ``"aten"``: every reduction is a row
+reduction over a static size that adds in the order ATen's CUDA reduction
+does at 16 rows or more, launched in ATen's layout, tuned only over knobs
+that keep that order, and checked against native instead of the compiled
+reference, on several draws; see ``_make_aten_order``). A case is ``make_primals``
 kwargs, plus ``scalars``, the reference's keyword arguments, if it takes any
 (e.g. ``scalars={"alpha": 1.702, "limit": 7.0}``).
 
@@ -111,6 +116,7 @@ from torch._inductor.runtime import triton_helpers
 from torch._inductor.runtime.triton_heuristics import CachingAutotuner
 from torch._inductor.utils import run_and_get_code
 from torch.fx.experimental.symbolic_shapes import ShapeEnv
+from torch.utils._python_dispatch import TorchDispatchMode
 from torch.utils._sympy.printers import PythonPrinter
 from triton.language.extra import libdevice
 
@@ -705,6 +711,324 @@ def _reinterpret_view(expr: str) -> tuple[str, tuple, tuple, int | str] | None:
     )
 
 
+# ---------------------------------------------------------------------------
+# REDUCTION_ORDER "aten": row reductions that add in ATen's order.
+# ---------------------------------------------------------------------------
+
+# ATen's CUDA reduction (Reduce.cuh) of a contiguous row of N elements, at 16
+# rows or more (setReduceConfig): a row has 32 lanes (one warp; a block holds 16
+# rows), or 512 (16 warps) once ceil(N / 32) >= 256. Rows of 128 elements or
+# more load vectors of 16 bytes (VEC = 4 fp32 or 8 bf16/fp16 values), keeping
+# one accumulator per vector element: lane x of a row reads vectors x,
+# x + lanes, x + 2 * lanes, ..., and at the end adds its VEC accumulators in a
+# chain, ((a0 + a1) + a2) + a3; then the lanes combine in a tree. Shorter rows
+# aren't vectorized (VEC 1). A looped Triton reduction with R0_BLOCK =
+# lanes * VEC, one warp per row, adds in the same order, except that tl.sum
+# adds a thread's VEC elements as a tree; aten_order_sum_vec{VEC} chains them.
+_ATEN_ROW_LANES = 32
+_ATEN_SPLIT_ROW_LANES = 512
+# setReduceConfig's max_values_per_thread: past it, 16 warps share a row.
+_ATEN_MAX_VALUES_PER_LANE = 256
+# setReduceConfig vectorizes a row of at least this many elements.
+_ATEN_MIN_VECTORIZED_ROW = 128
+_ATEN_VECTOR_BYTES = 16
+# Below 16 rows a block holds fewer rows and gives each more lanes; such
+# calls get no specialization (the caller runs native).
+_ATEN_MIN_ROWS = 16
+# A reduction over a strided dim of fewer than 256 elements: each thread adds
+# one output's elements into 4 accumulators in turn (Reduce.cuh's vt0), then
+# chains them; how many outputs a program or warp holds doesn't matter.
+_ATEN_ROUND_ROBIN = 4
+_ATEN_STRIDED_ROWS = (64, 128, 256, 512, 1024)
+_ATEN_STRIDED_WARPS = (4, 8)
+# Order-preserving knobs the tuner varies: rows per program (one warp each),
+# the epilogue loop's block (R0_BLOCK2) and the reduction loop's unroll factor.
+_ATEN_ROWS = (1, 2, 4, 8, 16)
+_ATEN_EPILOGUE_BLOCKS = (512, 1024, 2048, 4096)
+_ATEN_SPLIT_EPILOGUE_BLOCKS = (2048, 4096, 8192)
+_ATEN_UNROLLS = (1, 8)
+
+# Input seeds of the draws, besides generation's, that each specialization must
+# match native on: with ATen's layout before tuning, and with the tuned configs.
+_ATEN_VERIFY_SEEDS = (2, 4)
+
+_R0_LOOP = "for r0_offset in tl.range(0, r0_numel, R0_BLOCK):"
+_STATIC_R0_NUMEL = re.compile(r"^\s*r0_numel = (\d+)$", re.M)
+_ACCUMULATED_SUM = re.compile(r"^(\s*)(tmp\d+) = tl\.sum\((_tmp\d+), 1\)\[:, None\]$")
+_ACCUMULATOR_UPDATE = re.compile(r"^\s*_tmp\d+ = ")
+
+
+def _aten_order(recipe: ModuleType) -> bool:
+    """Whether ``recipe`` asks for row reductions in ATen's order."""
+    order = getattr(recipe, "REDUCTION_ORDER", "inductor")
+    if order not in ("inductor", "aten"):
+        raise SystemExit(f"REDUCTION_ORDER must be 'inductor' or 'aten', not {order!r}")
+    return order == "aten"
+
+
+def _aten_order_sum_src(vec: int) -> str:
+    """A ``@triton.jit`` helper: the row sums of an ``[XBLOCK, R0_BLOCK]``
+    accumulator, each lane's ``vec`` adjacent elements added in a chain, then
+    ``tl.sum`` across lanes."""
+    levels = vec.bit_length() - 1
+    lines = [
+        f"a = tl.reshape(acc, [acc.shape[0], acc.shape[1] // {vec}{', 2' * levels}])"
+    ]
+    parts: dict[int, str] = {}
+
+    def split(name: str, bit: int, position: int) -> None:
+        # tl.split takes the last dim, the lowest position bit left.
+        if bit == levels:
+            parts[position] = name
+            return
+        lines.append(f"{name}_0, {name}_1 = tl.split({name})")
+        split(f"{name}_0", bit + 1, position)
+        split(f"{name}_1", bit + 1, position + 2**bit)
+
+    split("a", 0, 0)
+    chain = parts[0]
+    for position in range(1, vec):
+        chain = f"({chain} + {parts[position]})"
+    body = "".join(f"    {line}\n" for line in [*lines, f"return tl.sum({chain}, 1)"])
+    return (
+        "# TODO: a workaround for Triton's missing sequential in-thread reduction\n"
+        "# ordering (tl.sum adds a thread's elements as a tree; no upstream issue\n"
+        "# yet): chain each lane's elements as ATen does, then sum across lanes.\n"
+        f"@triton.jit\ndef aten_order_sum_vec{vec}(acc):\n{body.rstrip()}"
+    )
+
+
+class _EagerReductions(TorchDispatchMode):
+    """Records the sums and means an eager run dispatches: ``found`` maps a
+    reduced size to the (input element size, whether it reduces the input's
+    contiguous last dims, output dtype) of each reduction over that many
+    elements."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.found: dict[int, set[tuple[int, bool, torch.dtype]]] = {}
+
+    def __torch_dispatch__(
+        self, func: Any, types: Any, args: Any = (), kwargs: Any = None
+    ) -> Any:
+        out = func(*args, **(kwargs or {}))
+        if func in (torch.ops.aten.sum.dim_IntList, torch.ops.aten.mean.dim):
+            x, dims = args[0], args[1]
+            dims = sorted(range(x.dim()) if not dims else {d % x.dim() for d in dims})
+            size = math.prod(x.shape[d] for d in dims)
+            inner = dims == list(range(x.dim() - len(dims), x.dim())) and all(
+                x.stride(d) == math.prod(x.shape[d + 1 :]) for d in dims
+            )
+            self.found.setdefault(size, set()).add((x.element_size(), inner, out.dtype))
+        return out
+
+
+def _make_aten_order(
+    kernel: dict[str, Any], eager: dict[int, set[tuple[int, bool, torch.dtype]]]
+) -> None:
+    """Rewrite ``kernel`` (a looped row reduction over a static size) to add in
+    ATen's order, and set ATen's launch layout (one row per warp). ``eager``:
+    ``_EagerReductions.found`` from native's run, which tells the dtype and
+    layout ATen reduced each size in."""
+    name, src = kernel["name"], kernel["src"]
+    if kernel["kind"] != "reduction" or set(kernel["launch"]["constexprs"]) != {
+        "XBLOCK",
+        "R0_BLOCK",
+    }:
+        raise _Unsupported(
+            f"{name}: a {kernel['kind']} kernel; REDUCTION_ORDER 'aten' takes looped "
+            "row reductions (INDUCTOR_CONFIG triton.persistent_reductions False, "
+            "no mix-order reduction)"
+        )
+    numel = _STATIC_R0_NUMEL.search(src)
+    if numel is None:
+        raise _Unsupported(
+            f"{name}: reduces over a dynamic dim (a sum over tokens, such as a "
+            "weight gradient); ATen's order there changes with the size, so the "
+            "interface computes it natively"
+        )
+    size = int(numel.group(1))
+    layouts = eager.get(size, set())
+    if len(layouts) != 1:
+        raise _Unsupported(
+            f"{name}: native runs {len(layouts)} kinds of reduction over {size} "
+            "elements; their ATen layout can't be told apart"
+        )
+    ((itemsize, inner, out_dtype),) = layouts
+    if not inner:
+        if size >= _ATEN_MAX_VALUES_PER_LANE:
+            raise _Unsupported(f"{name}: native splits a strided dim of {size}")
+        # One thread per output (lanes 1), at any number of outputs.
+        vec, lanes, min_rows = _ATEN_ROUND_ROBIN, 1, 1
+    else:
+        vec = _ATEN_VECTOR_BYTES // itemsize
+        if size < _ATEN_MIN_VECTORIZED_ROW:
+            vec = 1
+        elif size % vec:
+            raise _Unsupported(
+                f"{name}: rows of {size} x {itemsize} bytes aren't whole 16-byte "
+                "vectors, which ATen shifts per row; leave them to native"
+            )
+        lanes, min_rows = _ATEN_ROW_LANES, _ATEN_MIN_ROWS
+        if -(-size // _ATEN_ROW_LANES) >= _ATEN_MAX_VALUES_PER_LANE:
+            lanes = _ATEN_SPLIT_ROW_LANES
+            if -(-size // _ATEN_SPLIT_ROW_LANES) >= _ATEN_MAX_VALUES_PER_LANE:
+                # ATen also splits such a row across CTAs while its blocks
+                # don't fill the GPU: rows <= SMs x (max threads per SM / 512).
+                device = torch.cuda.get_device_properties(torch.cuda.current_device())
+                blocks_per_sm = device.max_threads_per_multi_processor // lanes
+                min_rows = device.multi_processor_count * blocks_per_sm + 1
+        if size < lanes:
+            raise _Unsupported(f"{name}: rows of {size} use fewer than 32 lanes")
+    r0_block = lanes * vec
+    lines = src.split("\n")
+    sums = [i for i, line in enumerate(lines) if _ACCUMULATED_SUM.match(line)]
+    accumulators = [_ACCUMULATED_SUM.match(lines[i]).group(3) for i in sums]
+    if not sums or any(
+        f"{a} = tl.full([XBLOCK, R0_BLOCK], 0, tl.float32)" not in src
+        for a in accumulators
+    ):
+        raise _Unsupported(f"{name}: not a sum of fp32 accumulators")
+    for i in sums:
+        indent, out, acc = _ACCUMULATED_SUM.match(lines[i]).groups()
+        if vec > 1:
+            lines[i] = f"{indent}{out} = aten_order_sum_vec{vec}({acc})[:, None]"
+        if out_dtype in (torch.bfloat16, torch.float16):
+            # Eager's sum returns bf16 (fp16); strict_pointwise keeps a fused
+            # sum in fp32 for its consumers.
+            low = "tl.bfloat16" if out_dtype == torch.bfloat16 else "tl.float16"
+            lines = [
+                re.sub(
+                    rf"^(\s*tmp\d+) = {out}\.to\(tl\.float32\)$",
+                    rf"\1 = {out}.to({low}).to(tl.float32)",
+                    line,
+                )
+                for line in lines
+            ]
+    # Each loop over the row: one that accumulates gets unrolled (its adds stay
+    # in order); one after the last sum (the epilogue, which only reads the
+    # sums) gets its own block, R0_BLOCK2.
+    epilogue = False
+    for start in reversed(range(len(lines))):
+        header = lines[start]
+        if header.strip() != _R0_LOOP:
+            continue
+        indent = header[: len(header) - len(header.lstrip())]
+        end = start + 1
+        while end < len(lines) and (
+            not lines[end].strip() or lines[end].startswith(indent + " ")
+        ):
+            end += 1
+        body = lines[start + 1 : end]
+        if any(_ACCUMULATOR_UPDATE.match(line) for line in body):
+            lines[start] = header.replace(
+                "R0_BLOCK):", "R0_BLOCK, loop_unroll_factor=UNROLL):"
+            )
+        elif start > sums[-1]:
+            epilogue = True
+            renamed = [
+                re.sub(
+                    r"\br0_base\b", "r0_base2", re.sub(r"\bR0_BLOCK\b", "R0_BLOCK2", s)
+                )
+                for s in lines[start:end]
+            ]
+            lines[start:end] = [
+                f"{indent}r0_base2 = tl.arange(0, R0_BLOCK2)[None, :]",
+                *renamed,
+            ]
+    params = "R0_BLOCK : tl.constexpr, UNROLL : tl.constexpr"
+    if epilogue:
+        params = (
+            "R0_BLOCK : tl.constexpr, R0_BLOCK2 : tl.constexpr, UNROLL : tl.constexpr"
+        )
+    signature = "R0_BLOCK : tl.constexpr):"
+    if signature not in lines[0]:
+        raise _Unsupported(f"{name}: unexpected signature {lines[0]}")
+    lines[0] = lines[0].replace(signature, f"{params}):")
+    kernel["src"] = "\n".join(lines)
+    kernel["aten_order"] = {
+        "size": size,
+        "lanes": lanes,
+        "epilogue": epilogue,
+        "min_rows": min_rows,
+    }
+    strided = lanes == 1
+    kernel["launch"]["num_warps"] = (
+        _ATEN_STRIDED_WARPS[0] if strided else max(1, lanes // 32)
+    )
+    kernel["launch"]["num_stages"] = 1
+    kernel["launch"]["constexprs"] = {
+        "XBLOCK": _ATEN_STRIDED_ROWS[0] if strided else 1,
+        "R0_BLOCK": r0_block,
+        **({"R0_BLOCK2": r0_block} if epilogue else {}),
+        "UNROLL": 1,
+    }
+
+
+def _kernel_xnumel(graph: _Graph, kernel: dict[str, Any]) -> str:
+    """The expression ``graph``'s wrapper passes ``kernel`` as ``xnumel``."""
+    params = [a.arg for a in ast.parse(kernel["src"]).body[0].args.args]
+    calls = [
+        node
+        for stmt in graph.body
+        for node in ast.walk(stmt)
+        if isinstance(node, ast.Call)
+        and ast.unparse(node.func) == f"{kernel['name']}.run"
+    ]
+    if len(calls) != 1:
+        raise _Unsupported(f"{kernel['name']}: launched {len(calls)} times")
+    xnumel = calls[0].args[params.index("xnumel")]
+    # Inductor may name it first (``{kernel}_xnumel = 4*s33``).
+    assigned = {
+        stmt.targets[0].id: stmt.value
+        for stmt in graph.body
+        if isinstance(stmt, ast.Assign) and isinstance(stmt.targets[0], ast.Name)
+    }
+    if isinstance(xnumel, ast.Name) and xnumel.id in assigned:
+        xnumel = assigned[xnumel.id]
+    return ast.unparse(xnumel)
+
+
+def _aten_order_candidates(kernel: dict[str, Any]) -> list[dict[str, int]]:
+    """``kernel``'s launch configs that keep ATen's order (as set by
+    ``_make_aten_order``, first)."""
+    config = _launch_config_of(kernel["launch"])
+    layout = kernel["aten_order"]
+    split = layout["lanes"] == _ATEN_SPLIT_ROW_LANES
+    strided = layout["lanes"] == 1
+    # (rows per program, warps): a warp per row, a row's 16 warps, or for a
+    # strided dim any.
+    if strided:
+        tiles = [(r, w) for r in _ATEN_STRIDED_ROWS for w in _ATEN_STRIDED_WARPS]
+    elif split:
+        tiles = [(1, config["num_warps"])]
+    else:
+        tiles = [(r, r) for r in _ATEN_ROWS]
+    blocks = [None]
+    if layout["epilogue"]:
+        whole_row = 1 << (layout["size"] - 1).bit_length()
+        blocks = [
+            b
+            for b in (_ATEN_SPLIT_EPILOGUE_BLOCKS if split else _ATEN_EPILOGUE_BLOCKS)
+            if b <= whole_row
+        ] or [config["R0_BLOCK"]]
+    found = [config]
+    for r, warps in tiles:
+        for block in blocks:
+            for unroll in _ATEN_UNROLLS:
+                candidate = {
+                    "num_warps": warps,
+                    "num_stages": 1,
+                    "XBLOCK": r,
+                    "R0_BLOCK": config["R0_BLOCK"],
+                    **({} if block is None else {"R0_BLOCK2": block}),
+                    "UNROLL": unroll,
+                }
+                if candidate not in found:
+                    found.append(candidate)
+    return found
+
+
 # A use in Inductor's kernels of a helper from triton_helpers.
 _TRITON_HELPER = re.compile(r"\btriton_helpers\.(\w+)")
 
@@ -958,6 +1282,11 @@ def _render(
             *_copy_triton_helpers(
                 {n for k in kernels for n in _TRITON_HELPER.findall(k)}
             ),
+            *(
+                _aten_order_sum_src(vec)
+                for vec in (4, 8)
+                if any(f"aten_order_sum_vec{vec}(" in k for k in kernels)
+            ),
             *(_TRITON_HELPER.sub(r"triton_helpers_\1", k) for k in kernels),
             "\n".join(fwd),
             *(["\n".join(bwd)] if bwd else []),
@@ -1001,6 +1330,19 @@ def _render(
     for (index, dim), size in min_sizes.items():
         if (guard := f"{inputs[index][0][dim]} >= {size}") not in guards:
             guards.append(guard)
+    # A row reduction in ATen's order matches ATen from its minimum row count
+    # up (_make_aten_order); fewer rows get no specialization.
+    for graph in [forward] + ([] if backward is None else [backward]):
+        for kernel in graph.kernels:
+            if "aten_order" not in kernel:
+                continue
+            rows = _kernel_xnumel(graph, kernel)
+            names = {n.id for n in ast.walk(ast.parse(rows)) if isinstance(n, ast.Name)}
+            if names - symbols:
+                raise _Unsupported(f"{kernel['name']}: rows {rows} no input binds")
+            guard = f"{rows} >= {kernel['aten_order']['min_rows']}"
+            if kernel["aten_order"]["min_rows"] > 1 and guard not in guards:
+                guards.append(guard)
     scalars = runtime.call_scalars(args, kwargs)
     if not all(_is_constant(v) for v in scalars.values()):
         raise _Unsupported(
@@ -1308,6 +1650,19 @@ def _generate_specialization(
             by_kind["backward"], autotuners, frozenset(forward.derivations)
         )
         _rename_kernels(backward, {k["name"] for k in forward.kernels}, "_bwd")
+    want = list(outputs) + grads
+    reference = "compiled"
+    if _aten_order(recipe):
+        # The frozen kernels must match native, not the compiled reference.
+        # Native's run, on the same inputs and tangents, also shows which
+        # reductions ATen runs (their dtype and layout pick each kernel's).
+        del grads, want
+        with _EagerReductions() as eager:
+            want = _forward_backward(recipe.REFERENCE, args, kwargs, tangents)
+        reference = "native"
+        for kernel in forward.kernels + ([] if backward is None else backward.kernels):
+            if kernel["kind"] != "pointwise":
+                _make_aten_order(kernel, eager.found)
 
     forward_inputs = graph_inputs[0]
     primal_names = []
@@ -1363,10 +1718,9 @@ def _generate_specialization(
         _check_unaliased(
             grad_outputs, "backward", [*primals, *forward_outputs, *tangents]
         )
-    want = list(outputs) + grads
     if not all(torch.equal(f, w) for f, w in zip(frozen, want, strict=True)):
         raise SystemExit(
-            f"{spec}: generated module differs from the compiled reference"
+            f"{spec}: generated module differs from the {reference} reference"
         )
     return {
         "file": f"generated/{spec}.py",
@@ -1413,6 +1767,8 @@ _PERSISTENT_R0_BLOCK = re.compile(r"^\s*R0_BLOCK: tl.constexpr = (\d+)$", re.M)
 
 def _candidates(kernel: dict[str, Any]) -> list[dict[str, int]]:
     """Launch configs to try for ``kernel``, Inductor's first."""
+    if "aten_order" in kernel:
+        return _aten_order_candidates(kernel)
     config = _launch_config_of(kernel["launch"])
     blocks = set(config) - {"num_warps", "num_stages"}
     # Elements per thread: 1 to 32, or 64 for a reduction's accumulators.
@@ -1834,10 +2190,15 @@ def _tune(
         best = min((c for c in shapes[0] if all(c in t for t in shapes)), key=worst)
         _set_launch_config(launch, dict(best))
         speedup = sum(t[inductor] for t in shapes) / sum(t[best] for t in shapes)
+        base = (
+            "ATen's layout"
+            if "aten_order" in kernels[(spec, name)]
+            else "Inductor's config"
+        )
         print(
             f"  {spec} {name}: {dict(best)}, at most {worst(best) - 1:.1%} slower "
             f"than the fastest at each of {len(shapes)} shapes; {speedup:.2f}x "
-            "Inductor's config in total"
+            f"{base} in total"
         )
     for spec, result in results.items():
         source = result["render"]()
@@ -1868,12 +2229,34 @@ def _forward_backward(
     return [o.detach() for o in outputs] + _grads(outputs, primals, tangents)
 
 
+def _check_native_draws(
+    region: Any, recipe: ModuleType, spec: str, case: dict[str, Any]
+) -> None:
+    """Raise unless ``region`` runs ``case`` (on ``spec``) bitwise with native
+    on each of ``_ATEN_VERIFY_SEEDS``' draws: one draw can hide another order
+    where rounding happens to agree."""
+    for seed in _ATEN_VERIFY_SEEDS:
+        torch.manual_seed(seed)
+        args, kwargs = _reference_args(recipe, case)
+        torch.manual_seed(seed + 1)
+        got = _forward_backward(region, args, kwargs)
+        torch.manual_seed(seed + 1)
+        want = _forward_backward(recipe.REFERENCE, args, kwargs)
+        if not all(torch.equal(g, w) for g, w in zip(got, want, strict=True)):
+            raise SystemExit(f"{spec}: kernel differs from native (draw {seed})")
+        del args, got, want
+    print(f"  {spec}: bitwise with native on {len(_ATEN_VERIFY_SEEDS)} more draws")
+
+
 def _verify(
     package: str, recipe: ModuleType, results: dict[str, dict[str, Any]]
 ) -> None:
-    """Check the kernel against the compiled reference, and its bitwise claim."""
+    """Check the kernel against the compiled reference (native for
+    REDUCTION_ORDER "aten", on more draws), and its bitwise claim."""
     kernel = importlib.import_module(package)
     kernel.REGION.load()  # the manifest this run wrote
+    aten_order = _aten_order(recipe)
+    reference = "native" if aten_order else "compiled"
     for spec, result in results.items():
         # One specialization's inputs at a time, rebuilt as
         # _generate_specialization built them.
@@ -1883,9 +2266,11 @@ def _verify(
         tangents = _seeded_randn_like(ref["tangents"])
         frozen = _forward_backward(kernel.REGION, args, kwargs, tangents)
         if [_digest(f) for f in frozen] != ref["digests"]:
-            raise SystemExit(f"{spec}: kernel differs from the compiled reference")
-        print(f"  {spec}: bitwise with the compiled reference")
+            raise SystemExit(f"{spec}: kernel differs from the {reference} reference")
         del args, tangents, frozen
+        print(f"  {spec}: bitwise with the {reference} reference")
+        if aten_order:
+            _check_native_draws(kernel.REGION, recipe, spec, result["case"])
     cases = [r["case"] for r in results.values()] + list(recipe.VERIFY_CASES)
     mismatches = []
     for i, case in enumerate(cases):
@@ -1949,6 +2334,32 @@ def _mul_decomposition(a: torch.Tensor, b: Any) -> Any:
     decompose, for disjoint inputs: merged as dicts, one would drop the other."""
     result = _complex_mul(a, b)
     return _mul_by_scalar_in_fp32(a, b) if result is NotImplemented else result
+
+
+def _mean_as_aten(
+    x: torch.Tensor,
+    dim: list[int] | None,
+    keepdim: bool = False,
+    *,
+    dtype: torch.dtype | None = None,
+) -> Any:
+    """``aten.mean.dim`` over static dims as ATen's CUDA mean computes it: the
+    fp32 sum times an fp32 factor (MeanOps' float(outputs) / numel, 1/N rounded
+    wherever the sizes are exact in fp32), cast to the output dtype. Inductor's
+    lowering divides by N instead, which differs in 20-33% of rows at N = 2560
+    to 5120. For REDUCTION_ORDER "aten"."""
+    floats = (torch.float32, torch.bfloat16, torch.float16)
+    out_dtype = dtype or x.dtype
+    if x.dtype not in floats or out_dtype not in floats:
+        return NotImplemented
+    dims = range(x.dim()) if not dim else [d % x.dim() for d in dim]
+    n = math.prod(x.shape[d] for d in dims)
+    if not isinstance(n, int):
+        return NotImplemented
+    # Rounding 1 / n to double, then to fp32, is the correctly rounded fp32
+    # quotient (53 >= 2 * 24 + 2 bits).
+    total = torch.sum(x, dim, keepdim, dtype=torch.float32) * _fp32(1.0 / n)
+    return total.to(out_dtype)
 
 
 def _cummax(x: torch.Tensor, dim: int) -> Any:
@@ -2145,6 +2556,7 @@ def main() -> None:
         **_EAGER_BACKWARD_DECOMPOSITIONS,
         torch.ops.aten.mul.Tensor: _mul_decomposition,
         torch.ops.aten.cummax.default: _cummax,
+        **({torch.ops.aten.mean.dim: _mean_as_aten} if _aten_order(recipe) else {}),
         **recipe_decompositions,
     }
     shape_envs: list[ShapeEnv] = []
@@ -2199,6 +2611,10 @@ def main() -> None:
                 f"compile it at a size {runs} doesn't cover (with "
                 f"SPECIALIZATION_MIN_SIZES, list it before {runs})"
             )
+    if _aten_order(recipe):
+        print("checking ATen's layouts")
+        for spec, r in results.items():
+            _check_native_draws(region, recipe, spec, r["case"])
     print("tuning launch configs")
     out_of_memory = _tune(args.package, recipe, results, previous, compile_cases)
     for spec, r in results.items():

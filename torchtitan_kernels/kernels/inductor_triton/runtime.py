@@ -642,7 +642,10 @@ class FrozenRegion:
     Inputs that fit no specialization (tensor layouts, or the non-tensor
     arguments it was compiled with) raise ``ValueError``, as does running on
     a GPU or Triton version other than the manifest's target: the kernel's
-    numerics were verified only there. When several specializations fit, the
+    numerics were verified only there. An interface whose kernels are bitwise
+    with native can instead ask ``covering_specialization``, which returns
+    None for such inputs, run native for them, and ``run`` the specialization
+    otherwise. When several specializations fit, the
     one with the fewest symbolic sizes runs, and of those the first in the
     manifest (the recipe's order).
 
@@ -750,7 +753,7 @@ class FrozenRegion:
             self.specializations, key=lambda s: _num_symbols(self.specializations[s])
         )
         self._target_checked = False
-        self._specialization_cache: dict[tuple[Any, ...], str] = {}
+        self._specialization_cache: dict[tuple[Any, ...], str | None] = {}
 
     def numerics(self, specialization: str) -> "Numerics":
         """The numerics ``specialization`` declares, for every input it can
@@ -791,19 +794,31 @@ class FrozenRegion:
         compiling: there sizes and scalars may be symbolic, and Dynamo traces
         the matching itself.
         """
+        spec = self.covering_specialization(args, **kwargs)
+        if spec is None:
+            self._fitting(args, kwargs, first_only=True)  # raises, saying why
+        return spec
+
+    def covering_specialization(self, args: Sequence[Any], **kwargs: Any) -> str | None:
+        """``specialization``, or None if none fits: for an interface that
+        then runs its native reference, which a backend whose kernels are
+        bitwise with native can do without changing any bits."""
         if torch.compiler.is_compiling():
             return self._find_specialization(args, kwargs)
         key = _call_key(args, kwargs)
-        spec = self._specialization_cache.get(key)
-        if spec is None:
-            spec = self._find_specialization(args, kwargs)
-            if len(self._specialization_cache) >= _MAX_CACHED_CALLS:
-                del self._specialization_cache[next(iter(self._specialization_cache))]
-            self._specialization_cache[key] = spec
+        if key in self._specialization_cache:
+            return self._specialization_cache[key]
+        spec = self._find_specialization(args, kwargs)
+        if len(self._specialization_cache) >= _MAX_CACHED_CALLS:
+            del self._specialization_cache[next(iter(self._specialization_cache))]
+        self._specialization_cache[key] = spec
         return spec
 
-    def _find_specialization(self, args: Sequence[Any], kwargs: dict[str, Any]) -> str:
-        return self._fitting(args, kwargs, first_only=True)[0]
+    def _find_specialization(
+        self, args: Sequence[Any], kwargs: dict[str, Any]
+    ) -> str | None:
+        fitting = self._fitting(args, kwargs, first_only=True, required=False)
+        return fitting[0] if fitting else None
 
     def fitting_specializations(self, args: Sequence[Any], **kwargs: Any) -> list[str]:
         """Names of every specialization that can run ``args`` and ``kwargs``
@@ -812,8 +827,15 @@ class FrozenRegion:
         return self._fitting(args, kwargs, first_only=False)
 
     def _fitting(
-        self, args: Sequence[Any], kwargs: dict[str, Any], *, first_only: bool
+        self,
+        args: Sequence[Any],
+        kwargs: dict[str, Any],
+        *,
+        first_only: bool,
+        required: bool = True,
     ) -> list[str]:
+        """The fitting specializations; if none fits, raises, saying why, or
+        (not ``required``) returns none."""
         if not self.specializations:
             raise ValueError(
                 f"{self.package} has no generated specializations; run {_GENERATE}."
@@ -824,6 +846,8 @@ class FrozenRegion:
             for spec in self._search_order
             if _same_scalars(self.specializations[spec].SCALARS, scalars)
         ]
+        if not search_order and not required:
+            return []
         if not search_order:
             compiled = list(
                 dict.fromkeys(
@@ -851,7 +875,7 @@ class FrozenRegion:
             fitting.append(spec)
             if first_only:
                 break
-        if fitting:
+        if fitting or not required:
             return fitting
         found = [
             (tuple(t.shape), tuple(t.stride()), t.storage_offset(), t.dtype)
@@ -874,7 +898,11 @@ class FrozenRegion:
         forward-only op, or a call that needs no gradient, runs without
         autograd.
         """
-        spec = self.specialization(args, **kwargs)
+        return self.run(self.specialization(args, **kwargs), *args, **kwargs)
+
+    def run(self, spec: str, *args: Any, **kwargs: Any) -> tuple[torch.Tensor, ...]:
+        """``__call__`` on specialization ``spec``, which must fit (from
+        ``covering_specialization``)."""
         primals = [a for a in args if isinstance(a, torch.Tensor)]
         module = self.specializations[spec]
         needs_grad = torch.is_grad_enabled() and any(p.requires_grad for p in primals)

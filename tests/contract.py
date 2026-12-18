@@ -212,7 +212,9 @@ class OpContract:
         if kernel is None:
             return forward_backward(self._op, primals, tangents, **kwargs)
         region = type(self).REGION
-        with mock.patch.object(region, "specialization", return_value=kernel):
+        with mock.patch.object(
+            region, "specialization", return_value=kernel
+        ), mock.patch.object(region, "covering_specialization", return_value=kernel):
             return forward_backward(self._op, primals, tangents, **kwargs)
 
     def _op(self, *primals, **kwargs):
