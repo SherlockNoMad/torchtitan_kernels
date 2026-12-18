@@ -26,8 +26,9 @@ kernels reproduce its sums:
   CTA c keeps 4 accumulators that add slots 4 BW g + 4 t + e (e = 0..3) of
   chunks g = c, c + CTAS, .. in order, then combines them
   ``((a0 + a1) + a2) + a3``; a halving tree over the BW threads gives the
-  CTA's sum. Over the CTAs, thread t of one CTA adds the sums of CTAs t,
-  t + BW, .. in order and a halving tree over the BW threads gives the loss.
+  CTA's sum. Over the CTAs, thread t of the last CTA to finish (an atomic
+  ticket picks it, as in ATen) adds the sums of CTAs t, t + BW, .. in order
+  and a halving tree over the BW threads gives the loss.
   A chunk holds whole rows (4 BW is a multiple of K), so one program per
   CTA reads each row's max and log-sum once per chunk. Past 2^29 slots,
   native's sum splits for 32-bit indexing: the kernels write the terms and
@@ -101,11 +102,13 @@ def _add_vectors(acc, v, LANES: tl.constexpr):
 
 @triton.jit(do_not_specialize=["one"])
 def _row_stats_kernel(
-    LOGITS, VALID, MAX, LOG_SUM, T, one, K: tl.constexpr, ROWS: tl.constexpr
+    LOGITS, VALID, MAX, LOG_SUM, TICKETS, T, one, K: tl.constexpr, ROWS: tl.constexpr
 ):
-    """ROWS rows per program, one per warp: each row's max and log-sum."""
+    """ROWS rows per program, one per warp: each row's max and log-sum. Also
+    zeroes the CTA sum kernel's ticket counter, which runs next."""
     NUM_ITERS: tl.constexpr = K // 32
-    rows = tl.program_id(0) * ROWS + tl.arange(0, ROWS)
+    pid = tl.program_id(0)
+    rows = pid * ROWS + tl.arange(0, ROWS)
     row_ok = rows < T
     # [NUM_ITERS, ROWS, 32]: lane l of row r's warp holds slots 32 i + l.
     lanes = (
@@ -125,6 +128,8 @@ def _row_stats_kernel(
     row_sum = tl.sum(tl.sum(tl.where(last, cumsum, 0.0), axis=0), axis=1)
     tl.store(MAX + rows, mx, mask=row_ok)
     tl.store(LOG_SUM + rows, libdevice.log(row_sum), mask=row_ok)
+    if pid == 0:
+        tl.store(TICKETS, 0)
 
 
 @triton.jit
@@ -193,13 +198,16 @@ def _cta_sum_kernel(
     MAX,
     LOG_SUM,
     CTA_SUM,
+    TICKETS,
+    LOSS,
     N,
     CTAS,
     K: tl.constexpr,
     BW: tl.constexpr,
     MASS_WEIGHTED: tl.constexpr,
 ):
-    """One program per CTA of ATen's sum: its sum of the terms, in order."""
+    """One program per CTA of ATen's sum: its sum of the terms, in order;
+    the last CTA to finish then adds the CTAs' sums, as ATen's does."""
     c = tl.program_id(0)
     R: tl.constexpr = 4 * BW // K
     acc = tl.zeros([R, K], tl.float32)
@@ -218,18 +226,22 @@ def _cta_sum_kernel(
     e01, e23 = tl.split(tl.permute(a, (0, 2, 1)))
     a0, a1 = tl.split(e01)
     a2, a3 = tl.split(e23)
-    tl.store(CTA_SUM + c, _halving_tree(((a0 + a1) + a2) + a3, BW))
-
-
-@triton.jit
-def _loss_kernel(CTA_SUM, LOSS, CTAS, BW: tl.constexpr, NUM_PASSES: tl.constexpr):
-    """Thread t adds the sums of CTAs t, t + BW, .. in order, then a halving
-    tree over the BW threads."""
-    t = tl.arange(0, BW)
-    v = tl.zeros([BW], tl.float32)
-    for k in tl.static_range(NUM_PASSES):
-        v = v + tl.load(CTA_SUM + k * BW + t, mask=k * BW + t < CTAS, other=0.0)
-    tl.store(LOSS, _halving_tree(v, BW))
+    cta_sum = _halving_tree(((a0 + a1) + a2) + a3, BW)
+    if CTAS == 1:
+        tl.store(LOSS, cta_sum)
+    else:
+        tl.store(CTA_SUM + c, cta_sum)
+        tl.debug_barrier()
+        # The ticket only picks which CTA adds; the order is by index: thread
+        # t adds the sums of CTAs t, t + BW, .. in order, then a halving tree.
+        if tl.atomic_add(TICKETS, 1, sem="acq_rel", scope="gpu") == CTAS - 1:
+            t = tl.arange(0, BW)
+            v = tl.zeros([BW], tl.float32)
+            for k in tl.range(0, CTAS, BW):
+                v = v + tl.load(
+                    CTA_SUM + k + t, mask=k + t < CTAS, other=0.0, cache_modifier=".cg"
+                )
+            tl.store(LOSS, _halving_tree(v, BW))
 
 
 @triton.jit
@@ -287,17 +299,17 @@ def _backward_kernel(
     log_sum = tl.load(LOG_SUM + row)
     lanes = _lane_offsets(one, NUM_ITERS)
     valid = tl.load(VALID + base + lanes) != 0
-    any_valid = tl.max(tl.max(valid.to(tl.int32), axis=1), axis=0) != 0
     row_sum = _lane_sum(
         tl.where(valid, neg_grad * tl.load(W + base + lanes), 0.0), NUM_ITERS
     )
     offs = tl.arange(0, CHUNK)
     for c in tl.static_range(0, K, CHUNK):
-        g_slot, log_q, valid_c = _slot_grad(
-            LOGITS, VALID, W, base, c + offs, any_valid, mx, log_sum, neg_grad
-        )
-        grad = tl.where(valid_c, tl.fma(-libdevice.exp(log_q), row_sum, g_slot), 0.0)
-        tl.store(GRAD_LOGITS + base + c + offs, grad)
+        slots = base + c + offs
+        # log_softmax's output and output gradient, masked once below.
+        log_q = (tl.load(LOGITS + slots) - mx) - log_sum
+        g_slot = neg_grad * tl.load(W + slots)
+        grad = tl.fma(-libdevice.exp(log_q), row_sum, g_slot)
+        tl.store(GRAD_LOGITS + slots, tl.where(tl.load(VALID + slots) != 0, grad, 0.0))
 
 
 @triton.jit
@@ -346,7 +358,7 @@ _MAX_FUSED_SLOTS = 2**29
 
 # Launch shapes only, tuned on GB300: rows per program of the row stats
 # kernel, warps per program of the CTA sum kernel.
-_STATS_ROWS = {512: 2, 1024: 2, 2048: 1}
+_STATS_ROWS = {512: 2, 1024: 1, 2048: 1}
 _SUM_WARPS = {512: 8, 1024: 8, 2048: 16}
 
 
@@ -373,12 +385,14 @@ def forward(p_TK, t_TK, logits_TK, slot_valid_TK, *, mass_weighted: bool):
     n = num_tokens * num_slots
     f32 = dict(device=logits_TK.device, dtype=torch.float32)
     max_T, log_sum_T = torch.empty(num_tokens, **f32), torch.empty(num_tokens, **f32)
+    tickets = torch.empty((), device=logits_TK.device, dtype=torch.int32)
     rows = _STATS_ROWS[num_slots]
     _row_stats_kernel[(triton.cdiv(num_tokens, rows),)](
         logits_TK,
         slot_valid_TK,
         max_T,
         log_sum_T,
+        tickets,
         num_tokens,
         1,
         K=num_slots,
@@ -406,7 +420,7 @@ def forward(p_TK, t_TK, logits_TK, slot_valid_TK, *, mass_weighted: bool):
         # The same ATen sum over every slot as native's.
         return out_TK.sum(), max_T, log_sum_T
     bw, ctas = _sum_launch(n, logits_TK.device)
-    cta_sum = torch.empty(ctas, **f32)
+    loss = torch.empty((), **f32)
     _cta_sum_kernel[(ctas,)](
         logits_TK,
         slot_valid_TK,
@@ -414,25 +428,15 @@ def forward(p_TK, t_TK, logits_TK, slot_valid_TK, *, mass_weighted: bool):
         w_TK,
         max_T,
         log_sum_T,
-        cta_sum,
+        torch.empty(ctas, **f32),
+        tickets,
+        loss,
         n,
         ctas,
         K=num_slots,
         BW=bw,
         MASS_WEIGHTED=mass_weighted,
         num_warps=min(_SUM_WARPS[num_slots], bw // 32),
-        **_OPTIONS,
-    )
-    if ctas == 1:
-        return cta_sum.reshape(()), max_T, log_sum_T
-    loss = torch.empty((), **f32)
-    _loss_kernel[(1,)](
-        cta_sum,
-        loss,
-        ctas,
-        BW=bw,
-        NUM_PASSES=triton.cdiv(ctas, bw),
-        num_warps=bw // 32,
         **_OPTIONS,
     )
     return loss, max_T, log_sum_T

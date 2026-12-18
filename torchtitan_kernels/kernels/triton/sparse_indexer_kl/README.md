@@ -10,15 +10,15 @@ Native runs a chain of `[T, K]` kernels around log_softmax (masked fills,
 the row `any`, xlogy, the product and difference) and a sum; its backward
 runs their gradients and log_softmax's backward. These kernels:
 
-- Forward, two kernels and a small third. The first takes one warp per row
-  and writes the row's max and `log(sum)`, summing `exp(x - max)` in the
-  order of native's log_softmax. The second adds every slot's
+- Forward, two kernels. The first takes one warp per row and writes the
+  row's max and `log(sum)`, summing `exp(x - max)` in the order of native's
+  log_softmax. The second adds every slot's
   `where(valid, xlogy(w, t) - w * log_q, 0)` in the order of ATen's sum,
-  one program per CTA of the launch ATen picks for `T * K` values, and
-  writes each CTA's sum. The third adds the CTAs' sums as ATen's sum does.
-  The terms never go to memory, and the loss sums in native's order at
-  every T. Past 2^29 slots native's sum splits for 32-bit indexing; the
-  kernels then write the terms and run native's sum on them.
+  one program per CTA of the launch ATen picks for `T * K` values; the last
+  CTA to finish adds the CTAs' sums as ATen's sum does. The terms never go
+  to memory, and the loss sums in native's order at every T. Past 2^29
+  slots native's sum splits for 32-bit indexing; the kernels then write the
+  terms and run native's sum on them.
 - Backward: one warp per row (K <= 1024) or 8 warps (K = 2048). It sums
   log_softmax's output gradient `-g * w` over the row's valid slots in the
   order of native's log_softmax backward, then writes
@@ -57,7 +57,7 @@ shorter than `index_topk * compress_ratio`: native is bitwise with itself.
 
 | Property | Holds | Why |
 |---|---|---|
-| Deterministic | yes | fixed launch shapes, no atomics; the loss adds in ATen's sum's order |
+| Deterministic | yes | fixed launch shapes; the loss adds in ATen's sum's order (an atomic ticket only picks which CTA adds the CTAs' sums) |
 | Bitwise with native | on the target below | native log_softmax's orders, its backward's fma, and ATen's sum's order |
 | Batch invariant | no | the loss sums over tokens, as native's does |
 
@@ -88,12 +88,12 @@ tokens:
 
 | Model | K | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| DeepSeek-V4 deepseek_v4_flash | 512 | 164.2 / 114.1 | 38.0 / 26.8 | 36.2 / 27.8 |
-| DeepSeek-V4 deepseek_v4_pro | 1024 | 334.1 / 256.7 | 56.9 / 44.2 | 64.7 / 47.2 |
-| Kimi K3.1 Kimi-K3.1-Pro | 2048 | 702.9 / 575.7 | 113.7 / 74.9 | 102.8 / 75.1 |
+| DeepSeek-V4 deepseek_v4_flash | 512 | 162.2 / 114.5 | 38.0 / 26.0 | 34.4 / 26.4 |
+| DeepSeek-V4 deepseek_v4_pro | 1024 | 333.0 / 257.3 | 57.2 / 44.2 | 60.1 / 46.2 |
+| Kimi K3.1 Kimi-K3.1-Pro | 2048 | 700.7 / 576.3 | 111.8 / 74.3 | 101.9 / 74.9 |
 
 Over every model at 4k to 256k tokens:
-- forward: 3.5x to 10.9x native's speed (geomean 6.43x), and 1.04x
-  `torch.compile`'s time (geomean; 0.87x to 1.26x, worst at K = 512);
-- backward: 3.4x to 10.6x native's speed (geomean 6.57x), and 1.00x
-  `torch.compile`'s time (geomean; 0.93x to 1.07x).
+- forward: 3.5x to 11.1x native's speed (geomean 6.59x), and 1.02x
+  `torch.compile`'s time (geomean; 0.82x to 1.27x, worst at K = 512);
+- backward: 3.4x to 10.6x native's speed (geomean 6.65x), and 0.99x
+  `torch.compile`'s time (geomean; 0.92x to 1.05x).
