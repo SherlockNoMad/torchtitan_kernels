@@ -15,29 +15,55 @@
     "torch": "2.17.0.dev20261215+cu132"
   },
   "specializations": {
+    "bf16_r128": {
+      "file": "generated/bf16_r128.py",
+      "sha256": "4a65c0aa5fa0e03fa753ecafed1aea6aad2c1f7ee1f727fbb51365849411272e"
+    },
+    "bf16_r64": {
+      "file": "generated/bf16_r64.py",
+      "sha256": "475a0dc60e4d5b4b06a084cd4246da0805de2ab8c91a27cf09639ce9809982f3"
+    },
+    "bf16_partial_r64": {
+      "file": "generated/bf16_partial_r64.py",
+      "sha256": "8f655cd581af542990d39351d3a2f9caf0c8059422178a7283837e7450e51d79"
+    },
+    "bf16_partial_r64_one_kv_head": {
+      "file": "generated/bf16_partial_r64_one_kv_head.py",
+      "sha256": "d497f08e511c894f84e526f17497165ee694b0099f3c225d58b0091fc4daaaa4"
+    },
     "bf16": {
       "file": "generated/bf16.py",
-      "sha256": "c2b2eff2b86515376801d6bc371f3b7fb9bc19efa001b8b5747d55f71b014ea7"
-    },
-    "bf16_int64_indexing": {
-      "file": "generated/bf16_int64_indexing.py",
-      "sha256": "dc06301127535a48e4f59b442dca9338ff414021beb6fa44dd7f612bd4189b84"
+      "sha256": "99801f68cf9e95a1ab6c2d6ef39b577de315fdebbbea1610834261e297a64dba",
+      "compile_case_sha256": "2df828c76d7236c3511d8535797e405e6df82e71a2d6e2ea29a91a00b29193e7"
     },
     "bf16_partial": {
       "file": "generated/bf16_partial.py",
-      "sha256": "fc293efcce111cb4402a3ae8a43b12723b2cf96877bb4ac64936a73134b396d1"
-    },
-    "bf16_partial_int64_indexing": {
-      "file": "generated/bf16_partial_int64_indexing.py",
-      "sha256": "b04b8897b569be18f521dac81a985f2e9578c658b5fd432a0989ec533f4a5ed2"
+      "sha256": "2d4024206a260f2d58c209025f2b48d6502bbd94b3100e1a025a0858f6e8f220",
+      "compile_case_sha256": "436f040ae0bcbfd85e46f5e771d9796003233dee3b436a9d83d8bbe9da4920d6"
     },
     "bf16_partial_one_kv_head": {
       "file": "generated/bf16_partial_one_kv_head.py",
-      "sha256": "a147e259301908ef1c83c3a4ea34013fc3dedc541903d90fef84af4b56bb80d1"
+      "sha256": "23e5dd19079fc7ab761500db0b4bec541854c24ca99e665a4ec796f3d0719737",
+      "compile_case_sha256": "2f48dfb2125da96063a7ee30b52c8ef4bf5bffa6ce5c977310a821e17371ab48"
     },
-    "bf16_partial_one_kv_head_int64_indexing": {
-      "file": "generated/bf16_partial_one_kv_head_int64_indexing.py",
-      "sha256": "b2453f06c79ed3506cee2f27799fa8e158f43f2a19cc1bed0332000b2f568b70"
+    "bf16_r128_int64_indexing": {
+      "file": "generated/bf16_r128_int64_indexing.py",
+      "sha256": "12b442369cdff6ad0fcc57c930294b41d742a0ac721055651fb9280c8d53494c",
+      "compile_case_sha256": "f87eb6113ed3483fbddd9c8b5d463fa126c06333640f1d28101f4a049558f411"
+    },
+    "bf16_r64_int64_indexing": {
+      "file": "generated/bf16_r64_int64_indexing.py",
+      "sha256": "7e41180cafd7daad53dab54cf0b4427fe4b2d53bc4aef022b2cfe54e28abb313",
+      "compile_case_sha256": "e24dd9b9bf4a18e0cac056318c1ad8732ed7be7287d367877af67d12652d7367"
+    },
+    "bf16_partial_r64_int64_indexing": {
+      "file": "generated/bf16_partial_r64_int64_indexing.py",
+      "sha256": "fa88a40323d6592c413c501bd5b3a553f0b4a3291ae40c96656c74ab485f2faf",
+      "compile_case_sha256": "aa7b54220810868076dccaebeb39cb2724862bfd4aedf453f16d080f4a2a2f21"
+    },
+    "bf16_partial_r64_one_kv_head_int64_indexing": {
+      "file": "generated/bf16_partial_r64_one_kv_head_int64_indexing.py",
+      "sha256": "2a0c0eb5476e810b4ecf03e9eed4ae75af5eafd7c66890d576be1876d715e012"
     }
   },
   "tune_cases_sha256": "16fbc7beebfc4d2fc3b0f31ab0e17474a0decef7f028ea622324518db66bfec8"
