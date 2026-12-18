@@ -79,8 +79,31 @@ def _row_max(x_row, V, UNROLL: tl.constexpr):
 
 
 @triton.jit
-def _row_sum_exp(x_row, V, mx, shift, ALIGNED: tl.constexpr, UNROLL: tl.constexpr):
-    """sum(exp(x - mx)) over a row in the 1024-lane order (32 warps)."""
+def _row_max_unaligned(x_row, body, V, head, UNROLL: tl.constexpr):
+    """The max of a row that starts mid-vector: its vectors from the first
+    16-byte boundary (``body``, ``head`` elements in), then the < 4 elements
+    before it and the < 4 after its last whole vector. Max takes any order."""
+    offs = tl.arange(0, 4096)
+    num_vectors = (V - head) // 4
+    m = tl.full([4096], _FP32_LOWEST, tl.float32)
+    for c in tl.range(0, num_vectors * 4, 4096, loop_unroll_factor=UNROLL):
+        x = tl.load(body + c + offs, mask=(c + offs) // 4 < num_vectors, other=_NEG_INF)
+        m = tl.maximum(m, x.to(tl.float32))
+    e = tl.arange(0, 8)
+    idx = tl.where(e < 4, e, head + 4 * num_vectors + e - 4)
+    edge = tl.load(
+        x_row + idx, mask=tl.where(e < 4, e < head, idx < V), other=_NEG_INF
+    )
+    return tl.maximum(tl.max(m, axis=0), tl.max(edge.to(tl.float32), axis=0))
+
+
+@triton.jit
+def _row_sum_exp(
+    x_row, body, V, mx, shift, ALIGNED: tl.constexpr, UNROLL: tl.constexpr
+):
+    """sum(exp(x - mx)) over a row in the 1024-lane order (32 warps). On a row
+    that starts mid-vector, ``body`` points at the row's element ``start``
+    (a 16-byte boundary), so the 4-vector loads stay vectorized."""
     offs4 = tl.arange(0, 4096)
     offs1 = tl.arange(0, 1024)
     acc = tl.zeros([1024], tl.float32)
@@ -103,7 +126,7 @@ def _row_sum_exp(x_row, V, mx, shift, ALIGNED: tl.constexpr, UNROLL: tl.constexp
             size = V + shift - 1024
         num_main = size - size % 4096
         for c in tl.range(0, num_main, 4096, loop_unroll_factor=UNROLL):
-            x = tl.load(x_row + start + c + offs4).to(tl.float32)
+            x = tl.load(body + c + offs4).to(tl.float32)
             acc = _add_vectors(acc, libdevice.exp(x - mx), 1024)
         for c in range(num_main, size, 1024):
             x = tl.load(
@@ -116,6 +139,7 @@ def _row_sum_exp(x_row, V, mx, shift, ALIGNED: tl.constexpr, UNROLL: tl.constexp
 @triton.jit
 def _forward_kernel(
     X,
+    X_ALIGNED,
     LABELS,
     MAX,
     LOG_SUM,
@@ -124,13 +148,32 @@ def _forward_kernel(
     base_shift,
     IGNORE_INDEX: tl.constexpr,
     ALIGNED: tl.constexpr,
-    UNROLL: tl.constexpr,
+    UNROLL_MAX: tl.constexpr,
+    UNROLL_SUM: tl.constexpr,
 ):
     row = tl.program_id(0).to(tl.int64)
     x_row = X + row * V
-    mx = _row_max(x_row, V, UNROLL)
     shift = ((base_shift + row * V) % 4).to(tl.int32)
-    log_sum = libdevice.log(_row_sum_exp(x_row, V, mx, shift, ALIGNED, UNROLL))
+    if ALIGNED:
+        mx = _row_max(x_row, V, UNROLL_MAX)
+        body = x_row
+    else:
+        # X_ALIGNED is the 16-byte boundary base_shift elements before X, so
+        # element e of the row is at X_ALIGNED + base_shift + row * V + e, and
+        # its 16-byte boundaries are the multiples of 4 of that offset.
+        head = (4 - shift) % 4
+        mx = _row_max_unaligned(
+            x_row,
+            X_ALIGNED + tl.multiple_of(base_shift + row * V + head, 4),
+            V,
+            head,
+            UNROLL_MAX,
+        )
+        start = tl.where(shift > 0, 1024 - shift, 0)
+        body = X_ALIGNED + tl.multiple_of(base_shift + row * V + start, 4)
+    log_sum = libdevice.log(
+        _row_sum_exp(x_row, body, V, mx, shift, ALIGNED, UNROLL_SUM)
+    )
     label = tl.load(LABELS + row)
     tl.device_assert(
         (label == IGNORE_INDEX) | ((label >= 0) & (label < V)),
@@ -171,6 +214,18 @@ def _backward_kernel(
     tl.store(GRAD_X + row * V + offs, grad_x.to(GRAD_X.dtype.element_ty), mask=mask)
 
 
+class _Pointer:
+    """A kernel pointer argument at a raw address (Triton takes any object with
+    ``data_ptr()`` and ``dtype``)."""
+
+    def __init__(self, address, dtype):
+        self._address = address
+        self.dtype = dtype
+
+    def data_ptr(self):
+        return self._address
+
+
 def covers(pred_TV, labels_T) -> bool:
     """Whether these kernels take the inputs: contiguous bf16 or fp32 pred
     [T, V] with T >= 1 and V >= MIN_VOCAB, and contiguous int64 labels [T]."""
@@ -200,8 +255,20 @@ def forward(pred_TV, labels_T, *, ignore_index: int):
         base_shift = pred_TV.data_ptr() % 16 // 4
     else:
         base_shift = 0
+    aligned_base = _Pointer(
+        pred_TV.data_ptr() - base_shift * pred_TV.element_size(), pred_TV.dtype
+    )
+    # Launch shape only (loop unrolling of the max and sum passes): tuned on
+    # GB300.
+    if pred_TV.dtype == torch.float32:
+        unroll_max, unroll_sum = 4, 2
+    elif vocab_size >= 200000:
+        unroll_max, unroll_sum = 4, 4
+    else:
+        unroll_max, unroll_sum = 2, 1
     _forward_kernel[(num_tokens,)](
         pred_TV,
+        aligned_base,
         labels_T,
         max_T,
         log_sum_T,
@@ -210,8 +277,8 @@ def forward(pred_TV, labels_T, *, ignore_index: int):
         base_shift,
         IGNORE_INDEX=ignore_index,
         ALIGNED=vocab_size % 4 == 0 and base_shift == 0,
-        # Launch shape only: tuned on GB300.
-        UNROLL=4 if pred_TV.dtype == torch.bfloat16 and vocab_size >= 200000 else 1,
+        UNROLL_MAX=unroll_max,
+        UNROLL_SUM=unroll_sum,
         num_warps=32,
         # The label assert, as Inductor compiles its indirect-indexing asserts.
         debug=True,
