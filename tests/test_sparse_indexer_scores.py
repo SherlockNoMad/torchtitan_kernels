@@ -8,10 +8,11 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import sparse_indexer_scores as op
 
 # (num_tokens, dims): every model's dims at a few token counts.
@@ -53,6 +54,51 @@ class TestSparseIndexerScores(OpContract, unittest.TestCase):
         return [logits_THK, idx_w_TH, valid_TK], [
             torch.randn(num_tokens, num_slots, **kw)
         ]
+
+    def test_triton_falls_back_to_native(self):
+        # The model shapes run the kernels; inputs they don't take (a
+        # microbatch's smaller K, a K that isn't a multiple of 4) run native,
+        # through the triton backend too.
+        native = op.native_sparse_indexer_scores
+        for case, uses_native in [
+            (CASES[0], False),
+            ((129, {"H": 64, "K": 256}), True),
+            ((129, {"H": 32, "K": 302}), True),
+        ]:
+            primals, tangents = self.make_inputs(case)
+            with self.subTest(case=case), mock.patch.object(
+                op, "native_sparse_indexer_scores", wraps=native
+            ) as spy:
+                got = forward_backward(self._op, primals, tangents, backend="triton")
+                self.assertEqual(spy.called, uses_native)
+                self.assert_bitwise(got, forward_backward(native, primals, tangents))
+
+    def test_nonfinite_logits(self):
+        # +inf, -inf, NaN and -0.0 logits, a zero weight against an infinite
+        # logit (a NaN product), infinite and NaN tangents, and a token whose
+        # every ReLU is 0: every bitwise backend matches native byte for byte,
+        # NaN payloads included.
+        inf, nan = float("inf"), float("nan")
+        backends = [b for b in self._backends("is_bitwise") if b != "native"]
+        if not backends:
+            self.skipTest("no backend besides native claims bitwise")
+        for dims in op.MODEL_DIMS.values():
+            primals, (grad_TK,) = self.make_inputs((256, dims))
+            logits_THK, idx_w_TH, valid_TK = primals
+            with torch.no_grad():
+                logits_THK[3, 0, :4] = torch.tensor([inf, -inf, nan, -0.0])
+                logits_THK[4, 1, 5] = inf
+                idx_w_TH[4, 1] = 0.0
+                logits_THK[5] = -1.0
+                grad_TK[6, :2] = torch.tensor([inf, nan])
+                valid_TK[3:7] = True
+            want = forward_backward(type(self).NATIVE, primals, [grad_TK])
+            for backend in backends:
+                with self.subTest(dims=dims, backend=backend):
+                    got = forward_backward(
+                        self._op, primals, [grad_TK], backend=backend
+                    )
+                    self.assert_bitwise(got, want)
 
     def torchtitan_reference(self):
         from torchtitan.models.deepseek_v4.compressor import _weighted_relu_scores
