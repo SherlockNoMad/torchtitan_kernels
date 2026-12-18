@@ -30,6 +30,7 @@ def _rows():
             "model_list": ["Qwen3 8B", "Qwen3.5 9B"],
             "tokens": 16384,
             "backend": backend,
+            **({"kernel": "bf16"} if backend == "inductor_triton" else {}),
             "fwd_us": fwd,
             "fwd_%roofline": 70.0,
             "bwd_us": 2 * fwd,
@@ -121,6 +122,21 @@ class TestRenderBenchJson(unittest.TestCase):
         self.assertEqual((oom["value"], oom["error"]), (None, "out of memory"))
         (src,) = self.run["sources"].values()
         self.assertEqual((src["kind"], src["environment"]), ("bench", _ENV))
+
+    def test_kernels(self):
+        # A kernel's records name the specialization the case ran on, and the
+        # run lists every specialization of the op with what it declares.
+        records = self.run["records"]
+        self.assertEqual(
+            {r.get("kernel") for r in records if r["series"] == "inductor_triton"},
+            {"bf16"},
+        )
+        self.assertNotIn("kernel", next(r for r in records if r["series"] == "native"))
+        (src,) = self.run["sources"].values()
+        every = dict(is_deterministic=True, is_bitwise=True, is_batch_invariant=True)
+        self.assertEqual(
+            src["kernels"]["swiglu"], {"bf16": every, "bf16_int64_indexing": every}
+        )
 
     def test_page_data(self):
         data, warnings = render.build([self.run])

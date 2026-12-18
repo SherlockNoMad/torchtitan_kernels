@@ -15,9 +15,11 @@ Usage, on the GPU to measure, with torchtitan importable for the op's tests::
 
 import argparse
 import csv
+import dataclasses
 import datetime
 import gc
 import importlib
+import importlib.util
 import json
 import multiprocessing
 import os
@@ -30,6 +32,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
+from unittest import mock
 
 import torch
 
@@ -195,6 +198,57 @@ def _model_cases(
     return list(cases.values())
 
 
+def _region(op_name: str) -> object | None:
+    """The op's ``inductor_triton`` ``FrozenRegion``, or None without one."""
+    package = f"torchtitan_kernels.kernels.inductor_triton.{op_name}"
+    if importlib.util.find_spec(package) is None:
+        return None
+    return importlib.import_module(package).REGION
+
+
+def _kernel(
+    op_name: str, test: OpContract, primals: list[object], scalars: dict
+) -> str | None:
+    """The ``inductor_triton`` specialization the op dispatches these inputs to
+    (from one forward without grad, before timing), or None if none runs them."""
+    region = _region(op_name)
+    if region is None:
+        return None
+    picked = []
+    specialization = region.specialization
+
+    def spy(args: object, **kwargs: object) -> str:
+        picked.append(specialization(args, **kwargs))
+        return picked[-1]
+
+    detached = [p.detach() if isinstance(p, torch.Tensor) else p for p in primals]
+    try:
+        with mock.patch.object(region, "specialization", side_effect=spy):
+            with torch.no_grad():
+                type(test).OP(*detached, **scalars, backend="inductor_triton")
+    except (ValueError, torch.OutOfMemoryError):
+        return None
+    return picked[0] if picked else None
+
+
+def kernel_numerics(ops: list[str]) -> dict[str, dict[str, dict[str, bool]]]:
+    """Each op's ``inductor_triton`` specializations, in manifest order, and
+    what each declares (``FrozenRegion.numerics``)."""
+    result = {}
+    for op_name in ops:
+        region = _region(op_name)
+        if region is None:
+            continue
+        result[op_name] = {
+            spec: {
+                f.name: getattr(region.numerics(spec), f.name)
+                for f in dataclasses.fields(region.numerics(spec))
+            }
+            for spec in region.specializations
+        }
+    return result
+
+
 def _bench_backend(
     fn: Callable[..., object],
     kwargs: dict[str, object],
@@ -274,6 +328,11 @@ def bench_op(
                     row["error"] = "out of memory"
                 continue
             scalars = test.scalars(case)
+            if "inductor_triton" in names:
+                kernel = _kernel(op_name, test, primals, scalars)
+                for row in case_rows:
+                    if row["backend"] == "inductor_triton" and kernel is not None:
+                        row["kernel"] = kernel
             torch._dynamo.reset()
             # The backward is timed by replaying autograd.grad with
             # retain_graph=True, which a compiled backward that donates its
@@ -490,7 +549,7 @@ def dashboard_data(rows: list[dict[str, object]], env: dict, started: str) -> di
             "tokens": row["tokens"],
             "series": row["backend"],
             "src": src,
-        }
+        } | ({"kernel": row["kernel"]} if "kernel" in row else {})
         if "error" in row:
             records.append(
                 {**base, "pass": "fwd", "metric": "gpu_us", "value": None}
@@ -516,6 +575,7 @@ def dashboard_data(rows: list[dict[str, object]], env: dict, started: str) -> di
                 "started": started,
                 "environment": env,
                 "ops": sorted({row["op"] for row in rows}),
+                "kernels": kernel_numerics(sorted({row["op"] for row in rows})),
             }
         },
         "records": records,

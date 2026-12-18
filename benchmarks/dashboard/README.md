@@ -28,14 +28,18 @@ it makes no network requests.
   the baseline, the token count, and a search. Next to each op name, tags
   give its kernel's declared numerics (`interfaces/numerics.py`):
   deterministic, bitwise with native, batch-invariant (a check mark when it
-  claims one, a cross in red when it doesn't). Interfaces with no kernel
-  numbers are listed below the table.
+  claims one, a cross in red when it doesn't; a backend that doesn't claim
+  one counts its kernels that do). Interfaces with no kernel numbers are
+  listed below the table.
 - **Model filter.** It keeps only the interfaces the model runs (from
   `MODEL_DIMS`), including those with no numbers yet, and only the cases that
   cover its shapes.
 - **Op page.** Speedup by token count. A grid of every `MODEL_DIMS` shape by
-  token count. Each backend's declared numerics. The model cases at one token count, with times, speedups,
-  % roofline and host time. Click a case to see it across token counts and
+  token count. Each backend's declared numerics, and under `inductor_triton`
+  each of its kernels (specializations): what it declares
+  (`FrozenRegion.numerics`) and the measured cases dispatched to it. The model
+  cases at one token count, with times, speedups, % roofline, host time and
+  the kernel each ran on. Click a case to see it across token counts and
   runs. Below that, every run with numbers for the op.
 
 A speedup always divides two times from the same run.
@@ -58,8 +62,10 @@ Schema 1, as written by `bench.py --json`: a JSON object with
 | `records` | one number each (below) |
 
 A **run** (`"kind": "bench"`) has a `label`, its `date` and `started` time,
-the `ops` it measured, and its `environment`: the GPU, compute capability,
-torch, Triton, the commit, the roofline bandwidths, the reps and the command.
+the `ops` it measured, its `environment` (the GPU, compute capability,
+torch, Triton, the commit, the roofline bandwidths, the reps and the
+command), and `kernels`: each op's `inductor_triton` specializations, in
+manifest order, with what each declares (`{"is_deterministic": ..., ...}`).
 
 A **record**:
 
@@ -70,6 +76,7 @@ A **record**:
 | `models` | the `MODEL_DIMS` keys the case covers |
 | `tokens` | token count |
 | `series` | the backend: `native`, `torch.compile`, `inductor_triton` |
+| `kernel` | `inductor_triton` only: the specialization the case dispatched to |
 | `pass` | `fwd` or `bwd` |
 | `metric` | `gpu_us`, `host_us` (forward) or `pct_roofline` |
 | `value` | the number, or `null` with `error` (`"out of memory"`) |

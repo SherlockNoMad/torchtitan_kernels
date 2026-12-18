@@ -65,7 +65,10 @@ An op is a callable that takes the overridden function's arguments (including
 
   The op's tests check each declared property, and the op raises if torchtitan
   runs in a mode (deterministic, batch invariant) the chosen backend doesn't
-  support.
+  support. A backend with several kernels (an `inductor_triton` backend's
+  specializations) declares what every kernel guarantees. A specialization
+  can declare more (`SPECIALIZATION_NUMERICS` in its `recipe.py`), and the
+  tests check each kernel's own claims.
 - **Runs non-native backends as custom ops.** `torch.library` custom ops with
   fake (meta) implementations, so they work under `torch.compile`, graph
   tracing, fake process groups, and CUDA graphs. The backend handles autograd,
