@@ -176,9 +176,13 @@ numel below 2^31, and int64 index math is slower.
 `STATIC_DIMS`, or for one specialization with `SPECIALIZATION_STATIC_DIMS`), so
 a specialization covers every value of them, as a
 hand-written kernel that takes sizes as runtime arguments does; in practice
-an op needs one specialization per dtype and input layout, plus one compiled
-at 2^31 elements, where Inductor indexes with int64, for inputs that big
-(the others guard `s47*s50*s77 <= 2147483647`). The generated module recomputes
+an op needs one specialization per dtype and input layout. Recipes compile
+with `avoid_32bit_indexing_guards`, so Inductor indexes with int64 wherever it
+can't prove a size fits in int32 and the specialization runs every size
+([AGENTS.md](AGENTS.md), index width). Without it, Inductor indexes with int32
+and guards the sizes (`s47*s50*s77 <= 2147483647`), and an op needed a second
+specialization compiled at 2^31 elements for inputs that big; recipes not yet
+migrated still have those `*_int64_indexing` copies. The generated module recomputes
 symbolic sizes and strides from its inputs and passes them to the kernels at
 launch. Each specialization records the size and stride pattern its inputs
 must match, with symbols and expressions such as `s50 * s77`; at a call, the
