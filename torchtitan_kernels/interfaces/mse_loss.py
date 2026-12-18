@@ -24,6 +24,12 @@ Backends:
       frozen (``kernels/inductor_triton/mse_loss``). Its loss sums in
       Inductor's order, not eager's, so it isn't bitwise with native; its
       gradient is.
+    - TRITON: hand-written Triton kernels (``kernels/triton/mse_loss``) that
+      sum the squared errors in the order of ATen's full reduction. Bitwise
+      with native on GB300 (sm_103) with torch 2.17.0.dev20261215+cu132 and
+      Triton 3.9.0; other builds or GPUs can change native's order. Nothing
+      checks the target at run time. Inputs the kernels don't take (fewer
+      than 2048 elements, other dtypes or layouts) run native.
 """
 
 import enum
@@ -33,6 +39,10 @@ import torch
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.mse_loss import (
     REGION as _INDUCTOR_TRITON_REGION,
+)
+from torchtitan_kernels.kernels.triton.mse_loss import (
+    covers as _triton_covers,
+    mse_loss as _triton_mse_loss,
 )
 
 # Fixed dims per model flavor, unsharded (TP 1).
@@ -45,6 +55,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 class Backend(enum.Enum):
     NATIVE = "native"
     INDUCTOR_TRITON = "inductor_triton"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -56,6 +67,9 @@ _NUMERICS: dict[str, Numerics] = {
     ),
     Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=False, is_batch_invariant=False
+    ),
+    Backend.TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
 
@@ -83,7 +97,7 @@ def mse_loss(
     Args:
         pred_BLC: The prediction, ``[B, L, C]`` bf16.
         labels_BLC: The target, ``[B, L, C]`` bf16; it takes no gradient.
-        backend: ``"native"`` or ``"inductor_triton"``.
+        backend: ``"native"``, ``"inductor_triton"`` or ``"triton"``.
 
     Returns:
         The summed squared error, a fp32 scalar, forward and backward, with the
@@ -98,5 +112,11 @@ def mse_loss(
     if backend == Backend.NATIVE.value:
         return native_mse_loss(pred_BLC, labels_BLC)
     _NUMERICS[backend].check()
+    if backend == Backend.TRITON.value:
+        if not _triton_covers(pred_BLC, labels_BLC):
+            # Inputs the kernels don't take (no model's at 32 tokens or more):
+            # native, which is bitwise with itself.
+            return native_mse_loss(pred_BLC, labels_BLC)
+        return _triton_mse_loss(pred_BLC, labels_BLC)
     (loss,) = _INDUCTOR_TRITON_REGION(pred_BLC, labels_BLC)
     return loss
