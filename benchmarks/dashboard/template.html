@@ -151,6 +151,7 @@ th.selcol { color: var(--text-primary); box-shadow: inset 0 -2px 0 var(--text-pr
 .prop { font-size: 11px; line-height: 16px; padding: 0 6px; border: 1px solid var(--axis); border-radius: 999px; color: var(--text-primary); white-space: nowrap; }
 .prop.no { border-color: var(--unmet); color: var(--unmet); font-weight: 600; }
 td.unmet { color: var(--unmet); font-weight: 600; }
+tr.kernelrow td:first-child { padding-left: 20px; }
 .scale { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); }
 .scale .bar { width: 180px; height: 10px; border-radius: 5px; }
 .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); align-items: center; }
@@ -318,6 +319,34 @@ function makeModel(D) {
       }
     }
     return null;
+  };
+  // Each op's inductor_triton kernels (specializations) and what each
+  // declares, from the newest run that lists them (bench.py's
+  // sources[].kernels).
+  M.kernelNumerics = op => {
+    for (const src of M.sourceOrder(Object.keys(D.sources))) {
+      const k = ((D.sources[src] || {}).kernels || {})[op];
+      if (k) return k;
+    }
+    return null;
+  };
+  // The kernel a case ran on (its inductor_triton records' "kernel").
+  M.kernelOf = (op, src, cs, tokens) => {
+    const r = M.byOp[op].records.find(r => r.src === src && r.case === cs && r.tokens === tokens && r.series === KERNEL && r.kernel);
+    return r ? r.kernel : null;
+  };
+  // kernel -> case -> token counts it ran at, in the newest run that records
+  // kernels for the op.
+  M.kernelRuns = op => {
+    const recs = M.byOp[op].records.filter(r => r.series === KERNEL && r.kernel);
+    const src = M.sourceOrder(recs.map(r => r.src))[0];
+    const runs = {};
+    for (const r of recs) {
+      if (r.src !== src) continue;
+      const cases = runs[r.kernel] || (runs[r.kernel] = {});
+      (cases[r.case] || (cases[r.case] = new Set())).add(r.tokens);
+    }
+    return runs;
   };
   M.tokensFor = op => [...new Set(M.byOp[op].records.filter(r => r.metric === "gpu_us").map(r => r.tokens))].sort((a, b) => a - b);
   M.sourcesOf = op => M.sourceOrder(M.byOp[op].records.map(r => r.src));
@@ -650,26 +679,64 @@ function renderOverview() {
       rows.length || unmeasured.length ? table : el("div", { class: "empty-note" }, "No op or model case matches the filter."),
       !who && unmeasured.length ? el("div", { class: "src" }, `No kernel numbers for ${unmeasured.length} interfaces: ${unmeasured.join(", ")}.`) : null));
 }
-// A backend's declared numerics (interfaces/numerics.py) as labeled tags: a
-// check mark when it claims the property, a cross when it doesn't.
+// Declared numerics (interfaces/numerics.py) as labeled tags: a check mark
+// when the backend (or kernel) claims the property, a cross when it doesn't.
 const NUMERICS = [["is_deterministic", "deterministic", "the same bits run to run and rank to rank"],
   ["is_bitwise", "bitwise", "outputs and gradients bitwise identical to native"],
   ["is_batch_invariant", "batch-invariant", "a sequence's results don't depend on the rest of the batch"]];
+// n: claims; who: what declares them; kernels: the backend's kernels' claims,
+// to count those that claim a property the backend doesn't.
+function propTags(n, who, kernels) {
+  const ks = Object.values(kernels || {});
+  return el("span", { class: "props" }, ...NUMERICS.filter(([k]) => k in n).map(([k, label, what]) => {
+    const some = n[k] ? 0 : ks.filter(c => c[k]).length;
+    return el("span", { class: "prop" + (n[k] ? "" : " no"),
+      title: `${who} ${n[k] ? "is" : "isn't"} ${label}: ${what}` + (some ? `; ${some} of its ${ks.length} kernels are` : "") },
+      (n[k] ? "\u2713 " : "\u2717 ") + label + (some ? ` (${some} of ${ks.length} kernels)` : ""));
+  }));
+}
 function numericsTags(op, backend) {
   const n = (D.ops[op].numerics || {})[backend];
-  if (!n) return null;
-  return el("span", { class: "props" }, ...NUMERICS.filter(([k]) => k in n).map(([k, label, what]) =>
-    el("span", { class: "prop" + (n[k] ? "" : " no"), title: `${backend} ${n[k] ? "is" : "isn't"} ${label}: ${what}` },
-      (n[k] ? "\u2713 " : "\u2717 ") + label)));
+  return n ? propTags(n, backend, backend === KERNEL ? M.kernelNumerics(op) : null) : null;
 }
+// Each backend's declared numerics; under inductor_triton, each of its
+// kernels' and the measured cases it ran.
 function numericsTable(op) {
   const all = D.ops[op].numerics || {};
   const backends = Object.keys(all).sort((a, b) => (a === NATIVE ? -1 : b === NATIVE ? 1 : a.localeCompare(b)));
   if (!backends.length) return null;
+  const kernels = M.kernelNumerics(op), runs = M.kernelRuns(op);
+  const cells = n => NUMERICS.map(([k]) => el("td", { class: n[k] === false ? "unmet" : "" }, k in n ? (n[k] ? "\u2713 yes" : "\u2717 no") : "–"));
+  const ranText = name => Object.entries(runs[name] || {}).map(([cs, ts]) =>
+    `${cs} (${[...ts].sort((a, b) => a - b).map(fmtTokens).join(", ")})`).join("; ");
+  const rows = [];
+  for (const b of backends) {
+    const perKernel = b === KERNEL && kernels;
+    rows.push(el("tr", {}, el("td", { class: "mono" }, b, perKernel ? el("span", { class: "muted" }, " · every kernel") : null),
+      ...cells(all[b]), kernels ? el("td") : null));
+    if (!perKernel) continue;
+    for (const [name, n] of Object.entries(kernels)) {
+      const ran = ranText(name);
+      rows.push(el("tr", { class: "kernelrow" }, el("td", { class: "mono small" }, name), ...cells(n),
+        el("td", { class: "small muted", title: ran }, ran ? truncate(ran, 140) : "no measured case")));
+    }
+  }
   return el("table", { class: "grid-table", style: "width:auto;margin-top:10px" },
-    el("thead", {}, el("tr", {}, el("th", {}, "Declared numerics"), ...NUMERICS.map(([, label, what]) => el("th", { title: what }, label)))),
-    el("tbody", {}, ...backends.map(b => el("tr", {}, el("td", { class: "mono" }, b),
-      ...NUMERICS.map(([k]) => el("td", { class: all[b][k] === false ? "unmet" : "" }, k in all[b] ? (all[b][k] ? "\u2713 yes" : "\u2717 no") : "–"))))));
+    el("thead", {}, el("tr", {}, el("th", {}, "Declared numerics"), ...NUMERICS.map(([, label, what]) => el("th", { title: what }, label)),
+      kernels ? el("th", { title: "The model cases dispatched to each kernel, in the newest run that records kernels" }, "Measured cases it ran") : null)),
+    el("tbody", {}, ...rows),
+    kernels ? el("caption", { class: "small muted", style: "caption-side:bottom;text-align:left;padding-top:6px" },
+      "A kernel's batch invariance covers the batches it runs; the backend's also covers a batch growing from one kernel into another.") : null);
+}
+// The kernel a case ran on, with its numerics where they differ from the
+// backend's.
+function kernelNote(op, src, cs, tokens) {
+  const k = M.kernelOf(op, src, cs, tokens);
+  if (!k) return null;
+  const n = (M.kernelNumerics(op) || {})[k], b = (D.ops[op].numerics || {})[KERNEL] || {};
+  const differs = n && NUMERICS.some(([p]) => n[p] !== b[p]);
+  return el("div", { class: "small muted" }, "kernel ", el("span", { class: "mono" }, k),
+    differs ? propTags(n, `${KERNEL} kernel ${k}`) : null);
 }
 function truncate(s, n) { s = String(s || ""); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
 
@@ -919,7 +986,7 @@ function casesCard(op) {
     for (const r of sorted) {
       const tr = el("tr", { class: "clickable" },
         el("td", {}, r.cs, r.err.length ? el("span", { class: "tag" }, r.err.map(e => `${e.series}: ${e.error}`).join(", ")) : null,
-          coversNote(op, r.cs)),
+          coversNote(op, r.cs), kernelNote(op, src, r.cs, tokens)),
         ...[NATIVE, COMPILE, KERNEL].map(s => el("td", { class: "num" }, fmtUs(r.v[s]))),
         el("td", { class: "num" }, fmtX(r.vsC)), el("td", { class: "num" }, fmtX(r.vsN)),
         hasRoof ? el("td", { class: "num" }, fmtPct(r.roof)) : null,
