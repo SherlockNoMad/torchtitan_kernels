@@ -133,10 +133,15 @@ class TestRenderBenchJson(unittest.TestCase):
         )
         self.assertNotIn("kernel", next(r for r in records if r["series"] == "native"))
         (src,) = self.run["sources"].values()
+        import bench
+
+        # Every specialization swiglu's recipe generates, in manifest order;
+        # each claims all three properties.
         every = dict(is_deterministic=True, is_bitwise=True, is_batch_invariant=True)
-        self.assertEqual(
-            src["kernels"]["swiglu"], {"bf16": every, "bf16_int64_indexing": every}
-        )
+        specs = list(bench._region("swiglu").specializations)
+        self.assertIn("bf16", specs)
+        self.assertEqual(list(src["kernels"]["swiglu"]), specs)
+        self.assertEqual(src["kernels"]["swiglu"], {spec: every for spec in specs})
 
     def test_page_data(self):
         data, warnings = render.build([self.run])
