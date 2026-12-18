@@ -12,6 +12,7 @@ See README.md for the kernels, their numerics and the target they hold on.
 import torch
 
 from torchtitan_kernels.kernels.triton.ple_gate import kernels
+from torchtitan_kernels.kernels.triton.ple_gate.kernels import covers
 from torchtitan_kernels.kernels.triton.runtime import TritonOp
 
 
@@ -78,7 +79,7 @@ def ple_gate(
     eps: float,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """``(gated_TC, out_TC)`` as native's; raises ``ValueError`` for inputs the
-    kernels don't take."""
+    kernels don't take (``covers``)."""
     primals = (
         key_TC,
         x_TC,
@@ -87,8 +88,11 @@ def ple_gate(
         norm_query_weight_C,
         norm_conv_weight_C,
     )
-    kernels.check_inputs(*primals)
-    if key_TC.shape[0] < 1:
-        raise ValueError("triton ple_gate takes T >= 1")
+    if not covers(*primals):
+        raise ValueError(
+            "triton ple_gate takes contiguous bf16 key and x [T, C] with T >= 1, "
+            "value [T, D] and weights [C], where C = S * D with S <= 4 and D a "
+            "multiple of 8 from 128 below 12288"
+        )
     gated_TC, out_TC = _OP(*primals, eps=eps)
     return gated_TC, out_TC
