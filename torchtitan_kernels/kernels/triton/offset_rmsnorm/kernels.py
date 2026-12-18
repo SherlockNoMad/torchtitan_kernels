@@ -26,12 +26,21 @@ These kernels:
 
 - forward: one program per block of rows adds each row's squares in ATen's
   row order (``kernels/triton/row_sum_order.py``), keeps its rstd for the
-  backward, then writes the output;
-- backward: a row pass adds ``fl(g * xf)`` in the same order and writes each
-  row's ``c``; a pass in the column-sum order of
-  ``kernels/triton/column_sum_order.py`` writes the input gradient of the
-  rows it visits and sums the weight's products; the module's ``combine``
-  adds the CTAs' sums.
+  backward, then writes the output. At D = 128 and 256 the row stays in
+  registers between the two (``_forward_small_kernel``); wider rows are read
+  twice (``_forward_kernel``, the second read from cache).
+- backward at D = 128 and 256, and at D = 1024 from 16384 rows
+  (``_backward_small_kernel``, ``_backward_wide_kernel``): one pass in the
+  column-sum order of ``kernels/triton/column_sum_order.py``. Each program
+  is one of ATen's CTAs and owns whole rows: per step it takes the rows of
+  its four accumulators, adds each row's ``fl(g * xf)`` in ATen's row order,
+  writes the input gradients and adds the weight's products, so x and dy are
+  read once from DRAM.
+- backward otherwise: a row pass adds ``fl(g * xf)`` in the same order and
+  writes each row's ``c``; a pass in the column-sum order writes the input
+  gradient of the rows it visits and sums the weight's products.
+- both backwards end with ``_combine``, the column-sum module's last step
+  (the same order) with a software-pipelined launch.
 
 No op contracts into an fma (``enable_fp_fusion=False``); rsqrt is
 libdevice's, as ATen's.
@@ -51,14 +60,25 @@ from triton.language.extra.cuda import libdevice
 from torchtitan_kernels.kernels.triton import row_sum_order
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
-    combine,
     partials,
     row_pieces,
     store_partials,
+    warp_tree,
 )
 from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain, lane_tree
 
 # Launch shapes, tuned on GB300; they don't change the bits.
+# D = 128 and 256: the backward is one pass over whole rows (warps by D).
+FUSED_WARPS = {128: 4, 256: 8}
+# (warps, stages) of the one-pass backward at wider D.
+WIDE_LAUNCH = {1024: (16, 1)}
+# Fewer rows run the two-pass backward (faster there).
+WIDE_MIN_ROWS = 16384
+# (columns per program, loads of 4 per stage, stages) of the dW combine.
+FINAL_LAUNCH = (2, 8, 4)
+FUSED_STAGES = 4
+# (rows per program, warps) of the forward at D = 128 and 256.
+SMALL_FORWARD_LAUNCH = {128: (16, 4), 256: (16, 4)}
 COLUMNS = 128  # columns per program of the column pass (at most D)
 COLUMN_WARPS = 2
 # From this D the forward keeps x in L2 for its second read and streams the
@@ -73,8 +93,20 @@ FORWARD_LAUNCH = {32: (4, 4, 4), 512: (1, 8, 4)}
 BACKWARD_LAUNCH = {32: (8, 8, 4), 512: (1, 8, 4)}
 
 
-def _row_launch(launch, lanes: int, d: int) -> tuple[int, int, int]:
-    rows, warps, unroll = launch[lanes]
+# The forward's (rows per program, warps, unroll) by D where it differs.
+FORWARD_LAUNCH_BY_D = {
+    1024: (4, 4, 4),
+    2048: (2, 4, 4),
+    2560: (4, 4, 4),
+    3072: (2, 4, 4),
+    4096: (1, 2, 4),
+    5120: (2, 4, 8),
+    8192: (1, 8, 2),
+}
+
+
+def _row_launch(launch, lanes: int, d: int, by_d=None) -> tuple[int, int, int]:
+    rows, warps, unroll = (by_d or {}).get(d) or launch[lanes]
     steps = triton.cdiv(d, 4 * lanes)
     while steps % unroll:
         unroll //= 2
@@ -97,10 +129,67 @@ def _row_sum(acc, BM: tl.constexpr, L: tl.constexpr):
 
 
 @triton.jit
-def _row_offsets(rows, H, stride_t, stride_h):
-    # x's row (t, h) = rows // H, rows % H, at x's strides
+def _row_offsets(rows, H: tl.constexpr, stride_t, stride_h):
+    # x's row (t, h) = rows // H, rows % H, at x's strides; H = 0 when
+    # stride_t = H * stride_h (rows evenly spaced, no division)
     r = rows.to(tl.int64)
-    return (r // H) * stride_t + (r % H) * stride_h
+    if H == 0:
+        return r * stride_h
+    else:
+        return (r // H) * stride_t + (r % H) * stride_h
+
+
+@triton.jit
+def _forward_small_kernel(
+    X,
+    W,
+    Y,
+    RSTD,
+    R,
+    H: tl.constexpr,
+    stride_t,
+    stride_h,
+    factor,
+    eps,
+    D: tl.constexpr,
+    L: tl.constexpr,
+    BM: tl.constexpr,
+    NC: tl.constexpr,
+):
+    # D = 128 or 256 (one or two chunks of 4 L = 128 columns): each row is
+    # read once; its squares are added by chunks onto +0 in ATen's row order
+    # and the chunks stay in registers for the output.
+    tl.static_assert(4 * L == 128 and D == NC * 128, "D = 128 or 256")
+    rows = tl.program_id(0) * BM + tl.arange(0, BM)
+    rmask = rows < R
+    mask = rmask[:, None]
+    x_row = _row_offsets(rows, H, stride_t, stride_h)[:, None]
+    y_row = rows.to(tl.int64)[:, None] * D
+    step = tl.arange(0, 128)
+    x0 = tl.load(X + x_row + step[None, :], mask=mask, other=0.0).to(tl.float32)
+    acc = tl.zeros([BM, 128], tl.float32)
+    acc += x0 * x0
+    if NC == 2:
+        x1 = tl.load(X + x_row + (step + 128)[None, :], mask=mask, other=0.0).to(
+            tl.float32
+        )
+        acc += x1 * x1
+    rstd = libdevice.rsqrt(_row_sum(acc, BM, L) * factor + eps)
+    tl.store(RSTD + rows, rstd, mask=rmask)
+    r = rstd[:, None]
+    w10 = 1.0 + tl.load(W + step).to(tl.float32)
+    tl.store(
+        Y + y_row + step[None, :],
+        (w10[None, :] * (x0 * r)).to(Y.dtype.element_ty),
+        mask=mask,
+    )
+    if NC == 2:
+        w11 = 1.0 + tl.load(W + 128 + step).to(tl.float32)
+        tl.store(
+            Y + y_row + (step + 128)[None, :],
+            (w11[None, :] * (x1 * r)).to(Y.dtype.element_ty),
+            mask=mask,
+        )
 
 
 @triton.jit
@@ -110,7 +199,7 @@ def _forward_kernel(
     Y,
     RSTD,
     R,
-    H,
+    H: tl.constexpr,
     stride_t,
     stride_h,
     factor,
@@ -172,7 +261,7 @@ def _backward_row_kernel(
     RSTD,
     C,
     R,
-    H,
+    H: tl.constexpr,
     stride_t,
     stride_h,
     inv_d,
@@ -205,7 +294,9 @@ def _backward_row_kernel(
 
 
 @triton.jit
-def _load_row(DY, X, RSTD, C, g, end, cols, cmask, H, stride_t, stride_h, D):
+def _load_row(
+    DY, X, RSTD, C, g, end, cols, cmask, H: tl.constexpr, stride_t, stride_h, D
+):
     # rows g (of x's rows; those from end are masked) at columns cols
     m = g < end
     mask = m[:, None] & cmask[None, :]
@@ -235,7 +326,7 @@ def _backward_column_kernel(
     PART,
     row0,
     n,
-    H,
+    H: tl.constexpr,
     stride_t,
     stride_h,
     stride,
@@ -284,10 +375,247 @@ def _backward_column_kernel(
     store_partials(PART, a0, a1, a2, a3, z, cols, cmask, D, ctas_per_warp, BH, CB)
 
 
+@triton.jit
+def _backward_small_kernel(
+    DY,
+    X,
+    W,
+    RSTD,
+    DX,
+    PART,
+    row0,
+    n,
+    H: tl.constexpr,
+    stride_t,
+    stride_h,
+    stride,
+    ctas_per_warp,
+    inv_d,
+    D: tl.constexpr,
+    L: tl.constexpr,
+    BH: tl.constexpr,
+    NC: tl.constexpr,
+    STAGES: tl.constexpr,
+):
+    # CTA z of ATen's column sum over the piece's n rows, owning whole rows
+    # (D = 128 or 256: one or two chunks of 128 columns), so x and dy are
+    # read once. Each step takes the four row tiles of accumulators i = 0..3
+    # (rows y + z * BH + (4 j + i) * stride, y < BH) as one [4 BH, 128]
+    # block per chunk; row i * BH + y of the accumulators is warp y's
+    # accumulator i.
+    tl.static_assert(4 * L == 128 and D == NC * 128, "D = 128 or 256")
+    RB: tl.constexpr = 4 * BH
+    step = tl.arange(0, 128)
+    z = tl.program_id(0)
+    w10 = (1.0 + tl.load(W + step).to(tl.float32))[None, :]
+    if NC == 2:
+        w11 = (1.0 + tl.load(W + 128 + step).to(tl.float32))[None, :]
+    else:
+        w11 = w10
+    k = tl.arange(0, RB)
+    rows = row0 + z * BH + (k % BH) + (k // BH) * stride
+    end = row0 + n
+    acc0 = tl.zeros([RB, 128], tl.float32)
+    acc1 = tl.zeros([RB, 128], tl.float32)
+    for j in tl.range(0, tl.cdiv(n, 4 * stride), num_stages=STAGES):
+        g = rows + j * (4 * stride)
+        m = g < end
+        mask = m[:, None]
+        x_row = _row_offsets(g, H, stride_t, stride_h)[:, None]
+        dy_row = g.to(tl.int64)[:, None] * D
+        x0 = tl.load(X + x_row + step[None, :], mask=mask, other=0.0).to(tl.float32)
+        dy0 = tl.load(DY + dy_row + step[None, :], mask=mask, other=0.0).to(tl.float32)
+        if NC == 2:
+            x1 = tl.load(X + x_row + (step + 128)[None, :], mask=mask, other=0.0).to(
+                tl.float32
+            )
+            dy1 = tl.load(DY + dy_row + (step + 128)[None, :], mask=mask, other=0.0).to(
+                tl.float32
+            )
+        rstd = tl.load(RSTD + g, mask=m, other=0.0)
+        g0 = dy0 * w10
+        s = tl.zeros([RB, 128], tl.float32)
+        s += g0 * x0
+        if NC == 2:
+            g1 = dy1 * w11
+            s += g1 * x1
+        c = (((-0.5 * _row_sum(s, RB, L)) * ((rstd * rstd) * rstd)) * inv_d)[:, None]
+        r = rstd[:, None]
+        tl.store(
+            DX + dy_row + step[None, :],
+            (g0 * r + c * (2.0 * x0)).to(DX.dtype.element_ty),
+            mask=mask,
+        )
+        acc0 += dy0 * (x0 * r)
+        if NC == 2:
+            tl.store(
+                DX + dy_row + (step + 128)[None, :],
+                (g1 * r + c * (2.0 * x1)).to(DX.dtype.element_ty),
+                mask=mask,
+            )
+            acc1 += dy1 * (x1 * r)
+    a = tl.reshape(
+        tl.permute(tl.reshape(acc0, [2, 2, BH, 128]), (2, 3, 0, 1)), [BH, 128, 2, 2]
+    )
+    lo, hi = tl.split(a)  # i = 0, 2 and i = 1, 3 (i = 2 * q + p, split on p)
+    a0, a2 = tl.split(lo)
+    a1, a3 = tl.split(hi)
+    store_partials(PART, a0, a1, a2, a3, z, step, step < D, D, ctas_per_warp, BH, 128)
+    if NC == 2:
+        a = tl.reshape(
+            tl.permute(tl.reshape(acc1, [2, 2, BH, 128]), (2, 3, 0, 1)), [BH, 128, 2, 2]
+        )
+        lo, hi = tl.split(a)
+        a0, a2 = tl.split(lo)
+        a1, a3 = tl.split(hi)
+        store_partials(
+            PART, a0, a1, a2, a3, z, step + 128, step < 128, D, ctas_per_warp, BH, 128
+        )
+
+
+@triton.jit
+def _final_kernel(
+    PART,
+    OUT,
+    ctas,
+    ctas_per_warp,
+    C,
+    BH: tl.constexpr,
+    CB: tl.constexpr,
+    UNROLL: tl.constexpr,
+    STAGES: tl.constexpr,
+    ACCUMULATE: tl.constexpr,
+):
+    # column_sum_order's last step (combine_partials) for columns cols, with
+    # the CTAs' chains software-pipelined: warp y adds CTAs y, y + BH, .. in
+    # order (4 per load), then warp_tree; one CTA's result is final. Plus
+    # OUT's value with ACCUMULATE (a later row piece).
+    cols = tl.program_id(0) * CB + tl.arange(0, CB)
+    cmask = cols < C
+    if ctas == 1:
+        s = tl.load(PART + cols * (BH * ctas_per_warp), mask=cmask, other=0.0)
+    else:
+        y = tl.arange(0, BH)
+        chain = tl.reshape((cols[None, :] * BH + y[:, None]) * ctas_per_warp, [BH * CB])
+        first = tl.reshape(tl.broadcast_to(y[:, None], [BH, CB]), [BH * CB])
+        valid = tl.reshape(tl.broadcast_to(cmask[None, :], [BH, CB]), [BH * CB])
+        acc = tl.zeros([BH * CB], tl.float32)
+        m4 = tl.arange(0, 4)
+        for kk in tl.range(0, tl.cdiv(ctas_per_warp, 4 * UNROLL), num_stages=STAGES):
+            for u in tl.static_range(UNROLL):
+                m = (kk * UNROLL + u) * 4 + m4
+                mask = valid[:, None] & (first[:, None] + m[None, :] * BH < ctas)
+                x = tl.load(PART + chain[:, None] + m[None, :], mask=mask, other=0.0)
+                even, odd = tl.split(tl.reshape(x, [BH * CB, 2, 2]))
+                x0, x2 = tl.split(even)
+                x1, x3 = tl.split(odd)
+                acc = (((acc + x0) + x1) + x2) + x3
+        s = warp_tree(tl.reshape(acc, [BH, CB]), BH, CB)
+    if ACCUMULATE:
+        s = tl.load(OUT + cols, mask=cmask, other=0.0) + s
+    tl.store(OUT + cols, s, mask=cmask)
+
+
+def _combine(part, out, ctas, *, accumulate: bool):
+    """``column_sum_order.combine`` (the same order) with a launch tuned for
+    long chains: ``part`` ``[1, C, height, ctas_per_warp]`` into ``out[0]``."""
+    _, c, height, ctas_per_warp = part.shape
+    cb, unroll, stages = FINAL_LAUNCH
+    _final_kernel[(triton.cdiv(c, cb),)](
+        part,
+        out,
+        ctas,
+        ctas_per_warp,
+        c,
+        BH=height,
+        CB=cb,
+        UNROLL=unroll,
+        STAGES=stages,
+        ACCUMULATE=accumulate,
+        num_warps=1,
+        **_OPTIONS,
+    )
+
+
+@triton.jit
+def _backward_wide_kernel(
+    DY,
+    X,
+    W,
+    RSTD,
+    DX,
+    PART,
+    row0,
+    n,
+    H: tl.constexpr,
+    stride_t,
+    stride_h,
+    stride,
+    ctas_per_warp,
+    inv_d,
+    D: tl.constexpr,
+    L: tl.constexpr,
+    BH: tl.constexpr,
+    STAGES: tl.constexpr,
+):
+    # As _backward_small_kernel for wider rows: CTA z owns whole rows and
+    # all four accumulators ([4 BH, D], row i * BH + y). Each step adds the
+    # 4 BH rows' sums by chunks of 4 L columns (ATen's row order), then
+    # rereads the rows whole (from L1) for the input gradient and products.
+    STEP: tl.constexpr = 4 * L
+    RB: tl.constexpr = 4 * BH
+    z = tl.program_id(0)
+    cols = tl.arange(0, D)
+    step = tl.arange(0, STEP)
+    w1 = (1.0 + tl.load(W + cols).to(tl.float32))[None, :]
+    k = tl.arange(0, RB)
+    rows = row0 + z * BH + (k % BH) + (k // BH) * stride
+    end = row0 + n
+    acc = tl.zeros([RB, D], tl.float32)
+    for j in tl.range(0, tl.cdiv(n, 4 * stride), num_stages=STAGES):
+        g = rows + j * (4 * stride)
+        m = g < end
+        mask = m[:, None]
+        x_row = _row_offsets(g, H, stride_t, stride_h)[:, None]
+        dy_row = g.to(tl.int64)[:, None] * D
+        s = tl.zeros([RB, STEP], tl.float32)
+        for c in tl.static_range(D // STEP):
+            kc = c * STEP + step
+            xk = tl.load(X + x_row + kc[None, :], mask=mask, other=0.0).to(tl.float32)
+            dyk = tl.load(DY + dy_row + kc[None, :], mask=mask, other=0.0).to(
+                tl.float32
+            )
+            w1k = 1.0 + tl.load(W + kc).to(tl.float32)
+            s += (dyk * w1k[None, :]) * xk
+        rstd = tl.load(RSTD + g, mask=m, other=0.0)
+        cc = (((-0.5 * _row_sum(s, RB, L)) * ((rstd * rstd) * rstd)) * inv_d)[:, None]
+        r = rstd[:, None]
+        x = tl.load(X + x_row + cols[None, :], mask=mask, other=0.0).to(tl.float32)
+        dy = tl.load(DY + dy_row + cols[None, :], mask=mask, other=0.0).to(tl.float32)
+        tl.store(
+            DX + dy_row + cols[None, :],
+            ((dy * w1) * r + cc * (2.0 * x)).to(DX.dtype.element_ty),
+            mask=mask,
+        )
+        acc += dy * (x * r)
+    a = tl.reshape(
+        tl.permute(tl.reshape(acc, [2, 2, BH, D]), (2, 3, 0, 1)), [BH, D, 2, 2]
+    )
+    lo, hi = tl.split(a)  # i = 0, 2 and i = 1, 3
+    a0, a2 = tl.split(lo)
+    a1, a3 = tl.split(hi)
+    store_partials(PART, a0, a1, a2, a3, z, cols, cols < D, D, ctas_per_warp, BH, D)
+
+
 def _layout(x):
-    """``(rows, H, stride_t, stride_h)`` of ``x`` ``[T, D]`` or ``[T, H, D]``."""
+    """``(rows, H, stride_t, stride_h)`` of ``x`` ``[T, D]`` or ``[T, H, D]``:
+    rows are ``(t, h)``, at ``t * stride_t + h * stride_h``. ``H`` is 0 when
+    the rows are evenly spaced (``stride_t = H * stride_h``; the kernels then
+    don't divide), and a compile-time constant otherwise."""
     if x.dim() == 2:
-        return x.shape[0], 1, x.stride(0), 0
+        return x.shape[0], 0, x.stride(0), x.stride(0)
+    if x.stride(0) == x.shape[1] * x.stride(1) or x.shape[0] == 1:
+        return x.shape[0] * x.shape[1], 0, x.stride(0), x.stride(1)
     return x.shape[0] * x.shape[1], x.shape[1], x.stride(0), x.stride(1)
 
 
@@ -318,9 +646,30 @@ def forward(x_TD, weight_D, *, eps: float):
     d = x_TD.shape[-1]
     num_rows, num_heads, stride_t, stride_h = _layout(x_TD)
     lanes = row_sum_order.config(num_rows, d, element_size=4).lanes
-    rows, warps, unroll = _row_launch(FORWARD_LAUNCH, lanes, d)
     out = torch.empty(x_TD.shape, dtype=x_TD.dtype, device=x_TD.device)
     rstd = torch.empty(num_rows, dtype=torch.float32, device=x_TD.device)
+    if d in (128, 256) and lanes == 32:
+        rows, warps = SMALL_FORWARD_LAUNCH[d]
+        _forward_small_kernel[(triton.cdiv(num_rows, rows),)](
+            x_TD,
+            weight_D,
+            out,
+            rstd,
+            num_rows,
+            num_heads,
+            stride_t,
+            stride_h,
+            row_sum_order.mean_factor(num_rows, d),
+            eps,
+            D=d,
+            L=lanes,
+            BM=rows,
+            NC=d // 128,
+            num_warps=warps,
+            **_OPTIONS,
+        )
+        return out, rstd
+    rows, warps, unroll = _row_launch(FORWARD_LAUNCH, lanes, d, FORWARD_LAUNCH_BY_D)
     _forward_kernel[(triton.cdiv(num_rows, rows),)](
         x_TD,
         weight_D,
@@ -351,6 +700,10 @@ def backward(grad_TD, x_TD, weight_D, rstd_R):
     dev = x_TD.device
     num_rows, num_heads, stride_t, stride_h = _layout(x_TD)
     lanes = row_sum_order.config(num_rows, d, element_size=4).lanes
+    if d in (128, 256) and lanes == 32:
+        return _backward_small(grad_TD, x_TD, weight_D, rstd_R, lanes)
+    if d in WIDE_LAUNCH and lanes == 32 and num_rows >= WIDE_MIN_ROWS:
+        return _backward_wide(grad_TD, x_TD, weight_D, rstd_R, lanes)
     rows, warps, unroll = _row_launch(BACKWARD_LAUNCH, lanes, d)
     c = torch.empty(num_rows, dtype=torch.float32, device=dev)
     _backward_row_kernel[(triton.cdiv(num_rows, rows),)](
@@ -399,5 +752,80 @@ def backward(grad_TD, x_TD, weight_D, rstd_R):
             num_warps=COLUMN_WARPS,
             **_OPTIONS,
         )
-        combine(part, sums, ctas, accumulate=k > 0)
+        _combine(part, sums, ctas, accumulate=k > 0)
+    return grad_x, sums[0].to(weight_D.dtype)
+
+
+def _backward_small(grad_TD, x_TD, weight_D, rstd_R, lanes):
+    """``backward`` for small D: one pass that reads x and dy once."""
+    d = x_TD.shape[-1]
+    dev = x_TD.device
+    num_rows, num_heads, stride_t, stride_h = _layout(x_TD)
+    grad_x = torch.empty(x_TD.shape, dtype=x_TD.dtype, device=dev)
+    sums = torch.empty(1, d, device=dev, dtype=torch.float32)
+    for k, (row0, n) in enumerate(row_pieces(num_rows, d, element_size=4)):
+        height, ctas, stride = column_sum_config(n, d, dev)
+        part = partials(1, d, height, ctas, dev)
+        _backward_small_kernel[(ctas,)](
+            grad_TD,
+            x_TD,
+            weight_D,
+            rstd_R,
+            grad_x,
+            part,
+            row0,
+            n,
+            num_heads,
+            stride_t,
+            stride_h,
+            stride,
+            part.shape[-1],
+            row_sum_order.mean_factor(1, d),
+            D=d,
+            L=lanes,
+            BH=height,
+            NC=d // 128,
+            STAGES=FUSED_STAGES,
+            num_warps=FUSED_WARPS[d],
+            **_OPTIONS,
+        )
+        _combine(part, sums, ctas, accumulate=k > 0)
+    return grad_x, sums[0].to(weight_D.dtype)
+
+
+def _backward_wide(grad_TD, x_TD, weight_D, rstd_R, lanes):
+    """``backward`` for D = 1024: one pass over whole rows (x and dy read
+    once from DRAM)."""
+    d = x_TD.shape[-1]
+    dev = x_TD.device
+    num_rows, num_heads, stride_t, stride_h = _layout(x_TD)
+    grad_x = torch.empty(x_TD.shape, dtype=x_TD.dtype, device=dev)
+    sums = torch.empty(1, d, device=dev, dtype=torch.float32)
+    warps, stages = WIDE_LAUNCH[d]
+    for k, (row0, n) in enumerate(row_pieces(num_rows, d, element_size=4)):
+        height, ctas, stride = column_sum_config(n, d, dev)
+        part = partials(1, d, height, ctas, dev)
+        _backward_wide_kernel[(ctas,)](
+            grad_TD,
+            x_TD,
+            weight_D,
+            rstd_R,
+            grad_x,
+            part,
+            row0,
+            n,
+            num_heads,
+            stride_t,
+            stride_h,
+            stride,
+            part.shape[-1],
+            row_sum_order.mean_factor(1, d),
+            D=d,
+            L=lanes,
+            BH=height,
+            STAGES=stages,
+            num_warps=warps,
+            **_OPTIONS,
+        )
+        _combine(part, sums, ctas, accumulate=k > 0)
     return grad_x, sums[0].to(weight_D.dtype)
