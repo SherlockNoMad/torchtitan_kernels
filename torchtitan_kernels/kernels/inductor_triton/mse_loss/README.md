@@ -35,6 +35,16 @@ as at least 2), raise `ValueError`.
 | Bitwise with native | loss no, gradient yes | the loss sums in Inductor's order, not eager's; the gradient is elementwise, with eager's ops (`strict_pointwise`) |
 | Batch invariant | no | the loss sums over every image, as native's does |
 
+What each specialization declares (`REGION.numerics`): the claims above,
+unless `recipe.py`'s `SPECIALIZATION_NUMERICS` adds to them. A
+specialization's batch invariance covers the batches it runs; the claim above
+also covers a batch growing from one specialization into another.
+
+| Specialization | Deterministic | Bitwise with native | Batch invariant |
+|---|---|---|---|
+| `bf16` | yes | no | no |
+| `bf16_any_shape` | yes | no | no |
+
 Each holds on the target in `manifest.json` (GB300, sm_103, Triton 3.9.0) and
 is checked by `tests/test_mse_loss.py`, which also checks the loss against
 native to fp32 rounding. `generate` checks the specialization bitwise

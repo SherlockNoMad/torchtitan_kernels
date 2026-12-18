@@ -33,6 +33,15 @@ compiles a symbolic size as at least 2), raise `ValueError`.
 | Bitwise with native | yes, output and gradient | `strict_pointwise`: bf16 rounding between ops, accurate `exp` and division; `generate` divides by the scalar in fp32, as eager does |
 | Batch invariant | yes | elementwise: each token is computed alone |
 
+What each specialization declares (`REGION.numerics`): the claims above,
+unless `recipe.py`'s `SPECIALIZATION_NUMERICS` adds to them. A
+specialization's batch invariance covers the batches it runs; the claim above
+also covers a batch growing from one specialization into another.
+
+| Specialization | Deterministic | Bitwise with native | Batch invariant |
+|---|---|---|---|
+| `bf16` | yes | yes | yes |
+
 Each holds on the target in `manifest.json` (GB300, sm_103, Triton 3.9.0) and
 is checked by `tests/test_gated_residual_write_gates.py`; `generate` also
 checks bitwise equality with native at every shape in `recipe.py`'s

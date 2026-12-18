@@ -41,7 +41,8 @@ positional arguments, in order: tensors, and any non-tensor ones; tensors that
 take a gradient require grad), and
 optionally ``SPECIALIZATION_NUMERICS`` (specialization name -> the
 ``Numerics`` that specialization declares, for every input it can run, when
-it guarantees more than ``NUMERICS``; default none), ``STATIC_DIMS``
+it guarantees more than ``NUMERICS``; default none; the kernel's README lists
+what every specialization declares), ``STATIC_DIMS``
 (``(input index, dim)`` pairs to compile as
 constants, indexing the tensor arguments; default none),
 ``SPECIALIZATION_STATIC_DIMS`` (specialization name -> more such pairs for that

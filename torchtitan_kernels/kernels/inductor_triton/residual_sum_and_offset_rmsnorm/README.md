@@ -42,6 +42,28 @@ more at a D no model uses raise `ValueError`.
 | Bitwise with native | no | the mean over D and the weight gradient's sum over rows add in Inductor's order, not eager's |
 | Batch invariant | yes | each row's outputs and input gradients come from that row alone, with launch configs that don't depend on the row count; the weight gradient sums over rows and isn't covered |
 
+What each specialization declares (`REGION.numerics`): the claims above,
+unless `recipe.py`'s `SPECIALIZATION_NUMERICS` adds to them. A
+specialization's batch invariance covers the batches it runs; the claim above
+also covers a batch growing from one specialization into another.
+
+| Specialization | Deterministic | Bitwise with native | Batch invariant |
+|---|---|---|---|
+| `bf16_1024` | yes | no | yes |
+| `bf16_2048` | yes | no | yes |
+| `bf16_2048_int64_indexing` | yes | no | yes |
+| `bf16_2560` | yes | no | yes |
+| `bf16_2560_int64_indexing` | yes | no | yes |
+| `bf16_3072` | yes | no | yes |
+| `bf16_3072_int64_indexing` | yes | no | yes |
+| `bf16_4096` | yes | no | yes |
+| `bf16_4096_int64_indexing` | yes | no | yes |
+| `bf16_5120` | yes | no | yes |
+| `bf16_5120_int64_indexing` | yes | no | yes |
+| `bf16_8192` | yes | no | yes |
+| `bf16_8192_int64_indexing` | yes | no | yes |
+| `bf16` | yes | no | yes |
+
 `generate` checks the frozen kernels bitwise against Inductor's compiled
 reference. `tests/test_residual_sum_and_offset_rmsnorm.py` checks each
 property on the target in `manifest.json`, the int64-indexed dispatch at 1M

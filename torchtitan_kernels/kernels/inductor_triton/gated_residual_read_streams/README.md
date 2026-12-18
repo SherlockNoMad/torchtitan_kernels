@@ -39,6 +39,19 @@ compiles a symbolic size as at least 2) raise `ValueError`.
 | Bitwise with native | yes, output and both gradients | `strict_pointwise`: eager's bf16 rounding and accurate `exp`; the mean adds the 4 streams in order, as eager does |
 | Batch invariant | yes | each token is computed alone |
 
+What each specialization declares (`REGION.numerics`): the claims above,
+unless `recipe.py`'s `SPECIALIZATION_NUMERICS` adds to them. A
+specialization's batch invariance covers the batches it runs; the claim above
+also covers a batch growing from one specialization into another.
+
+| Specialization | Deterministic | Bitwise with native | Batch invariant |
+|---|---|---|---|
+| `bf16_2048` | yes | yes | yes |
+| `bf16_2560` | yes | yes | yes |
+| `bf16` | yes | yes | yes |
+| `bf16_2048_int64_indexing` | yes | yes | yes |
+| `bf16_2560_int64_indexing` | yes | yes | yes |
+
 `generate` checks the frozen kernels bitwise against Inductor's compiled
 reference and against native at every shape in `recipe.py`'s
 `VERIFY_CASES`. `tests/test_gated_residual_read_streams.py` checks each

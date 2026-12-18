@@ -34,6 +34,21 @@ compiles a symbolic size as at least 2) raise `ValueError`.
 | Bitwise with native | yes | `strict_pointwise`: the same round-to-nearest casts and fp32 subtractions; the upcasts are the same bit shifts |
 | Batch invariant | yes | elementwise: each token is computed alone |
 
+What each specialization declares (`REGION.numerics`): the claims above,
+unless `recipe.py`'s `SPECIALIZATION_NUMERICS` adds to them. A
+specialization's batch invariance covers the batches it runs; the claim above
+also covers a batch growing from one specialization into another.
+
+| Specialization | Deterministic | Bitwise with native | Batch invariant |
+|---|---|---|---|
+| `hi_mid_rows` | yes | yes | yes |
+| `hi_mid_columns` | yes | yes | yes |
+| `hi_mid_lo_rows` | yes | yes | yes |
+| `hi_mid_lo_columns` | yes | yes | yes |
+| `hi_mid_rows_int64_indexing` | yes | yes | yes |
+| `hi_mid_columns_int64_indexing` | yes | yes | yes |
+| `hi_mid_lo_columns_int64_indexing` | yes | yes | yes |
+
 `generate` checks the frozen kernel bitwise against Inductor's compiled
 reference and against native at every shape in `recipe.py`'s
 `VERIFY_CASES`; `tests/test_fp32_to_bf16_split.py` checks each property on the

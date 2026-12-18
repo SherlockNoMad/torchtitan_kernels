@@ -4,12 +4,15 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Per-kernel numerics: ``Numerics.includes``, ``FrozenRegion.numerics``, and
-the contract's checks of a recipe's ``SPECIALIZATION_NUMERICS``, on
-residual_sum_and_offset_rmsnorm (no op declares any yet)."""
+"""Per-kernel numerics: ``Numerics.includes``, ``FrozenRegion.numerics``, the
+contract's checks of a recipe's ``SPECIALIZATION_NUMERICS`` (on
+residual_sum_and_offset_rmsnorm; no op declares any yet), and each kernel
+README's table of what every specialization declares."""
 
 import dataclasses
+import importlib
 import unittest
+from pathlib import Path
 from unittest import mock
 
 # The module, not the class: pytest would collect the class here too.
@@ -24,6 +27,29 @@ from torchtitan_kernels.kernels.inductor_triton.residual_sum_and_offset_rmsnorm 
 BACKEND = op.get_numerics("inductor_triton")  # deterministic, batch invariant
 # Pinned to D = 4096; test cases run it.
 KERNEL = "bf16_4096"
+
+KERNELS_DIR = Path(__file__).resolve().parents[1] / (
+    "torchtitan_kernels/kernels/inductor_triton"
+)
+_COLUMNS = (  # README label, Numerics field
+    ("Deterministic", "is_deterministic"),
+    ("Bitwise with native", "is_bitwise"),
+    ("Batch invariant", "is_batch_invariant"),
+)
+
+
+def readme_table(region):
+    """The kernel README's table of every specialization's declared numerics,
+    in the manifest's order."""
+    lines = [
+        "| Specialization | " + " | ".join(label for label, _ in _COLUMNS) + " |",
+        "|---" * (1 + len(_COLUMNS)) + "|",
+    ]
+    for spec in region.specializations:
+        numerics = region.numerics(spec)
+        cells = ["yes" if getattr(numerics, f) else "no" for _, f in _COLUMNS]
+        lines.append(f"| `{spec}` | " + " | ".join(cells) + " |")
+    return lines
 
 
 def _own(numerics):
@@ -71,6 +97,29 @@ class TestKernelNumerics(unittest.TestCase):
         # the bitwise check runs it and fails.
         more = dataclasses.replace(BACKEND, is_bitwise=True)
         self.assertFalse(_contract("test_bitwise_with_native", more).wasSuccessful())
+
+
+class TestKernelReadmes(unittest.TestCase):
+    def test_declared_per_specialization(self):
+        # Each kernel README lists what every specialization declares.
+        for manifest in sorted(KERNELS_DIR.glob("*/manifest.json")):
+            op = manifest.parent.name
+            with self.subTest(op=op):
+                region = importlib.import_module(
+                    f"torchtitan_kernels.kernels.inductor_triton.{op}"
+                ).REGION
+                want = readme_table(region)
+                lines = (manifest.parent / "README.md").read_text().splitlines()
+                start = lines.index(want[0]) if want[0] in lines else len(lines)
+                end = start
+                while end < len(lines) and lines[end].startswith("|"):
+                    end += 1
+                self.assertEqual(
+                    lines[start:end],
+                    want,
+                    f"{op}/README.md: the table of what each specialization "
+                    f"declares should read\n" + "\n".join(want),
+                )
 
 
 if __name__ == "__main__":

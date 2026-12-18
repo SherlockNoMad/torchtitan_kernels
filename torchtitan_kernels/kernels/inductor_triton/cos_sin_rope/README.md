@@ -43,6 +43,20 @@ runs the same checks.
 | Bitwise with native | yes, both outputs and both gradients | `strict_pointwise`: fp32 math and bf16 rounding as eager |
 | Batch invariant | yes | elementwise: each token is computed alone |
 
+What each specialization declares (`REGION.numerics`): the claims above,
+unless `recipe.py`'s `SPECIALIZATION_NUMERICS` adds to them. A
+specialization's batch invariance covers the batches it runs; the claim above
+also covers a batch growing from one specialization into another.
+
+| Specialization | Deterministic | Bitwise with native | Batch invariant |
+|---|---|---|---|
+| `bf16` | yes | yes | yes |
+| `bf16_int64_indexing` | yes | yes | yes |
+| `bf16_partial` | yes | yes | yes |
+| `bf16_partial_int64_indexing` | yes | yes | yes |
+| `bf16_partial_one_kv_head` | yes | yes | yes |
+| `bf16_partial_one_kv_head_int64_indexing` | yes | yes | yes |
+
 Each holds on the target in `manifest.json` (GB300, sm_103, Triton 3.9.0) and
 is checked by `tests/test_cos_sin_rope.py`; `generate` also checks bitwise
 equality with native at every shape in `recipe.py`'s `VERIFY_CASES`.

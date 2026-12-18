@@ -42,6 +42,19 @@ Other dtypes, layouts, head dims or `norm_eps`, and `T < 2` or `N < 2`
 | Bitwise with native | no | each head's mean square adds in Inductor's order, not eager `rms_norm`'s: 14 of `recipe.py`'s 20 checked cases differ |
 | Batch invariant | yes | each token is computed alone, with launch configs that don't depend on the token count |
 
+What each specialization declares (`REGION.numerics`): the claims above,
+unless `recipe.py`'s `SPECIALIZATION_NUMERICS` adds to them. A
+specialization's batch invariance covers the batches it runs; the claim above
+also covers a batch growing from one specialization into another.
+
+| Specialization | Deterministic | Bitwise with native | Batch invariant |
+|---|---|---|---|
+| `bf16_token_major` | yes | no | yes |
+| `bf16_head_major` | yes | no | yes |
+| `bf16_token_major_int64_indexing` | yes | no | yes |
+| `bf16_head_major_int64_indexing` | yes | no | yes |
+| `bf16_token_major_ungated` | yes | no | yes |
+
 `generate` checks the frozen kernels bitwise against Inductor's compiled
 reference. `tests/test_muse_spark_attention_output.py` checks each property on
 the target in `manifest.json`, the int64-indexed dispatch at 1M tokens, and

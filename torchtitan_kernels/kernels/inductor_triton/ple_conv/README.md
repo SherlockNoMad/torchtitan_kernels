@@ -46,6 +46,19 @@ Like eager indexing, the kernels check every gathered row index on the device
 | Bitwise with native | no: the output and the gated and normed gradients are; the weight gradient is within one bf16 rounding step | the weight gradient sums over tokens in Inductor's order |
 | Batch invariant | yes, for the output and the token-indexed gradients | each token reads only its own document |
 
+What each specialization declares (`REGION.numerics`): the claims above,
+unless `recipe.py`'s `SPECIALIZATION_NUMERICS` adds to them. A
+specialization's batch invariance covers the batches it runs; the claim above
+also covers a batch growing from one specialization into another.
+
+| Specialization | Deterministic | Bitwise with native | Batch invariant |
+|---|---|---|---|
+| `bf16_c8192` | yes | no | yes |
+| `bf16_c10240` | yes | no | yes |
+| `bf16_any_channels` | yes | no | yes |
+| `bf16_c8192_int64_indexing` | yes | no | yes |
+| `bf16_c10240_int64_indexing` | yes | no | yes |
+
 Each holds on the target in `manifest.json` (GB300, sm_103, Triton 3.9.0) and
 is checked by `tests/test_ple_conv.py`.
 

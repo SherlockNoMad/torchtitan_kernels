@@ -44,6 +44,16 @@ Like eager indexing, the kernels check every gathered index on the device
 | Bitwise with native | yes | integer arithmetic |
 | Batch invariant | yes | each token's ids are computed alone from its document |
 
+What each specialization declares (`REGION.numerics`): the claims above,
+unless `recipe.py`'s `SPECIALIZATION_NUMERICS` adds to them. A
+specialization's batch invariance covers the batches it runs; the claim above
+also covers a batch growing from one specialization into another.
+
+| Specialization | Deterministic | Bitwise with native | Batch invariant |
+|---|---|---|---|
+| `int64` | yes | yes | yes |
+| `int64_under_8k` | yes | yes | yes |
+
 Each holds on the target in `manifest.json` (GB300, sm_103, Triton 3.9.0) and
 is checked by `tests/test_ple_hash_ids.py`; `generate` also checks bitwise
 equality with native at every shape in `recipe.py`'s `VERIFY_CASES` (3 to

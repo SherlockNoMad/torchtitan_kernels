@@ -39,6 +39,16 @@ size as at least 2), raise `ValueError`.
 | Bitwise with native | yes, output and gradient | `strict_pointwise`: bf16 rounding between ops, accurate `exp` and division; `alpha * gate` in fp32 (below) |
 | Batch invariant | yes | elementwise: each row is computed alone |
 
+What each specialization declares (`REGION.numerics`): the claims above,
+unless `recipe.py`'s `SPECIALIZATION_NUMERICS` adds to them. A
+specialization's batch invariance covers the batches it runs; the claim above
+also covers a batch growing from one specialization into another.
+
+| Specialization | Deterministic | Bitwise with native | Batch invariant |
+|---|---|---|---|
+| `bf16` | yes | yes | yes |
+| `bf16_int64_indexing` | yes | yes | yes |
+
 `strict_pointwise` alone rounds the Python scalar `alpha` to bf16 (1.702 to
 1.703125) before multiplying, where CUDA eager multiplies by it in fp32; 7% of
 outputs and 12% of gate gradients would differ. `generate`'s default

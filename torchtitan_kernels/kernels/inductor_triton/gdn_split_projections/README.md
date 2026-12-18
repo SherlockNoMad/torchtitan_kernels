@@ -41,6 +41,22 @@ below 2, raise `ValueError`.
 | Bitwise with native | yes | copies only |
 | Batch invariant | yes | copies only |
 
+What each specialization declares (`REGION.numerics`): the claims above,
+unless `recipe.py`'s `SPECIALIZATION_NUMERICS` adds to them. A
+specialization's batch invariance covers the batches it runs; the claim above
+also covers a batch growing from one specialization into another.
+
+| Specialization | Deterministic | Bitwise with native | Batch invariant |
+|---|---|---|---|
+| `bf16_h3` | yes | yes | yes |
+| `bf16_h3_int64_indexing` | yes | yes | yes |
+| `bf16_h3_tp` | yes | yes | yes |
+| `bf16_h3_tp_int64_indexing` | yes | yes | yes |
+| `bf16_h2` | yes | yes | yes |
+| `bf16_h2_int64_indexing` | yes | yes | yes |
+| `bf16_h2_tp` | yes | yes | yes |
+| `bf16_h2_tp_int64_indexing` | yes | yes | yes |
+
 Each holds on the target in `manifest.json` (GB300, sm_103, Triton 3.9.0) and
 is checked by `tests/test_gdn_split_projections.py`.
 

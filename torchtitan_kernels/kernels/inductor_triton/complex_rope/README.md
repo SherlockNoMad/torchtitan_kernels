@@ -48,6 +48,24 @@ length on the device (Inductor's `tl.device_assert`, which needs Triton's
 | Bitwise with native | yes, both outputs and both gradients | the complex multiply as eager's FMAs; `strict_pointwise`: fp32 math and bf16 rounding as eager |
 | Batch invariant | yes | elementwise: each token is computed alone |
 
+What each specialization declares (`REGION.numerics`): the claims above,
+unless `recipe.py`'s `SPECIALIZATION_NUMERICS` adds to them. A
+specialization's batch invariance covers the batches it runs; the claim above
+also covers a batch growing from one specialization into another.
+
+| Specialization | Deterministic | Bitwise with native | Batch invariant |
+|---|---|---|---|
+| `bf16` | yes | yes | yes |
+| `bf16_int64_indexing` | yes | yes | yes |
+| `bf16_one_kv_head` | yes | yes | yes |
+| `bf16_rows` | yes | yes | yes |
+| `bf16_rows_int64_indexing` | yes | yes | yes |
+| `bf16_query_rows` | yes | yes | yes |
+| `bf16_query_rows_int64_indexing` | yes | yes | yes |
+| `bf16_query_rows_inverse` | yes | yes | yes |
+| `bf16_query_rows_inverse_int64_indexing` | yes | yes | yes |
+| `bf16_query_rows_one_head` | yes | yes | yes |
+
 Each holds on the target in `manifest.json` (GB300, sm_103, Triton 3.9.0) and
 is checked by `tests/test_complex_rope.py`; `generate` also checks bitwise
 equality with native at every shape in `recipe.py`'s `VERIFY_CASES`.

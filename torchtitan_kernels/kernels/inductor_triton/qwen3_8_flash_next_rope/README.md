@@ -63,6 +63,25 @@ position stops the process.
 | Bitwise with native | yes, outputs and gradients | `strict_pointwise`: bf16 rounding between ops, as eager |
 | Batch invariant | yes | elementwise: each token is computed alone |
 
+What each specialization declares (`REGION.numerics`): the claims above,
+unless `recipe.py`'s `SPECIALIZATION_NUMERICS` adds to them. A
+specialization's batch invariance covers the batches it runs; the claim above
+also covers a batch growing from one specialization into another.
+
+| Specialization | Deterministic | Bitwise with native | Batch invariant |
+|---|---|---|---|
+| `bf16_attention_text` | yes | yes | yes |
+| `bf16_attention_text_few_tokens` | yes | yes | yes |
+| `bf16_attention_text_int64_indexing` | yes | yes | yes |
+| `bf16_attention_multimodal` | yes | yes | yes |
+| `bf16_attention_multimodal_int64_indexing` | yes | yes | yes |
+| `bf16_indexer_query_text` | yes | yes | yes |
+| `bf16_indexer_query_text_few_tokens` | yes | yes | yes |
+| `bf16_indexer_query_multimodal` | yes | yes | yes |
+| `bf16_indexer_key_text` | yes | yes | yes |
+| `bf16_indexer_key_text_few_tokens` | yes | yes | yes |
+| `bf16_indexer_key_multimodal` | yes | yes | yes |
+
 Each holds on the target in `manifest.json` (GB300, sm_103, Triton 3.9.0) and
 is checked by `tests/test_qwen3_8_flash_next_rope.py`. `generate` also checks
 bitwise equality with native at every shape in `recipe.py`'s

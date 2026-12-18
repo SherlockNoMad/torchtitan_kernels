@@ -36,6 +36,18 @@ size below 2, raise `ValueError`.
 | Bitwise with native | no: the output and the update and residual gradients are; the write gradient is within one bf16 rounding step of the largest entry | the write gradient sums over D in Inductor's order |
 | Batch invariant | no: yes below 2^31 elements per `[T, C]` tensor | the int64-indexed specializations sum the write gradient in another order than the int32 ones, so a sequence's write gradient can change when its batch crosses 2^31 elements |
 
+What each specialization declares (`REGION.numerics`): the claims above,
+unless `recipe.py`'s `SPECIALIZATION_NUMERICS` adds to them. A
+specialization's batch invariance covers the batches it runs; the claim above
+also covers a batch growing from one specialization into another.
+
+| Specialization | Deterministic | Bitwise with native | Batch invariant |
+|---|---|---|---|
+| `bf16` | yes | no | no |
+| `bf16_int64_indexing` | yes | no | no |
+| `bf16_unaligned` | yes | no | no |
+| `bf16_unaligned_int64_indexing` | yes | no | no |
+
 Each holds on the target in `manifest.json` (GB300, sm_103, Triton 3.9.0) and
 is checked by `tests/test_gated_residual_add_residuals.py`.
 

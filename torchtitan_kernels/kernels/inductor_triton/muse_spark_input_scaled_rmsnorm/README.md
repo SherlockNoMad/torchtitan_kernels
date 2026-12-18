@@ -44,6 +44,19 @@ symbolic size as at least 2), raise `ValueError`.
 | Bitwise with native | no | each row's mean over D and the weight gradient over rows add in Inductor's order, not eager's |
 | Batch invariant | yes | each row is computed alone, with the same tiles in a specialization and its int64 copy; only the weight gradient sums over rows |
 
+What each specialization declares (`REGION.numerics`): the claims above,
+unless `recipe.py`'s `SPECIALIZATION_NUMERICS` adds to them. A
+specialization's batch invariance covers the batches it runs; the claim above
+also covers a batch growing from one specialization into another.
+
+| Specialization | Deterministic | Bitwise with native | Batch invariant |
+|---|---|---|---|
+| `bf16_4096` | yes | no | yes |
+| `bf16_4096_int64_indexing` | yes | no | yes |
+| `bf16_8192` | yes | no | yes |
+| `bf16_8192_int64_indexing` | yes | no | yes |
+| `bf16` | yes | no | yes |
+
 Each holds on the target in `manifest.json` (GB300, sm_103, Triton 3.9.0) and
 is checked by `tests/test_muse_spark_input_scaled_rmsnorm.py`, which also
 checks every result against native to a bf16 ulp, or to fp32 rounding

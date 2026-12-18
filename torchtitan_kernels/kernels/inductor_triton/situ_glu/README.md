@@ -39,6 +39,17 @@ as at least 2), and `linear_beta=None` past 2^31 elements raise `ValueError`.
 | Bitwise with native | yes, output and gradient | `strict_pointwise`: bf16 rounding between ops, accurate `exp`, `tanh` and division; `generate` computes the fp32 `tanh` and `sigmoid` backward with eager's formulas |
 | Batch invariant | yes | elementwise: each row is computed alone |
 
+What each specialization declares (`REGION.numerics`): the claims above,
+unless `recipe.py`'s `SPECIALIZATION_NUMERICS` adds to them. A
+specialization's batch invariance covers the batches it runs; the claim above
+also covers a batch growing from one specialization into another.
+
+| Specialization | Deterministic | Bitwise with native | Batch invariant |
+|---|---|---|---|
+| `bf16` | yes | yes | yes |
+| `bf16_int64_indexing` | yes | yes | yes |
+| `bf16_unbounded_up` | yes | yes | yes |
+
 Each holds on the target in `manifest.json` (GB300, sm_103, Triton 3.9.0) and
 is checked by `tests/test_situ_glu.py`; `generate` also checks bitwise equality
 with native at every shape in `recipe.py`'s `VERIFY_CASES`, with both scalar

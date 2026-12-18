@@ -33,6 +33,18 @@ symbolic size below 2, raise `ValueError`.
 | Bitwise with native | yes | the keys and `kv_THP`'s gradient are copies; `k_shared_TR`'s gradient sums over the heads in eager's order |
 | Batch invariant | yes | each token's keys and gradients read only that token |
 
+What each specialization declares (`REGION.numerics`): the claims above,
+unless `recipe.py`'s `SPECIALIZATION_NUMERICS` adds to them. A
+specialization's batch invariance covers the batches it runs; the claim above
+also covers a batch growing from one specialization into another.
+
+| Specialization | Deterministic | Bitwise with native | Batch invariant |
+|---|---|---|---|
+| `bf16_contiguous` | yes | yes | yes |
+| `bf16_contiguous_int64_indexing` | yes | yes | yes |
+| `bf16_kv_lora_slice` | yes | yes | yes |
+| `bf16_kv_lora_slice_int64_indexing` | yes | yes | yes |
+
 Each holds on the target in `manifest.json` (GB300, sm_103, Triton 3.9.0) and
 is checked by `tests/test_mla_kv.py`.
 

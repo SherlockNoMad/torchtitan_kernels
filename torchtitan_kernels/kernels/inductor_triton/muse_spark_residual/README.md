@@ -39,6 +39,17 @@ and a D other than 8192 past 2^31 elements raise `ValueError`.
 | Bitwise with native | output, stream and branch gradients: yes; gate gradient: no | `strict_pointwise` rounds as eager does; the gate gradient sums over tokens in Inductor's order, so a few of its bf16 elements differ by 1 ulp |
 | Batch invariant | yes | the output and the stream and branch gradients are elementwise (the gate gradient sums over every token) |
 
+What each specialization declares (`REGION.numerics`): the claims above,
+unless `recipe.py`'s `SPECIALIZATION_NUMERICS` adds to them. A
+specialization's batch invariance covers the batches it runs; the claim above
+also covers a batch growing from one specialization into another.
+
+| Specialization | Deterministic | Bitwise with native | Batch invariant |
+|---|---|---|---|
+| `fp32_stream_8192` | yes | no | yes |
+| `fp32_stream_8192_int64_indexing` | yes | no | yes |
+| `fp32_stream` | yes | no | yes |
+
 The gate gradient is as accurate as native's: against an fp64 computation of
 the same function at 4k to 256k tokens, both have the same largest error
 (2.3e-3 to 2.5e-3 of the largest entry, bf16 rounding) and mean error.
