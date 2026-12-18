@@ -8,10 +8,11 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import sparse_indexer_kl as op
 
 # (num_tokens, dims, mass_weighted): every model's dims at a few token counts,
@@ -63,6 +64,64 @@ class TestSparseIndexerKl(OpContract, unittest.TestCase):
         # The summed loss is divided by the step's token count.
         grad_loss = torch.rand((), device="cuda") / num_tokens
         return [p_TK, t_TK, logits_TK, slot_valid_TK], [grad_loss]
+
+    def test_triton_falls_back_to_native(self):
+        # The model shapes run the kernels; inputs they don't take (a
+        # microbatch's smaller K) run native, through the triton backend too.
+        native = op.native_sparse_indexer_kl
+        for case, uses_native in [
+            (CASES[0], False),
+            ((129, {"K": 256}, False), True),
+            ((129, {"K": 1536}, True), True),
+        ]:
+            primals, tangents = self.make_inputs(case)
+            kw = self.scalars(case)
+            with self.subTest(case=case), mock.patch.object(
+                op, "native_sparse_indexer_kl", wraps=native
+            ) as spy:
+                got = forward_backward(
+                    self._op, primals, tangents, backend="triton", **kw
+                )
+                self.assertEqual(spy.called, uses_native)
+                self.assert_bitwise(
+                    got, forward_backward(native, primals, tangents, **kw)
+                )
+
+    def test_nonfinite_rows(self):
+        # Rows with +inf, -inf or NaN logits in valid slots (one each, then
+        # all three), and a row of all -inf: every bitwise backend matches
+        # native byte for byte, NaN payloads included; the loss is NaN. Then
+        # the same logits in invalid slots, which mask them: a finite loss.
+        inf, nan = float("inf"), float("nan")
+        backends = [b for b in self._backends("is_bitwise") if b != "native"]
+        if not backends:
+            self.skipTest("no backend besides native claims bitwise")
+        for dims in op.MODEL_DIMS.values():
+            for in_valid_slots in (True, False):
+                case = (256, dims, False)
+                primals, tangents = self.make_inputs(case)
+                p_TK, t_TK, logits_TK, slot_valid_TK = primals
+                with torch.no_grad():
+                    logits_TK[3, 5] = inf
+                    logits_TK[4, 6] = -inf
+                    logits_TK[5, 7] = nan
+                    logits_TK[6, 8:11] = torch.tensor([inf, -inf, nan])
+                    logits_TK[7] = -inf
+                special_TK = torch.zeros_like(slot_valid_TK)
+                special_TK[3, 5] = special_TK[4, 6] = special_TK[5, 7] = True
+                special_TK[6, 8:11] = special_TK[7] = True
+                if in_valid_slots:
+                    slot_valid_TK |= special_TK
+                else:
+                    slot_valid_TK &= ~special_TK
+                kw = self.scalars(case)
+                want = forward_backward(type(self).NATIVE, primals, tangents, **kw)
+                for backend in backends:
+                    with self.subTest(dims=dims, valid=in_valid_slots, backend=backend):
+                        got = forward_backward(
+                            self._op, primals, tangents, backend=backend, **kw
+                        )
+                        self.assert_bitwise(got, want)
 
     def scalars(self, case):
         _, _, mass_weighted = case
