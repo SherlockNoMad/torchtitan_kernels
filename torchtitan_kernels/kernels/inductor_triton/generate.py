@@ -55,7 +55,12 @@ along a symbolic row; a key ``(input index, "stride", dim)`` makes it a
 stride, e.g. a view's row stride; default none) and
 ``DECOMPOSITIONS`` (aten op ->
 decomposition, on top of Inductor's and ``_SCALAR_DECOMPOSITIONS``, e.g. to
-round as an eager kernel does; default none). A case is ``make_primals``
+round as an eager kernel does; default none) and ``ATEN_REDUCTIONS`` (aten
+reduction overloads, e.g. ``torch.ops.aten.sum.default``, that the frozen
+module runs as ATen calls instead of Triton kernels: Inductor writes the
+reduction's input in one fused kernel and the wrapper calls the ATen op on
+it, so the sum adds in native's order, which no Triton reduction Inductor
+generates reproduces; default none). A case is ``make_primals``
 kwargs, plus ``scalars``, the reference's keyword arguments, if it takes any
 (e.g. ``scalars={"alpha": 1.702, "limit": 7.0}``).
 
@@ -88,6 +93,7 @@ import statistics
 import struct
 import sys
 import tempfile
+from unittest import mock
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType
@@ -96,6 +102,7 @@ from typing import Any
 import sympy
 import torch
 import torch._functorch.config
+from torch._inductor import lowering as inductor_lowering
 import torch._inductor.config
 import torch.fx.experimental._config
 import triton
@@ -370,11 +377,12 @@ class _CallRewriter(ast.NodeTransformer):
             func = ast.unparse(node.value.func)
             if func in ("torch.cuda.set_device", "args.clear"):
                 return None
-            # Inductor's checks on a complex input's float view: its layout
-            # follows from the input's, and Triton specializes on alignment.
+            # Inductor's checks on the output of an ATen call (a complex
+            # input's float view, an ATEN_REDUCTIONS reduction): its layout
+            # follows from its input's, and Triton specializes on alignment.
             if func in ("assert_tensor_metadata", "assert_alignment") and ast.unparse(
                 node.value.args[-1]
-            ) == repr(_VIEW_AS_REAL):
+            ).startswith("'torch.ops."):
                 return None
             if func.endswith(".run"):
                 node.value.keywords = [
@@ -1943,6 +1951,29 @@ _SCALAR_DECOMPOSITIONS = {
 }
 
 
+def _aten_reduction(op: torch._ops.OpOverload) -> Any:
+    """An Inductor lowering of the reduction ``op`` (``ATEN_REDUCTIONS``) that
+    runs it as an ATen call, so that it adds in native's order. A reduction
+    Inductor unrolls (a static extent of at most ``unroll_reductions_threshold``
+    elements, such as a sum over 4 streams) keeps Inductor's lowering: it adds
+    the elements one after another, as eager does, with no extra pass."""
+    fallback = inductor_lowering.fallback_handler(op, add_to_fallback_set=False)
+    inductor = inductor_lowering.lowerings[op]
+
+    def lower(x: Any, dim: Any = None, *args: Any, **kwargs: Any) -> Any:
+        sizes = x.get_size()
+        dims = range(len(sizes)) if not dim else [d % len(sizes) for d in dim]
+        extent = math.prod(sizes[d] for d in dims)
+        unrolled = (
+            isinstance(extent, (int, sympy.Integer))
+            and int(extent) <= torch._inductor.config.unroll_reductions_threshold
+        )
+        call = inductor if unrolled else fallback
+        return call(x, *(() if dim is None else (dim,)), *args, **kwargs)
+
+    return lower
+
+
 def _mul_decomposition(a: torch.Tensor, b: Any) -> Any:
     """``aten.mul.Tensor``, which both _COMPLEX_DECOMPOSITIONS (complex x
     complex) and _SCALAR_DECOMPOSITIONS (bf16/fp16 tensor x Python scalar)
@@ -2159,6 +2190,12 @@ def main() -> None:
         torch.ops.aten.cummax.default: _cummax,
         **recipe_decompositions,
     }
+    # ATEN_REDUCTIONS lower to ATen calls (Inductor's fallback kernels), so
+    # they reduce in native's order; nothing may decompose them first.
+    aten_reductions = tuple(getattr(recipe, "ATEN_REDUCTIONS", ()))
+    for op in aten_reductions:
+        decompositions.pop(op, None)
+    aten_reduction_lowerings = {op: _aten_reduction(op) for op in aten_reductions}
     shape_envs: list[ShapeEnv] = []
 
     def backend(gm: torch.fx.GraphModule, example_inputs: list[Any]) -> Any:
@@ -2181,14 +2218,20 @@ def main() -> None:
         compiled = torch.compile(
             _with_size_facts(recipe, spec), fullgraph=True, backend=backend
         )
-        results[spec] = _generate_specialization(
-            recipe, compiled, shape_envs, spec, kwargs, out_dir
-        )
+        with mock.patch.dict(inductor_lowering.lowerings, aten_reduction_lowerings):
+            results[spec] = _generate_specialization(
+                recipe, compiled, shape_envs, spec, kwargs, out_dir
+            )
 
     manifest = {
         "reference": _qualname(recipe.REFERENCE),
         "inductor_config": recipe.INDUCTOR_CONFIG,
         "decompositions": sorted(str(op) for op in recipe_decompositions),
+        **(
+            {"aten_reductions": sorted(str(op) for op in aten_reductions)}
+            if aten_reductions
+            else {}
+        ),
         "target": target,
         "specializations": {
             spec: {"file": r["file"], "sha256": r["sha256"]}
@@ -2216,9 +2259,9 @@ def main() -> None:
     for spec, r in results.items():
         manifest["specializations"][spec]["sha256"] = r["sha256"]
         if spec in compile_case_sha256 and spec not in out_of_memory:
-            manifest["specializations"][spec][
-                "compile_case_sha256"
-            ] = compile_case_sha256[spec]
+            manifest["specializations"][spec]["compile_case_sha256"] = (
+                compile_case_sha256[spec]
+            )
     # Only now, and only if every TUNE_CASE ran: a run that stops before here
     # or skips one leaves untuned tables, which the next run must not keep.
     if None not in out_of_memory:

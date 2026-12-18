@@ -21,9 +21,9 @@ Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
       Default.
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
-      frozen (``kernels/inductor_triton/mse_loss``). Its loss sums in
-      Inductor's order, not eager's, so it isn't bitwise with native; its
-      gradient is.
+      frozen (``kernels/inductor_triton/mse_loss``). The squared errors are one
+      elementwise kernel and the loss is ATen's sum of them, as native's is,
+      so it is bitwise with native.
     - TRITON: hand-written Triton kernels (``kernels/triton/mse_loss``) that
       sum the squared errors in the order of ATen's full reduction. Bitwise
       with native on GB300 (sm_103) with torch 2.17.0.dev20261215+cu132 and
@@ -66,7 +66,7 @@ _NUMERICS: dict[str, Numerics] = {
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
     Backend.INDUCTOR_TRITON.value: Numerics(
-        is_deterministic=True, is_bitwise=False, is_batch_invariant=False
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
     Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False

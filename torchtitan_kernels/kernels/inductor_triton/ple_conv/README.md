@@ -43,7 +43,7 @@ Like eager indexing, the kernels check every gathered row index on the device
 | Property | Holds | Why |
 |---|---|---|
 | Deterministic | yes | fixed launch configs and reduction order; each tap's scatter adds at most one nonzero term per row (the others are exact zeros) |
-| Bitwise with native | no: the output and the gated and normed gradients are; the weight gradient is within one bf16 rounding step | the weight gradient sums over tokens in Inductor's order |
+| Bitwise with native | yes | `strict_pointwise` rounds as eager does, and the weight gradient's sum over tokens is ATen's, as native's is (`ATEN_REDUCTIONS`) |
 | Batch invariant | yes, for the output and the token-indexed gradients | each token reads only its own document |
 
 Each holds on the target in `manifest.json` (GB300, sm_103, Triton 3.9.0) and

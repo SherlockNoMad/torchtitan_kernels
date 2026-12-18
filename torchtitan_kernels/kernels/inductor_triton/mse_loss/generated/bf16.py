@@ -19,85 +19,46 @@ from torchtitan_kernels.kernels.inductor_triton.runtime import (
     reinterpret_tensor,
 )
 
-INPUTS = [(('s16', 256, 64), (16384, 64, 1), None, torch.bfloat16),
- (('s16', 256, 64), (16384, 64, 1), None, torch.bfloat16)]
+INPUTS = [(('s16', 's13', 's1'), ('s1 * s13', 's1', 1), None, torch.bfloat16),
+ (('s16', 's13', 's1'), ('s1 * s13', 's1', 1), None, torch.bfloat16)]
 OUTPUTS = [0]
 TANGENTS = [0]
 GRADS = [0, None]
-GUARDS = ['16384*s16 <= 2147483647']
+GUARDS = ['s1*s13*s16 <= 2147483647']
 SCALARS = {}
 
 
 # Topologically Sorted Source Nodes: [float_1, float_2, mse_loss], Original ATen: [aten._to_copy, aten.mse_loss]
-@frozen_kernel(grid='Grid1D', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=1, R0_BLOCK=4096)
-@triton.jit(do_not_specialize=['ks0'])
-def triton_red_fused__to_copy_mse_loss_0(in_ptr0, in_ptr1, out_ptr0, ks0, xnumel, r0_numel, XBLOCK : tl.constexpr, R0_BLOCK : tl.constexpr):
-    xnumel = 512
-    rnumel = r0_numel
-    RBLOCK: tl.constexpr = R0_BLOCK
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[:, None]
-    xmask = xindex < xnumel
-    r0_base = tl.arange(0, R0_BLOCK)[None, :]
-    rbase = r0_base
-    x0 = xindex
-    _tmp10 = tl.full([XBLOCK, R0_BLOCK], 0, tl.float32)
-    for r0_offset in tl.range(0, r0_numel, R0_BLOCK):
-        r0_index = r0_offset + r0_base
-        r0_mask = r0_index < r0_numel
-        roffset = r0_offset
-        rindex = r0_index
-        r0_1 = r0_index
-        tmp0 = tl.load(in_ptr0 + (((r0_1 + 32*ks0*x0) % (16384*ks0))), r0_mask & xmask, eviction_policy='evict_last', other=0.0).to(tl.float32)
-        tmp4 = tl.load(in_ptr1 + (((r0_1 + 32*ks0*x0) % (16384*ks0))), r0_mask & xmask, eviction_policy='evict_last', other=0.0).to(tl.float32)
-        tmp1 = tmp0.to(tl.bfloat16)
-        tmp2 = tmp1.to(tl.float32)
-        tmp3 = tmp2.to(tl.float32)
-        tmp5 = tmp4.to(tl.bfloat16)
-        tmp6 = tmp5.to(tl.float32)
-        tmp7 = tmp6.to(tl.float32)
-        tmp8 = tmp3 - tmp7
-        tmp9 = tmp8 * tmp8
-        tmp11 = _tmp10 + tmp9
-        _tmp10 = tl.where(r0_mask & xmask, tmp11, _tmp10)
-    tmp10 = tl.sum(_tmp10, 1)[:, None]
-    tl.store(out_ptr0 + (x0), tmp10, xmask)
-
-
-# Topologically Sorted Source Nodes: [float_1, float_2, mse_loss], Original ATen: [aten._to_copy, aten.mse_loss]
-@frozen_kernel(grid='Grid1D', num_warps=1, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=4)
+@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=2048)
 @triton.jit
-def triton_per_fused__to_copy_mse_loss_1(in_ptr0, out_ptr0, xnumel, r0_numel, XBLOCK : tl.constexpr):
-    xnumel = 1
-    r0_numel = 512
-    R0_BLOCK: tl.constexpr = 512
-    rnumel = r0_numel
-    RBLOCK: tl.constexpr = R0_BLOCK
+def triton_poi_fused__to_copy_mse_loss_0(in_ptr0, in_ptr1, out_ptr0, xnumel, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[:, None]
-    xmask = tl.full([XBLOCK], True, tl.int1)[:, None]
-    r0_index = tl.arange(0, R0_BLOCK)[None, :]
-    r0_offset = 0
-    r0_mask = tl.full([R0_BLOCK], True, tl.int1)[None, :]
-    roffset = r0_offset
-    rindex = r0_index
-    r0_0 = r0_index
-    tmp0 = tl.load(in_ptr0 + (r0_0), None, eviction_policy='evict_first')
-    tmp1 = tl.broadcast_to(tmp0, [XBLOCK, R0_BLOCK])
-    tmp3 = tl.sum(tmp1, 1)[:, None].to(tl.float32)
-    tl.store(out_ptr0 + (tl.full([1, 1], 0, tl.int32).broadcast_to(XBLOCK, 1)), tmp3, None)
+    xindex = xoffset + tl.arange(0, XBLOCK)[:]
+    xmask = xindex < xnumel
+    x0 = xindex
+    tmp0 = tl.load(in_ptr0 + (x0), xmask).to(tl.float32)
+    tmp4 = tl.load(in_ptr1 + (x0), xmask).to(tl.float32)
+    tmp1 = tmp0.to(tl.bfloat16)
+    tmp2 = tmp1.to(tl.float32)
+    tmp3 = tmp2.to(tl.float32)
+    tmp5 = tmp4.to(tl.bfloat16)
+    tmp6 = tmp5.to(tl.float32)
+    tmp7 = tmp6.to(tl.float32)
+    tmp8 = tmp3 - tmp7
+    tmp9 = tmp8 * tmp8
+    tl.store(out_ptr0 + (x0), tmp9, xmask)
 
 
 # Topologically Sorted Source Nodes: [float_1, float_2, sub_1, mul, mul_1, convert_element_type_2], Original ATen: [aten._to_copy, aten.mse_loss_backward]
-@frozen_kernel(grid='Grid1D', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=4096)
+@frozen_kernel(grid='Grid1D', num_warps=1, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=1024)
 @triton.jit
 def triton_poi_fused__to_copy_mse_loss_backward_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, xnumel, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0) * XBLOCK
     xindex = xoffset + tl.arange(0, XBLOCK)[:]
-    xmask = tl.full([XBLOCK], True, tl.int1)[:]
+    xmask = xindex < xnumel
     x0 = xindex
-    tmp0 = tl.load(in_ptr0 + (x0), None).to(tl.float32)
-    tmp4 = tl.load(in_ptr1 + (x0), None).to(tl.float32)
+    tmp0 = tl.load(in_ptr0 + (x0), xmask).to(tl.float32)
+    tmp4 = tl.load(in_ptr1 + (x0), xmask).to(tl.float32)
     tmp11 = tl.load(in_ptr2 + (0))
     tmp12 = tl.broadcast_to(tmp11, [XBLOCK])
     tmp1 = tmp0.to(tl.bfloat16)
@@ -112,35 +73,44 @@ def triton_poi_fused__to_copy_mse_loss_backward_0(in_ptr0, in_ptr1, in_ptr2, out
     tmp13 = tmp10 * tmp12
     tmp14 = tmp13.to(tl.bfloat16)
     tmp15 = tmp14.to(tl.float32)
-    tl.store(out_ptr0 + (x0), tmp15, None)
+    tl.store(out_ptr0 + (x0), tmp15, xmask)
 
 
 def forward(primals):
-    primals_2, primals_3, = primals
-    s16 = primals_2.size(0)
+    primals_4, primals_5, = primals
+    s16 = primals_4.size(0)
+    s13 = primals_4.size(1)
+    s1 = primals_4.size(2)
     s59 = s16
-    assert_size_stride_grouped((primals_2, primals_3), ((s16, 256, 64), (s16, 256, 64)), ((16384, 64, 1), (16384, 64, 1)), 'input')
-    buf1 = empty_strided_cuda((512,), (1,), torch.float32)
-    triton_red_fused__to_copy_mse_loss_0_r0_numel = 32 * s16
-    triton_red_fused__to_copy_mse_loss_0.run(primals_2, primals_3, buf1, s16, 512, triton_red_fused__to_copy_mse_loss_0_r0_numel)
-    buf2 = empty_strided_cuda((), (), torch.float32)
-    triton_per_fused__to_copy_mse_loss_1.run(buf1, buf2, 1, 512)
-    del buf1
-    return [buf2]
+    s88 = s13
+    s62 = s1
+    assert_size_stride_grouped((primals_4, primals_5), ((s16, s13, s1), (s16, s13, s1)), ((s1 * s13, s1, 1), (s1 * s13, s1, 1)), 'input')
+    buf0 = empty_strided_cuda((s16, s13, s1), (s1 * s13, s1, 1), torch.float32)
+    triton_poi_fused__to_copy_mse_loss_0_xnumel = s1 * s13 * s16
+    triton_poi_fused__to_copy_mse_loss_0.run(primals_4, primals_5, buf0, triton_poi_fused__to_copy_mse_loss_0_xnumel)
+    buf1 = torch.ops.aten.sum.default(buf0)
+    del buf0
+    return [buf1]
 
 
 def backward(primals, forward_outputs, tangents):
-    primals_2, primals_3, = primals
-    s16 = primals_2.size(0)
-    primals_2, primals_3, = [primals_2, primals_3]
+    primals_4, primals_5, = primals
+    s16 = primals_4.size(0)
+    s13 = primals_4.size(1)
+    s1 = primals_4.size(2)
+    primals_4, primals_5, = [primals_4, primals_5]
     tangents_1, = tangents
-    s16 = primals_2.size(0)
+    s13 = primals_4.size(1)
+    s16 = primals_4.size(0)
+    s1 = primals_4.size(2)
+    s88 = s13
     s59 = s16
-    assert_size_stride_grouped((primals_2, primals_3, tangents_1), ((s16, 256, 64), (s16, 256, 64), ()), ((16384, 64, 1), (16384, 64, 1), ()), 'input')
-    buf0 = empty_strided_cuda((s16, 256, 64), (16384, 64, 1), torch.bfloat16)
-    triton_poi_fused__to_copy_mse_loss_backward_0_xnumel = 16384 * s16
-    triton_poi_fused__to_copy_mse_loss_backward_0.run(primals_2, primals_3, tangents_1, buf0, triton_poi_fused__to_copy_mse_loss_backward_0_xnumel)
-    del primals_2
-    del primals_3
+    s62 = s1
+    assert_size_stride_grouped((primals_4, primals_5, tangents_1), ((s16, s13, s1), (s16, s13, s1), ()), ((s1 * s13, s1, 1), (s1 * s13, s1, 1), ()), 'input')
+    buf0 = empty_strided_cuda((s16, s13, s1), (s1 * s13, s1, 1), torch.bfloat16)
+    triton_poi_fused__to_copy_mse_loss_backward_0_xnumel = s1 * s13 * s16
+    triton_poi_fused__to_copy_mse_loss_backward_0.run(primals_4, primals_5, tangents_1, buf0, triton_poi_fused__to_copy_mse_loss_backward_0_xnumel)
+    del primals_4
+    del primals_5
     del tangents_1
     return [buf0]

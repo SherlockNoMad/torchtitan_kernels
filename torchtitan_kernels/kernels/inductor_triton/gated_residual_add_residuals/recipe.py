@@ -22,6 +22,13 @@ NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 # before the add).
 INDUCTOR_CONFIG = {"strict_pointwise": True, "triton.prefer_nd_tiling": True}
 
+# Sums over many elements run as ATen's sum, as native autograd's do
+# (generate's ATEN_REDUCTIONS): Inductor writes the summand in one fused
+# kernel and the wrapper sums it with aten.sum, which adds in native's order
+# at every size. Sums Inductor unrolls (static, at most 8 elements) stay
+# Inductor's.
+ATEN_REDUCTIONS = (torch.ops.aten.sum.dim_IntList, torch.ops.aten.sum.default)
+
 # S, write_TS's dim 1, is 4 in every model. Static, update_TD's gradient (a sum
 # over S) unrolls into adds in eager's order.
 STATIC_DIMS = [(2, 1)]

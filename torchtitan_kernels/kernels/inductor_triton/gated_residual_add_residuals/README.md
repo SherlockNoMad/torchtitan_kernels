@@ -33,8 +33,8 @@ size below 2, raise `ValueError`.
 | Property | Holds | Why |
 |---|---|---|
 | Deterministic | yes | fixed launch configs and reduction order |
-| Bitwise with native | no: the output and the update and residual gradients are; the write gradient is within one bf16 rounding step of the largest entry | the write gradient sums over D in Inductor's order |
-| Batch invariant | no: yes below 2^31 elements per `[T, C]` tensor | the int64-indexed specializations sum the write gradient in another order than the int32 ones, so a sequence's write gradient can change when its batch crosses 2^31 elements |
+| Bitwise with native | yes | `strict_pointwise` rounds as eager does, and the write gradient's sum over D is ATen's, as native's is (`ATEN_REDUCTIONS`); update's sum over S (4) unrolls in eager's order |
+| Batch invariant | yes | every specialization sums the write gradient with ATen, as native does |
 
 Each holds on the target in `manifest.json` (GB300, sm_103, Triton 3.9.0) and
 is checked by `tests/test_gated_residual_add_residuals.py`.

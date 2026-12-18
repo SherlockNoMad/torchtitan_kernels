@@ -57,8 +57,6 @@ class TestMseLoss(OpContract, unittest.TestCase):
         return [
             [pred_BLC.float(), labels_BLC.float()],
             [pred_BLC.transpose(1, 2), labels_BLC.transpose(1, 2)],
-            # Inductor compiles each symbolic size as >= 2.
-            [pred_BLC[:1], labels_BLC[:1]],
         ]
 
     def test_triton_falls_back_to_native(self):
@@ -80,9 +78,10 @@ class TestMseLoss(OpContract, unittest.TestCase):
             ),
             ("C % 4 != 0", self.make_inputs((3, 129, {"C": 63})), True),
         ]:
-            with self.subTest(name), mock.patch.object(
-                op, "native_mse_loss", wraps=native
-            ) as spy:
+            with (
+                self.subTest(name),
+                mock.patch.object(op, "native_mse_loss", wraps=native) as spy,
+            ):
                 got = forward_backward(
                     self._op, primals, case_tangents, backend="triton"
                 )
@@ -90,21 +89,6 @@ class TestMseLoss(OpContract, unittest.TestCase):
                 self.assert_bitwise(
                     got, forward_backward(native, primals, case_tangents)
                 )
-
-    def test_inductor_triton_close_to_native(self):
-        # Not bitwise: Inductor's sum adds in its own order. The loss agrees
-        # to fp32 rounding; the elementwise gradient is bitwise.
-        for case in self.CASES:
-            if case[0] < 2:  # one image: see unsupported_inputs
-                continue
-            with self.subTest(case=case):
-                primals, tangents = self.make_inputs(case)
-                got_loss, got_grad = forward_backward(
-                    self._op, primals, tangents, backend="inductor_triton"
-                )
-                want_loss, want_grad = forward_backward(self.NATIVE, primals, tangents)
-                torch.testing.assert_close(got_loss, want_loss, rtol=1e-6, atol=0)
-                self.assert_bitwise([got_grad], [want_grad])
 
     def torchtitan_reference(self):
         from torchtitan.components.loss import mse_loss

@@ -26,7 +26,7 @@ INPUTS = [(('s81', 8192), (8192, 1), None, torch.float32),
 OUTPUTS = [0]
 TANGENTS = [0]
 GRADS = [0, 1, 2]
-GUARDS = ['8192*s81 <= 2147483647', '131072*((15 + s81) // 16) <= 2147483647']
+GUARDS = ['8192*s81 <= 2147483647']
 SCALARS = {'temperature': 0.3, 'eps': 0.001}
 
 
@@ -68,119 +68,9 @@ def triton_poi_fused__to_copy_add_clamp_div_mul_neg_sigmoid_sqrt_view_0(in_ptr0,
     tl.store(out_ptr0 + (x1 + 8192*y0), tmp22, ymask)
 
 
-# Topologically Sorted Source Nodes: [to, mul_4, sum_1, mul_6, sum_2], Original ATen: [aten._to_copy, aten.mul, aten.sum]
-@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=64, R0_BLOCK=8)
-@triton.jit(do_not_specialize=['ks0', 'ks1', 'r0_numel'])
-def triton_red_fused__to_copy_mul_sum_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, out_ptr1, ks0, ks1, xnumel, r0_numel, XBLOCK : tl.constexpr, R0_BLOCK : tl.constexpr):
-    xnumel = 131072
-    rnumel = r0_numel
-    RBLOCK: tl.constexpr = R0_BLOCK
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[:, None]
-    xmask = tl.full([XBLOCK], True, tl.int1)[:, None]
-    r0_base = tl.arange(0, R0_BLOCK)[None, :]
-    rbase = r0_base
-    x1 = xindex // 8192
-    x0 = (xindex % 8192)
-    _tmp11 = tl.full([XBLOCK, R0_BLOCK], 0, tl.float32)
-    x3 = xindex
-    _tmp17 = tl.full([XBLOCK, R0_BLOCK], 0, tl.float32)
-    for r0_offset in tl.range(0, r0_numel, R0_BLOCK):
-        r0_index = r0_offset + r0_base
-        r0_mask = r0_index < r0_numel
-        roffset = r0_offset
-        rindex = r0_index
-        r0_2 = r0_index
-        tmp0 = (r0_2 + ks0*x1).to(tl.int32)
-        tmp1 = (ks1).to(tl.int32)
-        tmp2 = tmp0 < tmp1
-        tmp3 = tl.load(in_ptr0 + (x0 + 8192*r0_2 + 8192*ks0*x1), r0_mask & tmp2, eviction_policy='evict_first', other=0.0)
-        tmp4 = tl.load(in_ptr1 + (x0 + 8192*r0_2 + 8192*ks0*x1), r0_mask & tmp2, eviction_policy='evict_first', other=0.0).to(tl.float32)
-        tmp5 = tmp4.to(tl.bfloat16)
-        tmp6 = tmp5.to(tl.float32)
-        tmp7 = tmp6.to(tl.float32)
-        tmp8 = tmp3 * tmp7
-        tmp9 = tl.full(tmp8.shape, 0, tmp8.dtype)
-        tmp10 = tl.where(tmp2, tmp8, tmp9)
-        tmp12 = _tmp11 + tmp10
-        _tmp11 = tl.where(r0_mask, tmp12, _tmp11)
-        tmp13 = tl.load(in_ptr2 + (x0 + 8192*r0_2 + 8192*ks0*x1), r0_mask & tmp2, eviction_policy='evict_first', other=0.0)
-        tmp14 = tmp3 * tmp13
-        tmp15 = tl.full(tmp14.shape, 0, tmp14.dtype)
-        tmp16 = tl.where(tmp2, tmp14, tmp15)
-        tmp18 = _tmp17 + tmp16
-        _tmp17 = tl.where(r0_mask, tmp18, _tmp17)
-    tmp11 = tl.sum(_tmp11, 1)[:, None]
-    tmp17 = tl.sum(_tmp17, 1)[:, None]
-    tl.store(out_ptr0 + (x3), tmp11, None)
-    tl.store(out_ptr1 + (x3), tmp17, None)
-
-
-@frozen_kernel(grid='Grid1D', num_warps=1, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=8)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128, YBLOCK=8)
 @triton.jit
-def triton_per_fused__to_copy_add_clamp_div_gt_mul_neg_scalar_tensor_sigmoid_sigmoid_backward_sqrt_sum_view_where_1(in_ptr0, in_ptr1, in_ptr2, out_ptr1, xnumel, r0_numel, XBLOCK : tl.constexpr):
-    xnumel = 8192
-    r0_numel = 16
-    R0_BLOCK: tl.constexpr = 16
-    rnumel = r0_numel
-    RBLOCK: tl.constexpr = R0_BLOCK
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[:, None]
-    xmask = tl.full([XBLOCK], True, tl.int1)[:, None]
-    r0_index = tl.arange(0, R0_BLOCK)[None, :]
-    r0_offset = 0
-    r0_mask = r0_index < r0_numel
-    roffset = r0_offset
-    rindex = r0_index
-    r0_1 = r0_index
-    x0 = xindex
-    tmp0 = tl.load(in_ptr0 + (x0 + 8192*r0_1), r0_mask, eviction_policy='evict_first', other=0.0)
-    tmp4 = tl.load(in_ptr1 + (x0 + 8192*r0_1), r0_mask, eviction_policy='evict_first', other=0.0)
-    tmp8 = tl.load(in_ptr2 + (x0), None).to(tl.float32)
-    tmp2 = tl.where(r0_mask, tmp0, 0)
-    tmp3 = tl.sum(tmp2, 1)[:, None].to(tl.float32)
-    tmp6 = tl.where(r0_mask, tmp4, 0)
-    tmp7 = tl.sum(tmp6, 1)[:, None].to(tl.float32)
-    tmp9 = tmp8.to(tl.bfloat16)
-    tmp10 = tmp9.to(tl.float32)
-    tmp11 = tmp10.to(tl.float32)
-    tmp12 = tl.full([1, 1], 3.3333333333333335, tl.float32)
-    tmp13 = tmp11 * tmp12
-    tmp14 = -tmp13
-    tmp15 = libdevice.rcp_rn(1.0 + libdevice.exp(-(tmp14)))
-    tmp16 = libdevice.rcp_rn(1.0 + libdevice.exp(-(tmp13)))
-    tmp17 = tl.full([1, 1], 1.0, tl.float32)
-    tmp18 = tmp16 + tmp17
-    tmp19 = tmp15 * tmp18
-    tmp20 = tl.full([1, 1], 0.001, tl.float32)
-    tmp21 = tmp19 > tmp20
-    tmp22 = tl.maximum(tmp19, tmp20, tl.PropagateNan.ALL)
-    tmp23 = tl.sqrt_rn(tmp22)
-    tmp24 = tl.full([1, 1], 2.0, tl.float32)
-    tmp25 = tmp23 * tmp24
-    tmp26 = triton.language.div_rn(tmp7, tmp25)
-    tmp27 = tl.full([1, 1], 0.0, tl.float32)
-    tmp28 = tl.where(tmp21, tmp26, tmp27)
-    tmp29 = tmp28 * tmp18
-    tmp30 = tmp17 - tmp15
-    tmp31 = tmp29 * tmp30
-    tmp32 = tmp31 * tmp15
-    tmp33 = -tmp32
-    tmp34 = tmp28 * tmp15
-    tmp35 = tmp3 + tmp34
-    tmp36 = tmp17 - tmp16
-    tmp37 = tmp35 * tmp36
-    tmp38 = tmp37 * tmp16
-    tmp39 = tmp33 + tmp38
-    tmp40 = tmp39 * tmp12
-    tmp41 = tmp40.to(tl.bfloat16)
-    tmp42 = tmp41.to(tl.float32)
-    tl.store(out_ptr1 + (x0), tmp42, None)
-
-
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=64, YBLOCK=64)
-@triton.jit
-def triton_poi_fused__to_copy_add_clamp_div_mul_neg_sigmoid_sqrt_view_2(in_ptr0, in_ptr1, out_ptr0, out_ptr1, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
+def triton_poi_fused__to_copy_add_clamp_div_mul_neg_sigmoid_sqrt_view_0_bwd(in_ptr0, in_ptr1, in_ptr2, in_ptr3, out_ptr0, out_ptr1, out_ptr2, out_ptr3, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     xnumel = 8192
     yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)) * YBLOCK
     yindex = yoffset + tl.arange(0, YBLOCK)[:, None]
@@ -191,27 +81,84 @@ def triton_poi_fused__to_copy_add_clamp_div_mul_neg_sigmoid_sqrt_view_2(in_ptr0,
     x1 = xindex
     y0 = yindex
     tmp0 = tl.load(in_ptr0 + (x1 + 8192*y0), ymask)
-    tmp1 = tl.load(in_ptr1 + (x1), None, eviction_policy='evict_last').to(tl.float32)
+    tmp1 = tl.load(in_ptr1 + (x1 + 8192*y0), ymask).to(tl.float32)
+    tmp6 = tl.load(in_ptr2 + (x1), None, eviction_policy='evict_last').to(tl.float32)
+    tmp25 = tl.load(in_ptr3 + (x1 + 8192*y0), ymask)
     tmp2 = tmp1.to(tl.bfloat16)
     tmp3 = tmp2.to(tl.float32)
     tmp4 = tmp3.to(tl.float32)
-    tmp5 = tl.full([1, 1], 3.3333333333333335, tl.float32)
-    tmp6 = tmp4 * tmp5
-    tmp7 = libdevice.rcp_rn(1.0 + libdevice.exp(-(tmp6)))
-    tmp8 = tmp0 * tmp7
-    tmp9 = tmp8.to(tl.bfloat16)
-    tmp10 = tmp9.to(tl.float32)
-    tmp11 = -tmp6
+    tmp5 = tmp0 * tmp4
+    tmp7 = tmp6.to(tl.bfloat16)
+    tmp8 = tmp7.to(tl.float32)
+    tmp9 = tmp8.to(tl.float32)
+    tmp10 = tl.full([1, 1], 3.3333333333333335, tl.float32)
+    tmp11 = tmp9 * tmp10
     tmp12 = libdevice.rcp_rn(1.0 + libdevice.exp(-(tmp11)))
-    tmp13 = tl.full([1, 1], 1.0, tl.float32)
-    tmp14 = tmp7 + tmp13
-    tmp15 = tmp12 * tmp14
-    tmp16 = tl.full([1, 1], 0.001, tl.float32)
-    tmp17 = tl.maximum(tmp15, tmp16, tl.PropagateNan.ALL)
-    tmp18 = tl.sqrt_rn(tmp17)
-    tmp19 = tmp0 * tmp18
-    tl.store(out_ptr0 + (x1 + 8192*y0), tmp10, ymask)
-    tl.store(out_ptr1 + (x1 + 8192*y0), tmp19, ymask)
+    tmp13 = tmp0 * tmp12
+    tmp14 = tmp13.to(tl.bfloat16)
+    tmp15 = tmp14.to(tl.float32)
+    tmp16 = -tmp11
+    tmp17 = libdevice.rcp_rn(1.0 + libdevice.exp(-(tmp16)))
+    tmp18 = tl.full([1, 1], 1.0, tl.float32)
+    tmp19 = tmp12 + tmp18
+    tmp20 = tmp17 * tmp19
+    tmp21 = tl.full([1, 1], 0.001, tl.float32)
+    tmp22 = tl.maximum(tmp20, tmp21, tl.PropagateNan.ALL)
+    tmp23 = tl.sqrt_rn(tmp22)
+    tmp24 = tmp0 * tmp23
+    tmp26 = tmp0 * tmp25
+    tl.store(out_ptr0 + (x1 + 8192*y0), tmp5, ymask)
+    tl.store(out_ptr1 + (x1 + 8192*y0), tmp15, ymask)
+    tl.store(out_ptr2 + (x1 + 8192*y0), tmp24, ymask)
+    tl.store(out_ptr3 + (x1 + 8192*y0), tmp26, ymask)
+
+
+@frozen_kernel(grid='Grid1D', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128)
+@triton.jit
+def triton_poi_fused__to_copy_add_clamp_div_gt_mul_neg_scalar_tensor_sigmoid_sigmoid_backward_sqrt_view_where_1(in_out_ptr0, in_ptr0, in_ptr1, out_ptr0, xnumel, XBLOCK : tl.constexpr):
+    xnumel = 8192
+    xoffset = tl.program_id(0) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[:]
+    xmask = tl.full([XBLOCK], True, tl.int1)[:]
+    x0 = xindex
+    tmp0 = tl.load(in_ptr0 + (x0), None).to(tl.float32)
+    tmp14 = tl.load(in_out_ptr0 + (x0), None)
+    tmp27 = tl.load(in_ptr1 + (x0), None)
+    tmp1 = tmp0.to(tl.bfloat16)
+    tmp2 = tmp1.to(tl.float32)
+    tmp3 = tmp2.to(tl.float32)
+    tmp4 = tl.full([1], 3.3333333333333335, tl.float32)
+    tmp5 = tmp3 * tmp4
+    tmp6 = -tmp5
+    tmp7 = libdevice.rcp_rn(1.0 + libdevice.exp(-(tmp6)))
+    tmp8 = libdevice.rcp_rn(1.0 + libdevice.exp(-(tmp5)))
+    tmp9 = tl.full([1], 1.0, tl.float32)
+    tmp10 = tmp8 + tmp9
+    tmp11 = tmp7 * tmp10
+    tmp12 = tl.full([1], 0.001, tl.float32)
+    tmp13 = tmp11 > tmp12
+    tmp15 = tl.maximum(tmp11, tmp12, tl.PropagateNan.ALL)
+    tmp16 = tl.sqrt_rn(tmp15)
+    tmp17 = tl.full([1], 2.0, tl.float32)
+    tmp18 = tmp16 * tmp17
+    tmp19 = triton.language.div_rn(tmp14, tmp18)
+    tmp20 = tl.full([1], 0.0, tl.float32)
+    tmp21 = tl.where(tmp13, tmp19, tmp20)
+    tmp22 = tmp21 * tmp10
+    tmp23 = tmp9 - tmp7
+    tmp24 = tmp22 * tmp23
+    tmp25 = tmp24 * tmp7
+    tmp26 = -tmp25
+    tmp28 = tmp21 * tmp7
+    tmp29 = tmp27 + tmp28
+    tmp30 = tmp9 - tmp8
+    tmp31 = tmp29 * tmp30
+    tmp32 = tmp31 * tmp8
+    tmp33 = tmp26 + tmp32
+    tmp34 = tmp33 * tmp4
+    tmp35 = tmp34.to(tl.bfloat16)
+    tmp36 = tmp35.to(tl.float32)
+    tl.store(out_ptr0 + (x0), tmp36, None)
 
 
 def forward(primals):
@@ -232,22 +179,24 @@ def backward(primals, forward_outputs, tangents):
     s81 = primals_4.size(0)
     tangents_1 = as_layout(tangents_1, (s81, 8192,), (8192, 1,))
     s85 = s81
-    assert_size_stride_grouped((tangents_1, primals_4, primals_3), ((s81, 8192), (s81, 8192), (s81, 8192)), ((8192, 1), (8192, 1), (8192, 1)), 'input')
-    ps0 = (15 + s81) // 16
-    buf0 = empty_strided_cuda((1, 8192, 16), (131072, 1, 8192), torch.float32)
-    buf4 = empty_strided_cuda((1, 8192, 16), (131072, 1, 8192), torch.float32)
-    triton_red_fused__to_copy_mul_sum_0_r0_numel = (15 + s81) // 16
-    triton_red_fused__to_copy_mul_sum_0.run(tangents_1, primals_4, primals_3, buf0, buf4, ps0, s81, 131072, triton_red_fused__to_copy_mul_sum_0_r0_numel)
-    del primals_3
-    del primals_4
-    assert_size_stride(primals_1, (8192,), (1,), 'input')
-    buf7 = empty_strided_cuda((1, 8192), (8192, 1), torch.bfloat16)
-    triton_per_fused__to_copy_add_clamp_div_gt_mul_neg_scalar_tensor_sigmoid_sigmoid_backward_sqrt_sum_view_where_1.run(buf0, buf4, primals_1, buf7, 8192, 16)
-    del buf0
-    del buf4
+    assert_size_stride_grouped((tangents_1, primals_4, primals_1, primals_3), ((s81, 8192), (s81, 8192), (8192,), (s81, 8192)), ((8192, 1), (8192, 1), (1,), (8192, 1)), 'input')
+    buf0 = empty_strided_cuda((s81, 8192), (8192, 1), torch.float32)
     buf2 = empty_strided_cuda((s81, 8192), (8192, 1), torch.bfloat16)
     buf3 = empty_strided_cuda((s81, 8192), (8192, 1), torch.float32)
-    triton_poi_fused__to_copy_add_clamp_div_mul_neg_sigmoid_sqrt_view_2.run(tangents_1, primals_1, buf2, buf3, s81, 8192)
-    del primals_1
+    buf4 = empty_strided_cuda((s81, 8192), (8192, 1), torch.float32)
+    triton_poi_fused__to_copy_add_clamp_div_mul_neg_sigmoid_sqrt_view_0_bwd.run(tangents_1, primals_4, primals_1, primals_3, buf0, buf2, buf3, buf4, s81, 8192)
+    del primals_3
+    del primals_4
     del tangents_1
+    buf1 = torch.ops.aten.sum.dim_IntList(buf0, [0], True)
+    del buf0
+    buf5 = torch.ops.aten.sum.dim_IntList(buf4, [0], True)
+    del buf4
+    buf6 = buf5
+    del buf5
+    buf7 = empty_strided_cuda((1, 8192), (8192, 1), torch.bfloat16)
+    triton_poi_fused__to_copy_add_clamp_div_gt_mul_neg_scalar_tensor_sigmoid_sigmoid_backward_sqrt_view_where_1.run(buf6, primals_1, buf1, buf7, 8192)
+    del buf1
+    del buf6
+    del primals_1
     return [buf3, buf2, reinterpret_tensor(buf7, (8192,), (1,), 0)]

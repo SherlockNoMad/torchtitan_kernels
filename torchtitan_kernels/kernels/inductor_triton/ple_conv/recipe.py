@@ -21,15 +21,15 @@ NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 # strict_pointwise makes Inductor round and compute as CUDA eager does (fp32
 # taps, bf16 rounding before silu). Inductor keeps its bounds checks on the
 # gathered rows (assert_indirect_indexing), as eager indexing does. 2D tiles
-# for the forward's gather; tiling_prevents_reduction_fusion off so the
-# backward's 2D-tiled silu gradient and per-tap scatter still fold into the
-# weight gradient's sum over T (at C = 10240) instead of each reading the
-# inputs again.
-INDUCTOR_CONFIG = {
-    "strict_pointwise": True,
-    "triton.prefer_nd_tiling": True,
-    "triton.tiling_prevents_reduction_fusion": False,
-}
+# for the forward's gather.
+INDUCTOR_CONFIG = {"strict_pointwise": True, "triton.prefer_nd_tiling": True}
+
+# Sums over many elements run as ATen's sum, as native autograd's do
+# (generate's ATEN_REDUCTIONS): Inductor writes the summand in one fused
+# kernel and the wrapper sums it with aten.sum, which adds in native's order
+# at every size. Sums Inductor unrolls (static, at most 8 elements) stay
+# Inductor's.
+ATEN_REDUCTIONS = (torch.ops.aten.sum.dim_IntList, torch.ops.aten.sum.default)
 
 # The n-gram size, PLE's dilation in every model.
 _SCALARS = {"dilation": 3}
@@ -60,8 +60,7 @@ SPECIALIZATIONS = {
     **{f"bf16_c{c}": _case(2**16, c) for c in _MODEL_CHANNELS},
     "bf16_any_channels": _case(2**16, 6144),
     **{
-        f"bf16_c{c}_int64_indexing": _case(-(-(2**31) // c), c)
-        for c in _MODEL_CHANNELS
+        f"bf16_c{c}_int64_indexing": _case(-(-(2**31) // c), c) for c in _MODEL_CHANNELS
     },
 }
 SPECIALIZATION_STATIC_DIMS = {

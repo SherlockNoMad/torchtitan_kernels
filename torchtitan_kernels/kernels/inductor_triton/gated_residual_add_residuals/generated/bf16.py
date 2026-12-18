@@ -116,39 +116,29 @@ def triton_poi_fused_mul_sum_unsqueeze_view_0(in_ptr0, in_ptr1, out_ptr0, ks0, y
     tl.store(out_ptr0 + (x1 + ks0*y0), tmp38, xmask & ymask)
 
 
-# Topologically Sorted Source Nodes: [view_1, unsqueeze, mul_8, sum_2], Original ATen: [aten.view, aten.unsqueeze, aten.mul, aten.sum]
-@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=4, R0_BLOCK=512)
-@triton.jit(do_not_specialize=['xnumel'])
-def triton_red_fused_mul_sum_unsqueeze_view_1(in_ptr0, in_ptr1, out_ptr0, ks0, xnumel, r0_numel, XBLOCK : tl.constexpr, R0_BLOCK : tl.constexpr):
-    rnumel = r0_numel
-    RBLOCK: tl.constexpr = R0_BLOCK
+# Topologically Sorted Source Nodes: [view_1, unsqueeze, mul_8], Original ATen: [aten.view, aten.unsqueeze, aten.mul]
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512, YBLOCK=4)
+@triton.jit
+def triton_poi_fused_mul_unsqueeze_view_1(in_ptr0, in_ptr1, out_ptr0, ks0, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
+    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)) * YBLOCK
+    yindex = yoffset + tl.arange(0, YBLOCK)[:, None]
+    ymask = yindex < ynumel
     xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[:, None]
+    xindex = xoffset + tl.arange(0, XBLOCK)[None, :]
     xmask = xindex < xnumel
-    r0_base = tl.arange(0, R0_BLOCK)[None, :]
-    rbase = r0_base
-    x3 = xindex
-    x1 = xindex // 4
-    _tmp9 = tl.full([XBLOCK, R0_BLOCK], 0, tl.float32)
-    for r0_offset in tl.range(0, r0_numel, R0_BLOCK):
-        r0_index = r0_offset + r0_base
-        r0_mask = r0_index < r0_numel
-        roffset = r0_offset
-        rindex = r0_index
-        r0_2 = r0_index
-        tmp0 = tl.load(in_ptr0 + (r0_2 + ks0*x3), r0_mask & xmask, eviction_policy='evict_first', other=0.0).to(tl.float32)
-        tmp3 = tl.load(in_ptr1 + (r0_2 + ks0*x1), r0_mask & xmask, eviction_policy='evict_last', other=0.0).to(tl.float32)
-        tmp1 = tmp0.to(tl.bfloat16)
-        tmp2 = tmp1.to(tl.float32)
-        tmp4 = tmp3.to(tl.bfloat16)
-        tmp5 = tmp4.to(tl.float32)
-        tmp6 = tmp2 * tmp5
-        tmp7 = tmp6.to(tl.bfloat16)
-        tmp8 = tmp7.to(tl.float32)
-        tmp10 = _tmp9 + tmp8
-        _tmp9 = tl.where(r0_mask & xmask, tmp10, _tmp9)
-    tmp9 = tl.sum(_tmp9, 1)[:, None]
-    tl.store(out_ptr0 + (x3), tmp9, xmask)
+    x2 = xindex
+    y3 = yindex
+    y1 = yindex // 4
+    tmp0 = tl.load(in_ptr0 + (x2 + ks0*y3), xmask & ymask).to(tl.float32)
+    tmp3 = tl.load(in_ptr1 + (x2 + ks0*y1), xmask & ymask, eviction_policy='evict_last').to(tl.float32)
+    tmp1 = tmp0.to(tl.bfloat16)
+    tmp2 = tmp1.to(tl.float32)
+    tmp4 = tmp3.to(tl.bfloat16)
+    tmp5 = tmp4.to(tl.float32)
+    tmp6 = tmp2 * tmp5
+    tmp7 = tmp6.to(tl.bfloat16)
+    tmp8 = tmp7.to(tl.float32)
+    tl.store(out_ptr0 + (x2 + ks0*y3), tmp8, xmask & ymask)
 
 
 def forward(primals):
@@ -181,8 +171,10 @@ def backward(primals, forward_outputs, tangents):
     triton_poi_fused_mul_sum_unsqueeze_view_0.run(tangents_1, primals_5, buf0, s50, s21, s50)
     del primals_5
     assert_size_stride(primals_3, (s21, s50), (s50, 1), 'input')
-    buf1 = empty_strided_cuda((s21, 4, 1), (4, 1, 1), torch.bfloat16)
-    triton_red_fused_mul_sum_unsqueeze_view_1_xnumel = 4 * s21
-    triton_red_fused_mul_sum_unsqueeze_view_1.run(tangents_1, primals_3, buf1, s50, triton_red_fused_mul_sum_unsqueeze_view_1_xnumel, s50)
+    buf1 = empty_strided_cuda((s21, 4, s50), (4 * s50, s50, 1), torch.bfloat16)
+    triton_poi_fused_mul_unsqueeze_view_1_ynumel = 4 * s21
+    triton_poi_fused_mul_unsqueeze_view_1.run(tangents_1, primals_3, buf1, s50, triton_poi_fused_mul_unsqueeze_view_1_ynumel, s50)
     del primals_3
-    return [reinterpret_tensor(buf0, (s21, s50), (s50, 1), 0), reinterpret_tensor(buf1, (s21, 4), (4, 1), 0)]
+    buf2 = torch.ops.aten.sum.dim_IntList(buf1, [2], True)
+    del buf1
+    return [reinterpret_tensor(buf0, (s21, s50), (s50, 1), 0), reinterpret_tensor(buf2, (s21, 4), (4, 1), 0)]

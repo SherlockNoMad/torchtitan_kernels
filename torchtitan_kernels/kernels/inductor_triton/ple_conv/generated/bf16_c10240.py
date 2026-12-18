@@ -94,7 +94,7 @@ def triton_helpers_exclusive_scan_decoupled_lookback_64(scratch_base, block_valu
     return exclusive_prefix
 
 
-@frozen_kernel(grid='SplitScanGrid', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, R0_BLOCK=256)
+@frozen_kernel(grid='SplitScanGrid', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, R0_BLOCK=1024)
 @triton.jit(do_not_specialize=['r0_numel'])
 def triton_spl_fused_cummax_eq_ge_scalar_tensor_sub_where_0(in_ptr0, out_ptr1, out_ptr2, out_ptr3, out_ptr4, ws_ptr, xnumel, r0_numel, R0_BLOCK : tl.constexpr):
     xnumel = 1
@@ -145,7 +145,7 @@ def triton_spl_fused_cummax_eq_ge_scalar_tensor_sub_where_0(in_ptr0, out_ptr1, o
 
 
 # Topologically Sorted Source Nodes: [source_T_3, source_T, clamp_min], Original ATen: [aten.sub, aten.clamp_min]
-@frozen_kernel(grid='Grid1D', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512)
+@frozen_kernel(grid='Grid1D', num_warps=16, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=4096)
 @triton.jit
 def triton_poi_fused_clamp_min_sub_1(out_ptr0, xnumel, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0) * XBLOCK
@@ -158,7 +158,7 @@ def triton_poi_fused_clamp_min_sub_1(out_ptr0, xnumel, XBLOCK : tl.constexpr):
 
 
 # Topologically Sorted Source Nodes: [source_T_3, source_T_1, clamp_min_1], Original ATen: [aten.sub, aten.clamp_min]
-@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=2048)
+@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512)
 @triton.jit
 def triton_poi_fused_clamp_min_sub_2(out_ptr0, xnumel, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0) * XBLOCK
@@ -171,7 +171,7 @@ def triton_poi_fused_clamp_min_sub_2(out_ptr0, xnumel, XBLOCK : tl.constexpr):
 
 
 # Topologically Sorted Source Nodes: [source_T_3, source_T_2, clamp_min_2], Original ATen: [aten.sub, aten.clamp_min]
-@frozen_kernel(grid='Grid1D', num_warps=1, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=1024)
+@frozen_kernel(grid='Grid1D', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=2048)
 @triton.jit
 def triton_poi_fused_clamp_min_sub_3(out_ptr0, xnumel, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0) * XBLOCK
@@ -184,7 +184,7 @@ def triton_poi_fused_clamp_min_sub_3(out_ptr0, xnumel, XBLOCK : tl.constexpr):
 
 
 # Topologically Sorted Source Nodes: [source_T_3, clamp_min_3], Original ATen: [aten.sub, aten.clamp_min]
-@frozen_kernel(grid='Grid1D', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512)
+@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512)
 @triton.jit
 def triton_poi_fused_clamp_min_sub_4(out_ptr0, xnumel, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0) * XBLOCK
@@ -294,7 +294,7 @@ def triton_poi_fused__to_copy_add_silu_6(in_ptr0, in_ptr1, out_ptr0, xnumel, XBL
     tl.store(out_ptr0 + (x0), tmp16, xmask)
 
 
-@frozen_kernel(grid='Grid1D', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=2048)
+@frozen_kernel(grid='Grid1D', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=4096)
 @triton.jit
 def triton_poi_fused__to_copy_index_put_mul_new_zeros_select_silu_backward_0(out_ptr0, xnumel, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0) * XBLOCK
@@ -305,158 +305,136 @@ def triton_poi_fused__to_copy_index_put_mul_new_zeros_select_silu_backward_0(out
     tl.store(out_ptr0 + (x0), tmp0, xmask)
 
 
-@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=16, R0_BLOCK=32)
-@triton.jit(do_not_specialize=['ks0', 'r0_numel'])
-def triton_red_fused__to_copy_add_index_index_put_mul_new_zeros_select_silu_backward_sum_1(in_ptr0, in_ptr1, in_ptr2, in_ptr3, in_ptr4, in_ptr5, in_ptr6, in_ptr7, in_ptr8, in_ptr9, in_ptr10, out_ptr0, out_ptr1, out_ptr2, out_ptr3, out_ptr4, out_ptr5, out_ptr6, out_ptr7, ks0, xnumel, r0_numel, XBLOCK : tl.constexpr, R0_BLOCK : tl.constexpr):
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=512, YBLOCK=1)
+@triton.jit
+def triton_poi_fused__to_copy_add_index_index_put_mul_new_zeros_select_silu_backward_1(in_ptr0, in_ptr1, in_ptr2, in_ptr3, in_ptr4, in_ptr5, in_ptr6, in_ptr7, in_ptr8, in_ptr9, in_ptr10, out_ptr0, out_ptr1, out_ptr2, out_ptr3, out_ptr4, out_ptr5, out_ptr6, out_ptr7, ks0, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     xnumel = 10240
-    rnumel = r0_numel
-    RBLOCK: tl.constexpr = R0_BLOCK
+    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)) * YBLOCK
+    yindex = yoffset + tl.arange(0, YBLOCK)[:, None]
+    ymask = yindex < ynumel
     xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[:, None]
+    xindex = xoffset + tl.arange(0, XBLOCK)[None, :]
     xmask = xindex < xnumel
-    r0_base = tl.arange(0, R0_BLOCK)[None, :]
-    rbase = r0_base
-    x0 = xindex
-    tmp13 = tl.load(in_ptr3 + (4*x0), xmask, eviction_policy='evict_last').to(tl.float32)
-    tmp30 = tl.load(in_ptr3 + (1 + 4*x0), xmask, eviction_policy='evict_last').to(tl.float32)
-    tmp48 = tl.load(in_ptr3 + (2 + 4*x0), xmask, eviction_policy='evict_last').to(tl.float32)
-    tmp66 = tl.load(in_ptr3 + (3 + 4*x0), xmask, eviction_policy='evict_last').to(tl.float32)
-    _tmp104 = tl.full([XBLOCK, R0_BLOCK], 0, tl.float32)
-    _tmp107 = tl.full([XBLOCK, R0_BLOCK], 0, tl.float32)
-    _tmp110 = tl.full([XBLOCK, R0_BLOCK], 0, tl.float32)
-    _tmp113 = tl.full([XBLOCK, R0_BLOCK], 0, tl.float32)
-    for r0_offset in tl.range(0, r0_numel, R0_BLOCK):
-        r0_index = r0_offset + r0_base
-        r0_mask = r0_index < r0_numel
-        roffset = r0_offset
-        rindex = r0_index
-        r0_1 = r0_index
-        tmp0 = tl.load(in_ptr0 + (r0_1), r0_mask, eviction_policy='evict_last', other=0.0)
-        tmp10 = tl.load(in_ptr2 + (r0_1), r0_mask, eviction_policy='evict_last', other=0.0).to(tl.int1)
-        tmp18 = tl.load(in_ptr4 + (r0_1), r0_mask, eviction_policy='evict_last', other=0.0)
-        tmp27 = tl.load(in_ptr5 + (r0_1), r0_mask, eviction_policy='evict_last', other=0.0).to(tl.int1)
-        tmp36 = tl.load(in_ptr6 + (r0_1), r0_mask, eviction_policy='evict_last', other=0.0)
-        tmp45 = tl.load(in_ptr7 + (r0_1), r0_mask, eviction_policy='evict_last', other=0.0).to(tl.int1)
-        tmp54 = tl.load(in_ptr8 + (r0_1), r0_mask, eviction_policy='evict_last', other=0.0)
-        tmp63 = tl.load(in_ptr9 + (r0_1), r0_mask, eviction_policy='evict_last', other=0.0).to(tl.int1)
-        tmp75 = tl.load(in_ptr10 + (x0 + 10240*r0_1), r0_mask & xmask, eviction_policy='evict_first', other=0.0).to(tl.float32)
-        tmp1 = (ks0).to(tl.int32)
-        tmp2 = tmp0 + tmp1
-        tmp3 = tmp0 < 0
-        tmp4 = tl.where(tmp3, tmp2, tmp0)
-        tl.device_assert(((0 <= tmp4) & (tmp4 < ks0)) | ~(r0_mask), "index out of bounds: 0 <= tmp4 < ks0")
-        tmp6 = tl.load(in_ptr1 + (x0 + 10240*tmp4), r0_mask & xmask, eviction_policy='evict_last').to(tl.float32)
-        tmp7 = tmp6.to(tl.bfloat16)
-        tmp8 = tmp7.to(tl.float32)
-        tmp9 = tmp8.to(tl.float32)
-        tmp11 = tmp10.to(tl.float32)
-        tmp12 = tmp9 * tmp11
-        tmp14 = tmp13.to(tl.bfloat16)
-        tmp15 = tmp14.to(tl.float32)
-        tmp16 = tmp15.to(tl.float32)
-        tmp17 = tmp12 * tmp16
-        tmp19 = tmp18 + tmp1
-        tmp20 = tmp18 < 0
-        tmp21 = tl.where(tmp20, tmp19, tmp18)
-        tl.device_assert(((0 <= tmp21) & (tmp21 < ks0)) | ~(r0_mask), "index out of bounds: 0 <= tmp21 < ks0")
-        tmp23 = tl.load(in_ptr1 + (x0 + 10240*tmp21), r0_mask & xmask, eviction_policy='evict_last').to(tl.float32)
-        tmp24 = tmp23.to(tl.bfloat16)
-        tmp25 = tmp24.to(tl.float32)
-        tmp26 = tmp25.to(tl.float32)
-        tmp28 = tmp27.to(tl.float32)
-        tmp29 = tmp26 * tmp28
-        tmp31 = tmp30.to(tl.bfloat16)
-        tmp32 = tmp31.to(tl.float32)
-        tmp33 = tmp32.to(tl.float32)
-        tmp34 = tmp29 * tmp33
-        tmp35 = tmp17 + tmp34
-        tmp37 = tmp36 + tmp1
-        tmp38 = tmp36 < 0
-        tmp39 = tl.where(tmp38, tmp37, tmp36)
-        tl.device_assert(((0 <= tmp39) & (tmp39 < ks0)) | ~(r0_mask), "index out of bounds: 0 <= tmp39 < ks0")
-        tmp41 = tl.load(in_ptr1 + (x0 + 10240*tmp39), r0_mask & xmask, eviction_policy='evict_last').to(tl.float32)
-        tmp42 = tmp41.to(tl.bfloat16)
-        tmp43 = tmp42.to(tl.float32)
-        tmp44 = tmp43.to(tl.float32)
-        tmp46 = tmp45.to(tl.float32)
-        tmp47 = tmp44 * tmp46
-        tmp49 = tmp48.to(tl.bfloat16)
-        tmp50 = tmp49.to(tl.float32)
-        tmp51 = tmp50.to(tl.float32)
-        tmp52 = tmp47 * tmp51
-        tmp53 = tmp35 + tmp52
-        tmp55 = tmp54 + tmp1
-        tmp56 = tmp54 < 0
-        tmp57 = tl.where(tmp56, tmp55, tmp54)
-        tl.device_assert(((0 <= tmp57) & (tmp57 < ks0)) | ~(r0_mask), "index out of bounds: 0 <= tmp57 < ks0")
-        tmp59 = tl.load(in_ptr1 + (x0 + 10240*tmp57), r0_mask & xmask, eviction_policy='evict_first').to(tl.float32)
-        tmp60 = tmp59.to(tl.bfloat16)
-        tmp61 = tmp60.to(tl.float32)
-        tmp62 = tmp61.to(tl.float32)
-        tmp64 = tmp63.to(tl.float32)
-        tmp65 = tmp62 * tmp64
-        tmp67 = tmp66.to(tl.bfloat16)
-        tmp68 = tmp67.to(tl.float32)
-        tmp69 = tmp68.to(tl.float32)
-        tmp70 = tmp65 * tmp69
-        tmp71 = tmp53 + tmp70
-        tmp72 = tmp71.to(tl.bfloat16)
-        tmp73 = tmp72.to(tl.float32)
-        tmp74 = tmp73.to(tl.float32)
-        tmp76 = tmp75.to(tl.float32)
-        tmp77 = libdevice.rcp_rn(1.0 + libdevice.exp(-(tmp74)))
-        tmp78 = tmp76 * tmp77
-        tmp79 = tl.full([1, 1], 1.0, tl.float32)
-        tmp80 = tmp79 - tmp77
-        tmp81 = tmp74 * tmp80
-        tmp82 = tmp81 + tmp79
-        tmp83 = tmp78 * tmp82
-        tmp84 = tmp83.to(tl.bfloat16)
-        tmp85 = tmp84.to(tl.float32)
-        tmp86 = tmp85.to(tl.float32)
-        tmp87 = tmp86 * tmp69
-        tmp88 = tmp87 * tmp64
-        tmp89 = tmp88.to(tl.bfloat16)
-        tmp90 = tmp89.to(tl.float32)
-        tmp91 = tmp86 * tmp51
-        tmp92 = tmp91 * tmp46
-        tmp93 = tmp92.to(tl.bfloat16)
-        tmp94 = tmp93.to(tl.float32)
-        tmp95 = tmp86 * tmp33
-        tmp96 = tmp95 * tmp28
-        tmp97 = tmp96.to(tl.bfloat16)
-        tmp98 = tmp97.to(tl.float32)
-        tmp99 = tmp86 * tmp16
-        tmp100 = tmp99 * tmp11
-        tmp101 = tmp100.to(tl.bfloat16)
-        tmp102 = tmp101.to(tl.float32)
-        tmp103 = tmp86 * tmp65
-        tmp105 = _tmp104 + tmp103
-        _tmp104 = tl.where(r0_mask & xmask, tmp105, _tmp104)
-        tmp106 = tmp86 * tmp47
-        tmp108 = _tmp107 + tmp106
-        _tmp107 = tl.where(r0_mask & xmask, tmp108, _tmp107)
-        tmp109 = tmp86 * tmp29
-        tmp111 = _tmp110 + tmp109
-        _tmp110 = tl.where(r0_mask & xmask, tmp111, _tmp110)
-        tmp112 = tmp86 * tmp12
-        tmp114 = _tmp113 + tmp112
-        _tmp113 = tl.where(r0_mask & xmask, tmp114, _tmp113)
-        tl.atomic_add(out_ptr0 + (tl.broadcast_to(x0 + 10240*tmp57, [XBLOCK, R0_BLOCK])), tmp90, r0_mask & xmask, sem='relaxed')
-        tl.atomic_add(out_ptr1 + (tl.broadcast_to(x0 + 10240*tmp39, [XBLOCK, R0_BLOCK])), tmp94, r0_mask & xmask, sem='relaxed')
-        tl.atomic_add(out_ptr2 + (tl.broadcast_to(x0 + 10240*tmp21, [XBLOCK, R0_BLOCK])), tmp98, r0_mask & xmask, sem='relaxed')
-        tl.atomic_add(out_ptr3 + (tl.broadcast_to(x0 + 10240*tmp4, [XBLOCK, R0_BLOCK])), tmp102, r0_mask & xmask, sem='relaxed')
-    tmp104 = tl.sum(_tmp104, 1)[:, None]
-    tmp107 = tl.sum(_tmp107, 1)[:, None]
-    tmp110 = tl.sum(_tmp110, 1)[:, None]
-    tmp113 = tl.sum(_tmp113, 1)[:, None]
-    tl.store(out_ptr4 + (x0), tmp104, xmask)
-    tl.store(out_ptr5 + (x0), tmp107, xmask)
-    tl.store(out_ptr6 + (x0), tmp110, xmask)
-    tl.store(out_ptr7 + (x0), tmp113, xmask)
+    y0 = yindex
+    x1 = xindex
+    tmp0 = tl.load(in_ptr0 + (y0), ymask, eviction_policy='evict_last')
+    tmp10 = tl.load(in_ptr2 + (y0), ymask, eviction_policy='evict_last').to(tl.int1)
+    tmp13 = tl.load(in_ptr3 + (4*x1), xmask, eviction_policy='evict_last').to(tl.float32)
+    tmp18 = tl.load(in_ptr4 + (y0), ymask, eviction_policy='evict_last')
+    tmp27 = tl.load(in_ptr5 + (y0), ymask, eviction_policy='evict_last').to(tl.int1)
+    tmp30 = tl.load(in_ptr3 + (1 + 4*x1), xmask, eviction_policy='evict_last').to(tl.float32)
+    tmp36 = tl.load(in_ptr6 + (y0), ymask, eviction_policy='evict_last')
+    tmp45 = tl.load(in_ptr7 + (y0), ymask, eviction_policy='evict_last').to(tl.int1)
+    tmp48 = tl.load(in_ptr3 + (2 + 4*x1), xmask, eviction_policy='evict_last').to(tl.float32)
+    tmp54 = tl.load(in_ptr8 + (y0), ymask, eviction_policy='evict_last')
+    tmp63 = tl.load(in_ptr9 + (y0), ymask, eviction_policy='evict_last').to(tl.int1)
+    tmp66 = tl.load(in_ptr3 + (3 + 4*x1), xmask, eviction_policy='evict_last').to(tl.float32)
+    tmp75 = tl.load(in_ptr10 + (x1 + 10240*y0), xmask & ymask).to(tl.float32)
+    tmp1 = (ks0).to(tl.int32)
+    tmp2 = tmp0 + tmp1
+    tmp3 = tmp0 < 0
+    tmp4 = tl.where(tmp3, tmp2, tmp0)
+    tl.device_assert(((0 <= tmp4) & (tmp4 < ks0)) | ~(ymask), "index out of bounds: 0 <= tmp4 < ks0")
+    tmp6 = tl.load(in_ptr1 + (x1 + 10240*tmp4), xmask & ymask).to(tl.float32)
+    tmp7 = tmp6.to(tl.bfloat16)
+    tmp8 = tmp7.to(tl.float32)
+    tmp9 = tmp8.to(tl.float32)
+    tmp11 = tmp10.to(tl.float32)
+    tmp12 = tmp9 * tmp11
+    tmp14 = tmp13.to(tl.bfloat16)
+    tmp15 = tmp14.to(tl.float32)
+    tmp16 = tmp15.to(tl.float32)
+    tmp17 = tmp12 * tmp16
+    tmp19 = tmp18 + tmp1
+    tmp20 = tmp18 < 0
+    tmp21 = tl.where(tmp20, tmp19, tmp18)
+    tl.device_assert(((0 <= tmp21) & (tmp21 < ks0)) | ~(ymask), "index out of bounds: 0 <= tmp21 < ks0")
+    tmp23 = tl.load(in_ptr1 + (x1 + 10240*tmp21), xmask & ymask).to(tl.float32)
+    tmp24 = tmp23.to(tl.bfloat16)
+    tmp25 = tmp24.to(tl.float32)
+    tmp26 = tmp25.to(tl.float32)
+    tmp28 = tmp27.to(tl.float32)
+    tmp29 = tmp26 * tmp28
+    tmp31 = tmp30.to(tl.bfloat16)
+    tmp32 = tmp31.to(tl.float32)
+    tmp33 = tmp32.to(tl.float32)
+    tmp34 = tmp29 * tmp33
+    tmp35 = tmp17 + tmp34
+    tmp37 = tmp36 + tmp1
+    tmp38 = tmp36 < 0
+    tmp39 = tl.where(tmp38, tmp37, tmp36)
+    tl.device_assert(((0 <= tmp39) & (tmp39 < ks0)) | ~(ymask), "index out of bounds: 0 <= tmp39 < ks0")
+    tmp41 = tl.load(in_ptr1 + (x1 + 10240*tmp39), xmask & ymask).to(tl.float32)
+    tmp42 = tmp41.to(tl.bfloat16)
+    tmp43 = tmp42.to(tl.float32)
+    tmp44 = tmp43.to(tl.float32)
+    tmp46 = tmp45.to(tl.float32)
+    tmp47 = tmp44 * tmp46
+    tmp49 = tmp48.to(tl.bfloat16)
+    tmp50 = tmp49.to(tl.float32)
+    tmp51 = tmp50.to(tl.float32)
+    tmp52 = tmp47 * tmp51
+    tmp53 = tmp35 + tmp52
+    tmp55 = tmp54 + tmp1
+    tmp56 = tmp54 < 0
+    tmp57 = tl.where(tmp56, tmp55, tmp54)
+    tl.device_assert(((0 <= tmp57) & (tmp57 < ks0)) | ~(ymask), "index out of bounds: 0 <= tmp57 < ks0")
+    tmp59 = tl.load(in_ptr1 + (x1 + 10240*tmp57), xmask & ymask).to(tl.float32)
+    tmp60 = tmp59.to(tl.bfloat16)
+    tmp61 = tmp60.to(tl.float32)
+    tmp62 = tmp61.to(tl.float32)
+    tmp64 = tmp63.to(tl.float32)
+    tmp65 = tmp62 * tmp64
+    tmp67 = tmp66.to(tl.bfloat16)
+    tmp68 = tmp67.to(tl.float32)
+    tmp69 = tmp68.to(tl.float32)
+    tmp70 = tmp65 * tmp69
+    tmp71 = tmp53 + tmp70
+    tmp72 = tmp71.to(tl.bfloat16)
+    tmp73 = tmp72.to(tl.float32)
+    tmp74 = tmp73.to(tl.float32)
+    tmp76 = tmp75.to(tl.float32)
+    tmp77 = libdevice.rcp_rn(1.0 + libdevice.exp(-(tmp74)))
+    tmp78 = tmp76 * tmp77
+    tmp79 = tl.full([1, 1], 1.0, tl.float32)
+    tmp80 = tmp79 - tmp77
+    tmp81 = tmp74 * tmp80
+    tmp82 = tmp81 + tmp79
+    tmp83 = tmp78 * tmp82
+    tmp84 = tmp83.to(tl.bfloat16)
+    tmp85 = tmp84.to(tl.float32)
+    tmp86 = tmp85.to(tl.float32)
+    tmp87 = tmp86 * tmp65
+    tmp88 = tmp86 * tmp47
+    tmp89 = tmp86 * tmp29
+    tmp90 = tmp86 * tmp12
+    tmp91 = tmp86 * tmp16
+    tmp92 = tmp91 * tmp11
+    tmp93 = tmp92.to(tl.bfloat16)
+    tmp94 = tmp93.to(tl.float32)
+    tmp95 = tmp86 * tmp33
+    tmp96 = tmp95 * tmp28
+    tmp97 = tmp96.to(tl.bfloat16)
+    tmp98 = tmp97.to(tl.float32)
+    tmp99 = tmp86 * tmp51
+    tmp100 = tmp99 * tmp46
+    tmp101 = tmp100.to(tl.bfloat16)
+    tmp102 = tmp101.to(tl.float32)
+    tmp103 = tmp86 * tmp69
+    tmp104 = tmp103 * tmp64
+    tmp105 = tmp104.to(tl.bfloat16)
+    tmp106 = tmp105.to(tl.float32)
+    tl.store(out_ptr0 + (x1 + 10240*y0), tmp87, xmask & ymask)
+    tl.store(out_ptr1 + (x1 + 10240*y0), tmp88, xmask & ymask)
+    tl.store(out_ptr2 + (x1 + 10240*y0), tmp89, xmask & ymask)
+    tl.store(out_ptr3 + (x1 + 10240*y0), tmp90, xmask & ymask)
+    tl.atomic_add(out_ptr4 + (tl.broadcast_to(x1 + 10240*tmp4, [YBLOCK, XBLOCK])), tmp94, xmask & ymask, sem='relaxed')
+    tl.atomic_add(out_ptr5 + (tl.broadcast_to(x1 + 10240*tmp21, [YBLOCK, XBLOCK])), tmp98, xmask & ymask, sem='relaxed')
+    tl.atomic_add(out_ptr6 + (tl.broadcast_to(x1 + 10240*tmp39, [YBLOCK, XBLOCK])), tmp102, xmask & ymask, sem='relaxed')
+    tl.atomic_add(out_ptr7 + (tl.broadcast_to(x1 + 10240*tmp57, [YBLOCK, XBLOCK])), tmp106, xmask & ymask, sem='relaxed')
 
 
-@frozen_kernel(grid='Grid2D', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=32, YBLOCK=16)
+@frozen_kernel(grid='Grid2D', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=64, YBLOCK=32)
 @triton.jit
 def triton_poi_fused__to_copy_add_select_backward_view_2(in_out_ptr0, in_ptr0, in_ptr1, in_ptr2, in_ptr3, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     ynumel = 10240
@@ -523,7 +501,7 @@ def triton_poi_fused__to_copy_add_select_backward_view_2(in_out_ptr0, in_ptr0, i
 
 
 # Topologically Sorted Source Nodes: [add_13, add_14, add_15], Original ATen: [aten.add]
-@frozen_kernel(grid='Grid1D', num_warps=1, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512)
+@frozen_kernel(grid='Grid1D', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512)
 @triton.jit
 def triton_poi_fused_add_3(in_ptr0, in_ptr1, in_ptr2, in_ptr3, out_ptr0, xnumel, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0) * XBLOCK
@@ -601,24 +579,24 @@ def backward(primals, forward_outputs, tangents):
     s24 = clamp_min.size(0)
     tangents_1 = as_layout(tangents_1, (s24, 10240,), (10240, 1,))
     s95 = s24
-    buf10 = empty_strided_cuda((s76, 10240), (10240, 1), torch.bfloat16)
-    triton_poi_fused__to_copy_index_put_mul_new_zeros_select_silu_backward_0_xnumel = 10240 * s76
-    triton_poi_fused__to_copy_index_put_mul_new_zeros_select_silu_backward_0.run(buf10, triton_poi_fused__to_copy_index_put_mul_new_zeros_select_silu_backward_0_xnumel)
     buf12 = empty_strided_cuda((s76, 10240), (10240, 1), torch.bfloat16)
     triton_poi_fused__to_copy_index_put_mul_new_zeros_select_silu_backward_0_xnumel = 10240 * s76
     triton_poi_fused__to_copy_index_put_mul_new_zeros_select_silu_backward_0.run(buf12, triton_poi_fused__to_copy_index_put_mul_new_zeros_select_silu_backward_0_xnumel)
     buf14 = empty_strided_cuda((s76, 10240), (10240, 1), torch.bfloat16)
     triton_poi_fused__to_copy_index_put_mul_new_zeros_select_silu_backward_0_xnumel = 10240 * s76
     triton_poi_fused__to_copy_index_put_mul_new_zeros_select_silu_backward_0.run(buf14, triton_poi_fused__to_copy_index_put_mul_new_zeros_select_silu_backward_0_xnumel)
-    buf8 = empty_strided_cuda((s76, 10240), (10240, 1), torch.bfloat16)
+    buf16 = empty_strided_cuda((s76, 10240), (10240, 1), torch.bfloat16)
     triton_poi_fused__to_copy_index_put_mul_new_zeros_select_silu_backward_0_xnumel = 10240 * s76
-    triton_poi_fused__to_copy_index_put_mul_new_zeros_select_silu_backward_0.run(buf8, triton_poi_fused__to_copy_index_put_mul_new_zeros_select_silu_backward_0_xnumel)
+    triton_poi_fused__to_copy_index_put_mul_new_zeros_select_silu_backward_0.run(buf16, triton_poi_fused__to_copy_index_put_mul_new_zeros_select_silu_backward_0_xnumel)
+    buf18 = empty_strided_cuda((s76, 10240), (10240, 1), torch.bfloat16)
+    triton_poi_fused__to_copy_index_put_mul_new_zeros_select_silu_backward_0_xnumel = 10240 * s76
+    triton_poi_fused__to_copy_index_put_mul_new_zeros_select_silu_backward_0.run(buf18, triton_poi_fused__to_copy_index_put_mul_new_zeros_select_silu_backward_0_xnumel)
     assert_size_stride_grouped((clamp_min, primals_7, unsqueeze, primals_5, clamp_min_1, unsqueeze_1, clamp_min_2, unsqueeze_2, clamp_min_3, unsqueeze_3, tangents_1), ((s24,), (s76, 10240), (s24, 1), (10240, 1, 4), (s24,), (s24, 1), (s24,), (s24, 1), (s24,), (s24, 1), (s24, 10240)), ((1,), (10240, 1), (1, 1), (4, 4, 1), (1,), (1, 1), (1,), (1, 1), (1,), (1, 1), (10240, 1)), 'input')
-    buf2 = empty_strided_cuda((1, 10240), (10240, 1), torch.float32)
-    buf3 = empty_strided_cuda((1, 10240), (10240, 1), torch.float32)
-    buf4 = empty_strided_cuda((1, 10240), (10240, 1), torch.float32)
-    buf6 = empty_strided_cuda((1, 10240), (10240, 1), torch.float32)
-    triton_red_fused__to_copy_add_index_index_put_mul_new_zeros_select_silu_backward_sum_1.run(clamp_min, primals_7, unsqueeze, primals_5, clamp_min_1, unsqueeze_1, clamp_min_2, unsqueeze_2, clamp_min_3, unsqueeze_3, tangents_1, buf8, buf10, buf12, buf14, buf2, buf3, buf4, buf6, s76, 10240, s24)
+    buf2 = empty_strided_cuda((s24, 10240), (10240, 1), torch.float32)
+    buf4 = empty_strided_cuda((s24, 10240), (10240, 1), torch.float32)
+    buf6 = empty_strided_cuda((s24, 10240), (10240, 1), torch.float32)
+    buf9 = empty_strided_cuda((s24, 10240), (10240, 1), torch.float32)
+    triton_poi_fused__to_copy_add_index_index_put_mul_new_zeros_select_silu_backward_1.run(clamp_min, primals_7, unsqueeze, primals_5, clamp_min_1, unsqueeze_1, clamp_min_2, unsqueeze_2, clamp_min_3, unsqueeze_3, tangents_1, buf2, buf4, buf6, buf9, buf18, buf16, buf14, buf12, s76, s24, 10240)
     del clamp_min
     del clamp_min_1
     del clamp_min_2
@@ -629,19 +607,27 @@ def backward(primals, forward_outputs, tangents):
     del unsqueeze_1
     del unsqueeze_2
     del unsqueeze_3
-    buf5 = empty_strided_cuda((10240, 1, 4), (4, 40960, 1), torch.bfloat16)
-    buf7 = reinterpret_tensor(buf5, (10240, 1, 4), (4, 4, 1), 0)
-    del buf5
-    triton_poi_fused__to_copy_add_select_backward_view_2.run(buf7, buf2, buf3, buf4, buf6, 10240, 4)
+    buf3 = torch.ops.aten.sum.dim_IntList(buf2, [0], True)
     del buf2
-    del buf3
+    buf5 = torch.ops.aten.sum.dim_IntList(buf4, [0], True)
     del buf4
+    buf7 = torch.ops.aten.sum.dim_IntList(buf6, [0], True)
     del buf6
-    buf16 = empty_strided_cuda((s76, 10240), (10240, 1), torch.bfloat16)
-    triton_poi_fused_add_3_xnumel = 10240 * s76
-    triton_poi_fused_add_3.run(buf8, buf10, buf12, buf14, buf16, triton_poi_fused_add_3_xnumel)
+    buf10 = torch.ops.aten.sum.dim_IntList(buf9, [0], True)
+    del buf9
+    buf8 = empty_strided_cuda((10240, 1, 4), (4, 40960, 1), torch.bfloat16)
+    buf11 = reinterpret_tensor(buf8, (10240, 1, 4), (4, 4, 1), 0)
+    del buf8
+    triton_poi_fused__to_copy_add_select_backward_view_2.run(buf11, buf3, buf5, buf7, buf10, 10240, 4)
     del buf10
+    del buf3
+    del buf5
+    del buf7
+    buf20 = empty_strided_cuda((s76, 10240), (10240, 1), torch.bfloat16)
+    triton_poi_fused_add_3_xnumel = 10240 * s76
+    triton_poi_fused_add_3.run(buf12, buf14, buf16, buf18, buf20, triton_poi_fused_add_3_xnumel)
     del buf12
     del buf14
-    del buf8
-    return [buf16, buf7]
+    del buf16
+    del buf18
+    return [buf20, buf11]

@@ -100,25 +100,6 @@ class TestPLEConv(OpContract, unittest.TestCase):
         primals = [gated_TC, normed_TC, document_positions_T, conv_weight_C1W]
         return primals, [torch.randn(num_tokens, channels, **kw)]
 
-    def test_inductor_triton_close_to_native(self):
-        # The output and the gated and normed gradients are bitwise. The weight
-        # gradient sums over tokens in Inductor's order, in fp32, then rounds
-        # to bf16 once: at most one bf16 rounding step (2^-7) from native's.
-        for case in self.CASES:
-            with self.subTest(case=case):
-                primals, tangents = self.make_inputs(case)
-                kw = self.scalars(case)
-                *got, got_weight = forward_backward(
-                    op.ple_conv, primals, tangents, backend="inductor_triton", **kw
-                )
-                *want, want_weight = forward_backward(
-                    op.native_ple_conv, primals, tangents, **kw
-                )
-                self.assert_bitwise(got, want)
-                torch.testing.assert_close(
-                    got_weight, want_weight, rtol=2**-7, atol=0
-                )
-
     def test_triton_falls_back_to_native(self):
         # The models' inputs run the kernels; inputs they don't take (C not a
         # multiple of 4, more than 8 taps, a reach past 64 tokens, fp32, a
@@ -137,9 +118,10 @@ class TestPLEConv(OpContract, unittest.TestCase):
             ((column_major, tangents), kw, True),
         ]
         for i, ((primals, tangents), kw, uses_native) in enumerate(cases):
-            with self.subTest(case=i), mock.patch.object(
-                op, "native_ple_conv", wraps=native
-            ) as spy:
+            with (
+                self.subTest(case=i),
+                mock.patch.object(op, "native_ple_conv", wraps=native) as spy,
+            ):
                 got = forward_backward(
                     self._op, primals, tangents, backend="triton", **kw
                 )

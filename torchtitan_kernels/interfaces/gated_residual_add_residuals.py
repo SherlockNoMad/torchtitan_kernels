@@ -19,6 +19,8 @@ Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
       frozen (``kernels/inductor_triton/gated_residual_add_residuals``).
+      Bitwise with native: the write gradient's sum over D is ATen's, as
+      native's is.
 """
 
 import enum
@@ -54,7 +56,7 @@ _NUMERICS: dict[str, Numerics] = {
     # order than the int32 one, so a sequence's write gradient can change with
     # the batch it runs in.
     Backend.INDUCTOR_TRITON.value: Numerics(
-        is_deterministic=True, is_bitwise=False, is_batch_invariant=False
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
 

@@ -43,29 +43,6 @@ class TestGatedResidualAddResiduals(OpContract, unittest.TestCase):
         tangent_TC = torch.randn(num_tokens, num_streams * dim, **kw)
         return [update_TD, residual_TC, write_TS], [tangent_TC]
 
-    def test_inductor_triton_close_to_native(self):
-        # The output and the update and residual gradients are bitwise.
-        # write_TS's gradient sums over D in Inductor's order: each entry
-        # within one bf16 rounding step of native's, relative to the largest
-        # (entries near 0 cancel). 16k tokens is where sums start to differ.
-        for case in CASES + [(2**14, dims) for dims in op.MODEL_DIMS.values()]:
-            with self.subTest(case=case):
-                primals, tangents = self.make_inputs(case)
-                *got, got_write = forward_backward(
-                    op.gated_residual_add_residuals,
-                    primals,
-                    tangents,
-                    backend="inductor_triton",
-                )
-                *want, want_write = forward_backward(
-                    op.native_gated_residual_add_residuals, primals, tangents
-                )
-                self.assert_bitwise(got, want)
-                atol = 2**-7 * want_write.abs().max().item()
-                torch.testing.assert_close(
-                    got_write, want_write, rtol=2**-7, atol=atol
-                )
-
     def test_int64_indexing(self):
         # Shapes only: meta tensors. Each model's D runs its own
         # specialization, other Ds the symbolic one; a [T, C] tensor of 2^31
@@ -93,6 +70,25 @@ class TestGatedResidualAddResiduals(OpContract, unittest.TestCase):
         from torchtitan.models.qwen3_8_flash_next.model import Qwen38FlashNextBlock
 
         return inspect.unwrap(Qwen38FlashNextBlock.add_residuals)
+
+    def test_inductor_triton_bitwise_at_16k_tokens(self):
+        # write_TS's gradient sums over D, where Inductor's own order departs
+        # from native's from 16k tokens; the frozen kernels sum with ATen.
+        for dims in op.MODEL_DIMS.values():
+            case = (2**14, dims)
+            with self.subTest(case=case):
+                primals, tangents = self.make_inputs(case)
+                self.assert_bitwise(
+                    forward_backward(
+                        op.gated_residual_add_residuals,
+                        primals,
+                        tangents,
+                        backend="inductor_triton",
+                    ),
+                    forward_backward(
+                        op.native_gated_residual_add_residuals, primals, tangents
+                    ),
+                )
 
 
 if __name__ == "__main__":

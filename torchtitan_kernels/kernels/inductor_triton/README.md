@@ -152,6 +152,24 @@ vocab row: 1.9x faster).
 Each of these facts is a guard of its specialization; inputs that break it
 run another one.
 
+## Reductions in native's order (`ATEN_REDUCTIONS`)
+
+Inductor's Triton reductions add in their own order: Inductor picks the tile,
+`tl.sum` adds each thread's elements as a tree, and a split reduction's
+partial count is fixed at compile time. ATen's CUDA reductions (`Reduce.cuh`)
+pick their layout, and for a sum over tokens or a whole tensor their number
+of CTAs, from the sizes and the GPU's SM count, so no frozen Triton kernel
+reproduces them at every size. A recipe can instead list reduction overloads
+in `ATEN_REDUCTIONS` (e.g. `torch.ops.aten.sum.dim_IntList`). `generate` then
+lowers them to ATen calls: Inductor writes the reduction's input in one fused
+kernel, and the frozen wrapper calls the ATen op on it, so the result adds in
+native's order whenever native reduces the same values with the same op.
+A reduction Inductor unrolls (a static extent of at most
+`unroll_reductions_threshold` elements, such as a sum over 4 streams) keeps
+Inductor's lowering: it adds the elements in eager's order without the extra
+pass. The cost is that pass: the reduction's input is written to memory and
+read back.
+
 ## Scalar arguments
 
 A reference's non-tensor arguments (an `eps`, `alpha` and `limit`, a list of
@@ -214,7 +232,8 @@ kernels.
 ## What it supports
 
 - References whose Inductor output is Triton kernels only (no extern calls
-  such as matmuls), with 1D or 2D grids, split scans or mix-order reductions.
+  such as matmuls, except the reductions a recipe lists in `ATEN_REDUCTIONS`),
+  with 1D or 2D grids, split scans or mix-order reductions.
 - Outputs that don't alias their inputs, and gradients that don't alias the
   backward's inputs, except a gradient that is a tangent itself (`x`'s in
   `x + f(y)`), which is passed on as eager autograd does.

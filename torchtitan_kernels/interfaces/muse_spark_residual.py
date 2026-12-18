@@ -25,8 +25,8 @@ Backends:
       Default.
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
       frozen (``kernels/inductor_triton/muse_spark_residual``), compiled for
-      Muse Spark's ``temperature`` and ``eps``. Not bitwise with native: the
-      gate's gradient sums over tokens in another order.
+      Muse Spark's ``temperature`` and ``eps``. Bitwise with native: the
+      gate gradient's sums over tokens are ATen's, as native's are.
     - TRITON: hand-written Triton kernels
       (``kernels/triton/muse_spark_residual``) that round each op as native's
       do and sum the gate's gradient over tokens in the order of ATen's
@@ -69,7 +69,7 @@ _NUMERICS: dict[str, Numerics] = {
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
     Backend.INDUCTOR_TRITON.value: Numerics(
-        is_deterministic=True, is_bitwise=False, is_batch_invariant=True
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
     # Bitwise on the target above.
     Backend.TRITON.value: Numerics(

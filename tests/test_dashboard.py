@@ -7,6 +7,7 @@
 """benchmarks/dashboard: model families of MODEL_DIMS keys, and rendering
 bench.py's JSON. CPU only; nothing is benchmarked."""
 
+import importlib
 import json
 import sys
 import unittest
@@ -84,17 +85,18 @@ class TestModels(unittest.TestCase):
 
     def test_declared_numerics(self):
         ops = meta.interface_ops()
-        # swiglu's kernel claims all three; mse_loss's sums in its own order.
-        self.assertEqual(
-            ops["swiglu"]["numerics"]["inductor_triton"],
-            dict(is_deterministic=True, is_bitwise=True, is_batch_invariant=True),
-        )
-        self.assertFalse(ops["mse_loss"]["numerics"]["inductor_triton"]["is_bitwise"])
-        # Every backend of every interface declares all three.
+        # Every backend of every interface declares all three, as its
+        # interface's get_numerics does.
         for op, info in ops.items():
             self.assertIn("native", info["numerics"], op)
+            interface = importlib.import_module(f"torchtitan_kernels.interfaces.{op}")
             for backend, claims in info["numerics"].items():
-                self.assertEqual(set(claims), set(meta.NUMERICS), f"{op} {backend}")
+                declared = interface.get_numerics(backend)
+                self.assertEqual(
+                    claims,
+                    {name: getattr(declared, name) for name in meta.NUMERICS},
+                    f"{op} {backend}",
+                )
 
 
 class TestRenderBenchJson(unittest.TestCase):

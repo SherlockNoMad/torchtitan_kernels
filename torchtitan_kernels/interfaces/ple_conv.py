@@ -27,7 +27,8 @@ the op; ``dilation`` is the n-gram size, 3 in every model.
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
-      frozen (``kernels/inductor_triton/ple_conv``).
+      frozen (``kernels/inductor_triton/ple_conv``). Bitwise with native: the
+      weight gradient's sum over tokens is ATen's, as native's is.
     - TRITON: hand-written Triton kernels (``kernels/triton/ple_conv``) that
       sum the weight's gradient over tokens in the order of ATen's column
       reduction and round everything else where native's kernels do.
@@ -73,7 +74,7 @@ _NUMERICS: dict[str, Numerics] = {
     # The output and the gated and normed gradients are bitwise with native;
     # the weight gradient, a sum over tokens, adds in Inductor's order.
     Backend.INDUCTOR_TRITON.value: Numerics(
-        is_deterministic=True, is_bitwise=False, is_batch_invariant=True
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
     # Bitwise on the target above.
     Backend.TRITON.value: Numerics(

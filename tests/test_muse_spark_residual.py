@@ -121,9 +121,12 @@ class TestMuseSparkResidual(OpContract, unittest.TestCase):
             ),
             ("D % 4 != 0", self.make_inputs(odd_dim), True),
         ]:
-            with self.subTest(name), mock.patch.object(
-                op, "native_muse_spark_residual", wraps=native
-            ) as spy:
+            with (
+                self.subTest(name),
+                mock.patch.object(
+                    op, "native_muse_spark_residual", wraps=native
+                ) as spy,
+            ):
                 got = forward_backward(
                     self._op, primals, tangents, backend="triton", **kw
                 )
@@ -131,29 +134,6 @@ class TestMuseSparkResidual(OpContract, unittest.TestCase):
                 self.assert_bitwise(
                     got, forward_backward(native, primals, tangents, **kw)
                 )
-
-    def test_inductor_triton_close_to_native(self):
-        # Not bitwise: the gate's gradient sums over tokens in Inductor's
-        # order. The output and the stream and branch gradients are bitwise;
-        # the gate gradient agrees to bf16 rounding.
-        for case in self.CASES:
-            with self.subTest(case=case):
-                primals, tangents = self.make_inputs(case)
-                kw = self.scalars(case)
-                got = forward_backward(
-                    op.muse_spark_residual,
-                    primals,
-                    tangents,
-                    backend="inductor_triton",
-                    **kw,
-                )
-                want = forward_backward(
-                    op.native_muse_spark_residual, primals, tangents, **kw
-                )
-                *exact_got, gate_got = got
-                *exact_want, gate_want = want
-                self.assert_bitwise(exact_got, exact_want)
-                torch.testing.assert_close(gate_got, gate_want)
 
 
 if __name__ == "__main__":

@@ -18,9 +18,15 @@ from torchtitan_kernels.interfaces.muse_spark_residual import (
 REFERENCE = native_muse_spark_residual
 NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 
-# strict_pointwise makes Inductor round and compute as CUDA eager does; the
-# gate gradient's sum over tokens still adds in Inductor's order.
+# strict_pointwise makes Inductor round and compute as CUDA eager does.
 INDUCTOR_CONFIG = {"strict_pointwise": True, "triton.prefer_nd_tiling": True}
+
+# Sums over many elements run as ATen's sum, as native autograd's do
+# (generate's ATEN_REDUCTIONS): Inductor writes the summand in one fused
+# kernel and the wrapper sums it with aten.sum, which adds in native's order
+# at every size. Sums Inductor unrolls (static, at most 8 elements) stay
+# Inductor's.
+ATEN_REDUCTIONS = (torch.ops.aten.sum.dim_IntList, torch.ops.aten.sum.default)
 
 # Muse Spark 816B-A42B's residual gate config, the only one torchtitan's
 # flavors use.
