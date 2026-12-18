@@ -59,24 +59,44 @@ def _sigmoid(g):
 def _forward_kernel(
     GATE, OUT, Y, T, D: tl.constexpr, BM: tl.constexpr, BD: tl.constexpr
 ):
-    rows = tl.program_id(0) * BM + tl.arange(0, BM)
-    cols = tl.program_id(1) * BD + tl.arange(0, BD)
+    # Program p: column block p % NB of row block p // NB, so consecutive
+    # programs cover consecutive memory. Its tile's load goes first, in
+    # flight during the sigmoid.
+    NB: tl.constexpr = (D + BD - 1) // BD
+    p = tl.program_id(0)
+    rows = (p // NB) * BM + tl.arange(0, BM)
+    cols = (p % NB) * BD + tl.arange(0, BD)
     rmask = rows < T
-    s = _sigmoid(tl.load(GATE + rows, mask=rmask, other=0.0).to(tl.float32))
     offs = rows.to(tl.int64)[:, None] * D + cols[None, :]
     mask = rmask[:, None] & (cols < D)[None, :]
     x = tl.load(OUT + offs, mask=mask, other=0.0).to(tl.float32)
+    s = _sigmoid(tl.load(GATE + rows, mask=rmask, other=0.0).to(tl.float32))
     tl.store(Y + offs, (s[:, None] * x).to(Y.dtype.element_ty), mask=mask)
 
 
 @triton.jit
-def _load_chunk(DY, OUT, base, rmask, k, CHUNK: tl.constexpr, D: tl.constexpr):
-    # Chunk k of BM rows, [BM, CHUNK]: offsets, mask, dy and out.
-    cols = k * CHUNK + tl.arange(0, CHUNK)
-    mask = rmask[:, None] & (cols < D)[None, :]
-    offs = base + cols[None, :]
-    dy = tl.load(DY + offs, mask=mask, other=0.0)
-    return offs, mask, dy, tl.load(OUT + offs, mask=mask, other=0.0)
+def _load_chunks(
+    DY, OUT, base, rmask, k0, N: tl.constexpr, CHUNK: tl.constexpr, D: tl.constexpr
+):
+    # Chunks k0 .. k0 + N - 1 of BM rows, [BM, CHUNK] each: offsets, mask,
+    # dy and out (read once: evict first).
+    chunks = ()
+    for k in tl.static_range(k0, k0 + N):
+        cols = k * CHUNK + tl.arange(0, CHUNK)
+        mask = rmask[:, None] & (cols < D)[None, :]
+        offs = base + cols[None, :]
+        dy = tl.load(DY + offs, mask=mask, other=0.0, eviction_policy="evict_first")
+        chunks = chunks + (
+            (
+                offs,
+                mask,
+                dy,
+                tl.load(
+                    OUT + offs, mask=mask, other=0.0, eviction_policy="evict_first"
+                ),
+            ),
+        )
+    return chunks
 
 
 @triton.jit
@@ -108,29 +128,25 @@ def _backward_kernel(
     # bf16(dy * out) over the row in ATen's order (row_sum_order's config:
     # LANES threads per row, WARPS warps splitting it). Chunk k is each row's
     # vectors k n .. k n + n - 1 (n = LANES), [BM, n * 8], one per thread of
-    # the row, added in order. Each step loads GROUP chunks (1, 2 or 4)
-    # before it writes any: a load can't move above a store the compiler
-    # can't prove disjoint, and would wait out each chunk's memory latency in
-    # turn.
+    # the row, added in order. Each step loads GROUP chunks (a divisor of
+    # their number; all of them for the models' rows) before it writes any:
+    # a load can't move above a store the compiler can't prove disjoint, and
+    # would wait out each chunk's memory latency in turn. The first step's
+    # loads are in flight during the sigmoid.
     CHUNK: tl.constexpr = LANES * 8
+    NC: tl.constexpr = (D + CHUNK - 1) // CHUNK
     rows = tl.program_id(0) * BM + tl.arange(0, BM)
     rmask = rows < T
-    s = _sigmoid(tl.load(GATE + rows, mask=rmask, other=0.0).to(tl.float32))
     base = rows.to(tl.int64)[:, None] * D
+    chunks = _load_chunks(DY, OUT, base, rmask, 0, GROUP, CHUNK, D)
+    s = _sigmoid(tl.load(GATE + rows, mask=rmask, other=0.0).to(tl.float32))
     acc = tl.zeros([BM, CHUNK], tl.float32)
-    for k in tl.static_range(0, (D + CHUNK - 1) // CHUNK, GROUP):
-        o0, m0, d0, x0 = _load_chunk(DY, OUT, base, rmask, k, CHUNK, D)
-        if GROUP >= 2:
-            o1, m1, d1, x1 = _load_chunk(DY, OUT, base, rmask, k + 1, CHUNK, D)
-        if GROUP >= 4:
-            o2, m2, d2, x2 = _load_chunk(DY, OUT, base, rmask, k + 2, CHUNK, D)
-            o3, m3, d3, x3 = _load_chunk(DY, OUT, base, rmask, k + 3, CHUNK, D)
-        acc = _chunk_step(GRAD_OUT, o0, m0, d0, x0, s, acc)
-        if GROUP >= 2:
-            acc = _chunk_step(GRAD_OUT, o1, m1, d1, x1, s, acc)
-        if GROUP >= 4:
-            acc = _chunk_step(GRAD_OUT, o2, m2, d2, x2, s, acc)
-            acc = _chunk_step(GRAD_OUT, o3, m3, d3, x3, s, acc)
+    for k0 in tl.static_range(0, NC, GROUP):
+        if k0 > 0:
+            chunks = _load_chunks(DY, OUT, base, rmask, k0, GROUP, CHUNK, D)
+        for i in tl.static_range(GROUP):
+            o, m, dy, x = chunks[i]
+            acc = _chunk_step(GRAD_OUT, o, m, dy, x, s, acc)
     t = lane_tree(lane_chain(acc, BM, LANES, 8), BM, LANES, WARPS)
     g = t.to(tl.bfloat16).to(tl.float32)
     tl.store(
@@ -159,11 +175,11 @@ def forward(gate_T1: torch.Tensor, out_TD: torch.Tensor) -> torch.Tensor:
     """``sigmoid(gate_T1) * out_TD``."""
     t, d = out_TD.shape
     y = torch.empty_like(out_TD)
-    # Column blocks: D's largest power-of-2 factor up to 2048, so no lane is
-    # masked for the models' D; about 8192 elements per program.
-    bd = min(d & -d, 2048)
-    bm = max(1, 8192 // bd)
-    _forward_kernel[(triton.cdiv(t, bm), d // bd)](
+    # Column blocks: D's largest power-of-2 factor up to 256, so no lane is
+    # masked; 4096 elements per program, on two warps (measured).
+    bd = min(d & -d, 256)
+    bm = max(1, 4096 // bd)
+    _forward_kernel[(triton.cdiv(t, bm) * (d // bd),)](
         gate_T1,
         out_TD,
         y,
@@ -171,7 +187,7 @@ def forward(gate_T1: torch.Tensor, out_TD: torch.Tensor) -> torch.Tensor:
         D=d,
         BM=bm,
         BD=bd,
-        num_warps=4,
+        num_warps=2,
         enable_fp_fusion=False,
     )
     return y
@@ -185,9 +201,18 @@ def backward(
     grad_gate = torch.empty_like(gate_T1)
     grad_out = torch.empty_like(out_TD)
     lanes, vec, warps = row_sum_order.config(t, d, element_size=2)
-    chunks = triton.cdiv(d, lanes * vec)
-    # Rows per program: about 2048 elements per chunk.
-    bm = max(1, 2048 // (lanes * vec))
+    chunk = lanes * vec
+    chunks = triton.cdiv(d, chunk)
+    # Rows per program: about 256 elements per chunk, 8 a thread (up to 4
+    # warps; measured). Chunks loaded per step: as many as divide their
+    # number with up to 128 values of dy and of out a thread.
+    bm = max(1, 256 // chunk)
+    num_warps = max(1, min(4, bm * chunk // 256))
+    group = max(
+        g
+        for g in range(1, chunks + 1)
+        if chunks % g == 0 and bm * chunk * g <= 128 * 32 * num_warps
+    )
     _backward_kernel[(triton.cdiv(t, bm),)](
         gate_T1,
         out_TD,
@@ -199,8 +224,8 @@ def backward(
         BM=bm,
         LANES=lanes,
         WARPS=warps,
-        GROUP=next(g for g in (4, 2, 1) if chunks % g == 0),
-        num_warps=4,
+        GROUP=group,
+        num_warps=num_warps,
         enable_fp_fusion=False,
     )
     return grad_gate, grad_out
