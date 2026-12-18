@@ -71,14 +71,15 @@ class TestMuseGlimmerLogitPostprocess(OpContract, unittest.TestCase):
 
     def test_int64_indexing(self):
         # Shapes only: meta tensors. From about 10k tokens every model's
-        # [T, V] tensors reach 2^31 elements, past the int32 guards.
+        # [T, V] tensors reach 2^31 elements; the specialization indexes with
+        # int64 and runs them.
         for dims in op.MODEL_DIMS.values():
             logits_TV = torch.empty(2**14, dims["V"], device="meta")
             with self.subTest(dims=dims):
                 spec = REGION.specialization(
                     [logits_TV.bfloat16()], **self.scalars(CASES[0])
                 )
-                self.assertEqual(spec, "bf16_int64_indexing")
+                self.assertEqual(spec, "bf16")
 
     def test_native_matches_torchtitan_uncapped(self):
         if not HAS_TORCHTITAN:

@@ -19,7 +19,14 @@ REFERENCE = native_muse_glimmer_logit_postprocess
 NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 
 # strict_pointwise makes Inductor round and compute as CUDA eager does.
-INDUCTOR_CONFIG = {"strict_pointwise": True, "triton.prefer_nd_tiling": True}
+# avoid_32bit_indexing_guards indexes with int64 wherever a size can't be
+# proven to fit in int32, so each specialization runs every size (AGENTS.md,
+# index width).
+INDUCTOR_CONFIG = {
+    "strict_pointwise": True,
+    "triton.prefer_nd_tiling": True,
+    "avoid_32bit_indexing_guards": True,
+}
 
 # Muse Glimmer 30B's lm_head (SoftCappedLinear.Config), the only flavor.
 MUSE_GLIMMER_30B_SCALARS = {
@@ -36,18 +43,16 @@ def _case(num_tokens: int, vocab_size: int) -> dict:
     )
 
 
-# Every dim is symbolic, so one specialization covers every token count and
-# vocab size whose [T, V] tensors span up to 2^31 - 1 elements (10k tokens at
-# V = 202048), and one compiled past 2^31 (int64 indexing) covers the rest.
-# Their sizes are the hints Inductor picks launch configs for.
+# Every dim is symbolic and indexing is int64, so one specialization covers
+# every token count and vocab size, past 2^31 elements included (from 10k
+# tokens at V = 202048). Its size is the hint Inductor picks launch configs
+# for.
 SPECIALIZATIONS = {
     "bf16": _case(4096, 202048),
-    "bf16_int64_indexing": _case(2**14, 202048),
 }
 
 # Every model's vocab at 4k to 256k tokens, up to 2^31 elements per tensor:
-# tuning holds copies of every launch's arguments and outputs. generate also
-# tunes bf16_int64_indexing at its own case.
+# tuning holds copies of every launch's arguments and outputs.
 TUNE_CASES = [
     _case(t, v)
     for v in sorted({d["V"] for d in MODEL_DIMS.values()})
