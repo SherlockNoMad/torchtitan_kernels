@@ -144,15 +144,30 @@ def _chunk(k, W: tl.constexpr, D: tl.constexpr):
 
 
 @triton.jit
-def _row_base(BRES, PART, rows, M, N, sb_t, sb_m, sp_t, HAS_PARTIAL: tl.constexpr):
-    # Pointers to each row's first value: entry m < N of the block residual,
-    # or the partial block (m == N)
+def _row_offsets(rows, M, N, sb_t, sb_m, sp_t):
+    # Offsets of each row's first value in the block residual (entry m < N)
+    # and in the partial block, and whether the row is the partial block's
+    # (m == N)
     t = (rows // M).to(tl.int64)
     m = (rows % M).to(tl.int64)
-    base = BRES + t * sb_t + m * sb_m
+    return t * sb_t + m * sb_m, t * sp_t, m == N
+
+
+@triton.jit
+def _load_rows(
+    BPTR, PPTR, in_part, mask, HAS_PARTIAL: tl.constexpr, EVICT: tl.constexpr
+):
+    # Each row's values from its own source: each source loads masked to its
+    # rows, then a select picks the values. Through a select of the two
+    # pointers instead the compiler can't see the rows' alignment, and loads
+    # one value at a time.
     if HAS_PARTIAL:
-        base = tl.where(m == N, PART + t * sp_t, base)
-    return base
+        x = tl.load(BPTR, mask=mask & ~in_part, other=0.0, eviction_policy=EVICT)
+        p = tl.load(PPTR, mask=mask & in_part, other=0.0, eviction_policy=EVICT)
+        x = tl.where(in_part, p, x)
+    else:
+        x = tl.load(BPTR, mask=mask, other=0.0, eviction_policy=EVICT)
+    return x
 
 
 @triton.jit
@@ -180,15 +195,19 @@ def _rows_forward_kernel(
     # in ATen's order (see the module docstring).
     rows = tl.program_id(0) * BR + tl.arange(0, BR)
     rmask = rows < R
-    base = _row_base(BRES, PART, rows, M, N, sb_t, sb_m, sp_t, HAS_PARTIAL)
-    ptr = base[:, None, None]
+    boffs, poffs, in_part = _row_offsets(rows, M, N, sb_t, sb_m, sp_t)
+    bptr = BRES + boffs[:, None, None]
+    pptr = PART + poffs[:, None, None]
+    in_part = in_part[:, None, None]
     V: tl.constexpr = D // 4
     K: tl.constexpr = (V + W - 1) // W
     acc = tl.zeros([BR, W, 4], tl.float32)
     for k in tl.range(K, loop_unroll_factor=UNROLL):
         c, cmask = _chunk(k, W, D)
         mask = rmask[:, None, None] & cmask[None]
-        x = tl.load(ptr + c[None], mask=mask, other=0.0, eviction_policy="evict_last")
+        x = _load_rows(
+            bptr + c[None], pptr + c[None], in_part, mask, HAS_PARTIAL, "evict_last"
+        )
         x = x.to(tl.float32)
         acc += x * x
     var = _lane_total(acc, BR, W) * factor
@@ -198,7 +217,9 @@ def _rows_forward_kernel(
     for k in tl.range(K, loop_unroll_factor=UNROLL):
         c, cmask = _chunk(k, W, D)
         mask = rmask[:, None, None] & cmask[None]
-        x = tl.load(ptr + c[None], mask=mask, other=0.0, eviction_policy="evict_first")
+        x = _load_rows(
+            bptr + c[None], pptr + c[None], in_part, mask, HAS_PARTIAL, "evict_first"
+        )
         sw = tl.load(SW + c, mask=cmask, other=0.0)
         keys = x.to(tl.float32) * rstd[:, None, None]
         acc += keys * sw[None]
@@ -291,8 +312,10 @@ def _grad_probs_kernel(
     # grad_probs = sum over D of float(grad) * v, in ATen's row order
     rows = tl.program_id(0) * BR + tl.arange(0, BR)
     rmask = rows < R
-    base = _row_base(BRES, PART, rows, M, N, sb_t, sb_m, sp_t, HAS_PARTIAL)
-    ptr = base[:, None, None]
+    boffs, poffs, in_part = _row_offsets(rows, M, N, sb_t, sb_m, sp_t)
+    bptr = BRES + boffs[:, None, None]
+    pptr = PART + poffs[:, None, None]
+    in_part = in_part[:, None, None]
     gptr = (GRAD + (rows // M).to(tl.int64) * D)[:, None, None]
     V: tl.constexpr = D // 4
     K: tl.constexpr = (V + W - 1) // W
@@ -300,7 +323,7 @@ def _grad_probs_kernel(
     for k in tl.range(K, loop_unroll_factor=UNROLL):
         c, cmask = _chunk(k, W, D)
         mask = rmask[:, None, None] & cmask[None]
-        x = tl.load(ptr + c[None], mask=mask, other=0.0)
+        x = _load_rows(bptr + c[None], pptr + c[None], in_part, mask, HAS_PARTIAL, "")
         g = tl.load(gptr + c[None], mask=mask, other=0.0)
         acc += g.to(tl.float32) * x.to(tl.float32)
     tl.store(GPROBS + rows, _lane_total(acc, BR, W), mask=rmask)
@@ -338,7 +361,10 @@ def _grad_values_kernel(
     rmask = rows < R
     t = (rows // M).to(tl.int64)
     m = rows % M
-    base = _row_base(BRES, PART, rows, M, N, sb_t, sb_m, sp_t, HAS_PARTIAL)
+    boffs, poffs, in_part = _row_offsets(rows, M, N, sb_t, sb_m, sp_t)
+    bptr = BRES + boffs[:, None, None]
+    pptr = PART + poffs[:, None, None]
+    in_part = in_part[:, None, None]
     gbase = GRAD + t * D
     # ATen's softmax backward over the token's entries
     j = tl.arange(0, P)
@@ -355,7 +381,6 @@ def _grad_values_kernel(
     prob = _pick(probs_all, sel, 1)
     tl.store(GSCORE + rows, gscore, mask=rmask)
     rstd = tl.load(RSTD + rows, mask=rmask, other=0.0)
-    ptr = base[:, None, None]
     gptr = gbase[:, None, None]
     V: tl.constexpr = D // 4
     K: tl.constexpr = (V + W - 1) // W
@@ -363,25 +388,24 @@ def _grad_values_kernel(
     for k in tl.range(K, loop_unroll_factor=UNROLL):
         c, cmask = _chunk(k, W, D)
         mask = rmask[:, None, None] & cmask[None]
-        x = tl.load(ptr + c[None], mask=mask, other=0.0, eviction_policy="evict_last")
+        x = _load_rows(
+            bptr + c[None], pptr + c[None], in_part, mask, HAS_PARTIAL, "evict_last"
+        )
         sw = tl.load(SW + c, mask=cmask, other=0.0)
         grad_keys = gscore[:, None, None] * sw[None]
         acc += grad_keys * x.to(tl.float32)
     grad_rstd = _lane_total(acc, BR, W)
     r3 = (rstd * rstd) * rstd
     grad_pow = ((grad_rstd * -0.5) * r3) * inv_d
-    if HAS_PARTIAL:
-        is_part = m == N
-        gdst = tl.where(
-            is_part, GPART + t * D, GBRES + (t * N + tl.where(is_part, 0, m)) * D
-        )
-    else:
-        gdst = GBRES + (t * N + m) * D
-    dptr = gdst[:, None, None]
+    # Like the loads, each destination stores masked to its own rows.
+    dptr = (GBRES + (t * N + m) * D)[:, None, None]
+    pdptr = (GPART + t * D)[:, None, None]
     for k in tl.range(K, loop_unroll_factor=UNROLL):
         c, cmask = _chunk(k, W, D)
         mask = rmask[:, None, None] & cmask[None]
-        x = tl.load(ptr + c[None], mask=mask, other=0.0, eviction_policy="evict_first")
+        x = _load_rows(
+            bptr + c[None], pptr + c[None], in_part, mask, HAS_PARTIAL, "evict_first"
+        )
         x = x.to(tl.float32)
         g = tl.load(gptr + c[None], mask=mask, other=0.0)
         sw = tl.load(SW + c, mask=cmask, other=0.0)
@@ -390,7 +414,12 @@ def _grad_values_kernel(
         g2 = grad_keys * rstd[:, None, None]
         g3 = grad_pow[:, None, None] * (x * 2.0)
         dv = (g1 + g2) + g3
-        tl.store(dptr + c[None], dv.to(tl.bfloat16), mask=mask)
+        dv = dv.to(tl.bfloat16)
+        if HAS_PARTIAL:
+            tl.store(dptr + c[None], dv, mask=mask & ~in_part)
+            tl.store(pdptr + c[None], dv, mask=mask & in_part)
+        else:
+            tl.store(dptr + c[None], dv, mask=mask)
 
 
 @triton.jit
@@ -514,21 +543,12 @@ def _product(
     sp_t,
     HAS_PARTIAL: tl.constexpr,
 ):
-    # native's score-weight-gradient product: grad_scores * keys, keys = v * rstd.
-    # Each source loads its own rows: through a select between the two row
-    # pointers (_row_base) the compiler can't see their alignment and loads
-    # one value at a time.
+    # native's score-weight-gradient product: grad_scores * keys, keys = v * rstd
     mask = row_mask[:, None] & cmask[None, :]
-    t = (rows // M).to(tl.int64)
-    m = (rows % M).to(tl.int64)
-    offs = (t * sb_t + m * sb_m)[:, None] + cols[None, :]
-    if HAS_PARTIAL:
-        in_part = (m == N)[:, None]
-        x = tl.load(BRES + offs, mask=mask & ~in_part, other=0.0)
-        poffs = (t * sp_t)[:, None] + cols[None, :]
-        x = tl.where(in_part, tl.load(PART + poffs, mask=mask & in_part, other=0.0), x)
-    else:
-        x = tl.load(BRES + offs, mask=mask, other=0.0)
+    boffs, poffs, in_part = _row_offsets(rows, M, N, sb_t, sb_m, sp_t)
+    bptr = BRES + boffs[:, None] + cols[None, :]
+    pptr = PART + poffs[:, None] + cols[None, :]
+    x = _load_rows(bptr, pptr, in_part[:, None], mask, HAS_PARTIAL, "")
     x = x.to(tl.float32)
     rstd = tl.load(RSTD + rows, mask=row_mask, other=0.0)
     gscore = tl.load(GSCORE + rows, mask=row_mask, other=0.0)
@@ -596,9 +616,9 @@ def _values(partial_block_TD, block_residual_TND):
 
 
 # (rows per program, warps, loop unroll) of each row kernel at 32 lanes per
-# row (tuned at 16k tokens); free: ATen's order fixes only what each lane adds
-# in turn
-ROWS_BLOCK = {"forward": (8, 4, 8), "grad_probs": (8, 4, 2), "grad_values": (8, 4, 1)}
+# row (tuned at 4k, 16k and 64k tokens); free: ATen's order fixes only what
+# each lane adds in turn
+ROWS_BLOCK = {"forward": (16, 8, 8), "grad_probs": (8, 4, 8), "grad_values": (8, 8, 1)}
 
 
 def _rows_block(lanes, kernel):
