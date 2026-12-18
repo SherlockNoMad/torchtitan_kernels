@@ -87,6 +87,7 @@ def _forward_kernel(
     K: tl.constexpr,
     BM: tl.constexpr,
     GATED: tl.constexpr,
+    TOKEN_MAJOR: tl.constexpr,
 ):
     rows = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
     row_mask = rows < R
@@ -94,12 +95,24 @@ def _forward_kernel(
     e = tl.arange(0, 8)
     s = tl.zeros([BM, L], tl.float32)
     blocks = ()
+    sigs = ()
     for k in tl.static_range(K):
         col = (k * L + lane)[None, :, None] * 8 + e[None, None, :]
         mask = row_mask[:, None, None] & (col < H)
-        x = tl.load(
-            X + _x_offsets(rows, col, N, stride_t, stride_n), mask=mask, other=0.0
-        ).to(tl.float32)
+        offs = rows[:, None, None] * H + col
+        if TOKEN_MAJOR:
+            x_offs = offs
+        else:
+            x_offs = _x_offsets(rows, col, N, stride_t, stride_n)
+        x = tl.load(X + x_offs, mask=mask, other=0.0, eviction_policy="evict_first").to(
+            tl.float32
+        )
+        if GATED:
+            # Loaded with x, so both are in flight before the row sum.
+            gate = tl.load(
+                GATE + offs, mask=mask, other=0.0, eviction_policy="evict_first"
+            )
+            sigs = sigs + (_sigmoid(gate),)
         blocks = blocks + (x,)
         s = fma_chain(x, x, s, BM, L, 8)
     total = row_sum(s, BM, L)
@@ -111,8 +124,7 @@ def _forward_kernel(
         offs = rows[:, None, None] * H + col
         out = (blocks[k] * rstd[:, None, None]).to(tl.bfloat16)
         if GATED:
-            sig = _sigmoid(tl.load(GATE + offs, mask=mask, other=0.0))
-            out = (out.to(tl.float32) * sig.to(tl.float32)).to(tl.bfloat16)
+            out = (out.to(tl.float32) * sigs[k].to(tl.float32)).to(tl.bfloat16)
         tl.store(OUT + offs, out.to(OUT.dtype.element_ty), mask=mask)
 
 
@@ -133,6 +145,7 @@ def _backward_kernel(
     K: tl.constexpr,
     BM: tl.constexpr,
     GATED: tl.constexpr,
+    TOKEN_MAJOR: tl.constexpr,
 ):
     rows = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
     row_mask = rows < R
@@ -147,13 +160,22 @@ def _backward_kernel(
         col = (k * L + lane)[None, :, None] * 8 + e[None, None, :]
         mask = row_mask[:, None, None] & (col < H)
         offs = rows[:, None, None] * H + col
-        x = tl.load(
-            X + _x_offsets(rows, col, N, stride_t, stride_n), mask=mask, other=0.0
-        ).to(tl.float32)
+        if TOKEN_MAJOR:
+            x_offs = offs
+        else:
+            x_offs = _x_offsets(rows, col, N, stride_t, stride_n)
+        x = tl.load(X + x_offs, mask=mask, other=0.0, eviction_policy="evict_first").to(
+            tl.float32
+        )
         xh = x * r3
-        grad = tl.load(GRAD + offs, mask=mask, other=0.0).to(tl.float32)
+        grad = tl.load(
+            GRAD + offs, mask=mask, other=0.0, eviction_policy="evict_first"
+        ).to(tl.float32)
         if GATED:
-            sig = _sigmoid(tl.load(GATE + offs, mask=mask, other=0.0)).to(tl.float32)
+            gate = tl.load(
+                GATE + offs, mask=mask, other=0.0, eviction_policy="evict_first"
+            )
+            sig = _sigmoid(gate).to(tl.float32)
             normed = xh.to(tl.bfloat16).to(tl.float32)
             dy = (grad * sig).to(tl.bfloat16).to(tl.float32)
             grad_sig = (grad * normed).to(tl.bfloat16).to(tl.float32)
@@ -208,8 +230,8 @@ def covers(output_TNH: torch.Tensor, output_gate_TO: torch.Tensor | None) -> boo
 
 def _launch(lanes: int, lanes_per_program: int, lanes_per_warp: int) -> tuple[int, int]:
     # Launch shape only (the arithmetic order doesn't depend on it): rows per
-    # program and warps, tuned at H = 64 on GB300 (forward 16 rows in one
-    # warp, backward 8 rows in two).
+    # program and warps, tuned at H = 64 on GB300 (forward 16 rows in two
+    # warps, backward 8 rows in two).
     bm = max(1, lanes_per_program // lanes)
     return bm, max(1, bm * lanes // lanes_per_warp)
 
@@ -228,7 +250,7 @@ def forward(
     out = torch.empty(t, n * h, device=output_TNH.device, dtype=torch.bfloat16)
     rstd = torch.empty(t * n, device=output_TNH.device, dtype=torch.float32)
     lanes = forward_lanes(h)
-    bm, warps = _launch(lanes, 128, 128)
+    bm, warps = _launch(lanes, 128, 64)
     bm = rows_per_program or bm
     gated = output_gate_TO is not None
     _forward_kernel[(triton.cdiv(t * n, bm),)](
@@ -246,6 +268,7 @@ def forward(
         K=triton.cdiv(h, _VEC * lanes),
         BM=bm,
         GATED=gated,
+        TOKEN_MAJOR=output_TNH.is_contiguous(),
         num_warps=num_warps or warps,
         enable_fp_fusion=False,
     )
@@ -285,6 +308,7 @@ def backward(
         K=triton.cdiv(h, _VEC * lanes),
         BM=bm,
         GATED=gated,
+        TOKEN_MAJOR=output_TNH.is_contiguous(),
         num_warps=num_warps or warps,
         enable_fp_fusion=False,
     )

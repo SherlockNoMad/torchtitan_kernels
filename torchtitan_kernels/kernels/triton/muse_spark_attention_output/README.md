@@ -78,15 +78,17 @@ microseconds at 16k tokens:
 
 | Model | Dims | native fwd / bwd | torch.compile fwd / bwd | inductor_triton fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|---|
-| Muse Spark 816B-A42B | N=128 H=64 | 303.4 / 477.4 | 139.5 / 209.6 | 144.3 / 198.5 | 142.3 / 198.4 |
-| Muse Spark 816B-A42B (TP4) | N=32 H=64 | 86.6 / 132.3 | 45.8 / 58.7 | 41.9 / 55.6 | 43.6 / 57.1 |
-| Muse Spark 816B-A42B (TP8) | N=16 H=64 | 46.1 / 75.3 | 24.6 / 33.4 | 25.0 / 31.4 | 26.8 / 32.3 |
+| Muse Spark 816B-A42B | N=128 H=64 | 303.9 / 476.1 | 140.1 / 211.8 | 146.2 / 199.1 | 131.9 / 199.5 |
+| Muse Spark 816B-A42B (TP4) | N=32 H=64 | 87.2 / 133.1 | 47.4 / 60.2 | 43.8 / 56.9 | 39.7 / 57.4 |
+| Muse Spark 816B-A42B (TP8) | N=16 H=64 | 47.9 / 76.2 | 25.4 / 34.4 | 25.5 / 33.4 | 23.7 / 33.4 |
 
 Over every model at 4k to 256k tokens:
-- forward and backward together: 1.61x to 2.37x native's speed (geomean
-  2.15x; 2.32x to 2.37x at 256k tokens), about `torch.compile`'s and
-  `inductor_triton`'s time;
-- forward: geomean 1.98x native, 0.995x `torch.compile`'s time (up to
-  1.09x);
-- backward: geomean 2.28x native, 0.96x `torch.compile`'s time (up to
-  1.01x).
+- forward: 1.58x to 2.35x native's speed (geomean 2.13x), 0.92x
+  `torch.compile`'s time (geomean; 0.84x to 0.99x);
+- backward: 1.68x to 2.47x native's speed (geomean 2.26x), 0.95x
+  `torch.compile`'s time (geomean; 0.94x to 1.00x).
+
+Both kernels issue every load of a row block (the input, the gate, the
+gradient) before its row sum, with `evict_first` (each is read once), and
+index a token-major input without dividing by N. The forward runs 16 rows
+in two warps, the backward 8 rows in two.
