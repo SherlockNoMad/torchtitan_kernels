@@ -10,16 +10,16 @@ never read, as in native and torchtitan's region: every row is computed.
 
 ## Specializations
 
-Each is compiled with every dim symbolic, so it runs any token count and
-hidden dim; Inductor tiles it 2D (tokens x hidden dim), so the index math has
+It is compiled with every dim symbolic and int64 indexing
+(`avoid_32bit_indexing_guards`), so it runs any token count and hidden dim,
+past 2^31 elements included; Inductor tiles it 2D (tokens x hidden dim), so the index math has
 no division by a runtime size. The backend writes both halves of the
 `[T, 2, F]` gradient from one kernel (Inductor's cat limits at 0, as in
 torchtitan's region).
 
 | Name | `gate_up_T2F` | Used by |
 |---|---|---|
-| `bf16` | contiguous `[T, 2, F]`, under 2^31 elements | every model's `w13` output |
-| `bf16_int64_indexing` | the same, 2^31 elements or more | large F at long sequences (Llama 3 405B's F = 53248 reaches 2^31 at 20k tokens) |
+| `bf16` | contiguous `[T, 2, F]`, any size | every model's `w13` output, including dense FFNs past 2^31 elements (Llama 3 8B at 75k tokens per rank, Llama 3 70B TP8 at 300k, Qwen3 14B at 62k) |
 
 Other dtypes or layouts, and `T < 2` or `F < 2` (Inductor compiles a symbolic
 size as at least 2), raise `ValueError`.
