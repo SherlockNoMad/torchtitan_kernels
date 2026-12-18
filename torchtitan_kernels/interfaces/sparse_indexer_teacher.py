@@ -27,6 +27,14 @@ compress_ratio``.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - TRITON: a hand-written Triton kernel (``kernels/triton/sparse_indexer_teacher``)
+      that adds the heads in the order of ATen's strided sum and rounds
+      everything else where native's kernels do. Bitwise with native on
+      GB300 (sm_103) with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0;
+      other builds or GPUs can change native's order. Nothing checks the
+      target at run time. Inputs the kernel doesn't take (K % 4 != 0,
+      T x K < 128, more than 256 heads, other dtypes or layouts, inputs that
+      require grad) run native.
 """
 
 import enum
@@ -34,6 +42,12 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.sparse_indexer_teacher import (
+    sparse_indexer_teacher as _triton_sparse_indexer_teacher,
+)
+from torchtitan_kernels.kernels.triton.sparse_indexer_teacher.kernels import (
+    covers as _triton_covers,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -45,12 +59,17 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -94,7 +113,7 @@ def sparse_indexer_teacher(
         valid_TK: True for a usable, non-padding slot, ``[T, K]`` bool.
         softmax_scale: The main attention's softmax scale.
         num_heads: The number of attention heads over all TP ranks.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         The target weights, ``[T, K]`` fp32, 0 in unusable slots, with the
@@ -106,10 +125,13 @@ def sparse_indexer_teacher(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_sparse_indexer_teacher(
-        logits_THK,
-        attn_lse_TH,
-        valid_TK,
-        softmax_scale=softmax_scale,
-        num_heads=num_heads,
-    )
+    args = (logits_THK, attn_lse_TH, valid_TK)
+    scalars = dict(softmax_scale=softmax_scale, num_heads=num_heads)
+    if backend == Backend.NATIVE.value:
+        return native_sparse_indexer_teacher(*args, **scalars)
+    _NUMERICS[backend].check()
+    if not _triton_covers(*args, num_heads=num_heads):
+        # Inputs the kernel doesn't take: native, which is bitwise with
+        # itself.
+        return native_sparse_indexer_teacher(*args, **scalars)
+    return _triton_sparse_indexer_teacher(*args, **scalars)
