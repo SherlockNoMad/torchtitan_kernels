@@ -22,8 +22,10 @@ it makes no network requests.
 ## What the page shows
 
 - **Overview.** One row per op and one column per token count (4K, 16K, 64K,
-  256K). Each cell holds the geomean speedup of `inductor_triton` over the
+  256K). Each cell holds the geomean speedup of the op's kernel over the
   model cases measured there, the slowest-to-fastest case, and the case count.
+  An op's kernel is its hand-written `triton` backend when a run measured one
+  (tagged `triton`), else its `inductor_triton` backend.
   Filters set the model, the pass (fwd, bwd, or fwd + bwd summed per case),
   the baseline, the token count, and a search. Next to each op name, tags
   give its kernel's declared numerics (`interfaces/numerics.py`):
@@ -39,8 +41,9 @@ it makes no network requests.
   each of its kernels (specializations): what it declares
   (`FrozenRegion.numerics`) and the measured cases dispatched to it. The model
   cases at one token count, with times, speedups, % roofline, host time and
-  the kernel each ran on. Click a case to see it across token counts and
-  runs. Below that, every run with numbers for the op.
+  the kernel each ran on (an op with both backends shows both). Click a case
+  to see it across token counts and runs. Below that, every run with numbers
+  for the op.
 
 A speedup always divides two times from the same run.
 
@@ -75,7 +78,7 @@ A **record**:
 | `case` | label, e.g. `"Qwen3 8B (+1) · F=12288"` |
 | `models` | the `MODEL_DIMS` keys the case covers |
 | `tokens` | token count |
-| `series` | the backend: `native`, `torch.compile`, `inductor_triton` |
+| `series` | the backend: `native`, `torch.compile`, `inductor_triton`, `triton` |
 | `kernel` | `inductor_triton` only: the specialization the case dispatched to |
 | `pass` | `fwd` or `bwd` |
 | `metric` | `gpu_us`, `host_us` (forward) or `pct_roofline` |

@@ -18,6 +18,7 @@
   --kernel: #257de0;   /* slot 1 blue: inductor_triton */
   --compile: #f47230;  /* slot 2 orange: torch.compile */
   --native: #00b894;   /* slot 3 aqua: native */
+  --triton: #8e44ec;   /* slot 4 purple: triton */
   --div-faster: #257de0;
   --div-mid: #efefef;
   --div-slower: #ec4647;
@@ -36,6 +37,7 @@
     --border: rgba(255, 255, 255, 0.10);
     --hover: rgba(255, 255, 255, 0.05);
     --kernel: #338ced;
+    --triton: #a66ff2;
     --compile: #e76624;
     --native: #00a888;
     --div-faster: #338ced;
@@ -56,6 +58,7 @@
   --border: rgba(255, 255, 255, 0.10);
   --hover: rgba(255, 255, 255, 0.05);
   --kernel: #338ced;
+  --triton: #a66ff2;
   --compile: #e76624;
   --native: #00a888;
   --div-faster: #338ced;
@@ -213,8 +216,11 @@ details > summary::marker { color: var(--text-secondary); }
 // ===========================================================================
 // Data logic (pure; runs in node for tests: module.exports at the bottom).
 // ===========================================================================
-const KERNEL = "inductor_triton", COMPILE = "torch.compile", NATIVE = "native";
-const SERIES_ORDER = [NATIVE, COMPILE, KERNEL];
+const INDUCTOR = "inductor_triton", TRITON = "triton", COMPILE = "torch.compile", NATIVE = "native";
+// An op's kernel (M.kernel): its hand-written triton backend when a run
+// measured one, else its inductor_triton backend.
+const KERNELS = [TRITON, INDUCTOR];
+const SERIES_ORDER = [NATIVE, COMPILE, INDUCTOR, TRITON];
 const STD_TOKENS = [4096, 16384, 65536, 262144];
 const BASELINES = { compile: COMPILE, native: NATIVE };
 
@@ -269,6 +275,12 @@ function makeModel(D) {
     if (pass === "fwd+bwd" && c.has(k("fwd")) && c.has(k("bwd"))) return c.get(k("fwd")) + c.get(k("bwd"));
     return null;
   };
+  M.kernel = op => {
+    const o = M.byOp[op];
+    if (!o) return INDUCTOR;
+    if (o.kernel == null) o.kernel = o.records.some(r => r.series === TRITON && r.metric === "gpu_us") ? TRITON : INDUCTOR;
+    return o.kernel;
+  };
   M.metric = (op, src, cs, tokens, series, pass, metric) => {
     const r = M.byOp[op].records.find(r => r.src === src && r.case === cs && r.tokens === tokens
       && r.series === series && r.pass === pass && r.metric === metric);
@@ -307,7 +319,7 @@ function makeModel(D) {
       const items = [];
       for (const cs of new Set(recs.filter(r => r.src === src).map(r => r.case))) {
         if (!M.caseAllowed(op, cs, filt)) continue;
-        const k = M.value(op, src, cs, tokens, KERNEL, pass);
+        const k = M.value(op, src, cs, tokens, M.kernel(op), pass);
         const b = M.value(op, src, cs, tokens, base, pass);
         if (k != null && b != null && k > 0) items.push({ case: cs, speedup: b / k, kernel: k, base: b });
       }
@@ -332,13 +344,13 @@ function makeModel(D) {
   };
   // The kernel a case ran on (its inductor_triton records' "kernel").
   M.kernelOf = (op, src, cs, tokens) => {
-    const r = M.byOp[op].records.find(r => r.src === src && r.case === cs && r.tokens === tokens && r.series === KERNEL && r.kernel);
+    const r = M.byOp[op].records.find(r => r.src === src && r.case === cs && r.tokens === tokens && r.series === INDUCTOR && r.kernel);
     return r ? r.kernel : null;
   };
   // kernel -> case -> token counts it ran at, in the newest run that records
   // kernels for the op.
   M.kernelRuns = op => {
-    const recs = M.byOp[op].records.filter(r => r.series === KERNEL && r.kernel);
+    const recs = M.byOp[op].records.filter(r => r.series === INDUCTOR && r.kernel);
     const src = M.sourceOrder(recs.map(r => r.src))[0];
     const runs = {};
     for (const r of recs) {
@@ -401,7 +413,7 @@ function sv(tag, attrs, ...kids) {
   return e;
 }
 function css(name) { return getComputedStyle(root).getPropertyValue(name).trim(); }
-const SERIES_VAR = { [KERNEL]: "--kernel", [COMPILE]: "--compile", [NATIVE]: "--native" };
+const SERIES_VAR = { [INDUCTOR]: "--kernel", [TRITON]: "--triton", [COMPILE]: "--compile", [NATIVE]: "--native" };
 function seriesColor(s) { return css(SERIES_VAR[s] || "--text-secondary"); }
 
 // -- tooltip ---------------------------------------------------------------
@@ -586,7 +598,7 @@ function heatCell(res, tokens, op, extraTip) {
 function cellTip(op, tokens, res, extra) {
   const base = BASELINES[state.base];
   const out = [el("div", { class: "tv" }, `${fmtX(res.geo)} geomean`),
-    el("div", {}, `${op} · ${fmtTokens(tokens)} tokens · ${state.pass} · ${KERNEL} vs ${base}`)];
+    el("div", {}, `${op} · ${fmtTokens(tokens)} tokens · ${state.pass} · ${M.kernel(op)} vs ${base}`)];
   if (extra) out.push(el("div", {}, extra));
   else if (selLabel()) out.push(el("div", {}, `Only cases on ${selLabel()}'s shapes`));
   out.push(el("div", { class: "muted" }, res.n > 1
@@ -615,7 +627,7 @@ function kpis(rows, unmeasured) {
   const base = BASELINES[state.base];
   const caseSet = new Set();
   for (const { op } of rows) for (const r of M.byOp[op].records)
-    if (r.series === KERNEL && r.metric === "gpu_us" && M.caseAllowed(op, r.case, filtFor(op))) caseSet.add(op + "\u0001" + r.case);
+    if (r.series === M.kernel(op) && r.metric === "gpu_us" && M.caseAllowed(op, r.case, filtFor(op))) caseSet.add(op + "\u0001" + r.case);
   const at = rows.map(({ op }) => M.pick(op, state.tokens, state.pass, base, filtFor(op))).filter(Boolean);
   const g = geomean(at.map(r => r.geo));
   const parity = at.filter(r => r.geo >= 1).length;
@@ -650,7 +662,7 @@ function renderOverview() {
     const keys = M.selKeys(op, sel());
     tbody.appendChild(el("tr", { class: "clickable", onclick: () => go({ page: "op", op }) },
       el("td", {}, el("a", { class: "opname", href: hashFor({ page: "op", op }), onclick: e => { e.preventDefault(); } }, op),
-        numericsTags(op, KERNEL),
+        numericsTags(op, M.kernel(op)), M.kernel(op) === TRITON ? el("span", { class: "tag" }, TRITON) : null,
         el("div", { class: "small muted", title: info.models }, keys ? shapesText(op, keys) : info.region + " · " + truncate(info.models, 70))),
       ...res.map((r, i) => heatCell(r, STD_TOKENS[i], op))));
   }
@@ -671,11 +683,11 @@ function renderOverview() {
     kpis(rows, unmeasured),
     el("section", { class: "card" },
       el("div", { class: "card-head" },
-        el("h2", {}, `Speedup of ${KERNEL} over ${base}, by sequence length` + (who ? ` · ${who}` : "")),
+        el("h2", {}, `Speedup of each op's kernel over ${base}, by sequence length` + (who ? ` · ${who}` : "")),
         el("span", { class: "spacer" }), scaleLegend(base)),
       el("p", { class: "muted small", style: "margin:0 0 8px" },
         (who ? `Interfaces ${who} runs, and only the cases on its shapes. ` : "")
-        + `Geomean over the model cases (each model's real dims, rank-local) the newest run measured at that token count; below it the slowest–fastest case and the case count. ${state.pass === "fwd+bwd" ? "fwd + bwd sums each case's two times. " : ""}Click a row for every shape, case and run.`),
+        + `An op's kernel is its triton backend (tagged) when a run measured one, else its inductor_triton backend. Geomean over the model cases (each model's real dims, rank-local) the newest run measured at that token count; below it the slowest–fastest case and the case count. ${state.pass === "fwd+bwd" ? "fwd + bwd sums each case's two times. " : ""}Click a row for every shape, case and run.`),
       rows.length || unmeasured.length ? table : el("div", { class: "empty-note" }, "No op or model case matches the filter."),
       !who && unmeasured.length ? el("div", { class: "src" }, `No kernel numbers for ${unmeasured.length} interfaces: ${unmeasured.join(", ")}.`) : null));
 }
@@ -697,7 +709,7 @@ function propTags(n, who, kernels) {
 }
 function numericsTags(op, backend) {
   const n = (D.ops[op].numerics || {})[backend];
-  return n ? propTags(n, backend, backend === KERNEL ? M.kernelNumerics(op) : null) : null;
+  return n ? propTags(n, backend, backend === INDUCTOR ? M.kernelNumerics(op) : null) : null;
 }
 // Each backend's declared numerics; under inductor_triton, each of its
 // kernels' and the measured cases it ran.
@@ -711,7 +723,7 @@ function numericsTable(op) {
     `${cs} (${[...ts].sort((a, b) => a - b).map(fmtTokens).join(", ")})`).join("; ");
   const rows = [];
   for (const b of backends) {
-    const perKernel = b === KERNEL && kernels;
+    const perKernel = b === INDUCTOR && kernels;
     rows.push(el("tr", {}, el("td", { class: "mono" }, b, perKernel ? el("span", { class: "muted" }, " · every kernel") : null),
       ...cells(all[b]), kernels ? el("td") : null));
     if (!perKernel) continue;
@@ -733,10 +745,10 @@ function numericsTable(op) {
 function kernelNote(op, src, cs, tokens) {
   const k = M.kernelOf(op, src, cs, tokens);
   if (!k) return null;
-  const n = (M.kernelNumerics(op) || {})[k], b = (D.ops[op].numerics || {})[KERNEL] || {};
+  const n = (M.kernelNumerics(op) || {})[k], b = (D.ops[op].numerics || {})[INDUCTOR] || {};
   const differs = n && NUMERICS.some(([p]) => n[p] !== b[p]);
   return el("div", { class: "small muted" }, "kernel ", el("span", { class: "mono" }, k),
-    differs ? propTags(n, `${KERNEL} kernel ${k}`) : null);
+    differs ? propTags(n, `${INDUCTOR} kernel ${k}`) : null);
 }
 function truncate(s, n) { s = String(s || ""); return s.length > n ? s.slice(0, n - 1) + "…" : s; }
 
@@ -772,7 +784,7 @@ function speedupChart(op, base, title) {
   let lo = Math.min(1, ...vals) / 1.08, hi = Math.max(1, ...vals) * 1.08;
   const x = i => m.l + (pts.length === 1 ? (W - m.l - m.r) / 2 : i * (W - m.l - m.r) / (pts.length - 1));
   const y = v => m.t + (Math.log(hi) - Math.log(v)) / (Math.log(hi) - Math.log(lo)) * (H - m.t - m.b);
-  const color = seriesColor(KERNEL);
+  const color = seriesColor(M.kernel(op));
   const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, width: "100%", role: "img",
     "aria-label": `${title}: geomean speedup by token count` });
   for (const v of logTicks(lo, hi)) {
@@ -841,7 +853,7 @@ function dotPlot(values, lo, hi, label) {
   }
   const surface = css("--surface-1");
   for (const s of present) {
-    const c = sv("circle", { cx: x(values[s]), cy: H / 2, r: s === KERNEL ? 5 : 4.5, fill: seriesColor(s), stroke: surface, "stroke-width": 2 });
+    const c = sv("circle", { cx: x(values[s]), cy: H / 2, r: KERNELS.includes(s) ? 5 : 4.5, fill: seriesColor(s), stroke: surface, "stroke-width": 2 });
     svg.appendChild(c);
   }
   return svg;
@@ -908,14 +920,14 @@ function renderOp(op) {
     el("div", { class: "card-head", style: "margin-top:8px" }, el("h2", { class: "mono", style: "font-size:18px" }, op),
       el("span", { class: "spacer" }),
       link(`torchtitan_kernels/interfaces/${op}.py`, "interface"),
-      info.merged ? link(`torchtitan_kernels/kernels/inductor_triton/${op}/README.md`, "kernel README") : null),
+      (info.kernel_dirs || []).map(b => link(`torchtitan_kernels/kernels/${b}/${op}/README.md`, info.kernel_dirs.length > 1 ? `${b} README` : "kernel README"))),
     el("div", {}, info.doc),
     el("div", { class: "small muted", style: "margin-top:6px" }, `torchtitan region: ${info.region} · models: ${info.models}`),
     numericsTable(op));
   const charts = el("section", { class: "card" },
     el("div", { class: "card-head" }, el("h2", {}, "Speedup across sequence lengths" + (selLabel() ? ` · ${selLabel()}` : "")),
       el("span", { class: "muted small" }, `${state.pass} · geomean over model cases, with the slowest–fastest band`)),
-    el("div", { class: "charts2" }, speedupChart(op, COMPILE, `${KERNEL} vs torch.compile`), speedupChart(op, NATIVE, `${KERNEL} vs native`)));
+    el("div", { class: "charts2" }, speedupChart(op, COMPILE, `${M.kernel(op)} vs torch.compile`), speedupChart(op, NATIVE, `${M.kernel(op)} vs native`)));
   view.replaceChildren(header, charts, byShapeCard(op), casesCard(op), measurementsCard(op));
 }
 
@@ -962,19 +974,22 @@ function casesCard(op) {
   const src = res.src;
   const cases = [...new Set(M.byOp[op].records.filter(r => r.src === src && r.tokens === tokens).map(r => r.case))]
     .filter(cs => M.caseAllowed(op, cs, filtFor(op)));
-  const roof = cs => (pass === "fwd+bwd" ? null : M.metric(op, src, cs, tokens, KERNEL, pass, "pct_roofline"));
+  const K = M.kernel(op);
+  const roof = cs => (pass === "fwd+bwd" ? null : M.metric(op, src, cs, tokens, K, pass, "pct_roofline"));
   const hasRoof = cases.some(cs => roof(cs) != null);
   const hostSeries = SERIES_ORDER.filter(s => cases.some(cs => M.metric(op, src, cs, tokens, s, "fwd", "host_us") != null));
   const rows = cases.map(cs => {
     const v = {}; for (const s of SERIES_ORDER) v[s] = M.value(op, src, cs, tokens, s, pass);
     const h = {}; for (const s of hostSeries) h[s] = M.metric(op, src, cs, tokens, s, "fwd", "host_us");
     const err = M.byOp[op].records.filter(r => r.src === src && r.case === cs && r.tokens === tokens && r.error);
-    return { cs, v, h, roof: roof(cs), vsC: v[COMPILE] && v[KERNEL] ? v[COMPILE] / v[KERNEL] : null, vsN: v[NATIVE] && v[KERNEL] ? v[NATIVE] / v[KERNEL] : null, err };
+    return { cs, v, h, roof: roof(cs), vsC: v[COMPILE] && v[K] ? v[COMPILE] / v[K] : null, vsN: v[NATIVE] && v[K] ? v[NATIVE] / v[K] : null, err };
   });
   const all = rows.flatMap(r => SERIES_ORDER.map(s => r.v[s])).filter(x => x > 0);
   const lo = Math.min(...all) / 1.2, hi = Math.max(...all) * 1.2;
+  // Every backend measured here: an op with both kernels shows both.
+  const shown = SERIES_ORDER.filter(s => rows.some(r => r.v[s] != null));
   const cols = [
-    ["Model case", r => r.cs], [NATIVE, r => r.v[NATIVE]], [COMPILE, r => r.v[COMPILE]], [KERNEL, r => r.v[KERNEL]],
+    ["Model case", r => r.cs], ...shown.map(s => [s, r => r.v[s]]),
     ["vs torch.compile", r => r.vsC], ["vs native", r => r.vsN]];
   const ncols = cols.length + 1 + (hasRoof ? 1 : 0) + (hostSeries.length ? 1 : 0);
   let sortState = { i: -1, dir: 1 };
@@ -987,7 +1002,7 @@ function casesCard(op) {
       const tr = el("tr", { class: "clickable" },
         el("td", {}, r.cs, r.err.length ? el("span", { class: "tag" }, r.err.map(e => `${e.series}: ${e.error}`).join(", ")) : null,
           coversNote(op, r.cs), kernelNote(op, src, r.cs, tokens)),
-        ...[NATIVE, COMPILE, KERNEL].map(s => el("td", { class: "num" }, fmtUs(r.v[s]))),
+        ...shown.map(s => el("td", { class: "num" }, fmtUs(r.v[s]))),
         el("td", { class: "num" }, fmtX(r.vsC)), el("td", { class: "num" }, fmtX(r.vsN)),
         hasRoof ? el("td", { class: "num" }, fmtPct(r.roof)) : null,
         hostSeries.length ? el("td", { class: "num small muted" }, hostSeries.map(s => fmtUs(r.h[s]) || "–").join(" / ")) : null,
@@ -1004,12 +1019,12 @@ function casesCard(op) {
   };
   const thead = el("thead", {}, el("tr", {},
     ...cols.map(([h], i) => el("th", { class: "sortable" + (i ? " num" : ""), title: "Sort", onclick: () => { sortState = { i, dir: sortState.i === i ? -sortState.dir : (i ? -1 : 1) }; drawRows(); } }, h)),
-    hasRoof ? el("th", { class: "num", title: `${KERNEL}'s minimum bytes moved over its GPU time, as a share of the DRAM roofline` }, "kernel % roofline") : null,
-    hostSeries.length ? el("th", { class: "num", title: "Host time per forward call, µs" }, "host fwd µs (" + hostSeries.map(s => s === KERNEL ? "kernel" : s).join(" / ") + ")") : null,
-    el("th", {}, seriesLegend(SERIES_ORDER))));
+    hasRoof ? el("th", { class: "num", title: `${K}'s minimum bytes moved over its GPU time, as a share of the DRAM roofline` }, "kernel % roofline") : null,
+    hostSeries.length ? el("th", { class: "num", title: "Host time per forward call, µs: " + hostSeries.join(" / ") }, "host fwd µs") : null,
+    el("th", {}, seriesLegend(shown))));
   drawRows();
   card.appendChild(el("table", {}, thead, tbody));
-  card.appendChild(el("div", { class: "src" }, `Geomean ${fmtX(res.geo)} vs ${base} over ${res.n} case${res.n > 1 ? "s" : ""}. Click a row for that case across token counts and runs.`));
+  card.appendChild(el("div", { class: "src" }, `Speedups are ${K}'s. Geomean ${fmtX(res.geo)} vs ${base} over ${res.n} case${res.n > 1 ? "s" : ""}. Click a row for that case across token counts and runs.`));
   card.appendChild(sourceLine(src));
   return card;
 }

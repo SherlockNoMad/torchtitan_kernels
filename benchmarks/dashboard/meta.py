@@ -81,13 +81,20 @@ def interface_ops() -> dict[str, dict]:
                     model_dims = ast.literal_eval(node.value)
                 except ValueError:
                     pass
+        # The op's generated or hand-written kernel packages.
+        kernel_dirs = [
+            backend
+            for backend in ("inductor_triton", "triton")
+            if (PACKAGE / "kernels" / backend / name).is_dir()
+        ]
         ops[name] = dict(
             region=re.sub(r"[`*]", "", m.group(2)),
             models=m.group(3),
             doc=" ".join(doc.split()),
             model_dims=model_dims or {},
             numerics=_numerics(tree),
-            merged=(PACKAGE / "kernels" / "inductor_triton" / name).is_dir(),
+            merged=bool(kernel_dirs),
+            kernel_dirs=kernel_dirs,
         )
     return ops
 
