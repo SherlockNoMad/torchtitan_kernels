@@ -48,6 +48,7 @@ class TestGatedResidualReadStreams(OpContract, unittest.TestCase):
             [read_logits_TC.float(), x_norm_TC.float(), 4],
             [read_logits_TC.t().contiguous().t(), x_norm_TC, 4],
             [read_logits_TC, x_norm_TC, 2],  # another num_streams
+            self.make_inputs((129, {"S": 4, "D": 64}))[0],  # a D no model uses
         ]
 
     def test_int64_indexing(self):
