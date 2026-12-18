@@ -46,6 +46,7 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
+from torchtitan_kernels.kernels.triton.exact_div import rcp_rn
 from torchtitan_kernels.kernels.triton.rmsnorm_order import (
     backward_lanes,
     fma_chain,
@@ -54,6 +55,7 @@ from torchtitan_kernels.kernels.triton.rmsnorm_order import (
     reduce_rows_layout,
     row_sum,
     rsqrt_approx_ftz,
+    split4,
     vector_width,
     weight_grad_programs,
 )
@@ -86,7 +88,35 @@ def _row_dot(a, b, BM: tl.constexpr):
 @triton.jit
 def _sigmoid(g):
     # ATen's: 1 / (1 + exp(-g)), CUDA's expf, IEEE division
-    return tl.math.div_rn(tl.full(g.shape, 1.0, tl.float32), 1.0 + libdevice.exp(-g))
+    return rcp_rn(1.0 + libdevice.exp(-g))
+
+
+@triton.jit
+def _half_cols():
+    # [16, 4]: lane c's vector in one half of a row, columns 4 c + e
+    return tl.arange(0, _LANES)[:, None] * _VEC + tl.arange(0, _VEC)[None, :]
+
+
+@triton.jit
+def _chain(a, b, s, BM: tl.constexpr):
+    # s = fma(a_e, b_e, s) over a lane's 4 elements of one half, in order
+    a0, a1, a2, a3 = split4(a, BM, _LANES)
+    b0, b1, b2, b3 = split4(b, BM, _LANES)
+    s = tl.fma(a0, b0, s)
+    s = tl.fma(a1, b1, s)
+    s = tl.fma(a2, b2, s)
+    return tl.fma(a3, b3, s)
+
+
+@triton.jit
+def _row_dot2(a0, a1, b0, b1, BM: tl.constexpr):
+    # The row's sum of a * b in the fused RMSNorm's order, from its halves
+    # ([BM, 16, 4] each, lane c holding columns 4 c + e and 64 + 4 c + e): each
+    # lane's chain over its two vectors, then the 16 lanes' halving tree, which
+    # is tl.sum's butterfly over one value per lane.
+    s = _chain(a0, b0, tl.zeros([BM, _LANES], tl.float32), BM)
+    s = _chain(a1, b1, s, BM)
+    return tl.sum(s, axis=1)
 
 
 @triton.jit
@@ -94,18 +124,27 @@ def _forward_kernel(X, G, W, OUT, RSTD, eps, M, BM: tl.constexpr):
     N: tl.constexpr = 128
     rows = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
     rmask = rows < M
-    cols = tl.arange(0, N)
-    m2 = rmask[:, None]
-    offs = rows[:, None] * N + cols[None, :]
-    x = tl.load(X + offs, mask=m2, other=0.0).to(tl.float32)
+    cols = _half_cols()
+    m3 = rmask[:, None, None]
+    offs = rows[:, None, None] * N + cols[None, :, :]
+    x0 = tl.load(X + offs, mask=m3, other=0.0).to(tl.float32)
+    x1 = tl.load(X + offs + N // 2, mask=m3, other=0.0).to(tl.float32)
+    g0 = tl.load(G + offs, mask=m3, other=0.0).to(tl.float32)
+    g1 = tl.load(G + offs + N // 2, mask=m3, other=0.0).to(tl.float32)
     rstd = rsqrt_approx_ftz(
-        tl.math.div_rn(_row_dot(x, x, BM), tl.full([BM], N, tl.float32)) + eps
+        tl.math.div_rn(_row_dot2(x0, x1, x0, x1, BM), tl.full([BM], N, tl.float32))
+        + eps
     )
     tl.store(RSTD + rows, rstd, mask=rmask)
-    g = tl.load(G + offs, mask=m2, other=0.0).to(tl.float32)
-    w = tl.load(W + cols).to(tl.float32)[None, :]
-    y = (x * rstd[:, None]) * w
-    tl.store(OUT + offs, (y * _sigmoid(g)).to(OUT.dtype.element_ty), mask=m2)
+    r3 = rstd[:, None, None]
+    w0 = tl.load(W + cols).to(tl.float32)[None, :, :]
+    w1 = tl.load(W + cols + N // 2).to(tl.float32)[None, :, :]
+    y0 = (x0 * r3) * w0
+    y1 = (x1 * r3) * w1
+    tl.store(OUT + offs, (y0 * _sigmoid(g0)).to(OUT.dtype.element_ty), mask=m3)
+    tl.store(
+        OUT + offs + N // 2, (y1 * _sigmoid(g1)).to(OUT.dtype.element_ty), mask=m3
+    )
 
 
 @triton.jit
