@@ -88,6 +88,11 @@ class TestTritonOpTangents(unittest.TestCase):
         (grad_x,) = torch.autograd.grad(twice, x, tangent)
         self.assertTrue(torch.equal(grad_x, 2 * tangent))
 
+    def test_tangents_validated(self):
+        for tangents in ((2,), (-1,), (0, 0)):
+            with self.assertRaisesRegex(ValueError, "distinct output indices"):
+                _op(f"test_bad_tangents_{len(tangents)}_{tangents[0]}", tangents)
+
     def test_every_output_by_default(self):
         x, tangent = self._inputs()
         twice, count = _TWICE_AND_COUNT_EVERY(x)
