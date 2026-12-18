@@ -8,10 +8,11 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import qsa_block_kl as op
 
 # Distinct dims (Flash Next and Qwen4 share their indexer).
@@ -52,6 +53,45 @@ class TestQsaBlockKl(OpContract, unittest.TestCase):
         # The summed loss is divided by the step's token count.
         grad_loss = torch.rand((), device="cuda") / num_tokens
         return [scores_QB, teacher_QB], [grad_loss]
+
+    def test_triton_falls_back_to_native(self):
+        # The model shapes run the kernels; inputs they don't take (a
+        # microbatch's smaller B) run native, through the triton backend too.
+        native = op.native_qsa_block_kl
+        for case, uses_native in [
+            (CASES[0], False),
+            ((129, {"B": 384}), True),
+            ((129, {"B": 100}), True),
+        ]:
+            primals, tangents = self.make_inputs(case)
+            with self.subTest(case=case), mock.patch.object(
+                op, "native_qsa_block_kl", wraps=native
+            ) as spy:
+                got = forward_backward(self._op, primals, tangents, backend="triton")
+                self.assertEqual(spy.called, uses_native)
+                self.assert_bitwise(got, forward_backward(native, primals, tangents))
+
+    def test_nonfinite_rows(self):
+        # Rows with +inf or NaN scores (one each, then both with a -inf
+        # slot) and a row of all -inf: every bitwise backend matches native
+        # byte for byte, NaN payloads included; the loss is NaN.
+        inf, nan = float("inf"), float("nan")
+        backends = [b for b in self._backends("is_bitwise") if b != "native"]
+        if not backends:
+            self.skipTest("no backend besides native claims bitwise")
+        for dims in DIMS:
+            primals, tangents = self.make_inputs((256, dims))
+            scores_QB = primals[0]
+            with torch.no_grad():
+                scores_QB[3, 5] = inf
+                scores_QB[4, 7] = nan
+                scores_QB[5, 8:11] = torch.tensor([inf, -inf, nan])
+                scores_QB[6] = -inf
+            want = forward_backward(type(self).NATIVE, primals, tangents)
+            for backend in backends:
+                with self.subTest(dims=dims, backend=backend):
+                    got = forward_backward(self._op, primals, tangents, backend=backend)
+                    self.assert_bitwise(got, want)
 
     def torchtitan_reference(self):
         from torchtitan.models.qwen3_8_flash_next.attention import QSAIndexerLoss
