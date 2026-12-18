@@ -17,17 +17,14 @@ from torchtitan_kernels.kernels.triton.runtime import TritonOp
 
 
 def _forward(primals: list[torch.Tensor]) -> list[torch.Tensor]:
-    """``loss``, then ``max_Q``, ``log_sum_Q`` and ``teacher_sum_Q`` (fp32)
-    for the backward."""
+    """``loss``, then ``stats_Q4`` (fp32: each row's max, log-sum, clamped
+    teacher sum and reciprocal) for the backward."""
     return list(kernels.forward(*primals))
 
 
 def _forward_fake(primals: list[torch.Tensor]) -> list[torch.Tensor]:
     scores_QB = primals[0]
-    num_tokens = scores_QB.shape[0]
-    return [scores_QB.new_empty(())] + [
-        scores_QB.new_empty(num_tokens) for _ in range(3)
-    ]
+    return [scores_QB.new_empty(()), scores_QB.new_empty(scores_QB.shape[0], 4)]
 
 
 def _backward(
@@ -36,7 +33,7 @@ def _backward(
     tangents: list[torch.Tensor],
 ) -> list[torch.Tensor]:
     """``scores_QB``'s gradient."""
-    return [kernels.backward(tangents[0], *primals, *results[1:])]
+    return [kernels.backward(tangents[0], *primals, results[1])]
 
 
 def _backward_fake(

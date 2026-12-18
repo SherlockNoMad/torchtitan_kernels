@@ -28,8 +28,8 @@ Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
     - TRITON: hand-written Triton kernels (``kernels/triton/qsa_block_kl``)
       that add each row's sums in the order of native's softmax kernels and
-      generic reduction and sum the loss with native's sum, for B in 256, 512
-      and 1024. Bitwise with native on GB300 (sm_103) with torch
+      generic reduction and sum the loss in the order of native's sum, for B
+      in 256, 512 and 1024. Bitwise with native on GB300 (sm_103) with torch
       2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
       change native's order. Nothing checks the target at run time. Inputs
       the kernels don't take (a microbatch's smaller B) run native.
