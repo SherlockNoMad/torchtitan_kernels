@@ -44,16 +44,15 @@ torch builds, cutlass-dsl versions or GPUs can change it.
 import torch
 import triton
 import triton.language as tl
-from triton.language.extra import libdevice
 
+from torchtitan_kernels.kernels.triton.exact_div import sigmoid_gate_bf16, sigmoid_rn
 from torchtitan_kernels.kernels.triton.rmsnorm_order import (
     backward_lanes,
-    fma_chain,
     forward_lanes,
     reduce_rows_kernel,
     reduce_rows_layout,
-    row_sum,
     rsqrt_approx_ftz,
+    split4,
     vector_width,
     weight_grad_programs,
 )
@@ -67,51 +66,108 @@ assert backward_lanes(V, 4) == forward_lanes(V)
 
 
 @triton.jit
-def _lanes(t, BM: tl.constexpr):
-    # [BM, 128] -> [BM, 16, 8]: lane c's two vectors, at columns (k * 16 + c)
-    # * 4 + e, as one chain of 8 in order (k, then e)
-    u = tl.permute(tl.reshape(t, [BM, 2, _LANES, _VEC]), (0, 2, 1, 3))
-    return tl.reshape(u, [BM, _LANES, 2 * _VEC])
+def _over_v(s):
+    # div.rn(s, 128): 128 = 2**7, so this multiply rounds the same exact
+    # quotient (subnormal, infinite and NaN included)
+    return s * 0.0078125
 
 
 @triton.jit
-def _row_dot(a, b, BM: tl.constexpr):
-    # a, b: [BM, 128] fp32 -> [BM]: the row's sum of a * b in the fused
-    # RMSNorm's order: each lane's fma chain over its vectors, then row_sum.
-    s = tl.zeros([BM, _LANES], tl.float32)
-    s = fma_chain(_lanes(a, BM), _lanes(b, BM), s, BM, _LANES, 2 * _VEC)
-    return row_sum(s, BM, _LANES)
+def _half_cols():
+    # [16, 4]: lane c's vector in one half of a row, columns 4 c + e
+    return tl.arange(0, _LANES)[:, None] * _VEC + tl.arange(0, _VEC)[None, :]
 
 
 @triton.jit
-def _sigmoid(g):
-    # ATen's: 1 / (1 + exp(-g)), CUDA's expf, IEEE division
-    return tl.math.div_rn(tl.full(g.shape, 1.0, tl.float32), 1.0 + libdevice.exp(-g))
+def _chain(a, b, s, BM: tl.constexpr):
+    # s = fma(a_e, b_e, s) over a lane's 4 elements of one half, in order
+    a0, a1, a2, a3 = split4(a, BM, _LANES)
+    b0, b1, b2, b3 = split4(b, BM, _LANES)
+    s = tl.fma(a0, b0, s)
+    s = tl.fma(a1, b1, s)
+    s = tl.fma(a2, b2, s)
+    return tl.fma(a3, b3, s)
+
+
+@triton.jit
+def _row_dot2(a0, a1, b0, b1, BM: tl.constexpr):
+    # The row's sum of a * b in the fused RMSNorm's order, from its halves
+    # ([BM, 16, 4] each, lane c holding columns 4 c + e and 64 + 4 c + e): each
+    # lane's chain over its two vectors, then the 16 lanes' halving tree, which
+    # is tl.sum's butterfly over one value per lane.
+    s = _chain(a0, b0, tl.zeros([BM, _LANES], tl.float32), BM)
+    s = _chain(a1, b1, s, BM)
+    return tl.sum(s, axis=1)
+
+
+@triton.jit
+def _pair_cols():
+    # [16, 2]: lane c's bf16 pairs in one half of a row, int32 index 2 c + j
+    # (columns 4 c + 2 j and 4 c + 2 j + 1)
+    return tl.arange(0, _LANES)[:, None] * 2 + tl.arange(0, 2)[None, :]
+
+
+@triton.jit
+def _unpack(p):
+    # int32 holding two bf16 -> (low, high) as fp32
+    return (p << 16).to(tl.float32, bitcast=True), (p & -65536).to(
+        tl.float32, bitcast=True
+    )
+
+
+@triton.jit
+def _chain_pairs(lo, hi, s):
+    # s = fma(a, a, s) over a lane's 4 columns of one half, in column order
+    lo0, lo1 = tl.split(lo)
+    hi0, hi1 = tl.split(hi)
+    s = tl.fma(lo0, lo0, s)
+    s = tl.fma(hi0, hi0, s)
+    s = tl.fma(lo1, lo1, s)
+    return tl.fma(hi1, hi1, s)
 
 
 @triton.jit
 def _forward_kernel(X, G, W, OUT, RSTD, eps, M, BM: tl.constexpr):
+    # Rows of 64 int32 (bf16 pairs); lane c holds pairs 2 c + j of each half.
     N: tl.constexpr = 128
+    P: tl.constexpr = N // 2
     rows = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
     rmask = rows < M
-    cols = tl.arange(0, N)
-    m2 = rmask[:, None]
-    offs = rows[:, None] * N + cols[None, :]
-    x = tl.load(X + offs, mask=m2, other=0.0).to(tl.float32)
-    rstd = rsqrt_approx_ftz(
-        tl.math.div_rn(_row_dot(x, x, BM), tl.full([BM], N, tl.float32)) + eps
-    )
+    pc = _pair_cols()
+    m3 = rmask[:, None, None]
+    offs = rows[:, None, None] * P + pc[None, :, :]
+    X2 = X.to(tl.pointer_type(tl.int32))
+    G2 = G.to(tl.pointer_type(tl.int32))
+    O2 = OUT.to(tl.pointer_type(tl.int32))
+    xa = tl.load(X2 + offs, mask=m3, other=0)
+    xb = tl.load(X2 + offs + P // 2, mask=m3, other=0)
+    ga = tl.load(G2 + offs, mask=m3, other=0)
+    gb = tl.load(G2 + offs + P // 2, mask=m3, other=0)
+    xal, xah = _unpack(xa)
+    xbl, xbh = _unpack(xb)
+    s = _chain_pairs(xal, xah, tl.zeros([BM, _LANES], tl.float32))
+    s = _chain_pairs(xbl, xbh, s)
+    rstd = rsqrt_approx_ftz(tl.math.div_rn(tl.sum(s, axis=1), tl.full([BM], N, tl.float32)) + eps)
     tl.store(RSTD + rows, rstd, mask=rmask)
-    g = tl.load(G + offs, mask=m2, other=0.0).to(tl.float32)
-    w = tl.load(W + cols).to(tl.float32)[None, :]
-    y = (x * rstd[:, None]) * w
-    tl.store(OUT + offs, (y * _sigmoid(g)).to(OUT.dtype.element_ty), mask=m2)
+    r3 = rstd[:, None, None]
+    wc = (2 * pc)[None, :, :]
+    # out = bf16(((x * rstd) * w) * sigmoid(g)) from -((x * rstd) * w)
+    oa, ob = sigmoid_gate_bf16(
+        (xal * r3) * -tl.load(W + wc).to(tl.float32),
+        (xah * r3) * -tl.load(W + wc + 1).to(tl.float32),
+        ga,
+        (xbl * r3) * -tl.load(W + wc + N // 2).to(tl.float32),
+        (xbh * r3) * -tl.load(W + wc + N // 2 + 1).to(tl.float32),
+        gb,
+    )
+    tl.store(O2 + offs, oa, mask=m3)
+    tl.store(O2 + offs + P // 2, ob, mask=m3)
 
 
 @triton.jit
-def _rows8(t):
-    # t: [8, 128] -> its 8 rows in order
-    u = tl.permute(tl.reshape(t, [2, 2, 2, 128]), (3, 0, 1, 2))
+def _rows8_sum(t, N: tl.constexpr):
+    # [8, N] -> [N]: ((r0 + r1) + r2) + ... + r7
+    u = tl.permute(tl.reshape(t, [2, 2, 2, N]), (3, 0, 1, 2))
     c0, c1 = tl.split(u)
     b00, b01 = tl.split(c0)
     b10, b11 = tl.split(c1)
@@ -119,42 +175,65 @@ def _rows8(t):
     r2, r6 = tl.split(b01)
     r1, r5 = tl.split(b10)
     r3, r7 = tl.split(b11)
-    return r0, r1, r2, r3, r4, r5, r6, r7
+    return ((((((r0 + r1) + r2) + r3) + r4) + r5) + r6) + r7
+
+
+@triton.jit
+def _bwd_half(x, g, dy, r3, w):
+    # one half of a tile: (xh, dn, wdy, grad_gate)
+    xh = x * r3
+    s = sigmoid_rn(g)
+    dn = dy * s
+    ds = dy * (xh * w)
+    return xh, dn, dn * w, (ds * (1.0 - s)) * s
 
 
 @triton.jit
 def _backward_kernel(X, G, W, DY, RSTD, DX, DG, PART, M, NPROG):
-    # Program b is native's backward block b (see the module docstring).
+    # Program b is native's backward block b (see the module docstring), in
+    # the lanes' layout: row k of each [8, 16, 4] half is the tile's row slot
+    # k.
     N: tl.constexpr = 128
     BM: tl.constexpr = 8
     pid = tl.program_id(0)
-    cols = tl.arange(0, N)
-    w = tl.load(W + cols).to(tl.float32)[None, :]
-    acc = tl.zeros([BM, N], tl.float32)
+    cols = _half_cols()[None, :, :]
+    z = tl.zeros([BM, _LANES, _VEC], tl.float32)
+    w0 = tl.load(W + cols).to(tl.float32) + z
+    w1 = tl.load(W + cols + N // 2).to(tl.float32) + z
+    acc0 = z
+    acc1 = z
     for t in range(pid, tl.cdiv(M, BM), NPROG):
         rows = t.to(tl.int64) * BM + tl.arange(0, BM)
         rmask = rows < M
-        m2 = rmask[:, None]
-        offs = rows[:, None] * N + cols[None, :]
-        x = tl.load(X + offs, mask=m2, other=0.0).to(tl.float32)
-        g = tl.load(G + offs, mask=m2, other=0.0).to(tl.float32)
-        dy = tl.load(DY + offs, mask=m2, other=0.0).to(tl.float32)
-        rstd = tl.load(RSTD + rows, mask=rmask, other=0.0)[:, None]
-        xh = x * rstd
-        s = _sigmoid(g)
-        dn = dy * s
-        ds = dy * (xh * w)
-        tl.store(DG + offs, ((ds * (1.0 - s)) * s).to(DG.dtype.element_ty), mask=m2)
-        wdy = dn * w
-        mean = tl.math.div_rn(_row_dot(xh, wdy, BM), tl.full([BM], N, tl.float32))
-        dx = tl.fma(-xh, mean[:, None], wdy) * rstd
-        tl.store(DX + offs, dx.to(DX.dtype.element_ty), mask=m2)
+        m3 = rmask[:, None, None]
+        offs = rows[:, None, None] * N + cols
+        x0 = tl.load(X + offs, mask=m3, other=0.0).to(tl.float32)
+        x1 = tl.load(X + offs + N // 2, mask=m3, other=0.0).to(tl.float32)
+        g0 = tl.load(G + offs, mask=m3, other=0.0).to(tl.float32)
+        g1 = tl.load(G + offs + N // 2, mask=m3, other=0.0).to(tl.float32)
+        dy0 = tl.load(DY + offs, mask=m3, other=0.0).to(tl.float32)
+        dy1 = tl.load(DY + offs + N // 2, mask=m3, other=0.0).to(tl.float32)
+        rstd = tl.load(RSTD + rows, mask=rmask, other=0.0)
+        r3 = rstd[:, None, None]
+        xh0, dn0, wdy0, gg0 = _bwd_half(x0, g0, dy0, r3, w0)
+        xh1, dn1, wdy1, gg1 = _bwd_half(x1, g1, dy1, r3, w1)
+        tl.store(DG + offs, gg0.to(DG.dtype.element_ty), mask=m3)
+        tl.store(DG + offs + N // 2, gg1.to(DG.dtype.element_ty), mask=m3)
+        mean = _over_v(_row_dot2(xh0, xh1, wdy0, wdy1, BM))
+        m3d = mean[:, None, None]
+        dx0 = tl.fma(-xh0, m3d, wdy0) * r3
+        dx1 = tl.fma(-xh1, m3d, wdy1) * r3
+        tl.store(DX + offs, dx0.to(DX.dtype.element_ty), mask=m3)
+        tl.store(DX + offs + N // 2, dx1.to(DX.dtype.element_ty), mask=m3)
         # Rows past M add fma(0, 0, acc) == acc (acc starts at +0 and stays
         # off -0).
-        acc = tl.fma(dn, xh, acc)
-    r0, r1, r2, r3, r4, r5, r6, r7 = _rows8(acc)
-    partial = ((((((r0 + r1) + r2) + r3) + r4) + r5) + r6) + r7
-    tl.store(PART + pid.to(tl.int64) * N + cols, partial)
+        acc0 = tl.fma(dn0, xh0, acc0)
+        acc1 = tl.fma(dn1, xh1, acc1)
+    p0 = _rows8_sum(tl.reshape(acc0, [BM, N // 2]), N // 2)
+    p1 = _rows8_sum(tl.reshape(acc1, [BM, N // 2]), N // 2)
+    c = tl.arange(0, N // 2)
+    tl.store(PART + pid.to(tl.int64) * N + c, p0)
+    tl.store(PART + pid.to(tl.int64) * N + N // 2 + c, p1)
 
 
 # No compiler contraction: every fma above is native's, every other multiply
@@ -188,8 +267,9 @@ def forward(x_THV, gate_THV, weight_V, *, eps):
     num_rows = x_MV.shape[0]
     out_MV = torch.empty_like(x_MV)
     rstd_M = torch.empty(num_rows, device=x_MV.device, dtype=torch.float32)
-    # Rows don't interact in the forward: any block of rows (tuned at 64k
-    # tokens).
+    # Rows don't interact in the forward: any block of rows (tuned at 4k, 16k
+    # and 64k tokens: 48 registers let more blocks hide the loads; persistent
+    # grids, with or without prefetching the next block, were slower).
     block_rows = 8
     _forward_kernel[(triton.cdiv(num_rows, block_rows),)](
         x_MV,
@@ -201,6 +281,7 @@ def forward(x_THV, gate_THV, weight_V, *, eps):
         num_rows,
         BM=block_rows,
         num_warps=2,
+        maxnreg=48,
         **_LAUNCH,
     )
     return out_MV.view(x_THV.shape), rstd_M

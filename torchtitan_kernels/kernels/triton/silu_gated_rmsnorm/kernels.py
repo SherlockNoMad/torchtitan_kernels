@@ -47,6 +47,7 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
+from torchtitan_kernels.kernels.triton.exact_div import silu_gate4, silu_gate_bf16
 from torchtitan_kernels.kernels.triton.rmsnorm_order import (
     backward_lanes,
     fma_chain,
@@ -55,6 +56,7 @@ from torchtitan_kernels.kernels.triton.rmsnorm_order import (
     reduce_rows_layout,
     row_sum,
     rsqrt_approx_ftz,
+    split4,
     vector_width,
     weight_grad_programs,
 )
@@ -85,6 +87,41 @@ def _row_dot(a, b, BM: tl.constexpr):
 
 
 @triton.jit
+def _over_v(s):
+    # div.rn(s, 128): 128 = 2**7, so this multiply rounds the same exact
+    # quotient (subnormal, infinite and NaN included)
+    return s * 0.0078125
+
+
+@triton.jit
+def _half_cols():
+    # [16, 4]: lane c's vector in one half of a row, columns 4 c + e
+    return tl.arange(0, _LANES)[:, None] * _VEC + tl.arange(0, _VEC)[None, :]
+
+
+@triton.jit
+def _chain(a, b, s, BM: tl.constexpr):
+    # s = fma(a_e, b_e, s) over a lane's 4 elements of one half, in order
+    a0, a1, a2, a3 = split4(a, BM, _LANES)
+    b0, b1, b2, b3 = split4(b, BM, _LANES)
+    s = tl.fma(a0, b0, s)
+    s = tl.fma(a1, b1, s)
+    s = tl.fma(a2, b2, s)
+    return tl.fma(a3, b3, s)
+
+
+@triton.jit
+def _row_dot2(a0, a1, b0, b1, BM: tl.constexpr):
+    # The row's sum of a * b in the fused RMSNorm's order, from its halves
+    # ([BM, 16, 4] each, lane c holding columns 4 c + e and 64 + 4 c + e): each
+    # lane's chain over its two vectors, then the 16 lanes' halving tree, which
+    # is tl.sum's butterfly over one value per lane.
+    s = _chain(a0, b0, tl.zeros([BM, _LANES], tl.float32), BM)
+    s = _chain(a1, b1, s, BM)
+    return tl.sum(s, axis=1)
+
+
+@triton.jit
 def _silu(g):
     # ATen's: g / (1 + exp(-g)), CUDA's expf, IEEE division
     return tl.math.div_rn(g, 1.0 + libdevice.exp(-g))
@@ -100,22 +137,99 @@ def _silu_backward(dy, g):
 
 
 @triton.jit
-def _forward_kernel(X, G, W, OUT, RSTD, eps, M, BM: tl.constexpr):
-    N: tl.constexpr = 128
-    rows = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
-    rmask = rows < M
-    cols = tl.arange(0, N)
-    m2 = rmask[:, None]
-    offs = rows[:, None] * N + cols[None, :]
-    x = tl.load(X + offs, mask=m2, other=0.0).to(tl.float32)
-    rstd = rsqrt_approx_ftz(
-        tl.math.div_rn(_row_dot(x, x, BM), tl.full([BM], N, tl.float32)) + eps
+def _pair_cols():
+    # [16, 2]: lane c's bf16 pairs in one half of a row, int32 index 2 c + j
+    # (columns 4 c + 2 j and 4 c + 2 j + 1)
+    return tl.arange(0, _LANES)[:, None] * 2 + tl.arange(0, 2)[None, :]
+
+
+@triton.jit
+def _unpack(p):
+    # int32 holding two bf16 -> (low, high) as fp32
+    return (p << 16).to(tl.float32, bitcast=True), (p & -65536).to(
+        tl.float32, bitcast=True
     )
-    tl.store(RSTD + rows, rstd, mask=rmask)
-    g = tl.load(G + offs, mask=m2, other=0.0).to(tl.float32)
-    w = tl.load(W + cols).to(tl.float32)[None, :]
-    y = (x * rstd[:, None]) * w
-    tl.store(OUT + offs, (y * _silu(g)).to(OUT.dtype.element_ty), mask=m2)
+
+
+@triton.jit
+def _chain_pairs(lo, hi, s):
+    # s = fma(a, a, s) over a lane's 4 columns of one half, in column order
+    lo0, lo1 = tl.split(lo)
+    hi0, hi1 = tl.split(hi)
+    s = tl.fma(lo0, lo0, s)
+    s = tl.fma(hi0, hi0, s)
+    s = tl.fma(lo1, lo1, s)
+    return tl.fma(hi1, hi1, s)
+
+
+@triton.jit
+def _forward_kernel(
+    X, G, W, OUT, RSTD, eps, M, T, H, BM: tl.constexpr, TOKEN_MINOR: tl.constexpr
+):
+    N: tl.constexpr = 128
+    P: tl.constexpr = N // 2
+    if TOKEN_MINOR:
+        # x's storage is [H, V, T]: a program takes BM tokens of one head, and
+        # its loads run along the tokens. Lane c holds columns 4 c + e of each
+        # half (bf16 pairs here lose to that layout's conversions).
+        t = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
+        h = tl.program_id(1).to(tl.int64)
+        rows = t * H + h
+        rmask = t < T
+        cols = _half_cols()
+        m3 = rmask[:, None, None]
+        xoffs = h * N * T + cols[None, :, :] * T + t[:, None, None]
+        offs = rows[:, None, None] * N + cols[None, :, :]
+        x0 = tl.load(X + xoffs, mask=m3, other=0.0).to(tl.float32)
+        x1 = tl.load(X + xoffs + (N // 2) * T, mask=m3, other=0.0).to(tl.float32)
+        g0 = tl.load(G + offs, mask=m3, other=0.0).to(tl.float32)
+        g1 = tl.load(G + offs + N // 2, mask=m3, other=0.0).to(tl.float32)
+        rstd = rsqrt_approx_ftz(
+            tl.math.div_rn(_row_dot2(x0, x1, x0, x1, BM), tl.full([BM], N, tl.float32))
+            + eps
+        )
+        tl.store(RSTD + rows, rstd, mask=rmask)
+        r3 = rstd[:, None, None] + tl.zeros([BM, _LANES, _VEC], tl.float32)
+        nw0 = -tl.load(W + cols).to(tl.float32)[None, :, :] + tl.zeros_like(x0)
+        nw1 = -tl.load(W + cols + N // 2).to(tl.float32)[None, :, :] + tl.zeros_like(x1)
+        # out = bf16(((x * rstd) * w) * silu(g)), packed (exact_div)
+        out0 = silu_gate4(x0, r3, nw0, g0)
+        out1 = silu_gate4(x1, r3, nw1, g1)
+        tl.store(OUT + offs, out0.to(OUT.dtype.element_ty), mask=m3)
+        tl.store(OUT + offs + N // 2, out1.to(OUT.dtype.element_ty), mask=m3)
+    else:
+        # Rows of 64 bf16 pairs (int32); lane c holds pairs 2 c + j of each half.
+        rows = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
+        rmask = rows < M
+        pc = _pair_cols()
+        m3 = rmask[:, None, None]
+        offs = rows[:, None, None] * P + pc[None, :, :]
+        X2 = X.to(tl.pointer_type(tl.int32))
+        G2 = G.to(tl.pointer_type(tl.int32))
+        O2 = OUT.to(tl.pointer_type(tl.int32))
+        xal, xah = _unpack(tl.load(X2 + offs, mask=m3, other=0))
+        xbl, xbh = _unpack(tl.load(X2 + offs + P // 2, mask=m3, other=0))
+        ga = tl.load(G2 + offs, mask=m3, other=0)
+        gb = tl.load(G2 + offs + P // 2, mask=m3, other=0)
+        s = _chain_pairs(xal, xah, tl.zeros([BM, _LANES], tl.float32))
+        s = _chain_pairs(xbl, xbh, s)
+        rstd = rsqrt_approx_ftz(
+            tl.math.div_rn(tl.sum(s, axis=1), tl.full([BM], N, tl.float32)) + eps
+        )
+        tl.store(RSTD + rows, rstd, mask=rmask)
+        r3 = rstd[:, None, None]
+        wc = (2 * pc)[None, :, :]
+        # out = bf16(((x * rstd) * w) * silu(g)) from -((x * rstd) * w)
+        oa, ob = silu_gate_bf16(
+            (xal * r3) * -tl.load(W + wc).to(tl.float32),
+            (xah * r3) * -tl.load(W + wc + 1).to(tl.float32),
+            ga,
+            (xbl * r3) * -tl.load(W + wc + N // 2).to(tl.float32),
+            (xbh * r3) * -tl.load(W + wc + N // 2 + 1).to(tl.float32),
+            gb,
+        )
+        tl.store(O2 + offs, oa, mask=m3)
+        tl.store(O2 + offs + P // 2, ob, mask=m3)
 
 
 @triton.jit
@@ -155,7 +269,7 @@ def _backward_kernel(X, G, W, DY, RSTD, DX, DG, PART, M, NPROG):
         ds = dy * (xh * w)
         tl.store(DG + offs, _silu_backward(ds, g).to(DG.dtype.element_ty), mask=m2)
         wdy = dn * w
-        mean = tl.math.div_rn(_row_dot(xh, wdy, BM), tl.full([BM], N, tl.float32))
+        mean = _over_v(_row_dot(xh, wdy, BM))
         dx = tl.fma(-xh, mean[:, None], wdy) * rstd
         tl.store(DX + offs, dx.to(DX.dtype.element_ty), mask=m2)
         # Rows past M add fma(0, 0, acc) == acc (acc starts at +0 and stays
@@ -191,25 +305,33 @@ def covers(x_THV, gate_THV, weight_V) -> bool:
 
 def forward(x_THV, gate_THV, weight_V, *, eps):
     """``out_THV`` (bf16) and ``rstd_M`` (fp32, one per row of V)."""
-    x_MV = x_THV.contiguous().view(-1, V)
+    T, H, _ = x_THV.shape
+    token_minor = not x_THV.is_contiguous()
     gate_MV = gate_THV.contiguous().view(-1, V)
     weight_V = weight_V.contiguous()
-    num_rows = x_MV.shape[0]
-    out_MV = torch.empty_like(x_MV)
-    rstd_M = torch.empty(num_rows, device=x_MV.device, dtype=torch.float32)
-    # Rows don't interact in the forward: any block of rows (tuned at 64k
-    # tokens).
-    block_rows = 16
-    _forward_kernel[(triton.cdiv(num_rows, block_rows),)](
-        x_MV,
+    num_rows = gate_MV.shape[0]
+    out_MV = torch.empty_like(gate_MV)
+    rstd_M = torch.empty(num_rows, device=gate_MV.device, dtype=torch.float32)
+    # Rows don't interact in the forward: any block of rows.
+    block_rows, warps = 16, 4  # tuned for both layouts at 4k and 16k tokens
+    grid = (
+        (triton.cdiv(T, block_rows), H)
+        if token_minor
+        else (triton.cdiv(num_rows, block_rows),)
+    )
+    _forward_kernel[grid](
+        x_THV,
         gate_MV,
         weight_V,
         out_MV,
         rstd_M,
         eps,
         num_rows,
+        T,
+        H,
         BM=block_rows,
-        num_warps=4,
+        TOKEN_MINOR=token_minor,
+        num_warps=warps,
         **_LAUNCH,
     )
     return out_MV.view(x_THV.shape), rstd_M
