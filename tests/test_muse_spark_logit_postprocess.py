@@ -68,12 +68,13 @@ class TestMuseSparkLogitPostprocess(OpContract, unittest.TestCase):
 
     def test_int64_indexing(self):
         # Shapes only: meta tensors. At 1M tokens every vocab shard's [T, V]
-        # tensors reach 2^31 elements, past the int32 guards.
+        # tensors reach 2^31 elements; the specialization indexes with int64
+        # and runs them.
         for dims in op.MODEL_DIMS.values():
             logits_TV = torch.empty(2**20, dims["V"], device="meta")
             with self.subTest(dims=dims):
                 spec = REGION.specialization([logits_TV], **self.scalars(CASES[0]))
-                self.assertEqual(spec, "fp32_int64_indexing")
+                self.assertEqual(spec, "fp32")
 
     def test_native_matches_torchtitan_uncapped(self):
         if not HAS_TORCHTITAN:

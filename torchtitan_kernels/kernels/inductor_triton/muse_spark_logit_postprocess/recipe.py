@@ -19,7 +19,14 @@ REFERENCE = native_muse_spark_logit_postprocess
 NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 
 # strict_pointwise makes Inductor round and compute as CUDA eager does.
-INDUCTOR_CONFIG = {"strict_pointwise": True, "triton.prefer_nd_tiling": True}
+# avoid_32bit_indexing_guards indexes with int64 wherever a size can't be
+# proven to fit in int32, so each specialization runs every size (AGENTS.md,
+# index width).
+INDUCTOR_CONFIG = {
+    "strict_pointwise": True,
+    "triton.prefer_nd_tiling": True,
+    "avoid_32bit_indexing_guards": True,
+}
 
 # Muse Spark 816B-A42B's lm_head (MuseSparkLMHead.Config), the only flavor.
 MUSE_SPARK_816B_SCALARS = {
@@ -36,20 +43,16 @@ def _case(num_tokens: int, vocab_size: int) -> dict:
     )
 
 
-# Every dim is symbolic, so one specialization covers every token count and
-# vocab shard whose [T, V] tensors span up to 2^31 - 1 elements (10k tokens
-# at V = 202048, 85k at the TP8 shard), and one compiled past 2^31 (int64
-# indexing) covers the rest, compiled at the fewest tokens past 2^31 (its
-# fp32 tensors take 8.6 GB each, and tuning holds copies of them). Their
-# sizes are the hints Inductor picks launch configs for.
+# Every dim is symbolic and indexing is int64, so one specialization covers
+# every token count and vocab shard, past 2^31 elements included (from 10k
+# tokens at V = 202048, 85k at the TP8 shard). Its size is the hint Inductor
+# picks launch configs for.
 SPECIALIZATIONS = {
     "fp32": _case(4096, 202048),
-    "fp32_int64_indexing": _case(2**31 // 202048 + 1, 202048),
 }
 
 # Every model's vocab shard at 4k to 256k tokens, up to 2^31 elements per
 # tensor: tuning holds copies of every launch's arguments and outputs.
-# generate also tunes fp32_int64_indexing at its own case.
 TUNE_CASES = [
     _case(t, v)
     for v in sorted({d["V"] for d in MODEL_DIMS.values()})

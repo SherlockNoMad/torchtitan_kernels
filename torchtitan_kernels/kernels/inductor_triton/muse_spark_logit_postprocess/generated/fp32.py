@@ -24,16 +24,16 @@ INPUTS = [(('s32', 's48'), ('s48', 1), None, torch.float32)]
 OUTPUTS = [0]
 TANGENTS = [0]
 GRADS = [0]
-GUARDS = ['s32*s48 <= 2147483647']
+GUARDS = []
 SCALARS = {'output_multiplier': 0.17677669529663687, 'output_soft_cap_temp': 20.0}
 
 
 # Topologically Sorted Source Nodes: [scaled_logits_TV, truediv, tanh, mul_1], Original ATen: [aten.mul, aten.div, aten.tanh]
 @frozen_kernel(grid='Grid1D', num_warps=16, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=4096)
 @triton.jit
-def triton_poi_fused_div_mul_tanh_0(in_ptr0, out_ptr0, xnumel, XBLOCK : tl.constexpr):
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[:]
+def triton_poi_fused_div_mul_tanh_0(in_ptr0, out_ptr0, xnumel: tl.int64, XBLOCK : tl.constexpr):
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[:].to(tl.int64)
     xmask = xindex < xnumel
     x0 = xindex
     tmp0 = tl.load(in_ptr0 + (x0), xmask)
@@ -50,9 +50,9 @@ def triton_poi_fused_div_mul_tanh_0(in_ptr0, out_ptr0, xnumel, XBLOCK : tl.const
 # Topologically Sorted Source Nodes: [mul_2, full_default, scaled_logits_TV, truediv, tanh, neg, addcmul, mul_3, div_1, mul_4], Original ATen: [aten.mul, aten.tanh_backward, aten.div, aten.tanh]
 @frozen_kernel(grid='Grid1D', num_warps=16, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=2048)
 @triton.jit
-def triton_poi_fused_div_mul_tanh_tanh_backward_0(in_ptr0, in_ptr1, out_ptr0, xnumel, XBLOCK : tl.constexpr):
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[:]
+def triton_poi_fused_div_mul_tanh_tanh_backward_0(in_ptr0, in_ptr1, out_ptr0, xnumel: tl.int64, XBLOCK : tl.constexpr):
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[:].to(tl.int64)
     xmask = xindex < xnumel
     x0 = xindex
     tmp0 = tl.load(in_ptr0 + (x0), xmask)
