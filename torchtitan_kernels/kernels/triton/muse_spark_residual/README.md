@@ -57,7 +57,9 @@ Verified bitwise against native on that target:
 - D in {4, 128, 1024, 2048, 2880, 10240} at T in {1, 2, 17, 4096}, 4 seeds
   each, and other `temperature` and `eps` at D = 8192;
 - every finite bf16 gate value (D = 65280 columns) at T in {1, 3, 300}, with
-  `temperature` and `eps` of (0.3, 1e-3), (1.0, 1e-3) and (0.7, 1e-2).
+  `temperature` and `eps` of (0.3, 1e-3), (1.0, 1e-3), (0.7, 1e-2), (0.3, 0),
+  (1.0, 0) and (0.3, 1e-45): with `eps = 0`, large gates make
+  `alpha ** 2 == eps`, where the clamp passes no gradient.
 
 `tests/test_muse_spark_residual.py` checks each claim at the test cases and
 every use at 4096 tokens.

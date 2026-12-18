@@ -28,10 +28,10 @@ Every op rounds as native's does (no fma contraction; ``sqrt.rn``,
   its reciprocal), ``beta = 1 / (1 + exp(-s))``,
   ``alpha = sqrt(max(fl(1 / (1 + exp(s))) * fl(1 + beta), eps))``;
 - the chain, op by op as eager autograd runs it: ``sqrt``'s
-  ``grad / (2 * alpha)``, the clamp's ``where(alpha ** 2 >= eps, ., 0)``, the
-  mul's two products, each sigmoid's ``grad * (1 - y) * y``, the neg, the
-  sums of the two paths into ``beta`` and ``s``, and the division's
-  ``grad * fl(1 / temperature)``, cast to bf16.
+  ``grad / (2 * alpha)``, the clamp's ``where(alpha ** 2 > eps, ., 0)`` (no
+  gradient at the bound itself), the mul's two products, each sigmoid's
+  ``grad * (1 - y) * y``, the neg, the sums of the two paths into ``beta``
+  and ``s``, and the division's ``grad * fl(1 / temperature)``, cast to bf16.
 
 Validated environment: torch 2.17.0.dev20261215+cu132, NVIDIA GB300
 (sm_103, 152 SMs), Triton 3.9.0. The column sums' order belongs to ATen's
@@ -205,7 +205,8 @@ def _gate_gradient_kernel(
         GATE, cols, cmask, temperature, eps
     )
     grad_clamped = tl.math.div_rn(grad_alpha, 2.0 * alpha)  # sqrt
-    grad_squared = tl.where(alpha_squared >= eps, grad_clamped, 0.0)  # clamp
+    # clamp: ATen's backward passes no gradient where alpha ** 2 == eps
+    grad_squared = tl.where(alpha_squared > eps, grad_clamped, 0.0)
     grad_sigmoid_neg = grad_squared * one_plus_beta  # mul
     grad_beta = grad_beta + grad_squared * sigmoid_neg  # mul, then 1 + beta
     grad_neg = (grad_sigmoid_neg * (1.0 - sigmoid_neg)) * sigmoid_neg  # sigmoid

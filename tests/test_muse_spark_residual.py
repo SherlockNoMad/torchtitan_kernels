@@ -132,6 +132,20 @@ class TestMuseSparkResidual(OpContract, unittest.TestCase):
                     got, forward_backward(native, primals, tangents, **kw)
                 )
 
+    def test_triton_clamp_bound(self):
+        # ATen's clamp backward passes no gradient where alpha ** 2 equals
+        # eps. With eps = 0 that is every gate whose sigmoid(-gate /
+        # temperature) is 0 in fp32 (above about 26.6 at temperature 0.3),
+        # where the sqrt's gradient is infinite.
+        primals, tangents = self.make_inputs(CASES[0])
+        with torch.no_grad():
+            primals[2][::7] = 30.0
+        kw = {"temperature": TEMPERATURE, "eps": 0.0}
+        self.assert_bitwise(
+            forward_backward(self._op, primals, tangents, backend="triton", **kw),
+            forward_backward(op.native_muse_spark_residual, primals, tangents, **kw),
+        )
+
     def test_inductor_triton_close_to_native(self):
         # Not bitwise: the gate's gradient sums over tokens in Inductor's
         # order. The output and the stream and branch gradients are bitwise;
