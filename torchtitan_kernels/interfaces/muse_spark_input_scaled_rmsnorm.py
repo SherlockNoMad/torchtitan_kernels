@@ -22,6 +22,13 @@ Backends:
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
       frozen (``kernels/inductor_triton/muse_spark_input_scaled_rmsnorm``),
       for each use's D and Muse Spark's ``gain_center`` and ``eps``.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/muse_spark_input_scaled_rmsnorm``) that add in the
+      order of native's RMSNorm, torch's fused CuTe-DSL kernel
+      (``torch._native``). Bitwise with native on GB300 (sm_103) with torch
+      2.17.0.dev20261215+cu132, nvidia-cutlass-dsl 4.8.1 and Triton 3.9.0;
+      other builds or GPUs can change native's order (on H100, D = 8192
+      differs). Nothing checks the target at run time.
 """
 
 import enum
@@ -31,6 +38,9 @@ import torch
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.muse_spark_input_scaled_rmsnorm import (
     REGION as _INDUCTOR_TRITON_REGION,
+)
+from torchtitan_kernels.kernels.triton.muse_spark_input_scaled_rmsnorm import (
+    muse_spark_input_scaled_rmsnorm as _triton_muse_spark_input_scaled_rmsnorm,
 )
 
 # Fixed dims per model flavor and use, unsharded (TP 1). The multimodal flavor
@@ -44,6 +54,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 class Backend(enum.Enum):
     NATIVE = "native"
     INDUCTOR_TRITON = "inductor_triton"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -54,6 +65,10 @@ _NUMERICS: dict[str, Numerics] = {
     ),
     Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=False, is_batch_invariant=True
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
 
@@ -94,7 +109,7 @@ def muse_spark_input_scaled_rmsnorm(
         weight_D: The weight, ``[D]``, stored minus ``gain_center``.
         gain_center: Added to the weight.
         eps: The RMSNorm epsilon.
-        backend: ``"native"`` or ``"inductor_triton"``.
+        backend: ``"native"``, ``"inductor_triton"`` or ``"triton"``.
 
     Returns:
         ``rms_norm((weight_D + gain_center) * x_TD)``, ``[T, D]`` in ``x_TD``'s
@@ -112,6 +127,10 @@ def muse_spark_input_scaled_rmsnorm(
             x_TD, weight_D, gain_center=gain_center, eps=eps
         )
     _NUMERICS[backend].check()
+    if backend == Backend.TRITON.value:
+        return _triton_muse_spark_input_scaled_rmsnorm(
+            x_TD, weight_D, gain_center=gain_center, eps=eps
+        )
     (out_TD,) = _INDUCTOR_TRITON_REGION(
         x_TD, weight_D, gain_center=gain_center, eps=eps
     )
