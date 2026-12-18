@@ -489,24 +489,20 @@ def _backward_unaligned_kernel(
         tl.store(grad_row + c + offs, grad_x.to(GRAD_X.dtype.element_ty), mask=mask)
 
 
-def check_inputs(pred_TV, labels_T):
-    """Raise ValueError for inputs these kernels don't cover."""
-    if pred_TV.dtype not in (torch.bfloat16, torch.float32):
-        raise ValueError("triton cross_entropy_and_logsumexp takes bf16 or fp32 logits")
-    if pred_TV.dim() != 2 or labels_T.shape != (pred_TV.shape[0],):
-        raise ValueError("expected pred [T, V] and labels [T]")
-    if labels_T.dtype != torch.int64:
-        raise ValueError("triton cross_entropy_and_logsumexp takes int64 labels")
-    if pred_TV.shape[0] < 1:
-        raise ValueError("triton cross_entropy_and_logsumexp takes T >= 1")
-    vocab_size = pred_TV.shape[1]
-    if not MIN_VOCAB <= vocab_size <= MAX_VOCAB:
-        raise ValueError(
-            f"triton cross_entropy_and_logsumexp takes V in [{MIN_VOCAB}, "
-            f"{MAX_VOCAB}], got {vocab_size}"
-        )
-    if not (pred_TV.is_contiguous() and labels_T.is_contiguous()):
-        raise ValueError("expected contiguous pred and labels")
+def covers(pred_TV, labels_T) -> bool:
+    """Whether these kernels take the inputs: contiguous bf16 or fp32 pred
+    [T, V] with T >= 1 and MIN_VOCAB <= V <= MAX_VOCAB, and contiguous int64
+    labels [T]."""
+    return (
+        pred_TV.dtype in (torch.bfloat16, torch.float32)
+        and pred_TV.dim() == 2
+        and labels_T.shape == (pred_TV.shape[0],)
+        and labels_T.dtype == torch.int64
+        and pred_TV.shape[0] >= 1
+        and MIN_VOCAB <= pred_TV.shape[1] <= MAX_VOCAB
+        and pred_TV.is_contiguous()
+        and labels_T.is_contiguous()
+    )
 
 
 def _base_shift(pred_TV) -> int:

@@ -28,7 +28,8 @@ Backends:
       GB300 (sm_103, 152 SMs) with torch 2.17.0.dev20261215+cu132 and Triton
       3.9.0; other builds or GPUs can change native's order, and how native
       splits logsumexp's sum depends on the SM count and threads per SM.
-      Nothing checks the target at run time.
+      Nothing checks the target at run time. Inputs the kernels don't take
+      (V outside [16384, 262144], fp16 logits) run native.
 """
 
 import enum
@@ -37,6 +38,7 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.triton.cross_entropy_and_logsumexp import (
+    covers as _triton_covers,
     cross_entropy_and_logsumexp as _triton_cross_entropy_and_logsumexp,
 )
 
@@ -135,6 +137,10 @@ def cross_entropy_and_logsumexp(
     if backend == Backend.NATIVE.value:
         return native_cross_entropy_and_logsumexp(pred_TV, labels_T)
     _NUMERICS[backend].check()
+    if not _triton_covers(pred_TV, labels_T):
+        # Inputs the kernels don't take (no model's): native, which is
+        # bitwise with itself.
+        return native_cross_entropy_and_logsumexp(pred_TV, labels_T)
     return _triton_cross_entropy_and_logsumexp(
         pred_TV, labels_T, ignore_index=IGNORE_INDEX
     )

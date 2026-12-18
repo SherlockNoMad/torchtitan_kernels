@@ -11,6 +11,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import torch
 
@@ -55,19 +56,24 @@ class TestCrossEntropyAndLogsumexp(OpContract, unittest.TestCase):
         grad_lse_T = torch.randn(num_tokens, device="cuda") / num_tokens
         return [pred_TV, labels_T], [grad_ce, grad_lse_T]
 
-    def unsupported_inputs(self, backend):
-        if backend != "triton":
-            return []
-        pred_TV, labels_T = self.make_inputs(CASES[0])[0]
-        wide_TV = pred_TV[:2].repeat(1, 3)  # V > 262144
-        return [
-            [pred_TV.half(), labels_T],
-            [pred_TV[:, :8192].contiguous(), labels_T.clamp(max=8191)],  # V < 16384
-            [wide_TV, labels_T[:2]],
-            [pred_TV.t().contiguous().t(), labels_T],  # column-major
-            [pred_TV, labels_T.int()],
-            [pred_TV[:0], labels_T[:0]],
-        ]
+    def test_triton_falls_back_to_native(self):
+        # The model shapes run the kernels; inputs they don't take (V outside
+        # [16384, 262144], fp16 logits) run native, through the triton backend
+        # too.
+        native = op.native_cross_entropy_and_logsumexp
+        for case, uses_native in [
+            (CASES[0], False),
+            ((129, {"V": 8192}, torch.bfloat16), True),
+            ((2, {"V": 300000}, torch.bfloat16), True),
+            ((129, {"V": 32000}, torch.float16), True),
+        ]:
+            primals, tangents = self.make_inputs(case)
+            with self.subTest(case=case), mock.patch.object(
+                op, "native_cross_entropy_and_logsumexp", wraps=native
+            ) as spy:
+                got = forward_backward(self._op, primals, tangents, backend="triton")
+                self.assertEqual(spy.called, uses_native)
+                self.assert_bitwise(got, forward_backward(native, primals, tangents))
 
     def test_nonfinite_rows(self):
         # Rows with +inf, -inf or NaN logits (one each, then all three), and
