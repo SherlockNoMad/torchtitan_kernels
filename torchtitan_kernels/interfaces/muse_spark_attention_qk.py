@@ -31,6 +31,13 @@ pairs, P cache positions (the run's max context length).
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/muse_spark_attention_qk``), one pass per direction
+      over the fused qkv, that add in the order of native's RMSNorm, torch's
+      fused CuTe-DSL kernel (``torch._native``). Bitwise with native on GB300
+      (sm_103) with torch 2.17.0.dev20261215+cu132, nvidia-cutlass-dsl 4.8.1
+      and Triton 3.9.0; other builds or GPUs can change native's order.
+      Nothing checks the target at run time.
 """
 
 import enum
@@ -39,6 +46,9 @@ import torch
 
 from torchtitan_kernels.interfaces.complex_rope import native_complex_rope
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.muse_spark_attention_qk import (
+    muse_spark_attention_qk as _triton_muse_spark_attention_qk,
+)
 
 # Fixed dims per model flavor, including observed tensor-parallel cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -50,12 +60,17 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -141,7 +156,7 @@ def muse_spark_attention_qk(
             scale, or ``None`` for no temperature.
         position_temperature_query_scale: The position temperature's query
             scale, or ``None`` for no temperature.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         The query ``[T, N, H]``, key ``[T, K, H]`` and value ``[T, K, H]``,
@@ -156,7 +171,12 @@ def muse_spark_attention_qk(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_muse_spark_attention_qk(
+    if backend == Backend.NATIVE.value:
+        implementation = native_muse_spark_attention_qk
+    else:
+        _NUMERICS[backend].check()
+        implementation = _triton_muse_spark_attention_qk
+    return implementation(
         qkv_TC,
         positions_T,
         cache_PF,
