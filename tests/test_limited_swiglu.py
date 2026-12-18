@@ -55,14 +55,14 @@ class TestLimitedSwiglu(OpContract, unittest.TestCase):
 
     def test_int64_indexing(self):
         # Shapes only: meta tensors. At 1M tokens every model's output reaches
-        # 2^31 elements, past the int32 specialization's guards.
+        # 2^31 elements; the specialization indexes with int64 and runs it.
         for dims in op.MODEL_DIMS.values():
             gate_up_T2F = torch.empty(2**20, 2, dims["F"], device="meta")
             with self.subTest(dims=dims):
                 spec = REGION.specialization(
                     [gate_up_T2F.bfloat16()], **self.scalars(None)
                 )
-                self.assertEqual(spec, "bf16_int64_indexing")
+                self.assertEqual(spec, "bf16")
 
     def torchtitan_reference(self):
         from torchtitan.models.common.activation import (

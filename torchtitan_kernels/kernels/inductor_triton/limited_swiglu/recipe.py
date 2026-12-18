@@ -23,25 +23,25 @@ NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 # torchtitan's fused_binary_activation options: the backward writes the gate
 # and up gradients into their halves of ``[T, 2, F]``, not through a second
 # kernel that picks a half per element.
+# avoid_32bit_indexing_guards indexes with int64 wherever a size can't be
+# proven to fit in int32, so each specialization runs every size (AGENTS.md,
+# index width).
 INDUCTOR_CONFIG = {
     "strict_pointwise": True,
     "triton.prefer_nd_tiling": True,
     "max_pointwise_cat_inputs": 0,
     "max_complex_pointwise_cat_inputs": 0,
+    "avoid_32bit_indexing_guards": True,
 }
 
 # DeepSeek-V4's swiglu_limit in every flavor: the only value models use.
 DEEPSEEK_V4_SCALARS = {"limit": 10.0}
 
-# Every dim is symbolic, so one specialization covers every token count and
-# hidden dim up to 2^31 - 1 elements per tensor. The int64-indexed copy is
-# compiled where the smallest tensor, the ``[T, F]`` output, reaches 2^31
-# elements (T = 2^20 at F = 2048), so no tensor keeps int32 indexing guards.
-# ``gate_up_T2F`` is w13's output, contiguous.
+# Every dim is symbolic and indexing is int64, so one specialization covers
+# every token count and hidden dim. ``gate_up_T2F`` is w13's output,
+# contiguous.
 SPECIALIZATIONS = {
-    "bf16"
-    + suffix: dict(num_tokens=num_tokens, hidden_dim=2048, scalars=DEEPSEEK_V4_SCALARS)
-    for suffix, num_tokens in (("", 4096), ("_int64_indexing", 2**20))
+    "bf16": dict(num_tokens=4096, hidden_dim=2048, scalars=DEEPSEEK_V4_SCALARS),
 }
 
 # Every model's hidden dim at 4k to 256k tokens, up to 2^31 elements.

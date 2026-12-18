@@ -24,8 +24,7 @@ hidden dim:
 
 | Name | `gate_up_T2F` | Used by |
 |---|---|---|
-| `bf16` | contiguous `[T, 2, F]` (w13's output), every tensor under 2^31 elements | DeepSeek-V4 experts |
-| `bf16_int64_indexing` | the same, larger (int64 indexing); compiled where the `[T, F]` output reaches 2^31 elements | DeepSeek-V4 experts at 1M tokens |
+| `bf16` | contiguous `[T, 2, F]` (w13's output), any size (int64 indexing, `avoid_32bit_indexing_guards`) | DeepSeek-V4 experts |
 
 Other dtypes or layouts, and `T < 2` or `F < 2` (Inductor compiles a symbolic
 size as at least 2), raise `ValueError`.

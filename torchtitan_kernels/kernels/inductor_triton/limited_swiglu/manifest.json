@@ -4,7 +4,8 @@
     "strict_pointwise": true,
     "triton.prefer_nd_tiling": true,
     "max_pointwise_cat_inputs": 0,
-    "max_complex_pointwise_cat_inputs": 0
+    "max_complex_pointwise_cat_inputs": 0,
+    "avoid_32bit_indexing_guards": true
   },
   "decompositions": [],
   "target": {
@@ -19,11 +20,7 @@
   "specializations": {
     "bf16": {
       "file": "generated/bf16.py",
-      "sha256": "6752234773406c2eefc3a2331675b20a8bf4bfb5fb0ab1d710a826c00b725072"
-    },
-    "bf16_int64_indexing": {
-      "file": "generated/bf16_int64_indexing.py",
-      "sha256": "4a70ec753a3e8721d0a78d768890f356c4afb8c6a37e22a4e30f0e697b684d01"
+      "sha256": "ec62612d596d266070073f4ca615c3c5cf472e17bdc40c9f75a3175dbcbe12f7"
     }
   },
   "tune_cases_sha256": "79bcb945088810ad348a8580c4f883b9ad456f948eca94755d66c8e8cbd8f5fe"
