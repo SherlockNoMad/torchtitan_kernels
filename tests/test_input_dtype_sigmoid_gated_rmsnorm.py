@@ -43,6 +43,14 @@ class TestInputDtypeSigmoidGatedRMSNorm(OpContract, unittest.TestCase):
             "eps": 1e-6
         }  # GatedDeltaNet's norm in every Flash Next and Qwen4 flavor
 
+    def unsupported_inputs(self, backend):
+        x_THV, gate_THV, weight_V = self.make_inputs(CASES[0])[0]
+        return [
+            [x_THV.float(), gate_THV.float(), weight_V.float()],
+            [x_THV[..., :64], gate_THV[..., :64], weight_V[:64]],  # V != 128
+            [x_THV, gate_THV, weight_V.float()],  # weight not in x's dtype
+        ]
+
     def torchtitan_reference(self):
         from torchtitan.models.common.activation import Sigmoid
         from torchtitan.models.qwen3_8_flash_next.norm import InputDtypeGatedRMSNorm

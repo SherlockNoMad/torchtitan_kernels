@@ -18,6 +18,17 @@ Dims: T tokens (dynamic), H value heads, V value head dim (normalized).
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/input_dtype_sigmoid_gated_rmsnorm``), one pass each
+      way for V = 128, that add in the order of native's RMSNorm, torch's
+      fused CuTe-DSL kernel (``torch._native``), round the gating as ATen
+      does, and sum the weight gradient in the order of ATen's reduction,
+      which native's autograd runs.
+      Bitwise with native on GB300 (sm_103) with torch
+      2.17.0.dev20261215+cu132, nvidia-cutlass-dsl 4.8.1 and Triton 3.9.0;
+      other builds or GPUs can change native's order. Nothing checks the
+      target at run time.
 """
 
 import enum
@@ -25,6 +36,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.input_dtype_sigmoid_gated_rmsnorm import (
+    input_dtype_sigmoid_gated_rmsnorm as _triton_input_dtype_sigmoid_gated_rmsnorm,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1): GatedDeltaNet's norm. The
 # flavors are those of the text decoder, which the multimodal flavors share.
@@ -36,12 +50,17 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -82,7 +101,8 @@ def input_dtype_sigmoid_gated_rmsnorm(
         gate_THV: The gate logits, ``[T, H, V]``.
         weight_V: The norm weight, ``[V]``, in ``x_THV``'s dtype.
         eps: The RMSNorm epsilon.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"`` (V = 128, bf16 ``x_THV``,
+            ``gate_THV`` and ``weight_V``).
 
     Returns:
         ``(rms_norm(x_THV).to(x_THV.dtype) * weight_V) * sigmoid(gate_THV)``,
@@ -95,4 +115,7 @@ def input_dtype_sigmoid_gated_rmsnorm(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_input_dtype_sigmoid_gated_rmsnorm(x_THV, gate_THV, weight_V, eps=eps)
+    if backend == Backend.NATIVE.value:
+        return native_input_dtype_sigmoid_gated_rmsnorm(x_THV, gate_THV, weight_V, eps=eps)
+    _NUMERICS[backend].check()
+    return _triton_input_dtype_sigmoid_gated_rmsnorm(x_THV, gate_THV, weight_V, eps=eps)
