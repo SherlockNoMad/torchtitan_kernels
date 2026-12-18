@@ -55,6 +55,8 @@ class TestCosSinRoPE(OpContract, unittest.TestCase):
     get_numerics = staticmethod(op.get_numerics)
     REGION = REGION
     CASES = CASES
+    # Widths no model uses (generate checks them bitwise with native there).
+    UNRUN_KERNELS = ("bf16", "bf16_partial", "bf16_partial_one_kv_head")
     # The kernel computes as eager does; default torch.compile doesn't.
     COMPILE_OPTIONS = {"strict_pointwise": True}
     NON_TOKEN_PRIMALS = (3,)  # the cache, indexed by position
@@ -133,17 +135,22 @@ class TestCosSinRoPE(OpContract, unittest.TestCase):
             (
                 torch.empty(num_tokens, 16, 128, **kw),
                 torch.empty(num_tokens, 4, 128, **kw),
-                "bf16_int64_indexing",
+                "bf16_r128_int64_indexing",
+            ),
+            (
+                torch.empty(num_tokens, 64, 64, **kw),
+                torch.empty(num_tokens, 8, 64, **kw),
+                "bf16_r64_int64_indexing",
             ),
             (
                 query_TNW[..., :64],
                 torch.empty(num_tokens, 4, 256, **kw)[..., :64],
-                "bf16_partial_int64_indexing",
+                "bf16_partial_r64_int64_indexing",
             ),
             (
                 query_TNW[..., :64],
                 torch.empty(num_tokens, 1, 256, **kw)[..., :64],
-                "bf16_partial_one_kv_head_int64_indexing",
+                "bf16_partial_r64_one_kv_head_int64_indexing",
             ),
         ]:
             cache_PC = torch.empty(4096, 2 * query_TNR.shape[-1], device="meta")

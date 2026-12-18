@@ -12,16 +12,23 @@ the cache is a buffer.
 
 ## Specializations
 
-Each is compiled with every dim symbolic, so it runs any token count, head
-count, rotary width R, head stride and cache length. There is one per input
-layout, and an int64-indexed copy of each for query or key heads spanning
-2^31 elements or more:
+The models' rotary widths are compiled as constants (R and the cache's 2R):
+with them symbolic, the kernels split each head with masks and offsets they
+can't prove aligned, and load unvectorized. Token, head and key-head counts,
+head strides and cache lengths stay symbolic. Each has an int64-indexed copy
+for query or key heads spanning 2^31 elements or more:
 
 | Name | `query_TNR`, `key_TKR` | Used by |
 |---|---|---|
-| `bf16` | contiguous: whole heads (head dim = R) | Qwen3, gpt-oss |
-| `bf16_partial` | the first R channels of wider heads (`partial_rope`) | Qwen3.5, Qwen3.6, Qwen3.8 |
-| `bf16_partial_one_kv_head` | as `bf16_partial`, with one key head | Qwen3.6 and Qwen3.8 at TP2 and TP4 |
+| `bf16_r128` | contiguous: whole heads, R = 128 | Qwen3 |
+| `bf16_r64` | contiguous: whole heads, R = 64 | gpt-oss |
+| `bf16_partial_r64` | the first R = 64 channels of wider heads (`partial_rope`) | Qwen3.5, Qwen3.6, Qwen3.8 |
+| `bf16_partial_r64_one_kv_head` | as `bf16_partial_r64`, with one key head | Qwen3.6 and Qwen3.8 at TP2 and TP4 |
+
+Three more have every dim symbolic, for widths no model uses: `bf16` (whole
+heads), `bf16_partial` and `bf16_partial_one_kv_head`, up to 2^31 - 1 elements
+per head tensor. `generate` checks them bitwise at `recipe.py`'s
+`VERIFY_CASES`; no test case runs them.
 
 `positions_T` is `[T]` int64 and the cache `[P, 2R]` fp32, both contiguous.
 Other dtypes or layouts, no `key_TKR` or `positions_T`, a cache that requires
@@ -50,8 +57,11 @@ equality with native at every shape in `recipe.py`'s `VERIFY_CASES`.
 ## Performance
 
 `python benchmarks/bench.py cos_sin_rope` measures `native`, `torch.compile`
-and this kernel at every model's case. On GB300 at 4k to 256k tokens, the
-kernel's GPU time is 4-19x shorter than native's, and 0-35% longer (10-16%
-geomean) than `torch.compile`'s with every shape static. Its host time per
-forward call, about 150 us, is Triton's launcher for its two kernels and the
-custom-op wrapper.
+and this kernel at every model's case. On GB300 at 4k to 256k tokens:
+- forward: 4.6x to 21.8x native's speed (geomean 13.3x), and 1.03x
+  `torch.compile`'s time with every shape static (geomean, 0.88x to 1.20x);
+- backward: 4.7x to 16.4x native's speed (geomean 10.8x), and 1.05x
+  `torch.compile`'s time (geomean, 0.92x to 1.16x).
+
+Its host time per forward call, about 60 us, is Triton's launcher for its
+two kernels and the custom-op wrapper.

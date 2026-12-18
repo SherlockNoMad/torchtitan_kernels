@@ -62,23 +62,43 @@ def _case(
     )
 
 
-# Every dim is symbolic (Inductor compiles a symbolic size as >= 2), so one
-# specialization per layout covers every token count, head count, rotary
-# width, head stride and cache length whose query and key heads span up to
-# 2^31 - 1 elements, and one compiled with them over 2^31 (int64 indexing)
-# covers the rest. Layouts: whole heads (``bf16``), the first R channels of
-# wider heads (``bf16_partial``), and that with one key head, as Qwen3.6 and
-# Qwen3.8 run at TP2 and TP4 (a size-1 dim is a constant). Their sizes are the
+# Every model's rotary width R and its cache's 2R are compiled as constants:
+# with them symbolic, the kernels split each head with masks and offsets they
+# can't prove aligned, and load unvectorized. Token, head and key-head counts,
+# head strides and cache lengths stay symbolic. Layouts: whole heads (R = 128
+# for Qwen3, 64 for GPT-OSS), the first R = 64 channels of 256-wide heads
+# (``partial``, Qwen3.5/3.6/3.8), and that with one key head, as Qwen3.6 and
+# Qwen3.8 run at TP2 and TP4 (a size-1 dim is a constant). Three more have
+# every dim symbolic, for widths no model uses: whole heads, partial heads,
+# and partial heads with one key head, up to 2^31 - 1 elements. Sizes are the
 # hints Inductor picks launch configs for.
 SPECIALIZATIONS = {
-    "bf16": _case(4096, 16, 4, 128, 128),
-    "bf16_int64_indexing": _case(2**20, 16, 16, 128, 128),
-    "bf16_partial": _case(4096, 16, 4, 64, 256),
-    "bf16_partial_int64_indexing": _case(2**20, 16, 16, 64, 256),
-    "bf16_partial_one_kv_head": _case(4096, 16, 1, 64, 256),
+    "bf16_r128": _case(4096, 32, 8, 128, 128),
+    "bf16_r64": _case(4096, 64, 8, 64, 64),
+    "bf16_partial_r64": _case(4096, 16, 4, 64, 256),
+    "bf16_partial_r64_one_kv_head": _case(4096, 16, 1, 64, 256),
+    "bf16": _case(4096, 16, 4, 96, 96),
+    "bf16_partial": _case(4096, 16, 4, 32, 128),
+    "bf16_partial_one_kv_head": _case(4096, 16, 1, 32, 128),
+}
+_MODEL_WIDTHS = [name for name in SPECIALIZATIONS if "_r" in name]
+
+# An int64-indexed copy of each model width's specialization, for heads
+# spanning 2^31 elements or more, compiled where every kernel's index space
+# exceeds 2^31 - 1. Each base's int32 guard picks it first below that.
+_INT64_INDEXING = {
+    "bf16_r128_int64_indexing": _case(2**20, 16, 16, 128, 128),
+    "bf16_r64_int64_indexing": _case(2**20, 32, 32, 64, 64),
+    "bf16_partial_r64_int64_indexing": _case(2**20, 16, 16, 64, 256),
     # The key spans 2^28 elements here, so it keeps int32 indexing: up to 8M
     # tokens.
-    "bf16_partial_one_kv_head_int64_indexing": _case(2**20, 16, 1, 64, 256),
+    "bf16_partial_r64_one_kv_head_int64_indexing": _case(2**20, 16, 1, 64, 256),
+}
+SPECIALIZATIONS |= _INT64_INDEXING
+
+# query_TNR's R, key_TKR's R and cache_PC's 2R.
+SPECIALIZATION_STATIC_DIMS = {
+    name: [(0, 2), (1, 2), (3, 1)] for name in [*_MODEL_WIDTHS, *_INT64_INDEXING]
 }
 
 # Shapes the launch configs are tuned at: every model's shape at 4k to 256k
