@@ -21,6 +21,14 @@ per distinct production vocabulary size.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/cross_entropy_and_logsumexp``) that add logsumexp's
+      sum in the order of native's generic reduction and the backward's
+      softmax sum in the order of native's softmax. Bitwise with native on
+      GB300 (sm_103, 152 SMs) with torch 2.17.0.dev20261215+cu132 and Triton
+      3.9.0; other builds or GPUs can change native's order, and how native
+      splits logsumexp's sum depends on the SM count and threads per SM.
+      Nothing checks the target at run time.
 """
 
 import enum
@@ -28,6 +36,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.cross_entropy_and_logsumexp import (
+    cross_entropy_and_logsumexp as _triton_cross_entropy_and_logsumexp,
+)
 
 # Labels the loss skips: PyTorch's default ignore index, as in torchtitan.
 IGNORE_INDEX = -100
@@ -58,6 +69,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -65,6 +77,10 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     # The cross-entropy sums over tokens, so it is not batch invariant.
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
@@ -102,7 +118,7 @@ def cross_entropy_and_logsumexp(
         pred_TV: The logits, ``[T, V]`` (bf16, or fp32 for models whose LM head
             returns fp32).
         labels_T: The target ids, ``[T]`` int64; ``IGNORE_INDEX`` skips a token.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         ``(ce, lse_T)``: the cross-entropy summed over labeled tokens, a fp32
@@ -116,4 +132,9 @@ def cross_entropy_and_logsumexp(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_cross_entropy_and_logsumexp(pred_TV, labels_T)
+    if backend == Backend.NATIVE.value:
+        return native_cross_entropy_and_logsumexp(pred_TV, labels_T)
+    _NUMERICS[backend].check()
+    return _triton_cross_entropy_and_logsumexp(
+        pred_TV, labels_T, ignore_index=IGNORE_INDEX
+    )
