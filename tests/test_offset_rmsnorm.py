@@ -9,6 +9,7 @@
 import inspect
 import types
 import unittest
+from unittest import mock
 
 import torch
 
@@ -59,6 +60,54 @@ class TestOffsetRMSNorm(OpContract, unittest.TestCase):
 
     def scalars(self, case):
         return {"eps": 1e-6}  # every OffsetRMSNorm in torchtitan's flavors
+
+    def unsupported_inputs(self, backend):
+        return []  # the triton backend runs native on inputs its kernels don't take
+
+    def test_triton_falls_back_to_native(self):
+        # The model shapes run the kernels, in every layout the models hand
+        # over; inputs they don't take run native, through the triton backend
+        # too.
+        native = op.native_offset_rmsnorm
+        kw = self.scalars(CASES[0])
+        flat = (256, "Qwen3.5 9B attention_norm/ffn_norm/norm")
+        (x_TD, weight_D), (grad_TD,) = self.make_inputs(flat)
+        (x_THD, weight_HD), (grad_THD,) = self.make_inputs(
+            (256, "Qwen4 35B-A3B q_norm")
+        )
+        cases = [
+            (f"{use} at {t} tokens", *self.make_inputs((t, use)), False)
+            for t, use in CASES
+            if t == 256
+        ] + [
+            ("fewer than 16 rows", [x_TD[:15], weight_D], [grad_TD[:15]], True),
+            ("fp32 x", [x_TD.float(), weight_D], [grad_TD.float()], True),
+            ("fp16 weight", [x_TD, weight_D.half()], [grad_TD], True),
+            (
+                "D not a multiple of 128",
+                [x_TD[:, :1000], weight_D[:1000]],
+                [grad_TD[:, :1000]],
+                False,
+            ),
+            ("D below 128", [x_TD[:, :64], weight_D[:64]], [grad_TD[:, :64]], True),
+            (
+                "x [H, T, D] in memory",
+                [x_THD.transpose(0, 1).contiguous().transpose(0, 1), weight_HD],
+                [grad_THD],
+                True,
+            ),
+        ]
+        for name, primals, tangents, uses_native in cases:
+            with self.subTest(name), mock.patch.object(
+                op, "native_offset_rmsnorm", wraps=native
+            ) as spy:
+                got = forward_backward(
+                    self._op, primals, tangents, backend="triton", **kw
+                )
+                self.assertEqual(spy.called, uses_native)
+                self.assert_bitwise(
+                    got, forward_backward(native, primals, tangents, **kw)
+                )
 
     def test_native_not_batch_invariant(self):
         # Why native claims no batch invariance; the contract's splits at the
