@@ -22,8 +22,15 @@ An op's test case subclasses ``OpContract`` and ``unittest.TestCase`` and sets:
   (the non-tensor arguments the op takes by
   keyword, such as an epsilon; passed to ``OP``, ``NATIVE``, ``REGION`` and
   the torchtitan reference), ``torchtitan_reference()`` (the torchtitan function the native
-  reference copies, or None if torchtitan isn't installed), and
-  ``unsupported_inputs(backend)`` (primals that backend must reject).
+  reference copies, or None if torchtitan isn't installed),
+  ``unsupported_inputs(backend)`` (primals that backend must reject), and
+  ``uncovered_inputs(backend)`` (``(primals, tangents)`` the backend's kernels
+  don't take, which the interface runs on native).
+
+An ``inductor_triton`` backend whose interface falls back to native on inputs
+``REGION.covers`` rejects must declare numerics native keeps for every input:
+bitwise, or not batch invariant (a batch on the kernels and its first tokens
+on native would disagree).
 
 The numerics checks (bitwise with native, deterministic, batch invariant) run
 every backend that declares the property; the bitwise check runs the CASES and
@@ -129,6 +136,9 @@ class OpContract:
         return None
 
     def unsupported_inputs(self, backend):
+        return []
+
+    def uncovered_inputs(self, backend):
         return []
 
     def scalars(self, case):
@@ -564,6 +574,48 @@ class OpContract:
                 self.assert_bitwise(
                     captured, forward_backward(self._op, primals, tangents, **kw)
                 )
+
+    def test_uncovered_inputs_run_native(self):
+        # Each backend's uncovered inputs run native, with native's bits; for
+        # inductor_triton, REGION.covers rejects them and REGION raises.
+        native = type(self).NATIVE
+        interface = importlib.import_module(type(self).OP.__module__)
+        region = type(self).REGION
+        kw = self.scalars(self.CASES[0])
+        for backend in self._accelerated_backends():
+            for i, (primals, tangents) in enumerate(self.uncovered_inputs(backend)):
+                with self.subTest(backend=backend, case=i), mock.patch.object(
+                    interface, native.__name__, wraps=native
+                ) as spy:
+                    got = forward_backward(
+                        self._op, primals, tangents, backend=backend, **kw
+                    )
+                    self.assertTrue(spy.called, "didn't run native")
+                    self.assert_bitwise(
+                        got, forward_backward(native, primals, tangents, **kw)
+                    )
+                    if backend == "inductor_triton":
+                        self.assertFalse(region.covers(primals, **kw))
+                        with self.assertRaises(ValueError):
+                            region(*primals, **kw)
+
+    def test_inductor_triton_falls_back_soundly(self):
+        region = type(self).REGION
+        if region is None:
+            self.skipTest("no inductor_triton backend")
+        primals, tangents = self.make_inputs(self.CASES[0])
+        kw = dict(self.scalars(self.CASES[0]), backend="inductor_triton")
+        with mock.patch.object(region, "covers", wraps=region.covers) as covers:
+            forward_backward(self._op, primals, tangents, **kw)
+        if not covers.called:
+            self.skipTest("the interface doesn't fall back to native")
+        numerics = type(self).get_numerics("inductor_triton")
+        self.assertTrue(
+            numerics.is_bitwise or not numerics.is_batch_invariant,
+            "falls back to native, but declares batch invariance without "
+            "bitwise numerics: a batch on the kernels and its first tokens on "
+            "native would disagree",
+        )
 
     def test_unsupported_raise(self):
         primals, _ = self.make_inputs(self.CASES[0])

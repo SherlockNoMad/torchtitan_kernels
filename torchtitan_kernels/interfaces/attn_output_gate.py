@@ -18,7 +18,9 @@ dims of each model that runs the op.
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
-      frozen (``kernels/inductor_triton/attn_output_gate``). Default.
+      frozen (``kernels/inductor_triton/attn_output_gate``). Default. Inputs
+      no specialization fits (other dtypes or layouts, one token or one head)
+      run native.
 
 Example:
     >>> out_TD = attn_output_gate(out_THV, gate_THV)
@@ -109,13 +111,16 @@ def attn_output_gate(
         backward, with the numerics ``get_numerics(backend)`` declares.
 
     Raises:
-        ValueError: An unknown backend, a mode the backend doesn't support
-            (deterministic, batch invariant), or inputs it doesn't support.
+        ValueError: An unknown backend, or a mode the backend doesn't
+            support (deterministic, batch invariant).
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
     if backend == Backend.NATIVE.value:
         return native_attn_output_gate(out_THV, gate_THV)
     _NUMERICS[backend].check()
+    if not _INDUCTOR_TRITON_REGION.covers([out_THV, gate_THV]):
+        # Inputs no specialization fits: native, which is bitwise with itself.
+        return native_attn_output_gate(out_THV, gate_THV)
     (out_TD,) = _INDUCTOR_TRITON_REGION(out_THV, gate_THV)
     return out_TD

@@ -85,9 +85,11 @@ An op is a callable that takes the overridden function's arguments (including
   and compiler versions its numerics were verified on, and running elsewhere
   raises. A hand-written kernel's README names its target; nothing checks it
   at run time.
-- **Fails loudly.** An unknown backend, or inputs the backend doesn't support
-  (shape, dtype, layout), raise `ValueError`. It never falls back to another
-  backend.
+- **Fails loudly, or runs native.** An unknown backend raises `ValueError`.
+  Inputs a backend's kernels don't take (shape, dtype, layout) raise, or run
+  native where the interface falls back to it, which only a backend whose
+  numerics native keeps (bitwise, or not batch invariant) may do. It never
+  falls back to another backend.
 
 ## Backends
 

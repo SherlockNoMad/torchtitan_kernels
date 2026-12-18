@@ -8,11 +8,13 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
 from contract import OpContract
 from torchtitan_kernels.interfaces import clamped_swiglu as op
+from torchtitan_kernels.kernels.inductor_triton import runtime
 from torchtitan_kernels.kernels.inductor_triton.clamped_swiglu import REGION
 
 # gpt-oss's activation config.
@@ -64,6 +66,11 @@ class TestClampedSwiglu(OpContract, unittest.TestCase):
                     op.clamped_swiglu(
                         *primals, alpha=alpha, limit=limit, backend="inductor_triton"
                     )
+                # covers raises too, unless scalar mismatches fall back.
+                with self.assertRaisesRegex(ValueError, "scalar arguments"):
+                    REGION.covers(primals, alpha=alpha, limit=limit)
+                with mock.patch.object(runtime, "SCALAR_MISMATCH_FALLS_BACK", True):
+                    self.assertFalse(REGION.covers(primals, alpha=alpha, limit=limit))
 
     def torchtitan_reference(self):
         from torchtitan.models.common.activation import (

@@ -572,6 +572,14 @@ def _call_key(args: Sequence[Any], kwargs: dict[str, Any]) -> tuple[Any, ...]:
 # change every call from growing the cache without limit.
 _MAX_CACHED_CALLS = 256
 
+# Whether FrozenRegion.covers returns False (the interface then runs native)
+# for scalar arguments no specialization was compiled with, as for a layout
+# none fits. False keeps raising ValueError there, as before covers existed: a
+# mis-set scalar (an epsilon) fails loudly instead of running native's slower
+# path.
+# TODO: an open question for the maintainers; native computes any scalar.
+SCALAR_MISMATCH_FALLS_BACK = False
+
 
 class _FrozenRegionFunction(torch.autograd.Function):
     @staticmethod
@@ -626,9 +634,10 @@ class FrozenRegion:
     Inputs that fit no specialization (tensor layouts, or the non-tensor
     arguments it was compiled with) raise ``ValueError``, as does running on
     a GPU or Triton version other than the manifest's target: the kernel's
-    numerics were verified only there. When several specializations fit, the
-    one with the fewest symbolic sizes runs, and of those the first in the
-    manifest (the recipe's order).
+    numerics were verified only there. ``covers`` tells an interface whether
+    inputs fit, so that it can run native on the others. When several
+    specializations fit, the one with the fewest symbolic sizes runs, and of
+    those the first in the manifest (the recipe's order).
 
     Calls go through the custom ops wherever something observes them
     (torch.compile, export, fake tensors, dispatch modes, tensor subclasses);
@@ -726,7 +735,8 @@ class FrozenRegion:
             self.specializations, key=lambda s: _num_symbols(self.specializations[s])
         )
         self._target_checked = False
-        self._specialization_cache: dict[tuple[Any, ...], str] = {}
+        # Call layout -> the specialization that runs it, or None if none fits.
+        self._specialization_cache: dict[tuple[Any, ...], str | None] = {}
 
     def numerics(self, specialization: str) -> "Numerics":
         """The numerics ``specialization`` declares, for every input it can
@@ -760,36 +770,56 @@ class FrozenRegion:
 
     def specialization(self, args: Sequence[Any], **kwargs: Any) -> str:
         """Name of the specialization that runs the function's arguments
-        ``args`` and ``kwargs``; raises if none fits.
+        ``args`` and ``kwargs``; raises if none fits."""
+        spec = self._lookup(args, kwargs)
+        if spec is not None:
+            return spec
+        # Raises, saying why nothing fits.
+        return self._fitting(args, kwargs, first_only=True, strict=True)[0]
+
+    def covers(self, args: Sequence[Any], **kwargs: Any) -> bool:
+        """Whether a specialization runs ``args`` and ``kwargs`` (the test
+        ``specialization`` runs): an interface runs native on inputs it
+        doesn't cover. Scalar arguments no specialization was compiled with
+        raise ``ValueError`` unless ``SCALAR_MISMATCH_FALLS_BACK``, as does a
+        package with no generated specializations."""
+        return self._lookup(args, kwargs) is not None
+
+    def _lookup(self, args: Sequence[Any], kwargs: dict[str, Any]) -> str | None:
+        """The specialization ``specialization`` picks, or None if none fits.
 
         Remembers the answer for each call layout (``_call_key``), so
         matching patterns and checking guards runs once per layout. Not while
         compiling: there sizes and scalars may be symbolic, and Dynamo traces
         the matching itself.
         """
-        if torch.compiler.is_compiling():
-            return self._find_specialization(args, kwargs)
-        key = _call_key(args, kwargs)
-        spec = self._specialization_cache.get(key)
-        if spec is None:
-            spec = self._find_specialization(args, kwargs)
+        key = None if torch.compiler.is_compiling() else _call_key(args, kwargs)
+        if key is not None and key in self._specialization_cache:
+            return self._specialization_cache[key]
+        fitting = self._fitting(args, kwargs, first_only=True, strict=False)
+        spec = fitting[0] if fitting else None
+        if key is not None:
             if len(self._specialization_cache) >= _MAX_CACHED_CALLS:
                 del self._specialization_cache[next(iter(self._specialization_cache))]
             self._specialization_cache[key] = spec
         return spec
 
-    def _find_specialization(self, args: Sequence[Any], kwargs: dict[str, Any]) -> str:
-        return self._fitting(args, kwargs, first_only=True)[0]
-
     def fitting_specializations(self, args: Sequence[Any], **kwargs: Any) -> list[str]:
         """Names of every specialization that can run ``args`` and ``kwargs``
         (scalars, input layouts and guards fit), the one ``specialization``
         picks first; raises if none fits."""
-        return self._fitting(args, kwargs, first_only=False)
+        return self._fitting(args, kwargs, first_only=False, strict=True)
 
     def _fitting(
-        self, args: Sequence[Any], kwargs: dict[str, Any], *, first_only: bool
+        self,
+        args: Sequence[Any],
+        kwargs: dict[str, Any],
+        *,
+        first_only: bool,
+        strict: bool,
     ) -> list[str]:
+        """The fitting specializations; if none fits, ``strict`` raises
+        saying why, and otherwise returns []."""
         if not self.specializations:
             raise ValueError(
                 f"{self.package} has no generated specializations; run {_GENERATE}."
@@ -801,6 +831,8 @@ class FrozenRegion:
             if _same_scalars(self.specializations[spec].SCALARS, scalars)
         ]
         if not search_order:
+            if not strict and SCALAR_MISMATCH_FALLS_BACK:
+                return []
             compiled = list(
                 dict.fromkeys(
                     repr(self.specializations[s].SCALARS) for s in self._search_order
@@ -827,7 +859,7 @@ class FrozenRegion:
             fitting.append(spec)
             if first_only:
                 break
-        if fitting:
+        if fitting or not strict:
             return fitting
         found = [
             (tuple(t.shape), tuple(t.stride()), t.storage_offset(), t.dtype)

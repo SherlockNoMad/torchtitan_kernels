@@ -12,8 +12,11 @@ One module per op. Each defines:
 - `<op>(..., backend=...)` -- runs forward and backward on that backend. It
   raises `ValueError` for an unknown backend, for a mode the backend doesn't
   support (deterministic, batch invariant), and for inputs the backend doesn't
-  support. It never falls back to another backend. `native` runs in every
-  mode: it is torchtitan's own eager code.
+  support, unless it runs native on those (the `triton` backends, and an
+  `inductor_triton` backend that checks `REGION.covers`; only one whose
+  numerics native keeps, bitwise or not batch invariant, may). It never falls
+  back to another backend. `native` runs in every mode: it is torchtitan's own
+  eager code.
 
 An op starts with `native` only: its interface and tests come first, and
 generated or hand-written backends are added to it later.

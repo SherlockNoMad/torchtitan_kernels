@@ -106,7 +106,10 @@ and passes them to the kernels at launch. Each specialization records the
 size and stride pattern its inputs must match, with symbols and expressions
 such as `s50 * s77`. At a call, the runtime picks the specialization whose
 pattern fits (fewest symbols first, then the first listed) and raises
-`ValueError` if none does.
+`ValueError` if none does. `REGION.covers(args)` answers the same question
+without raising, so that an interface can run native on inputs no
+specialization fits; only a backend whose numerics native keeps (bitwise, or
+not batch invariant) may, which the op's contract tests check.
 
 Symbolic sizes must be at least 2, as Inductor assumes, and must satisfy the
 guards the compile recorded, which the runtime checks at each call (for

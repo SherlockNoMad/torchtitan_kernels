@@ -80,18 +80,20 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
 
         return inspect.unwrap(Qwen35Attention._apply_output_gate)
 
-    def unsupported_inputs(self, backend):
-        primals, _ = self.make_inputs((64, 4, 64, "packed"))
+    def uncovered_inputs(self, backend):
+        primals, tangents = self.make_inputs((64, 4, 64, "packed"))
         out_HTV = torch.randn(4, 64, 64, device="cuda", dtype=torch.bfloat16)
+        out_HTV.requires_grad_(True)
         return [
-            self.make_inputs((64, 4, 64, "packed"), dtype=torch.float16)[0],
-            [out_HTV.transpose(0, 1), primals[1]],  # head-major out, packed gate
+            self.make_inputs((64, 4, 64, "packed"), dtype=torch.float16),
+            # Head-major out, packed gate.
+            ([out_HTV.transpose(0, 1), primals[1]], tangents),
             # Both contiguous: no model passes this layout (Qwen3.5's gate is
             # packed, QSA's output head-major).
-            [p.contiguous() for p in primals],
+            ([p.contiguous() for p in primals], tangents),
             # Inductor compiles each symbolic size as >= 2.
-            self.make_inputs((1, 4, 64, "packed"))[0],
-            self.make_inputs((64, 1, 64, "packed"))[0],
+            self.make_inputs((1, 4, 64, "packed")),
+            self.make_inputs((64, 1, 64, "packed")),
         ]
 
     @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")

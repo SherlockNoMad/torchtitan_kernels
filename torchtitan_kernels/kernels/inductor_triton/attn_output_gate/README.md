@@ -22,8 +22,8 @@ elements or more:
 | `bf16_qsa` | head-major (`[H, T, V]` transposed) | contiguous | Qwen3.8 Flash Next, Qwen4-MoE |
 
 Other dtypes or layouts (such as both contiguous, which no model passes), and
-`T < 2` or `H < 2` (Inductor compiles a symbolic size as at least 2), raise
-`ValueError`.
+`T < 2` or `H < 2` (Inductor compiles a symbolic size as at least 2), run
+native, which the backend is bitwise with.
 
 ## Numerics
 
