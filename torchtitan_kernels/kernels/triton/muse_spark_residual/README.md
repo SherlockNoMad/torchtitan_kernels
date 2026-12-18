@@ -69,9 +69,9 @@ every use at 4096 tokens.
 `python benchmarks/bench.py muse_spark_residual` on GB300, microseconds at 16k
 tokens:
 
-| Model | D | native fwd / bwd | torch.compile fwd / bwd | inductor_triton fwd / bwd | triton fwd / bwd |
-|---|---|---|---|---|---|
-| Muse Spark 816B-A42B | 8192 | 1004.3 / 1430.5 | 193.1 / 411.2 | 193.5 / 411.4 | 195.4 / 337.6 |
+| Model | D | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
+|---|---|---|---|---|
+| Muse Spark 816B-A42B | 8192 | 1004.3 / 1430.5 | 193.1 / 411.2 | 195.4 / 337.6 |
 
 At 4k to 256k tokens:
 - forward: 4.8x to 5.3x native's speed (geomean 5.12x), and 1.01x

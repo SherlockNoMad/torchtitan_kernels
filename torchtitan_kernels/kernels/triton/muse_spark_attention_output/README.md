@@ -76,11 +76,11 @@ cases and every model at 4096 tokens.
 `python benchmarks/bench.py muse_spark_attention_output` on GB300,
 microseconds at 16k tokens:
 
-| Model | Dims | native fwd / bwd | torch.compile fwd / bwd | inductor_triton fwd / bwd | triton fwd / bwd |
-|---|---|---|---|---|---|
-| Muse Spark 816B-A42B | N=128 H=64 | 303.9 / 476.1 | 140.1 / 211.8 | 146.2 / 199.1 | 131.9 / 199.5 |
-| Muse Spark 816B-A42B (TP4) | N=32 H=64 | 87.2 / 133.1 | 47.4 / 60.2 | 43.8 / 56.9 | 39.7 / 57.4 |
-| Muse Spark 816B-A42B (TP8) | N=16 H=64 | 47.9 / 76.2 | 25.4 / 34.4 | 25.5 / 33.4 | 23.7 / 33.4 |
+| Model | Dims | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
+|---|---|---|---|---|
+| Muse Spark 816B-A42B | N=128 H=64 | 303.9 / 476.1 | 140.1 / 211.8 | 131.9 / 199.5 |
+| Muse Spark 816B-A42B (TP4) | N=32 H=64 | 87.2 / 133.1 | 47.4 / 60.2 | 39.7 / 57.4 |
+| Muse Spark 816B-A42B (TP8) | N=16 H=64 | 47.9 / 76.2 | 25.4 / 34.4 | 23.7 / 33.4 |
 
 Over every model at 4k to 256k tokens:
 - forward: 1.58x to 2.35x native's speed (geomean 2.13x), 0.92x

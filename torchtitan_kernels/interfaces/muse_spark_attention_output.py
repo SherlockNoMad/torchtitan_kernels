@@ -22,8 +22,6 @@ the fixed dims of each model that runs the op.
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
       Default.
-    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
-      frozen (``kernels/inductor_triton/muse_spark_attention_output``).
     - TRITON: hand-written Triton kernels
       (``kernels/triton/muse_spark_attention_output``) that norm in the order
       of native's RMSNorm, torch's fused CuTe-DSL kernel (``torch._native``),
@@ -39,9 +37,6 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
-from torchtitan_kernels.kernels.inductor_triton.muse_spark_attention_output import (
-    REGION as _INDUCTOR_TRITON_REGION,
-)
 from torchtitan_kernels.kernels.triton.muse_spark_attention_output import (
     covers as _triton_covers,
     muse_spark_attention_output as _triton_muse_spark_attention_output,
@@ -57,7 +52,6 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
-    INDUCTOR_TRITON = "inductor_triton"
     TRITON = "triton"
 
 
@@ -66,10 +60,6 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
-    ),
-    # The norm's mean square adds in Inductor's order; each head alone.
-    Backend.INDUCTOR_TRITON.value: Numerics(
-        is_deterministic=True, is_bitwise=False, is_batch_invariant=True
     ),
     # Bitwise on the target above; each head alone.
     Backend.TRITON.value: Numerics(
@@ -114,8 +104,7 @@ def muse_spark_attention_output(
         output_gate_TO: The output gate logits, ``[T, N * H]``, or ``None``
             for no gate.
         norm_eps: The output RMSNorm's epsilon.
-        backend: ``"native"``, ``"inductor_triton"`` (``norm_eps=1e-5``
-            only) or ``"triton"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         ``rms_norm(output_TNH).reshape(T, N * H) * sigmoid(output_gate_TO)``,
@@ -133,17 +122,12 @@ def muse_spark_attention_output(
             output_TNH, output_gate_TO, norm_eps=norm_eps
         )
     _NUMERICS[backend].check()
-    if backend == Backend.TRITON.value:
-        if not _triton_covers(output_TNH, output_gate_TO):
-            # Inputs the kernels don't take: native, which is bitwise with
-            # itself.
-            return native_muse_spark_attention_output(
-                output_TNH, output_gate_TO, norm_eps=norm_eps
-            )
-        return _triton_muse_spark_attention_output(
+    if not _triton_covers(output_TNH, output_gate_TO):
+        # Inputs the kernels don't take: native, which is bitwise with
+        # itself.
+        return native_muse_spark_attention_output(
             output_TNH, output_gate_TO, norm_eps=norm_eps
         )
-    (output_TO,) = _INDUCTOR_TRITON_REGION(
+    return _triton_muse_spark_attention_output(
         output_TNH, output_gate_TO, norm_eps=norm_eps
     )
-    return output_TO

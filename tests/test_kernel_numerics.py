@@ -6,24 +6,21 @@
 
 """Per-kernel numerics: ``Numerics.includes``, ``FrozenRegion.numerics``, and
 the contract's checks of a recipe's ``SPECIALIZATION_NUMERICS``, on
-residual_sum_and_offset_rmsnorm (no op declares any yet)."""
+mse_loss (no op declares any yet)."""
 
 import dataclasses
 import unittest
 from unittest import mock
 
 # The module, not the class: pytest would collect the class here too.
-import test_residual_sum_and_offset_rmsnorm as op_tests
-from torchtitan_kernels.interfaces import residual_sum_and_offset_rmsnorm as op
+import test_mse_loss as op_tests
+from torchtitan_kernels.interfaces import mse_loss as op
 from torchtitan_kernels.interfaces.numerics import Numerics
-from torchtitan_kernels.kernels.inductor_triton.residual_sum_and_offset_rmsnorm import (
-    recipe,
-    REGION,
-)
+from torchtitan_kernels.kernels.inductor_triton.mse_loss import recipe, REGION
 
-BACKEND = op.get_numerics("inductor_triton")  # deterministic, batch invariant
-# Pinned to D = 4096; test cases run it.
-KERNEL = "bf16_4096"
+BACKEND = op.get_numerics("inductor_triton")  # deterministic
+# 256-pixel images with 64 channels; test cases run it.
+KERNEL = "bf16"
 
 
 def _own(numerics):
@@ -36,7 +33,7 @@ def _contract(test, numerics):
     """Run one contract test with ``KERNEL`` declaring ``numerics``."""
     result = unittest.TestResult()
     with _own(numerics):
-        op_tests.TestResidualSumAndOffsetRMSNorm(test).run(result)
+        op_tests.TestMseLoss(test).run(result)
     return result
 
 
@@ -54,7 +51,7 @@ class TestKernelNumerics(unittest.TestCase):
         own = dataclasses.replace(BACKEND, is_bitwise=True)
         with _own(own):
             self.assertEqual(REGION.numerics(KERNEL), own)
-            self.assertEqual(REGION.numerics("bf16"), BACKEND)
+            self.assertEqual(REGION.numerics("bf16_any_shape"), BACKEND)
         with self.assertRaises(ValueError):
             REGION.numerics("no_such_kernel")
 
@@ -67,7 +64,7 @@ class TestKernelNumerics(unittest.TestCase):
         self.assertFalse(_contract("test_kernel_numerics", BACKEND).wasSuccessful())
 
     def test_contract_checks_kernel_claims(self):
-        # The kernel adds in Inductor's order, not ATen's: declared bitwise,
+        # The kernel sums in Inductor's order, not ATen's: declared bitwise,
         # the bitwise check runs it and fails.
         more = dataclasses.replace(BACKEND, is_bitwise=True)
         self.assertFalse(_contract("test_bitwise_with_native", more).wasSuccessful())

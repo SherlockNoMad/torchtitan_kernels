@@ -15,9 +15,6 @@ import torch
 
 from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import muse_spark_input_scaled_rmsnorm as op
-from torchtitan_kernels.kernels.inductor_triton.muse_spark_input_scaled_rmsnorm import (
-    REGION,
-)
 
 # (num_tokens, dims): every use's dims at a few token counts.
 CASES = [(t, dims) for dims in op.MODEL_DIMS.values() for t in (256, 129, 2)]
@@ -28,7 +25,6 @@ class TestMuseSparkInputScaledRMSNorm(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_muse_spark_input_scaled_rmsnorm)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
-    REGION = REGION
     CASES = CASES
     NON_TOKEN_PRIMALS = (1,)  # weight_D
 
@@ -44,17 +40,6 @@ class TestMuseSparkInputScaledRMSNorm(OpContract, unittest.TestCase):
 
     def scalars(self, case):
         return {"gain_center": 1.0, "eps": 1e-8}  # both uses in Muse Spark 816B-A42B
-
-    def unsupported_inputs(self, backend):
-        x_TD, weight_D = self.make_inputs(CASES[0])[0]
-        unsupported = [
-            [x_TD.float(), weight_D.float()],
-            [x_TD.t().contiguous().t(), weight_D],  # column-major
-        ]
-        if backend == "triton":  # runs native on inputs its kernels don't take
-            return []
-        # Inductor compiles each symbolic size as >= 2.
-        return unsupported + [[x_TD[:1], weight_D]]
 
     def test_triton_falls_back_to_native(self):
         # The model shapes run the kernels; inputs they don't take run native,
@@ -94,33 +79,6 @@ class TestMuseSparkInputScaledRMSNorm(OpContract, unittest.TestCase):
                 self.assert_bitwise(
                     got, forward_backward(native, primals, tangents, **kw)
                 )
-
-    def test_int64_indexing(self):
-        # Shapes only: meta tensors. From 2^31 / D rows the [T, D] tensors
-        # span 2^31 elements, past the int32 guards.
-        kw = dict(device="meta", dtype=torch.bfloat16)
-        for dims in op.MODEL_DIMS.values():
-            x_TD = torch.empty(2**31 // dims["D"], dims["D"], **kw)
-            weight_D = torch.empty(dims["D"], **kw)
-            with self.subTest(dims=dims):
-                spec = REGION.specialization([x_TD, weight_D], **self.scalars(None))
-                self.assertEqual(spec, f"bf16_{dims['D']}_int64_indexing")
-
-    def test_inductor_triton_close_to_native(self):
-        # Not bitwise: Inductor's sums (each row's mean over D, the weight
-        # gradient over rows) add in their own order. Each result agrees to a
-        # bf16 ulp, or to fp32 rounding relative to its largest entry.
-        for case in self.CASES:
-            with self.subTest(case=case):
-                primals, tangents = self.make_inputs(case)
-                kw = self.scalars(case)
-                got = forward_backward(
-                    self._op, primals, tangents, backend="inductor_triton", **kw
-                )
-                want = forward_backward(self.NATIVE, primals, tangents, **kw)
-                for g, w in zip(got, want, strict=True):
-                    atol = 1e-5 * w.abs().max().item()
-                    torch.testing.assert_close(g, w, rtol=2**-7, atol=atol)
 
     def torchtitan_reference(self):
         from torchtitan.models.muse_spark.model import MuseSparkRMSNormWithInputScale
