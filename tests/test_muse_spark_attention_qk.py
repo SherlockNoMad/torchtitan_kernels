@@ -12,7 +12,7 @@ import unittest
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from rope_inputs import complex_cache, MAX_CONTEXT_LENGTH, packed_positions
 from torchtitan_kernels.interfaces import muse_spark_attention_qk as op
 
@@ -66,6 +66,29 @@ class TestMuseSparkAttentionQK(OpContract, unittest.TestCase):
             torch.randn(num_tokens, num_kv_heads, head_dim, **kw),
         ]
         return [qkv_TC, packed_positions(num_tokens), cache_PF], tangents
+
+    def unsupported_inputs(self, backend):
+        # CASES[0] is a RoPE layer: (qkv_TC, positions_T, cache_PF).
+        qkv_TC, positions_T, cache_PF = self.make_inputs(CASES[0])[0]
+        return [
+            [qkv_TC.float(), positions_T, cache_PF],
+            [qkv_TC.t().contiguous().t(), positions_T, cache_PF],  # column-major
+            [qkv_TC, positions_T.int(), cache_PF],
+            [qkv_TC, positions_T, cache_PF[:, :-1].contiguous()],  # not H / 2 pairs
+            # The kernels take no cache gradient.
+            [qkv_TC, positions_T, cache_PF.detach().requires_grad_(True)],
+        ]
+
+    def test_triton_without_positions(self):
+        # RoPE without positions rotates token t by the cache's row t.
+        case = (129, op.MODEL_DIMS["Muse Spark 816B-A42B (TP8)"], "sliding_window")
+        (qkv_TC, _, cache_PF), tangents = self.make_inputs(case)
+        primals = [qkv_TC, None, cache_PF]
+        kw = self.scalars(case)
+        self.assert_bitwise(
+            forward_backward(self._op, primals, tangents, backend="triton", **kw),
+            forward_backward(self.NATIVE, primals, tangents, **kw),
+        )
 
     def scalars(self, case):
         _, dims, layer = case
