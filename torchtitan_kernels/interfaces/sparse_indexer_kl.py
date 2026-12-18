@@ -28,6 +28,13 @@ compress_ratio``.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - TRITON: hand-written Triton kernels (``kernels/triton/sparse_indexer_kl``)
+      that add each row's log_softmax sums in the order of native's softmax
+      kernels and sum the loss with native's sum, for K in 512, 1024 and
+      2048. Bitwise with native on GB300 (sm_103) with torch
+      2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
+      change native's order. Nothing checks the target at run time. Inputs
+      the kernels don't take (a microbatch's smaller K) run native.
 """
 
 import enum
@@ -35,6 +42,10 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.sparse_indexer_kl import (
+    covers as _triton_covers,
+    sparse_indexer_kl as _triton_sparse_indexer_kl,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -46,6 +57,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -53,6 +65,10 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     # The loss sums over tokens, so it is not batch invariant.
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
@@ -102,7 +118,7 @@ def sparse_indexer_kl(
         logits_TK: The indexer scores, ``[T, K]`` fp32, -inf in unusable slots.
         slot_valid_TK: True for a usable, non-padding slot, ``[T, K]`` bool.
         mass_weighted: Weight the KL by ``p_TK`` instead of ``t_TK``.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         The summed KL, a fp32 scalar, forward and backward, with the numerics
@@ -114,6 +130,17 @@ def sparse_indexer_kl(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_sparse_indexer_kl(
+    if backend == Backend.NATIVE.value:
+        return native_sparse_indexer_kl(
+            p_TK, t_TK, logits_TK, slot_valid_TK, mass_weighted=mass_weighted
+        )
+    _NUMERICS[backend].check()
+    if not _triton_covers(p_TK, t_TK, logits_TK, slot_valid_TK):
+        # Inputs the kernels don't take, such as a microbatch's smaller K:
+        # native, which is bitwise with itself.
+        return native_sparse_indexer_kl(
+            p_TK, t_TK, logits_TK, slot_valid_TK, mass_weighted=mass_weighted
+        )
+    return _triton_sparse_indexer_kl(
         p_TK, t_TK, logits_TK, slot_valid_TK, mass_weighted=mass_weighted
     )
