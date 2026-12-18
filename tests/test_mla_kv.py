@@ -11,7 +11,7 @@ import unittest
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import mla_kv as op
 from torchtitan_kernels.kernels.inductor_triton.mla_kv import REGION
 
@@ -32,6 +32,20 @@ class TestMLAKV(OpContract, unittest.TestCase):
 
     def model_case(self, model, dims, num_tokens):
         return (num_tokens, model, dims)
+
+    def slice_tokens(self, tensors, k):
+        # Copies with the same strides and storage offset: a k-token batch of
+        # Kimi K3 also passes k_shared_TR as the last R columns of wider rows,
+        # which a dense copy loses.
+        copies = []
+        for t in tensors:
+            if isinstance(t, torch.Tensor):
+                t = t[:k]
+                end = sum((n - 1) * s for n, s in zip(t.shape, t.stride())) + 1
+                buffer = t.new_empty(t.storage_offset() + end)
+                t = buffer.as_strided(t.shape, t.stride(), t.storage_offset()).copy_(t)
+            copies.append(t)
+        return copies
 
     def make_inputs(self, case, seed=0):
         num_tokens, name, dims = case
@@ -92,21 +106,54 @@ class TestMLAKV(OpContract, unittest.TestCase):
         # Shapes only: meta tensors. A tensor of 2^31 elements or more runs
         # the int64-indexed specialization, up to 1M tokens and beyond.
         kw = dict(device="meta", dtype=torch.bfloat16)
-        for num_tokens, num_heads, suffix in [
-            (2**12, 128, ""),
-            (2**16, 128, "_int64_indexing"),
-            (2**20, 16, "_int64_indexing"),
+        for num_tokens, num_heads, layout, suffix in [
+            (2**12, 128, "contiguous", ""),
+            (2**16, 128, "contiguous", "_int64_indexing"),
+            (2**20, 16, "contiguous", "_int64_indexing"),
+            (2**12, 96, "kv_lora_slice", ""),
+            (2**17, 96, "kv_lora_slice", "_int64_indexing"),
         ]:
             kv_THP = torch.empty(num_tokens, num_heads, 256, **kw)
-            for k_shared_TR, layout in [
-                (torch.empty(num_tokens, 64, **kw), "contiguous"),
-                (torch.empty(num_tokens, 576, **kw)[:, 512:], "kv_lora_slice"),
-            ]:
-                with self.subTest(num_tokens=num_tokens, layout=layout):
-                    self.assertEqual(
-                        REGION.specialization([kv_THP, k_shared_TR, 128]),
-                        f"bf16_{layout}{suffix}",
-                    )
+            if layout == "kv_lora_slice":
+                k_shared_TR = torch.empty(num_tokens, 576, **kw)[:, 512:]
+            else:
+                k_shared_TR = torch.empty(num_tokens, 64, **kw)
+            with self.subTest(num_tokens=num_tokens, layout=layout):
+                self.assertEqual(
+                    REGION.specialization([kv_THP, k_shared_TR, 128]),
+                    f"bf16_{layout}_h{num_heads}{suffix}",
+                )
+
+    def test_k_shared_grad_adds_heads_in_eager_order(self):
+        # k_shared_TR's gradient sums the keys' rope part over the heads. With
+        # random tangents, another order changes about 1 in 1e8 elements;
+        # here each element's heads hold +2^24 and -2^24 in equal numbers and
+        # +-1 otherwise, shuffled, so the order decides which +-1 terms an fp32
+        # sum near 2^24 absorbs, and most elements differ if it changes.
+        for name, dims in op.MODEL_DIMS.items():
+            with self.subTest(model=name):
+                primals, (tangent_k, tangent_v) = self.make_inputs((17, name, dims))
+                num_tokens, num_heads, width = tangent_k.shape
+                rope_dim = dims["R"]
+                g = torch.Generator(device="cuda").manual_seed(0)
+                kw = dict(device="cuda", generator=g)
+                quarter = num_heads // 4
+                values_TRH = torch.randint(
+                    0, 2, (num_tokens, rope_dim, num_heads), **kw
+                )
+                values_TRH = values_TRH.float() * 2 - 1
+                values_TRH[..., :quarter] = 2.0**24
+                values_TRH[..., quarter : 2 * quarter] = -(2.0**24)
+                order_TRH = torch.rand(values_TRH.shape, **kw).argsort(-1)
+                values_TRH = values_TRH.gather(-1, order_TRH)
+                tangent_k[..., width - rope_dim :] = values_TRH.transpose(1, 2)
+                tangents = [tangent_k, tangent_v]
+                got = forward_backward(
+                    op.mla_kv, primals, tangents, backend="inductor_triton"
+                )
+                self.assert_bitwise(
+                    got, forward_backward(self.NATIVE, primals, tangents)
+                )
 
     def torchtitan_reference(self):
         from torchtitan.models.common.attention.mla import materialize_mla_kv

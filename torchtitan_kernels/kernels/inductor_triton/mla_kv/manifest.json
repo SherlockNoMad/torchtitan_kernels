@@ -4,7 +4,9 @@
     "strict_pointwise": true,
     "triton.prefer_nd_tiling": true
   },
-  "decompositions": [],
+  "decompositions": [
+    "aten.sum.dim_IntList"
+  ],
   "target": {
     "gpu": "NVIDIA GB300",
     "compute_capability": [
@@ -15,25 +17,42 @@
     "torch": "2.17.0.dev20261215+cu132"
   },
   "specializations": {
-    "bf16_contiguous": {
-      "file": "generated/bf16_contiguous.py",
-      "sha256": "d7c8adf05bf605717d42d95e75ef34bd2c6e9a55079d81c0bd76e697bb16d1b2"
+    "bf16_contiguous_h16": {
+      "file": "generated/bf16_contiguous_h16.py",
+      "sha256": "30d5dc14278af057c26676b109b68c36c72e4c62be87beef7c18786f84366e86"
     },
-    "bf16_contiguous_int64_indexing": {
-      "file": "generated/bf16_contiguous_int64_indexing.py",
-      "sha256": "dbe51646dd8e834fa72f19bd98f3a3c0871a8a937d6a56cf5ca25f216dcf0c54",
+    "bf16_contiguous_h16_int64_indexing": {
+      "file": "generated/bf16_contiguous_h16_int64_indexing.py",
+      "sha256": "f7ed435a3429178b0597d2468e3bba8e1823ac40f0471b9fc5df530582e366da",
       "compile_case_sha256": "bfd8e7f1e4077290bd5c85b845359a0d075ba343a64f7f066ab90742eaea9609"
     },
-    "bf16_kv_lora_slice": {
-      "file": "generated/bf16_kv_lora_slice.py",
-      "sha256": "e2b156058eac277763cc47b03925d8019b479e6ffb116f27768275f191bf08ad",
-      "compile_case_sha256": "961bbf05b7c32599d58fcfb9943f5fa9827cc49b3c28010f09df08c5b05dd5a8"
+    "bf16_contiguous_h64": {
+      "file": "generated/bf16_contiguous_h64.py",
+      "sha256": "7196bceafacd687bd17018cf32fd326bffa80990a20ed1c8202dce8c305bf277"
     },
-    "bf16_kv_lora_slice_int64_indexing": {
-      "file": "generated/bf16_kv_lora_slice_int64_indexing.py",
-      "sha256": "cd987837be73edb89a2d4751d81cb4a87faeebe4f99d2ca1314e96ca2d0a5b61",
-      "compile_case_sha256": "fc7286344f77ad842458d265606cda446ad2e74f242049bb6b59bf4b0f33e502"
+    "bf16_contiguous_h64_int64_indexing": {
+      "file": "generated/bf16_contiguous_h64_int64_indexing.py",
+      "sha256": "c8bca6516e2647b4fcc0952e9da47850f332de3b807b0b8cf25d3215acee44cc",
+      "compile_case_sha256": "a94afa2a5a5ccc873e09d1d8c3d2aead789bc54f63edcd2dc98a7134b0d6976a"
+    },
+    "bf16_contiguous_h128": {
+      "file": "generated/bf16_contiguous_h128.py",
+      "sha256": "18848eeefce692a4a701a8817d9000c6990a13eec4c93a1a0a959db10ac58aeb"
+    },
+    "bf16_contiguous_h128_int64_indexing": {
+      "file": "generated/bf16_contiguous_h128_int64_indexing.py",
+      "sha256": "89a23a10dd70bc70b90c5a4174bba846f1850eae6193027b66eef706746e0ba1",
+      "compile_case_sha256": "6a155cec97943a402e814eb519f9e0fdd329e15f110275e4ed443f6ca6bf6d99"
+    },
+    "bf16_kv_lora_slice_h96": {
+      "file": "generated/bf16_kv_lora_slice_h96.py",
+      "sha256": "ffccaef0b248672dee97053e056542b3630728a0371bf89ac70d665db8357372"
+    },
+    "bf16_kv_lora_slice_h96_int64_indexing": {
+      "file": "generated/bf16_kv_lora_slice_h96_int64_indexing.py",
+      "sha256": "236b4efd7c1304d6eb5818f3498599e9a7fa0b202270f5e10a8a861eefe8bbb4",
+      "compile_case_sha256": "53a5afba11cceb1bdb737c472f0dc75c6a9924764b7537cb4bf7a37a99c53b24"
     }
   },
-  "tune_cases_sha256": "7c6d4d8fa1b1ce2982b7f48773aa5c261f0bde33e18c100d54d5f56b00e650af"
+  "tune_cases_sha256": "cd93c5efa736dc3df67475170ab1e7b0ac123d1a97e4b2e2b5dac54823dd1a20"
 }
