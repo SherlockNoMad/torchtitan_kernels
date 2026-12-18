@@ -50,6 +50,10 @@ class _TritonOpFunction(torch.autograd.Function):
         ctx.scalars = scalars
         ctx.num_primals = len(primals)
         ctx.save_for_backward(*primals, *results)
+        # Unused outputs' tangents arrive as None rather than as zeros autograd
+        # fills (a memset per call); backward zero-fills only the tangents the
+        # op's backward reads.
+        ctx.set_materialize_grads(False)
         outputs = tuple(results[: op.num_outputs])
         ctx.mark_non_differentiable(
             *(o for i, o in enumerate(outputs) if i not in op.tangents)
@@ -63,13 +67,17 @@ class _TritonOpFunction(torch.autograd.Function):
         primals, results = list(saved[: ctx.num_primals]), list(
             saved[ctx.num_primals :]
         )
+        # The tangents of the outputs that take a gradient (``tangents``); one
+        # whose output didn't reach the loss is None, and reads as zeros.
+        tangents = [
+            torch.zeros_like(results[i]) if tangents[i] is None else tangents[i]
+            for i in op.tangents
+        ]
         backward = (
             op._backward_impl
             if plain_eager((*primals, *results, *tangents))
             else op.backward_op
         )
-        # The tangents of the outputs that take a gradient (``tangents``).
-        tangents = [tangents[i] for i in op.tangents]
         grads = backward(primals, results, tangents, **ctx.scalars)
 
         def grad(g: int | tuple[str, int] | None) -> torch.Tensor | None:
