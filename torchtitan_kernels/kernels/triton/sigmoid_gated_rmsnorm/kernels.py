@@ -162,28 +162,22 @@ def _backward_kernel(X, G, W, DY, RSTD, DX, DG, PART, M, NPROG):
 _LAUNCH = dict(enable_fp_fusion=False)
 
 
-def check_inputs(x_THV, gate_THV, weight_V):
-    """Raise ``ValueError`` for inputs these kernels don't take."""
-    if x_THV.dtype != torch.bfloat16 or gate_THV.dtype != torch.bfloat16:
-        raise ValueError(
-            f"triton sigmoid_gated_rmsnorm takes bf16 x and gate, got "
-            f"{x_THV.dtype} and {gate_THV.dtype}"
-        )
-    if weight_V.dtype not in (torch.bfloat16, torch.float32):
-        raise ValueError(
-            f"triton sigmoid_gated_rmsnorm takes a bf16 or fp32 weight, got "
-            f"{weight_V.dtype}"
-        )
-    if x_THV.shape != gate_THV.shape or x_THV.shape[-1] != V:
-        raise ValueError(
-            f"triton sigmoid_gated_rmsnorm takes x and gate of one shape with "
-            f"V = {V}, got {tuple(x_THV.shape)} and {tuple(gate_THV.shape)}"
-        )
-    if tuple(weight_V.shape) != (V,):
-        raise ValueError(
-            f"triton sigmoid_gated_rmsnorm takes a [{V}] weight, got "
-            f"{tuple(weight_V.shape)}"
-        )
+def covers(x_THV, gate_THV, weight_V) -> bool:
+    """Whether these kernels take the inputs: bf16 x and gate of one shape
+    [T, H, 128] with at least one row, x contiguous, and
+    a bf16 or fp32 weight [128]. Native's bits for other x layouts aren't
+    checked."""
+    return (
+        x_THV.dtype == torch.bfloat16
+        and gate_THV.dtype == torch.bfloat16
+        and weight_V.dtype in (torch.bfloat16, torch.float32)
+        and x_THV.dim() == 3
+        and x_THV.shape == gate_THV.shape
+        and x_THV.shape[-1] == V
+        and tuple(weight_V.shape) == (V,)
+        and x_THV.numel() > 0
+        and x_THV.is_contiguous()
+    )
 
 
 def forward(x_THV, gate_THV, weight_V, *, eps):
