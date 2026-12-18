@@ -18,6 +18,13 @@ per distinct production vocabulary size.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - TRITON: hand-written Triton kernels (``kernels/triton/cross_entropy_loss``)
+      that add each row's softmax sum in the order of native's log_softmax
+      and sum the loss with native's nll_loss. Bitwise with native on GB300
+      (sm_103) with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other
+      builds or GPUs can change native's order. Nothing checks the target at
+      run time. Inputs the kernels don't take (V < 16384, fp16 logits) run
+      native.
 """
 
 import enum
@@ -25,6 +32,10 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.cross_entropy_loss import (
+    covers as _triton_covers,
+    cross_entropy_loss as _triton_cross_entropy_loss,
+)
 
 # Labels the loss skips: PyTorch's default ignore index, as in torchtitan.
 IGNORE_INDEX = -100
@@ -55,6 +66,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -62,6 +74,10 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     # The loss sums over tokens, so it is not batch invariant.
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
@@ -93,7 +109,7 @@ def cross_entropy_loss(
         pred_TV: The logits, ``[T, V]`` (bf16, or fp32 for models whose LM head
             returns fp32).
         labels_T: The target ids, ``[T]`` int64; ``IGNORE_INDEX`` skips a token.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         The summed cross-entropy, a fp32 scalar, forward and backward, with the
@@ -105,4 +121,11 @@ def cross_entropy_loss(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_cross_entropy_loss(pred_TV, labels_T)
+    if backend == Backend.NATIVE.value:
+        return native_cross_entropy_loss(pred_TV, labels_T)
+    _NUMERICS[backend].check()
+    if not _triton_covers(pred_TV, labels_T):
+        # Inputs the kernels don't take (no model's): native, which is
+        # bitwise with itself.
+        return native_cross_entropy_loss(pred_TV, labels_T)
+    return _triton_cross_entropy_loss(pred_TV, labels_T, ignore_index=IGNORE_INDEX)
