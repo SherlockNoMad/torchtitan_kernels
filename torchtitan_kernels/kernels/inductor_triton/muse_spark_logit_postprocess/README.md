@@ -26,8 +26,7 @@ vocab shard:
 
 | Name | `logits_TV` | Used by |
 |---|---|---|
-| `fp32` | contiguous fp32 `[T, V]`, under 2^31 elements | Muse Spark 816B-A42B up to 10k tokens per rank (TP4: 42k, TP8: 85k) |
-| `fp32_int64_indexing` | the same, larger (int64 indexing); compiled at 10630 tokens and V = 202048, just past 2^31 elements | the rest |
+| `fp32` | contiguous fp32 `[T, V]`, any size (int64 indexing, `avoid_32bit_indexing_guards`) | Muse Spark 816B-A42B (past 2^31 elements from 10k rows per loss chunk; TP4: 42k, TP8: 85k) |
 
 Other dtypes or layouts, and `T < 2` or `V < 2` (Inductor compiles a symbolic
 size as at least 2), raise `ValueError`.

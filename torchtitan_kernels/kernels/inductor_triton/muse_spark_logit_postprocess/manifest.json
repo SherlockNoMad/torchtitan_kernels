@@ -2,7 +2,8 @@
   "reference": "torchtitan_kernels.interfaces.muse_spark_logit_postprocess.native_muse_spark_logit_postprocess",
   "inductor_config": {
     "strict_pointwise": true,
-    "triton.prefer_nd_tiling": true
+    "triton.prefer_nd_tiling": true,
+    "avoid_32bit_indexing_guards": true
   },
   "decompositions": [],
   "target": {
@@ -17,12 +18,7 @@
   "specializations": {
     "fp32": {
       "file": "generated/fp32.py",
-      "sha256": "2a76fd7ad8449d3cce2c2e3af2000b51b704051bcdf058fbd09761f2985251ea"
-    },
-    "fp32_int64_indexing": {
-      "file": "generated/fp32_int64_indexing.py",
-      "sha256": "2e275be8a5e9a52f7b50e05b9e8d318264448699fe31eeefd7950747e41f965d",
-      "compile_case_sha256": "c91750a004970419aae78949db7e219e1541068a1943d69136bf60cde885dbc6"
+      "sha256": "a0347edfe8d7dadf9d0a10eb163338ff34c6ada06dac2865da395df74fc22829"
     }
   },
   "tune_cases_sha256": "4483dab3e4ff43d394045aa84ca0de1891bcfcadda7c476f15a3e0ffa6382266"
