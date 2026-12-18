@@ -32,7 +32,8 @@ rows of `grad * x_hat` for the weight. These kernels:
   products are never stored.
 
 Every op rounds as native's does: no fma contraction, libdevice's `rsqrt` (as
-ATen's), the mean as a multiply by ATen's fp32 mean factor and the mean's
+ATen's, compiled without flushing denormals: with `eps = 0` a row below about
+1e-19 has a denormal mean, whose rsqrt native keeps finite), the mean as a multiply by ATen's fp32 mean factor and the mean's
 backward by `fl(1 / D)` (ATen divides by a scalar with its reciprocal). The
 row sums follow ATen's order from the shared `kernels/triton/row_sum_order.py`
 (32 lanes per row, or 512 for D > 8160, 4 accumulators per lane, halving

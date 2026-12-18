@@ -43,7 +43,8 @@ These kernels:
   (the same order) with a software-pipelined launch.
 
 No op contracts into an fma (``enable_fp_fusion=False``); rsqrt is
-libdevice's, as ATen's.
+libdevice's, as ATen's, compiled without flushing denormals
+(``enable_reflect_ftz=False``).
 
 Validated environment: torch 2.17.0.dev20261215+cu132, NVIDIA GB300
 (sm_103, 152 SMs), Triton 3.9.0. Both sums' orders belong to ATen's
@@ -84,7 +85,10 @@ COLUMN_WARPS = 2
 # From this D the forward keeps x in L2 for its second read and streams the
 # output past it.
 _CACHE_HINTS_FROM = 2048
-_OPTIONS = dict(enable_fp_fusion=False)
+# No fma contraction, and libdevice's rsqrt without flushing denormals: with
+# eps = 0, a row below about 1e-19 has a denormal mean, whose rsqrt native
+# keeps finite.
+_OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 
 
 # (rows per program, warps, steps unrolled per loop iteration) of the forward
