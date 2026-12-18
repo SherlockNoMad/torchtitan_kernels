@@ -8,10 +8,11 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import microbatch_load_balance_local_stats as op
 
 # Each flavor's router: (top_k, score function).
@@ -62,6 +63,56 @@ class TestMicrobatchLoadBalanceLocalStats(OpContract, unittest.TestCase):
         # The counts take no gradient.
         grad_prob_sums_E = torch.randn(num_experts, device="cuda")
         return [scores_TE, routing_map_TE, padding_mask_T], [None, grad_prob_sums_E]
+
+    def unsupported_inputs(self, backend):
+        return []  # the triton backend runs native on inputs its kernels don't take
+
+    def test_triton_falls_back_to_native(self):
+        # The model shapes run the kernels; inputs they don't take run native,
+        # through the triton backend too.
+        (scores_TE, routing_map_TE, padding_mask_T), tangents = self.make_inputs(
+            (256, "DeepSeek-V3 671B", True)
+        )
+        native = op.native_microbatch_load_balance_local_stats
+        num_tokens, num_experts = scores_TE.shape
+        # The same values one fp32 past a 16-byte boundary: native's vector
+        # loads shift there.
+        unaligned_TE = torch.empty(
+            num_tokens * num_experts + 1, device="cuda", dtype=scores_TE.dtype
+        )[1:].view(num_tokens, num_experts)
+        unaligned_TE.copy_(scores_TE.detach())
+        for name, primals, uses_native in [
+            ("model case", [scores_TE, routing_map_TE, padding_mask_T], False),
+            ("no padding", [scores_TE, routing_map_TE, None], False),
+            (
+                "E no model uses",
+                [scores_TE[:, :96], routing_map_TE[:, :96], padding_mask_T],
+                True,
+            ),
+            (
+                "bf16 scores",
+                [scores_TE.bfloat16(), routing_map_TE, padding_mask_T],
+                True,
+            ),
+            (
+                "scores [E, T] in memory",
+                [scores_TE.t().contiguous().t(), routing_map_TE, padding_mask_T],
+                True,
+            ),
+            (
+                "unaligned scores",
+                [unaligned_TE.requires_grad_(True), routing_map_TE, padding_mask_T],
+                True,
+            ),
+        ]:
+            num_experts = primals[0].shape[1]
+            grads = [None, tangents[1][:num_experts].to(primals[0].dtype)]
+            with self.subTest(name), mock.patch.object(
+                op, "native_microbatch_load_balance_local_stats", wraps=native
+            ) as spy:
+                got = forward_backward(self._op, primals, grads, backend="triton")
+                self.assertEqual(spy.called, uses_native)
+                self.assert_bitwise(got, forward_backward(native, primals, grads))
 
     def torchtitan_reference(self):
         from torchtitan.models.common.moe.moe import (
