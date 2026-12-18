@@ -21,7 +21,14 @@ NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 # strict_pointwise makes Inductor round and compute as CUDA eager does (bf16
 # rounding between ops). Inductor keeps its bounds checks on the positions
 # (assert_indirect_indexing), as eager indexing does.
-INDUCTOR_CONFIG = {"strict_pointwise": True, "triton.prefer_nd_tiling": True}
+# avoid_32bit_indexing_guards indexes with int64 wherever a size can't be
+# proven to fit in int32, so each specialization runs every size (AGENTS.md,
+# index width).
+INDUCTOR_CONFIG = {
+    "strict_pointwise": True,
+    "triton.prefer_nd_tiling": True,
+    "avoid_32bit_indexing_guards": True,
+}
 
 # Every flavor's MRoPE section (MRoPE.Config.mrope_section).
 MROPE_SECTION = (11, 11, 10)
@@ -54,16 +61,13 @@ def _case(
 # Every dim is symbolic (Inductor compiles a symbolic size as >= 2), except
 # the 3 of multimodal [T, 3] positions, so one specialization per positions
 # kind covers every token count, head count, head dim, rotary width and cache
-# length whose query and key span up to 2^31 - 1 elements, and one compiled
-# with the query at 2^31 (int64 indexing) covers the rest; its 4-head key
-# keeps int32 indexing, up to 2M tokens. A one-key-head copy
+# length, past 2^31 elements included (int64 indexing). A one-key-head copy
 # of each serves Qwen3.6 and Qwen3.8 at TP2 and TP4 (a size-1 dim is a
 # constant). Their sizes are the hints Inductor picks launch configs for.
 SPECIALIZATIONS = {
-    f"bf16_{positions}{heads}{suffix}": _case(t, 16, k, positions)
+    f"bf16_{positions}{heads}": _case(4096, 16, k, positions)
     for positions in POSITIONS
     for heads, k in (("", 4), ("_one_kv_head", 1))
-    for suffix, t in (("", 4096), ("_int64_indexing", 2**19))
 }
 SPECIALIZATION_STATIC_DIMS = {
     name: [(2, 1)] for name in SPECIALIZATIONS if "multimodal" in name

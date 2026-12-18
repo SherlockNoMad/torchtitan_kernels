@@ -2,7 +2,8 @@
   "reference": "torchtitan_kernels.interfaces.partial_rope.native_partial_rope",
   "inductor_config": {
     "strict_pointwise": true,
-    "triton.prefer_nd_tiling": true
+    "triton.prefer_nd_tiling": true,
+    "avoid_32bit_indexing_guards": true
   },
   "decompositions": [],
   "target": {
@@ -17,41 +18,21 @@
   "specializations": {
     "bf16_text": {
       "file": "generated/bf16_text.py",
-      "sha256": "4244b894bbdfcbe64e81e6a6f4261ef921002b167ea993da3265cce2d15b6fd2"
-    },
-    "bf16_text_int64_indexing": {
-      "file": "generated/bf16_text_int64_indexing.py",
-      "sha256": "34c92ba32f8c656bd137381c52861fc11441f5b70246c625575f4c396cb3e436",
-      "compile_case_sha256": "abb9e44426b9a17411f8c7128eb87516208f1315b8aa9c55583a178751cfb1ac"
+      "sha256": "bdde67603b2b4b20e91d07bc9b317844783387eab05a1b3746c8a329adb91d28"
     },
     "bf16_text_one_kv_head": {
       "file": "generated/bf16_text_one_kv_head.py",
-      "sha256": "9f92f14c66d4bd2b76b1909bac43079b890dc585f9b99a28f5bc044e91f30da1"
-    },
-    "bf16_text_one_kv_head_int64_indexing": {
-      "file": "generated/bf16_text_one_kv_head_int64_indexing.py",
-      "sha256": "30d7ab92722d5b1a1fcc96371800143dd83717a78a8fa03f0b1a9aa6d557a846",
-      "compile_case_sha256": "6a1dc0255f0e22bef60260bc366ae2fa15580d3c8d14e1c6a26f117c772489e0"
+      "sha256": "f279c64416fac1420754514b2fef7f899072811aa30bd7dc2099190c17090033"
     },
     "bf16_multimodal": {
       "file": "generated/bf16_multimodal.py",
-      "sha256": "cd79f026f08a3a6b9db76af400a6d2e3c9e14d405277ce53161a11fbee39b839",
+      "sha256": "60bb110ea2c989cafb91a2920c638843d21c84df49a1657b491fd468a4cd0372",
       "compile_case_sha256": "d75f153f816d3fe039bad0d3c37d217b4dc17bfe459c992ce9855b4a8427e9ce"
-    },
-    "bf16_multimodal_int64_indexing": {
-      "file": "generated/bf16_multimodal_int64_indexing.py",
-      "sha256": "7bf38513300c4ca9dcf93ed540f5dd3f22af7b9b3112479d2c1be9c31e70d182",
-      "compile_case_sha256": "dd1f1fa253b154d8a3fcbdaa2a41cc33d0d30faa235f826f45f13408974154bd"
     },
     "bf16_multimodal_one_kv_head": {
       "file": "generated/bf16_multimodal_one_kv_head.py",
-      "sha256": "0a2d10b84600d5e0c5bccc9542c65c2e05c298ef6b225872acbc3f7db01a3776",
+      "sha256": "fca0fad0bf681bb0611e3cdd8261a467903a316062b7ccf257c0adb1f9c0f0c0",
       "compile_case_sha256": "cbd26ce21b7f70138f060e2f861cea26d47fc97668adb46d46bacb8cb42148d2"
-    },
-    "bf16_multimodal_one_kv_head_int64_indexing": {
-      "file": "generated/bf16_multimodal_one_kv_head_int64_indexing.py",
-      "sha256": "bac6e00e3aaa9a1724288b7efbaec5b563d53bc980798de79ff08e0e01ce8e69",
-      "compile_case_sha256": "c280d01c1a5fa57bca5adf3e5e68ed70c572342557355f908203c0734160d793"
     }
   },
   "tune_cases_sha256": "12c9a07afabacba093e896fa4d82dfb706559fbfbec1b5a810efda842539cec1"
