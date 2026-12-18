@@ -21,6 +21,15 @@ of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/microbatch_load_balance_local_stats``), one pass over
+      the tokens each way, that add each token's norm and the sums over
+      tokens in the order of ATen's reductions and divide as ATen does.
+      Bitwise with native on GB300 (sm_103) with torch
+      2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
+      change native's order. Nothing checks the target at run time. Inputs
+      the kernels don't take run native.
 """
 
 import enum
@@ -28,6 +37,10 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.microbatch_load_balance_local_stats import (
+    covers as _triton_covers,
+    microbatch_load_balance_local_stats as _triton_microbatch_load_balance_local_stats,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1): the flavors whose MoE layers
 # use the micro-batch-wise auxiliary loss.
@@ -40,6 +53,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -47,6 +61,10 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     # Both statistics sum over tokens, so they are not batch invariant.
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
@@ -84,7 +102,7 @@ def microbatch_load_balance_local_stats(
         routing_map_TE: The routing map with padding masked out, ``[T, E]``
             bool.
         padding_mask_T: True for padding tokens, ``[T]`` bool, or None.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         ``(counts_E, prob_sums_E)``, ``[E]`` each in the scores' dtype, forward
@@ -97,6 +115,16 @@ def microbatch_load_balance_local_stats(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_microbatch_load_balance_local_stats(
+    if backend == Backend.NATIVE.value:
+        return native_microbatch_load_balance_local_stats(
+            scores_TE, routing_map_TE, padding_mask_T
+        )
+    _NUMERICS[backend].check()
+    if not _triton_covers(scores_TE, routing_map_TE, padding_mask_T):
+        # Inputs the kernels don't take: native, which is bitwise with itself.
+        return native_microbatch_load_balance_local_stats(
+            scores_TE, routing_map_TE, padding_mask_T
+        )
+    return _triton_microbatch_load_balance_local_stats(
         scores_TE, routing_map_TE, padding_mask_T
     )
