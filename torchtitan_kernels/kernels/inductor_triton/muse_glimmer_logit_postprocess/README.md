@@ -28,8 +28,7 @@ vocab size:
 
 | Name | `logits_TV` | Used by |
 |---|---|---|
-| `bf16` | contiguous bf16 `[T, V]`, under 2^31 elements | Muse Glimmer 30B up to 10k tokens per rank |
-| `bf16_int64_indexing` | the same, larger (int64 indexing); compiled at 16k tokens | Muse Glimmer 30B from 10k tokens per rank |
+| `bf16` | contiguous bf16 `[T, V]`, any size (int64 indexing, `avoid_32bit_indexing_guards`) | Muse Glimmer 30B (past 2^31 elements from 10k rows per loss chunk) |
 
 Other dtypes or layouts, and `T < 2` or `V < 2` (Inductor compiles a symbolic
 size as at least 2), raise `ValueError`.
