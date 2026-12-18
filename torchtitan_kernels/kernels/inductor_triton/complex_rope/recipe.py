@@ -22,7 +22,14 @@ NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 # math, bf16 rounding between ops). generate rewrites the complex multiply as
 # eager's fp32 FMAs. Inductor keeps its bounds checks on positions_T
 # (assert_indirect_indexing), as eager indexing does.
-INDUCTOR_CONFIG = {"strict_pointwise": True, "triton.prefer_nd_tiling": True}
+# avoid_32bit_indexing_guards indexes with int64 wherever a size can't be
+# proven to fit in int32, so each specialization runs every size (AGENTS.md,
+# index width).
+INDUCTOR_CONFIG = {
+    "strict_pointwise": True,
+    "triton.prefer_nd_tiling": True,
+    "avoid_32bit_indexing_guards": True,
+}
 
 # torchtitan's cache length: the run's max context length.
 _CONTEXT_LENGTH = 4096
@@ -81,33 +88,24 @@ _MODEL_SHAPES = sorted(
     key=str,
 )
 
-# Every dim is symbolic (Inductor compiles a symbolic size as >= 2), so one
-# specialization per layout covers every token count, head count, rotary
-# width, row width and cache length whose query rows span up to 2^31 - 1
-# elements; an int64-indexed copy covers the layouts whose query reaches that
-# at 1M tokens. Each copy is compiled at sizes where Inductor indexes every
-# kernel in int64, so none keeps an int32 guard that 1M tokens would fail
-# (tests/test_complex_rope.py checks every model at 1M tokens). Their sizes
-# are the hints Inductor picks launch configs for. Calls without positions_T,
+# Every dim is symbolic (Inductor compiles a symbolic size as >= 2) and
+# indexing is int64, so one specialization per layout covers every token
+# count, head count, rotary width, row width and cache length, past 2^31
+# elements included (tests/test_complex_rope.py checks every model at 1M
+# tokens). Their sizes are the hints Inductor picks launch configs for. Calls without positions_T,
 # which no model's case makes, have none.
 SPECIALIZATIONS = {
     # Whole heads: Llama 3, Muse Glimmer, Muse Spark.
     "bf16": _case(4096, 32, 8, 128, 128, 128, False),
-    "bf16_int64_indexing": _case(2**17, 128, 8, 128, 128, 128, False),
     # One key head (a size-1 dim is a constant): Llama 3 70B at TP8.
     "bf16_one_kv_head": _case(4096, 8, 1, 128, 128, 128, False),
     # The last R columns of each query head's row and of the shared key's
     # row: MLA (DeepSeek-V3, Kimi K2.7), DeepSeek-V4 attention.
     "bf16_rows": _case(4096, 128, 1, 64, 192, 576, False),
-    "bf16_rows_int64_indexing": _case(2**19, 128, 1, 64, 192, 576, False),
     # The last R columns of query rows, no key: DeepSeek-V4 indexer.
     "bf16_query_rows": _case(4096, 64, None, 64, 128, None, False),
-    "bf16_query_rows_int64_indexing": _case(2**19, 64, None, 64, 128, None, False),
     # As bf16_query_rows, inverse: DeepSeek-V4 attention output.
     "bf16_query_rows_inverse": _case(4096, 128, None, 64, 512, None, True),
-    "bf16_query_rows_inverse_int64_indexing": _case(
-        2**18, 128, None, 64, 128, None, True
-    ),
     # As bf16_query_rows, one head: DeepSeek-V4 compressor.
     "bf16_query_rows_one_head": _case(4096, 1, None, 64, 512, None, False),
 }
@@ -115,8 +113,8 @@ SPECIALIZATIONS = {
 # Shapes the launch configs are tuned at: every model's call site at 4k to
 # 256k tokens whose query rows span up to 2^31 elements, plus those whose
 # query rows span up to 2^32 and the query itself up to 2^30: views into wider
-# rows, which run the row layouts' int64 specializations. generate also tunes
-# each specialization at its own sizes.
+# rows, past 2^31 elements. generate also tunes each specialization at its own
+# sizes.
 # TODO: add 512k and 1M tokens.
 TUNE_CASES = [
     _case(t, n, k, r, qw, kw, inverse)
