@@ -103,9 +103,9 @@ def triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0(in_ptr0, in_ptr
     tmp12 = (x2).to(tl.int64)
     tmp13 = tl.full([1, 1], 0, tl.int64)
     tmp14 = tmp12 >= tmp13
-    tmp15 = (ks5 + ((-1)*ks4)).to(tl.int64)
+    tmp15 = (ks4 + ((-1)*ks5)).to(tl.int64)
     tmp16 = tmp12 < tmp15
-    tmp17 = tl.load(in_ptr0 + (ks4 + ks0*y3 + (x2)), tmp16 & xmask & ymask, other=0.0).to(tl.float32)
+    tmp17 = tl.load(in_ptr0 + (ks5 + ks0*y3 + (x2)), tmp16 & xmask & ymask, other=0.0).to(tl.float32)
     tmp18 = tmp17.to(tl.bfloat16)
     tmp19 = tmp18.to(tl.float32)
     tmp20 = tmp19.to(tl.float32)
@@ -113,16 +113,16 @@ def triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0(in_ptr0, in_ptr
     tmp22 = tl.full(tmp21.shape, 0.0, tmp21.dtype)
     tmp23 = tl.where(tmp16, tmp21, tmp22)
     tmp24 = tmp12 >= tmp15
-    tmp25 = (ks5).to(tl.int64)
+    tmp25 = (ks4).to(tl.int64)
     tmp26 = tmp12 < tmp25
-    tmp27 = tl.load(in_ptr0 + (ks0*y3 + (ks4 + x2 + ((-1)*ks5))), tmp24 & xmask & ymask, eviction_policy='evict_last', other=0.0).to(tl.float32)
+    tmp27 = tl.load(in_ptr0 + (ks0*y3 + (ks5 + x2 + ((-1)*ks4))), tmp24 & xmask & ymask, eviction_policy='evict_last', other=0.0).to(tl.float32)
     tmp28 = tmp27.to(tl.bfloat16)
     tmp29 = tmp28.to(tl.float32)
     tmp30 = tmp29.to(tl.float32)
     tmp31 = tl.full(tmp30.shape, 0.0, tmp30.dtype)
     tmp32 = tl.where(tmp24, tmp30, tmp31)
     tmp33 = tl.where(tmp16, tmp23, tmp32)
-    tmp34 = tl.load(in_ptr2 + (ks5 + x2 + ks3*tmp8), xmask & ymask)
+    tmp34 = tl.load(in_ptr2 + (ks4 + x2 + ks3*tmp8), xmask & ymask)
     tmp35 = tmp33 * tmp34
     tmp36 = tmp11 + tmp35
     tmp37 = tmp36.to(tl.bfloat16)
@@ -156,9 +156,9 @@ def triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1(in_ptr0, in_ptr
     tmp12 = (x1).to(tl.int64)
     tmp13 = tl.full([1, 1], 0, tl.int64)
     tmp14 = tmp12 >= tmp13
-    tmp15 = (ks4 + ((-1)*ks3)).to(tl.int64)
+    tmp15 = (ks3 + ((-1)*ks4)).to(tl.int64)
     tmp16 = tmp12 < tmp15
-    tmp17 = tl.load(in_ptr0 + (ks3 + ks0*y0 + (x1)), tmp16 & xmask & ymask, other=0.0).to(tl.float32)
+    tmp17 = tl.load(in_ptr0 + (ks4 + ks0*y0 + (x1)), tmp16 & xmask & ymask, other=0.0).to(tl.float32)
     tmp18 = tmp17.to(tl.bfloat16)
     tmp19 = tmp18.to(tl.float32)
     tmp20 = tmp19.to(tl.float32)
@@ -166,16 +166,16 @@ def triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1(in_ptr0, in_ptr
     tmp22 = tl.full(tmp21.shape, 0.0, tmp21.dtype)
     tmp23 = tl.where(tmp16, tmp21, tmp22)
     tmp24 = tmp12 >= tmp15
-    tmp25 = (ks4).to(tl.int64)
+    tmp25 = (ks3).to(tl.int64)
     tmp26 = tmp12 < tmp25
-    tmp27 = tl.load(in_ptr0 + (ks0*y0 + (ks3 + x1 + ((-1)*ks4))), tmp24 & xmask & ymask, eviction_policy='evict_last', other=0.0).to(tl.float32)
+    tmp27 = tl.load(in_ptr0 + (ks0*y0 + (ks4 + x1 + ((-1)*ks3))), tmp24 & xmask & ymask, eviction_policy='evict_last', other=0.0).to(tl.float32)
     tmp28 = tmp27.to(tl.bfloat16)
     tmp29 = tmp28.to(tl.float32)
     tmp30 = tmp29.to(tl.float32)
     tmp31 = tl.full(tmp30.shape, 0.0, tmp30.dtype)
     tmp32 = tl.where(tmp24, tmp30, tmp31)
     tmp33 = tl.where(tmp16, tmp23, tmp32)
-    tmp34 = tl.load(in_ptr2 + (ks4 + x1 + ks2*tmp8), xmask & ymask)
+    tmp34 = tl.load(in_ptr2 + (ks3 + x1 + ks2*tmp8), xmask & ymask)
     tmp35 = tmp33 * tmp34
     tmp36 = tmp11 + tmp35
     tmp37 = tmp36.to(tl.bfloat16)
@@ -425,8 +425,8 @@ def forward(primals):
     s80 = s3
     s46 = s3
     assert_size_stride_grouped((primals_7, primals_11, primals_3), ((s3, s66, s83), (s3,), (s8, s59)), ((s66 * s83, s83, 1), (1,), (s59, 1)), 'input')
-    ps0 = s59 // 4
-    ps1 = s59 // 2
+    ps0 = s59 // 2
+    ps1 = s59 // 4
     buf3 = empty_strided_cuda((s3, s66, s83), (s66 * s83, s83, 1), torch.bfloat16)
     buf0 = reinterpret_tensor(buf3, (s3, s66, s59 // 2), (s66 * s83, s83, 1), 0)
     triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0_ynumel = s3 * s66
@@ -440,11 +440,11 @@ def forward(primals):
     buf2 = reinterpret_tensor(buf3, (s3, s66, s83 + -1 * (s59 // 2)), (s66 * s83, s83, 1), s59 // 2)
     triton_poi_fused_cat_slice_2_ynumel = s3 * s66
     triton_poi_fused_cat_slice_2_xnumel = s83 + -1 * (s59 // 2)
-    triton_poi_fused_cat_slice_2.run(primals_7, buf2, ps1, s83, triton_poi_fused_cat_slice_2_ynumel, triton_poi_fused_cat_slice_2_xnumel)
+    triton_poi_fused_cat_slice_2.run(primals_7, buf2, ps0, s83, triton_poi_fused_cat_slice_2_ynumel, triton_poi_fused_cat_slice_2_xnumel)
     del primals_7
     buf4 = reinterpret_tensor(buf5, (s3, 1, s91 + -1 * (s59 // 2)), (s91, s91, 1), s59 // 2)
     triton_poi_fused_cat_slice_3_xnumel = s91 + -1 * (s59 // 2)
-    triton_poi_fused_cat_slice_3.run(primals_10, buf4, ps1, s91, s3, triton_poi_fused_cat_slice_3_xnumel)
+    triton_poi_fused_cat_slice_3.run(primals_10, buf4, ps0, s91, s3, triton_poi_fused_cat_slice_3_xnumel)
     del primals_10
     return [buf3, buf5]
 

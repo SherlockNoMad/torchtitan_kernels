@@ -18,11 +18,11 @@
   "specializations": {
     "bf16_text": {
       "file": "generated/bf16_text.py",
-      "sha256": "bdde67603b2b4b20e91d07bc9b317844783387eab05a1b3746c8a329adb91d28"
+      "sha256": "1092a0a41e7e6b1fe01cbcc923a746cd6f8ddb177f7fc88cbc367386745c7775"
     },
     "bf16_text_one_kv_head": {
       "file": "generated/bf16_text_one_kv_head.py",
-      "sha256": "f279c64416fac1420754514b2fef7f899072811aa30bd7dc2099190c17090033"
+      "sha256": "1840fe7bcc7ca5b694ca722cdf9b45fb6ca85703ac8151248cc929ff287c61ab"
     },
     "bf16_multimodal": {
       "file": "generated/bf16_multimodal.py",
