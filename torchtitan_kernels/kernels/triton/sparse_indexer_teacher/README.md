@@ -63,7 +63,10 @@ and signed zeros included), against native:
   token that has no valid slot, tie-heavy logits, scattered valid slots,
   logits and LSEs drawn from every fp32 bit pattern, and a contiguous LSE.
 
-All 275 groups (2200 runs, 1864 through the kernel) were bitwise.
+All 275 groups (2200 runs, 1864 through the kernel) were bitwise. So were
+every flavor at its K with T in {1, 15, 16, 17, 4096}, and deepseek_v4_flash
+at T = 65535 (`logits_THK.numel()` just under 2^31, the kernel's limit) and
+T = 65536 (native).
 
 `tests/test_sparse_indexer_teacher.py` checks each claim at the test cases
 and every model's chunk, and that uncovered inputs run native.
@@ -75,9 +78,10 @@ for one 128-query chunk:
 
 | Model | Dims | native | torch.compile | triton | vs native |
 |---|---|---|---|---|---|
-| DeepSeek-V4 deepseek_v4_flash | H=64 K=512 | 48.8 | 15.7 | 15.7 | 3.11x |
-| DeepSeek-V4 deepseek_v4_pro | H=128 K=1024 | 163.7 | 22.7 | 30.1 | 5.44x |
-| Kimi K3.1 Kimi-K3.1-Pro | H=96 K=2048 | 255.3 | 78.3 | 31.0 | 8.25x |
+| DeepSeek-V4 deepseek_v4_flash | H=64 K=512 | 48.5 | 15.2 | 12.9 | 3.76x |
+| DeepSeek-V4 deepseek_v4_pro | H=128 K=1024 | 163.4 | 22.6 | 21.4 | 7.64x |
+| Kimi K3.1 Kimi-K3.1-Pro | H=96 K=2048 | 254.9 | 77.8 | 27.8 | 9.17x |
 
-Geomean 5.21x native over every benchmarked case, and 0.82x
-`torch.compile`'s time.
+Geomean 6.54x native over every benchmarked case, and 0.66x
+`torch.compile`'s time (0.83x to 0.95x for deepseek_v4_flash and
+deepseek_v4_pro, 0.36x for Kimi-K3.1-Pro).
