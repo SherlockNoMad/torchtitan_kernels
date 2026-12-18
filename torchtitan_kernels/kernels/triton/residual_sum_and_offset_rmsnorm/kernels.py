@@ -27,7 +27,8 @@ from cache in ATen's order:
   Otherwise each program takes one row, and a second kernel recomputes the
   products in the column sum's order.
 
-Every op rounds as native's does (no fma contraction; libdevice's rsqrt):
+Every op rounds as native's does (no fma contraction; libdevice's rsqrt,
+compiled without flushing denormals, ``enable_reflect_ftz=False``):
 
 - forward: ``rstd = rsqrt(sum(x * x) * mean_factor + eps)``,
   ``out = bf16((1 + w) * (x * rstd))``;
@@ -63,7 +64,10 @@ _COLUMNS = 128  # columns per program of the weight gradient's other kernels
 # The one-pass backward takes at least one accumulator program per SM, each
 # with this many rows; with fewer, the two-pass backward is faster.
 _MIN_ROWS_PER_ACCUMULATOR = 4
-_OPTIONS = dict(enable_fp_fusion=False)
+# No fma contraction, and libdevice's rsqrt without flushing denormals: with
+# eps = 0, a row below about 1e-19 has a denormal mean, whose rsqrt native
+# keeps finite.
+_OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 
 
 @triton.jit

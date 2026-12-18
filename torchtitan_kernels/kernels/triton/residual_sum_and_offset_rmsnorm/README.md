@@ -29,8 +29,10 @@ The row reductions follow `kernels/triton/row_sum_order.py`: each chunk of
 the row is reread from cache in ATen's order (32 or 512 lanes per row, 4
 accumulators per lane, then the lane trees). The column sum follows
 `kernels/triton/column_sum_order.py`. Every op rounds as native's does (no
-fma contraction, libdevice's `rsqrt`, the mean's factor and `1 / D` as ATen
-computes them). The launch shapes never change the bits.
+fma contraction, libdevice's `rsqrt` compiled without flushing denormals, the
+mean's factor and `1 / D` as ATen computes them): with `eps = 0` a row below
+about 1e-19 has a denormal mean, whose rsqrt native keeps finite. The launch
+shapes never change the bits.
 
 ## Inputs
 
