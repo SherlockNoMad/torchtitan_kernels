@@ -12,6 +12,7 @@ See README.md for the kernels, their numerics and the target they hold on.
 import torch
 
 from torchtitan_kernels.kernels.triton.grouped_offset_rmsnorm import kernels
+from torchtitan_kernels.kernels.triton.grouped_offset_rmsnorm.kernels import covers
 from torchtitan_kernels.kernels.triton.runtime import TritonOp
 
 
@@ -74,9 +75,12 @@ def grouped_offset_rmsnorm(
     eps: float,
 ) -> torch.Tensor:
     """``rms_norm(x_TSD).flatten(-2) * (1 + weight_C)``; raises ``ValueError``
-    for inputs the kernels don't take."""
-    kernels.check_inputs(x_TC, weight_C, group_size)
-    if x_TC.shape[0] < 1:
-        raise ValueError("triton grouped_offset_rmsnorm takes T >= 1")
+    for inputs the kernels don't take (``covers``)."""
+    if not covers(x_TC, weight_C, group_size):
+        raise ValueError(
+            "triton grouped_offset_rmsnorm takes contiguous bf16 x [T, C] with "
+            "T >= 1 and weight [C], C a multiple of group_size, and group_size "
+            "a multiple of 4 below 12288"
+        )
     (out_TC,) = _OP(x_TC, weight_C, group_size=group_size, eps=eps)
     return out_TC
