@@ -40,7 +40,7 @@ of D:
   arrive, ``bf16(((g * probs) + (grad_keys * rstd)) + grad_var * (2 v))``.
 - The score weight's gradient sums ``grad_scores * keys`` over the R rows in
   the order of ATen's reduction over dim 0 of a contiguous fp32 [R, D]
-  (``grouped_offset_rmsnorm``'s column sum: its configuration depends on R and
+  (``kernels/triton/column_sum_order.py``: its configuration depends on R and
   the SM count), recomputing the product; the two weights' gradients are
   ATen's own [D] multiplies and casts.
 
@@ -56,11 +56,12 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
-from torchtitan_kernels.kernels.triton.grouped_offset_rmsnorm.kernels import (
-    _column_sum_config,
-    _row_pieces,
-    _warp_tree,
-    _weight_grad_final_kernel,
+from torchtitan_kernels.kernels.triton.column_sum_order import (
+    column_sum_config,
+    combine,
+    partials,
+    row_pieces,
+    store_partials,
 )
 
 _VEC = 4  # fp32 elements per 16-byte vector in ATen's row sums
@@ -407,6 +408,7 @@ def _score_weight_grad_partial_kernel(
     sb_m,
     sp_t,
     stride,
+    part_strides,
     D: tl.constexpr,
     BH: tl.constexpr,
     CB: tl.constexpr,
@@ -414,8 +416,7 @@ def _score_weight_grad_partial_kernel(
 ):
     # One CTA z of ATen's column sum over R rows (from row0) of the fp32
     # product grad_scores * (v * rstd): warp y adds rows y + z * BH +
-    # (4 j + i) * stride into accumulator i, then ((a0 + a1) + a2) + a3, then
-    # a halving tree over the BH warps.
+    # (4 j + i) * stride into accumulator i.
     cols = tl.program_id(0) * CB + tl.arange(0, CB)
     z = tl.program_id(1)
     cmask = cols < D
@@ -493,8 +494,7 @@ def _score_weight_grad_partial_kernel(
             sp_t,
             HAS_PARTIAL,
         )
-    w = _warp_tree(((a0 + a1) + a2) + a3, BH, CB)
-    tl.store(OUTPART + z.to(tl.int64) * D + cols, w, mask=cmask)
+    store_partials(OUTPART, a0, a1, a2, a3, z, cols, cmask, part_strides, BH, CB)
 
 
 @triton.jit
@@ -752,11 +752,11 @@ def backward(
 def _score_weight_grad(bres, part, sp_t, rstd_R, gscore_R, entries, has_partial):
     num_tokens, num_blocks, dim = bres.shape
     rows = num_tokens * entries
-    out = torch.empty(dim, device=bres.device, dtype=torch.float32)
+    out = torch.empty(1, dim, device=bres.device, dtype=torch.float32)
     cols_per_program, col_warps = COLUMN_SUM_BLOCK
-    for k, (row0, n) in enumerate(_row_pieces(rows, dim)):
-        warps, ctas, stride = _column_sum_config(n, dim, bres.device)
-        part_sums = torch.empty(ctas, dim, device=bres.device, dtype=torch.float32)
+    for k, (row0, n) in enumerate(row_pieces(rows, dim, element_size=4)):
+        height, ctas, stride = column_sum_config(n, dim, bres.device)
+        part_sums = partials(1, dim, height, ctas, bres.device)
         _score_weight_grad_partial_kernel[(triton.cdiv(dim, cols_per_program), ctas)](
             bres,
             part,
@@ -771,22 +771,13 @@ def _score_weight_grad(bres, part, sp_t, rstd_R, gscore_R, entries, has_partial)
             bres.stride(1),
             sp_t,
             stride,
+            part_sums.stride(),
             D=dim,
-            BH=warps,
+            BH=height,
             CB=cols_per_program,
             HAS_PARTIAL=has_partial,
             num_warps=col_warps,
             **_LAUNCH,
         )
-        _weight_grad_final_kernel[(triton.cdiv(dim, 128),)](
-            part_sums,
-            out,
-            ctas,
-            C=dim,
-            BH=warps if ctas > 1 else 1,
-            CB=128,
-            ACCUMULATE=k > 0,
-            num_warps=4,
-            **_LAUNCH,
-        )
-    return out
+        combine(part_sums, out, ctas, accumulate=k > 0)
+    return out[0]
