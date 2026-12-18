@@ -282,6 +282,60 @@ def _bench_backend(
     return row
 
 
+def _compile(native: Callable, compile_options: dict) -> Callable:
+    # The backward is timed by replaying autograd.grad with retain_graph=True,
+    # which a compiled backward that donates its saved buffers refuses; the
+    # flag applies when the call compiles. With the Inductor options the op's
+    # kernel needs for its numerics (tests/contract.py, COMPILE_OPTIONS), if
+    # any.
+    return torch._functorch.config.patch(donated_buffer=False)(
+        torch.compile(native, dynamic=False, options=compile_options or None)
+    )
+
+
+def _bench_compile_tries(
+    native: Callable,
+    compile_options: dict,
+    scalars: dict[str, object],
+    primals: list[object],
+    tangents: list[object],
+    *,
+    tries: int,
+    reps: int,
+    peak_gbps: float,
+) -> dict[str, float]:
+    """torch.compile's times, the fastest of ``tries`` independent compiles.
+
+    Inductor autotunes some kernels (reductions) by timing a few configs once,
+    and on a busy GPU it can pick a slower one: the same op compiled twice can
+    differ by ~10%. Each try compiles from empty Inductor caches (so it
+    autotunes again), and each pass keeps its fastest try (the forward and the
+    backward are separate graphs, autotuned separately).
+    """
+    from torch._inductor.utils import fresh_inductor_cache
+
+    best: dict[str, float] = {}
+    for _ in range(tries):
+        torch._dynamo.reset()
+        with fresh_inductor_cache():
+            row = _bench_backend(
+                _compile(native, compile_options),
+                scalars,
+                primals,
+                tangents,
+                reps=reps,
+                peak_gbps=peak_gbps,
+            )
+        for p in ("fwd", "bwd"):
+            if f"{p}_us" in row and row[f"{p}_us"] < best.get(f"{p}_us", float("inf")):
+                best[f"{p}_us"] = row[f"{p}_us"]
+                best[f"{p}_%roofline"] = row[f"{p}_%roofline"]
+        best["host_fwd_us"] = min(
+            best.get("host_fwd_us", float("inf")), row["host_fwd_us"]
+        )
+    return best
+
+
 def bench_op(
     op_name: str,
     *,
@@ -289,6 +343,7 @@ def bench_op(
     backends: list[str] | None,
     reps: int,
     peak_gbps: float,
+    compile_tries: int = 1,
 ) -> list[dict[str, object]]:
     op_module = importlib.import_module(f"torchtitan_kernels.interfaces.{op_name}")
     test = _test_case(op_name)
@@ -315,6 +370,7 @@ def bench_op(
                 }
                 | (
                     {"compile_options": compile_options}
+                    | ({"compile_tries": compile_tries} if compile_tries > 1 else {})
                     if name == "torch.compile"
                     else {}
                 )
@@ -334,20 +390,27 @@ def bench_op(
                     if row["backend"] == "inductor_triton" and kernel is not None:
                         row["kernel"] = kernel
             torch._dynamo.reset()
-            # The backward is timed by replaying autograd.grad with
-            # retain_graph=True, which a compiled backward that donates its
-            # saved buffers refuses; the flag applies when the call compiles.
-            # With the Inductor options the op's kernel needs for its
-            # numerics (tests/contract.py, COMPILE_OPTIONS), if any.
-            compiled = torch._functorch.config.patch(donated_buffer=False)(
-                torch.compile(native, dynamic=False, options=compile_options or None)
-            )
+            compiled = _compile(native, compile_options)
             for row in case_rows:
                 if row["backend"] == "torch.compile":
                     fn, kwargs = compiled, scalars
                 else:
                     fn, kwargs = type(test).OP, dict(scalars, backend=row["backend"])
                 try:
+                    if row["backend"] == "torch.compile" and compile_tries > 1:
+                        row.update(
+                            _bench_compile_tries(
+                                native,
+                                compile_options,
+                                scalars,
+                                primals,
+                                tangents,
+                                tries=compile_tries,
+                                reps=reps,
+                                peak_gbps=peak_gbps,
+                            )
+                        )
+                        continue
                     row.update(
                         _bench_backend(
                             fn,
@@ -394,10 +457,20 @@ def _init_worker(device: str) -> None:
 
 
 def _bench_job(
-    op_name: str, num_tokens: int, backends: list[str] | None, reps: int, peak: float
+    op_name: str,
+    num_tokens: int,
+    backends: list[str] | None,
+    reps: int,
+    peak: float,
+    compile_tries: int = 1,
 ) -> list[dict[str, object]]:
     return bench_op(
-        op_name, tokens=[num_tokens], backends=backends, reps=reps, peak_gbps=peak
+        op_name,
+        tokens=[num_tokens],
+        backends=backends,
+        reps=reps,
+        peak_gbps=peak,
+        compile_tries=compile_tries,
     )
 
 
@@ -409,6 +482,7 @@ def bench_parallel(
     reps: int,
     peak_gbps: float,
     gpus: int,
+    compile_tries: int = 1,
 ) -> list[dict[str, object]]:
     """``bench_op`` for every op, each (op, token count) a job on one of
     ``gpus`` GPUs, the longest jobs first. Each job runs in a new process, so
@@ -433,7 +507,9 @@ def bench_parallel(
             with ProcessPoolExecutor(
                 1, mp_context=ctx, initializer=_init_worker, initargs=(device,)
             ) as pool:
-                job = pool.submit(_bench_job, op_name, n, backends, reps, peak_gbps)
+                job = pool.submit(
+                    _bench_job, op_name, n, backends, reps, peak_gbps, compile_tries
+                )
                 try:
                     rows = job.result()
                 except BaseException:
@@ -602,6 +678,13 @@ def main() -> None:
     )
     parser.add_argument("--reps", type=int, default=50)
     parser.add_argument(
+        "--compile-tries",
+        type=int,
+        default=1,
+        help="time torch.compile as the fastest of this many independent compiles, "
+        "each autotuning from empty caches (default: 1, one compile)",
+    )
+    parser.add_argument(
         "--gpus",
         type=int,
         default=1,
@@ -646,6 +729,7 @@ def main() -> None:
             reps=args.reps,
             peak_gbps=peak,
             gpus=args.gpus,
+            compile_tries=args.compile_tries,
         )
     else:
         rows = []
@@ -657,6 +741,7 @@ def main() -> None:
                 backends=args.backends,
                 reps=args.reps,
                 peak_gbps=peak,
+                compile_tries=args.compile_tries,
             )
             _print(op_rows)
             rows += op_rows
