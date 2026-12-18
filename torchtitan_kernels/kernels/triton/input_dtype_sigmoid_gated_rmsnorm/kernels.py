@@ -33,7 +33,8 @@ makes:
   ``grad_x = bf16(fma(-(x * rstd), mean, dn) * rstd)`` (the norm folds that
   multiply into the subtraction when it has no weight).
 - The weight gradient sums the bf16 product ``bf16(d_nbw * nb)`` over the
-  M = T * H rows in the order of ATen's CUDA sum (Reduce.cuh), which native's
+  M = T * H rows in the order of ATen's CUDA sum (Reduce.cuh, as
+  ``kernels/triton/column_sum_order.py`` spells it out), which native's
   autograd runs on that product, without writing it. ATen's sum of a
   contiguous [M, 128] over M gives each thread 4 adjacent columns:
   - With M >= 64 its block's 4 warps split the rows (Y = 4), else one thread
@@ -61,6 +62,10 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
+from torchtitan_kernels.kernels.triton.column_sum_order import (
+    column_sum_config,
+    row_pieces,
+)
 from torchtitan_kernels.kernels.triton.rmsnorm_order import (
     backward_lanes,
     fma_chain,
@@ -118,37 +123,6 @@ def _forward_kernel(X, G, W, OUT, RSTD, eps, M, BM: tl.constexpr):
     nb = (x * rstd[:, None]).to(tl.bfloat16).to(tl.float32)
     nbw = (nb * w).to(tl.bfloat16).to(tl.float32)
     tl.store(OUT + offs, (nbw * _sigmoid(g)).to(OUT.dtype.element_ty), mask=m2)
-
-
-# ATen's sum (Reduce.cuh) past 2^23 rows: 256 M - 1 bytes exceed INT32_MAX, so
-# TensorIterator splits it for 32-bit indexing.
-_ATEN_32BIT_ROWS = 1 << 23
-
-
-def aten_sum_config(num_rows, device):
-    """(Y, C) of ATen's sum of a contiguous bf16 [num_rows, 128] over rows:
-    warps and blocks that split the rows (setReduceConfig)."""
-    if num_rows < 64:
-        return 1, 1
-    values_per_thread = triton.cdiv(num_rows, 4)
-    if values_per_thread < 256:
-        return 4, 1
-    props = torch.cuda.get_device_properties(device)
-    target = props.multi_processor_count * (
-        props.max_threads_per_multi_processor // 128
-    )
-    return 4, min(
-        max(target, triton.cdiv(values_per_thread, 256)),
-        triton.cdiv(values_per_thread, 16),
-    )
-
-
-def aten_sum_segments(num_rows):
-    """Row counts of ATen's 32-bit sub-sums, in row order."""
-    if num_rows <= _ATEN_32BIT_ROWS:
-        return [num_rows]
-    half = num_rows // 2
-    return aten_sum_segments(half) + aten_sum_segments(num_rows - half)
 
 
 @triton.jit
@@ -288,11 +262,12 @@ def backward(grad_THV, x_THV, gate_THV, weight_V, rstd_M):
     num_rows = x_MV.shape[0]
     grad_x_MV = torch.empty_like(x_MV)
     grad_gate_MV = torch.empty_like(x_MV)
-    segments = aten_sum_segments(num_rows)
+    # ATen's sum of the bf16 product over rows (column_sum_order): its row
+    # pieces, and per piece its warps and CTAs along the rows.
+    segments = row_pieces(num_rows, V, element_size=2)
     grad_weight_V = None
-    row0 = 0
-    for rows in segments:
-        warps, blocks = aten_sum_config(rows, x_MV.device)
+    for row0, rows in segments:
+        warps, blocks, _ = column_sum_config(rows, V, x_MV.device)
         part = torch.empty(blocks * warps, V, device=x_MV.device, dtype=torch.float32)
         end = row0 + rows
         _backward_kernel[(blocks * warps,)](
@@ -328,7 +303,6 @@ def backward(grad_THV, x_THV, gate_THV, weight_V, rstd_M):
         grad_weight_V = (
             segment_V if grad_weight_V is None else grad_weight_V + segment_V
         )
-        row0 = end
     return (
         grad_x_MV.view(x_THV.shape),
         grad_gate_MV.view(x_THV.shape),
