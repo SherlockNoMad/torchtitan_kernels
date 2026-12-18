@@ -35,12 +35,14 @@ from pathlib import Path
 from unittest import mock
 
 import torch
+import triton
+import triton.language as tl
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from contract import as_tuple, OpContract  # noqa: E402
 
 # Bigger than any current GPU's L2, zeroed before each timed replay so every
-# replay reads its inputs from DRAM.
+# replay reads its inputs from DRAM (_flush_l2).
 _L2_FLUSH_BYTES = 512 * 2**20
 # Fraction of the fastest and of the slowest replays left out of the mean.
 _TRIM = 0.1
@@ -59,6 +61,47 @@ def _stream() -> torch.cuda.Stream:
     if _STREAM is None:
         _STREAM = torch.cuda.Stream()
     return _STREAM
+
+
+_FLUSH_BLOCK = 4096  # bytes per program of the flush kernels
+
+
+@triton.jit
+def _load_evict_last_kernel(buf, out, BLOCK: tl.constexpr):
+    # Reads the buffer with L2's evict_last priority: lines an earlier kernel
+    # loaded with evict_last (Inductor's looped reductions do, for their
+    # first pass) survive plain traffic such as a zero_, but give way to
+    # other evict_last lines. One value per program keeps the loads live.
+    offs = tl.program_id(0) * (BLOCK // 4) + tl.arange(0, BLOCK // 4)  # int32s
+    x = tl.load(buf.to(tl.pointer_type(tl.int32)) + offs, eviction_policy="evict_last")
+    tl.store(out + tl.program_id(0), tl.sum(x, axis=0))
+
+
+@triton.jit
+def _discard_kernel(buf, out, BLOCK: tl.constexpr):
+    # Drops the buffer's lines from L2 without writing them back
+    # (discard.global.L2, one 128-byte line per address), so no evict_last
+    # line is left over.
+    lines = buf + tl.program_id(0) * BLOCK + tl.arange(0, BLOCK // 128) * 128
+    done = tl.inline_asm_elementwise(
+        "discard.global.L2 [$1], 128;\n\tmov.u32 $0, 0;",
+        "=r,l",
+        [lines],
+        dtype=tl.int32,
+        is_pure=False,
+        pack=1,
+    )
+    tl.store(out + tl.program_id(0), tl.sum(done, axis=0))
+
+
+def _flush_l2(buf: torch.Tensor, scratch: torch.Tensor) -> None:
+    """Leave nothing of earlier kernels in L2: evict_last loads over a
+    buffer bigger than L2 push out every earlier evict_last line, a discard
+    drops those, and zeroing the buffer pushes out the rest."""
+    grid = (buf.numel() // _FLUSH_BLOCK,)
+    _load_evict_last_kernel[grid](buf, scratch, BLOCK=_FLUSH_BLOCK)
+    _discard_kernel[grid](buf, scratch, BLOCK=_FLUSH_BLOCK)
+    buf.zero_()
 
 
 def gpu_us(fn: Callable[[], object], *, reps: int) -> float:
@@ -80,9 +123,12 @@ def gpu_us(fn: Callable[[], object], *, reps: int) -> float:
     with torch.cuda.graph(graph, stream=stream):
         fn()
     flush = torch.empty(_L2_FLUSH_BYTES, dtype=torch.uint8, device="cuda")
+    scratch = torch.empty(
+        _L2_FLUSH_BYTES // _FLUSH_BLOCK, dtype=torch.int32, device="cuda"
+    )
     times = []
     for _ in range(reps):
-        flush.zero_()
+        _flush_l2(flush, scratch)
         start = torch.cuda.Event(enable_timing=True)
         end = torch.cuda.Event(enable_timing=True)
         start.record()
