@@ -38,12 +38,13 @@ the bits.
 
 ## Inputs
 
-bf16 `x_THV` and `gate_THV` of one shape `[T, H, 128]` (any T >= 1, any H),
-and a bf16 or fp32 `weight_V` `[128]` (the models keep it in fp32). `eps` is a
-runtime argument. Non-contiguous inputs are copied to contiguous: the models'
-`x_THV` is token-minor (the packed GatedDeltaNet kernel's output), so each
-direction starts with one transposing copy of it. Other inputs raise
-`ValueError`.
+bf16 `x_THV` and `gate_THV` of one shape `[T, H, 128]` (T, H >= 1), and a
+bf16 or fp32 `weight_V` `[128]` (the models keep it in fp32). `x_THV` is
+contiguous or token-minor (storage `[H, V, T]`, as the packed GatedDeltaNet
+kernel returns it); each direction starts with one transposing copy of a
+token-minor `x_THV`, and a non-contiguous gate is copied to contiguous. `eps`
+is a runtime argument. `kernels.covers` checks these; the interface runs
+native on other inputs, which is bitwise with itself.
 
 ## Numerics
 

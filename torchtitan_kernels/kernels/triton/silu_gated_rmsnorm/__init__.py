@@ -13,6 +13,7 @@ import torch
 
 from torchtitan_kernels.kernels.triton.runtime import TritonOp
 from torchtitan_kernels.kernels.triton.silu_gated_rmsnorm import kernels
+from torchtitan_kernels.kernels.triton.silu_gated_rmsnorm.kernels import covers
 
 
 def _forward(primals: list[torch.Tensor], eps: float) -> list[torch.Tensor]:
@@ -70,9 +71,11 @@ def silu_gated_rmsnorm(
     x_THV: torch.Tensor, gate_THV: torch.Tensor, weight_V: torch.Tensor, *, eps: float
 ) -> torch.Tensor:
     """``rms_norm(x_THV, weight_V) * silu(gate_THV)``; raises ``ValueError``
-    for inputs the kernels don't take."""
-    kernels.check_inputs(x_THV, gate_THV, weight_V)
-    if x_THV.numel() == 0:
-        raise ValueError("triton silu_gated_rmsnorm takes at least one row")
+    for inputs the kernels don't take (``covers``)."""
+    if not covers(x_THV, gate_THV, weight_V):
+        raise ValueError(
+            "triton silu_gated_rmsnorm takes bf16 x and gate [T, H, 128] with T, H >= 1, "
+            "x contiguous or token-minor (storage [H, V, T]), and a bf16 or fp32 weight [128]"
+        )
     (out_THV,) = _OP(x_THV, gate_THV, weight_V, eps=eps)
     return out_THV

@@ -9,10 +9,11 @@
 import inspect
 import types
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import silu_gated_rmsnorm as op
 
 # (num_tokens, dims): every model's dims at a few token counts.
@@ -48,12 +49,47 @@ class TestSiluGatedRMSNorm(OpContract, unittest.TestCase):
         return {"eps": 1e-6}  # GatedDeltaNet's norm in every Qwen3.5 flavor
 
     def unsupported_inputs(self, backend):
-        x_THV, gate_THV, weight_V = self.make_inputs(CASES[0])[0]
-        return [
-            [x_THV.float(), gate_THV.float(), weight_V],
-            [x_THV[..., :64], gate_THV[..., :64], weight_V[:64]],  # V != 128
-            [x_THV, gate_THV, weight_V.half()],
-        ]
+        return []  # the triton backend runs native on inputs its kernels don't take
+
+    def test_triton_falls_back_to_native(self):
+        # The model shapes run the kernels; inputs they don't take run native,
+        # through the triton backend too.
+        (x_THV, gate_THV, weight_V), (grad_THV,) = self.make_inputs(CASES[0])
+        native = op.native_silu_gated_rmsnorm
+        kw = self.scalars(CASES[0])
+        for name, primals, tangents, uses_native in [
+            ("model case", [x_THV, gate_THV, weight_V], [grad_THV], False),
+            ("x contiguous", [x_THV.contiguous(), gate_THV, weight_V], [grad_THV], False),
+            (
+                "fp32 x and gate",
+                [x_THV.float(), gate_THV.float(), weight_V],
+                [grad_THV.float()],
+                True,
+            ),
+            (
+                "V != 128",
+                [x_THV[..., :64], gate_THV[..., :64], weight_V[:64]],
+                [grad_THV[..., :64]],
+                True,
+            ),
+            ("fp16 weight", [x_THV, gate_THV, weight_V.half()], [grad_THV], True),
+            (
+                "x [T, V, H] in memory",
+                [x_THV.permute(0, 2, 1).contiguous().permute(0, 2, 1), gate_THV, weight_V],
+                [grad_THV],
+                True,
+            ),
+        ]:
+            with self.subTest(name), mock.patch.object(
+                op, "native_silu_gated_rmsnorm", wraps=native
+            ) as spy:
+                got = forward_backward(
+                    self._op, primals, tangents, backend="triton", **kw
+                )
+                self.assertEqual(spy.called, uses_native)
+                self.assert_bitwise(
+                    got, forward_backward(native, primals, tangents, **kw)
+                )
 
     def torchtitan_reference(self):
         from torchtitan.models.common.activation import SiLU
