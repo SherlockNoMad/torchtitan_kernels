@@ -91,6 +91,9 @@ class TestInkling2BlockMix(OpContract, unittest.TestCase):
         native = op.native_inkling2_block_mix
         kw = self.scalars(CASES[0])
         narrow = [x[..., :-2].contiguous() for x in (query, partial_TD, *blocks_TD)]
+        # The kernels read 16-byte aligned blocks as vectors, others without.
+        misaligned_TD = blocks_TD[0].new_empty(blocks_TD[0].numel() + 1)[1:]
+        misaligned_TD = misaligned_TD.view_as(blocks_TD[0]).copy_(blocks_TD[0])
         for name, primals, grad, uses_native in [
             (
                 "mlp: fp32 partial, Q = 1",
@@ -120,6 +123,12 @@ class TestInkling2BlockMix(OpContract, unittest.TestCase):
                 True,
             ),
             ("Q = 2", [query_QD[:2], partial_TD, *blocks_TD], grad_T3D[:, :2], True),
+            (
+                "a block not 16-byte aligned",
+                [query, partial_TD, misaligned_TD, *blocks_TD[1:]],
+                grad_TQD,
+                False,
+            ),
         ]:
             with self.subTest(name), mock.patch.object(
                 op, "native_inkling2_block_mix", wraps=native
