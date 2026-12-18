@@ -296,44 +296,37 @@ def _backward_kernel(
     tl.store(GRAD_QKV + (t * C + qkv_row * H)[:, None, None] + col, grad_x, mask=mask)
 
 
-def check_inputs(
+def covers(
     qkv_TC: torch.Tensor,
     positions_T: torch.Tensor | None,
     cache_PF: torch.Tensor | None,
     *,
     heads_per_kv: int,
     head_dim: int,
-) -> None:
-    """Raise ValueError for inputs these kernels don't cover."""
+) -> bool:
+    """Whether these kernels take the inputs: bf16 qkv_TC [T, C] with T >= 1,
+    contiguous rows and C a multiple of (heads_per_kv + 2) * head_dim,
+    head_dim a multiple of 8 up to _MAX_HEAD_DIM, int64 positions_T [T] or
+    None, and a contiguous complex64 cache_PF [P, H / 2] without a gradient,
+    or None."""
     if qkv_TC.dtype != torch.bfloat16 or qkv_TC.dim() != 2 or qkv_TC.stride(1) != 1:
-        raise ValueError(
-            "triton muse_spark_attention_qk takes bf16 qkv_TC [T, C] with "
-            "contiguous rows"
-        )
+        return False
     if head_dim % _VEC or not 0 < head_dim <= _MAX_HEAD_DIM:
-        raise ValueError(
-            f"head_dim = {head_dim}: needs a multiple of {_VEC} up to {_MAX_HEAD_DIM}"
-        )
+        return False
     num_tokens, channels = qkv_TC.shape
     if num_tokens < 1 or channels % ((heads_per_kv + 2) * head_dim):
-        raise ValueError(
-            f"qkv_TC {tuple(qkv_TC.shape)}: needs T >= 1 and C a multiple of "
-            f"(heads_per_kv + 2) * head_dim"
-        )
+        return False
     if positions_T is not None and (
         positions_T.dtype != torch.int64 or positions_T.shape != (num_tokens,)
     ):
-        raise ValueError("expected int64 positions_T [T]")
-    if cache_PF is not None:
-        if (
-            cache_PF.dtype != torch.complex64
-            or cache_PF.dim() != 2
-            or cache_PF.shape[1] * 2 != head_dim
-            or not cache_PF.is_contiguous()
-        ):
-            raise ValueError("expected a contiguous complex64 cache_PF [P, H / 2]")
-        if cache_PF.requires_grad:
-            raise ValueError("triton muse_spark_attention_qk takes no cache gradient")
+        return False
+    return cache_PF is None or (
+        cache_PF.dtype == torch.complex64
+        and cache_PF.dim() == 2
+        and cache_PF.shape[1] * 2 == head_dim
+        and cache_PF.is_contiguous()
+        and not cache_PF.requires_grad
+    )
 
 
 def _launch(lanes: int, lanes_per_program: int, lanes_per_warp: int) -> tuple[int, int]:
