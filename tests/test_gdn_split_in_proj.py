@@ -13,9 +13,14 @@ import torch
 
 from contract import HAS_TORCHTITAN, OpContract
 from torchtitan_kernels.interfaces import gdn_split_in_proj as op
+from torchtitan_kernels.kernels.inductor_triton.gdn_split_in_proj import REGION
 
-# (num_tokens, dims): every model's dims at a few token counts.
-CASES = [(t, dims) for dims in op.MODEL_DIMS.values() for t in (256, 129, 2)]
+# (num_tokens, dims): every model's dims at a few token counts, then key head
+# counts no model uses.
+CASES = [(t, dims) for dims in op.MODEL_DIMS.values() for t in (256, 129, 2)] + [
+    (7, {"G": 2, "H": 8, "K": 128, "V": 128}),
+    (5, {"G": 3, "H": 3, "K": 128, "V": 128}),
+]
 
 
 def _split_sizes(dims):
@@ -30,6 +35,7 @@ class TestGdnSplitInProj(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_gdn_split_in_proj)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
 
     def make_inputs(self, case, seed=0):
@@ -52,6 +58,51 @@ class TestGdnSplitInProj(OpContract, unittest.TestCase):
         from torchtitan.models.common.attention.gdn import _split_in_proj_with_grad
 
         return inspect.unwrap(_split_in_proj_with_grad)
+
+    def unsupported_inputs(self, backend):
+        dims = {"G": 4, "H": 8, "K": 128, "V": 128}
+        projected_TC, split_sizes, value_head_dim = self.make_inputs((64, dims))[0]
+        return [
+            [projected_TC.half(), split_sizes, value_head_dim],
+            # Three of the four key heads: a row stride other than C.
+            [projected_TC[:, : 3 * sum(split_sizes)], split_sizes, value_head_dim],
+            # 5 value heads per key head: no model's split_sizes.
+            self.make_inputs((64, {"G": 2, "H": 10, "K": 128, "V": 128}))[0],
+            # Inductor compiles each symbolic size as >= 2.
+            [projected_TC[:1], split_sizes, value_head_dim],
+        ]
+
+    def test_int64_indexing(self):
+        # Shapes only: meta tensors. 2^31 elements of projected_TC fail the
+        # int32 specializations' guards, so the int64 ones run, up to 1M
+        # tokens. Each model's key heads run the ones that pin them; a TP
+        # shard no model has (2 key heads) runs the symbolic ones.
+        model_heads = {(d["G"], d["H"] // d["G"]) for d in op.MODEL_DIMS.values()}
+        for num_tokens, num_key_heads, heads_per_key, int64 in [
+            (2**17, 16, 2, False),
+            (2**18, 16, 2, True),
+            (2**12, 4, 3, False),
+            (2**12, 2, 4, False),
+            (2**20, 2, 8, True),
+        ] + [(2**20, g, r, True) for g, r in sorted(model_heads)]:
+            with self.subTest(num_tokens=num_tokens, num_key_heads=num_key_heads):
+                dims = {"G": num_key_heads, "H": num_key_heads * heads_per_key}
+                split_sizes = _split_sizes(dict(dims, K=128, V=128))
+                projected_TC = torch.empty(
+                    num_tokens,
+                    num_key_heads * sum(split_sizes),
+                    device="meta",
+                    dtype=torch.bfloat16,
+                )
+                name = f"bf16_{heads_per_key}_heads_per_key"
+                if (num_key_heads, heads_per_key) not in model_heads:
+                    name += "_tp"
+                elif num_key_heads != 16:
+                    name += f"_tp{16 // num_key_heads}"
+                self.assertEqual(
+                    REGION.specialization([projected_TC, split_sizes, 128]),
+                    name + ("_int64_indexing" if int64 else ""),
+                )
 
     def test_native_matches_torchtitan_no_grad(self):
         # The generator's no-grad split: the same function, compiled separately.
