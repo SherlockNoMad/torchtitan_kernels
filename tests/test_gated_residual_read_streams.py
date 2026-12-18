@@ -51,13 +51,12 @@ class TestGatedResidualReadStreams(OpContract, unittest.TestCase):
         ]
 
     def test_int64_indexing(self):
-        # Shapes only: meta tensors up to 1M tokens. Inputs of 2^31 elements
-        # or more overflow the int32 specialization's indexing, a guard it
-        # checks, so the int64 one runs.
+        # Shapes only: meta tensors up to 1M tokens. The specializations index
+        # with int64, so the per-D one runs inputs of 2^31 elements or more.
         for num_tokens, dim, name in [
-            (2**20, 2560, "bf16_2560_int64_indexing"),
-            (2**20, 2048, "bf16_2048_int64_indexing"),
-            (2**18, 2048, "bf16_2048_int64_indexing"),
+            (2**20, 2560, "bf16_2560"),
+            (2**20, 2048, "bf16_2048"),
+            (2**18, 2048, "bf16_2048"),
             (2**18 - 1, 2048, "bf16_2048"),
         ]:
             x_TC = torch.empty(num_tokens, 4 * dim, device="meta", dtype=torch.bfloat16)

@@ -1,7 +1,8 @@
 {
   "reference": "torchtitan_kernels.interfaces.gated_residual_read_streams.native_gated_residual_read_streams",
   "inductor_config": {
-    "strict_pointwise": true
+    "strict_pointwise": true,
+    "avoid_32bit_indexing_guards": true
   },
   "decompositions": [],
   "target": {
@@ -16,25 +17,16 @@
   "specializations": {
     "bf16_2048": {
       "file": "generated/bf16_2048.py",
-      "sha256": "e444a1a8e7a599a2b8e959d85a54a72a6c85ff23de4c8ece29282b3639a310a8"
+      "sha256": "333848858c41dd33710fe4bc891917bc5da20154ecb023bf2159d34525efea9c"
     },
     "bf16_2560": {
       "file": "generated/bf16_2560.py",
-      "sha256": "ab6f17c27a4a3110bd769245bd507dcbdb9b13ae28571033ebcc98edabc83b90"
+      "sha256": "4e2034ae463ad34fb44ce58c5bf53973aad8ae694f24ea98512ba5d4e32bcd0f"
     },
     "bf16": {
       "file": "generated/bf16.py",
-      "sha256": "b656678153ef7ec98bd4ab4e869d2acce353702cdfcdc68e76a3f930ba30dfe6",
+      "sha256": "36b78da3a39d0b7acd339156b84f5b5268d3915515c245cb5925a9cf8e1f44f5",
       "compile_case_sha256": "d2a9662405da243539b1e9a926e1a203c29a1167762c38f5aa89a4c0d0fb033c"
-    },
-    "bf16_2048_int64_indexing": {
-      "file": "generated/bf16_2048_int64_indexing.py",
-      "sha256": "67d95b2a1c43193dfc2fd2565f2330b3abae982dde34a6342d9c55fb5e16c29b"
-    },
-    "bf16_2560_int64_indexing": {
-      "file": "generated/bf16_2560_int64_indexing.py",
-      "sha256": "613c3ea4a71317e03b0e431c5c2e2664b5e9dcf3db8df1467643f7819597fa55",
-      "compile_case_sha256": "bdef5c2c398f678867498ac1e215993f109b1460f5925ad41e88fd67bf0b2349"
     }
   },
   "tune_cases_sha256": "75fa4617e43f7f3d53982241b97d1b639776c38b967b609dcb3de83926eb66ad"

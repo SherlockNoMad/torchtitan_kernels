@@ -25,16 +25,16 @@ INPUTS = [(('s0', 8192), (8192, 1), None, torch.bfloat16),
 OUTPUTS = [0]
 TANGENTS = [0]
 GRADS = [0, 1]
-GUARDS = ['2048*s0 <= 2147483647', '8192*s0 <= 2147483647']
+GUARDS = []
 SCALARS = {2: 4}
 
 
 # Topologically Sorted Source Nodes: [sigmoid, read_TSD, unflatten_1, mul, mean], Original ATen: [aten.sigmoid, aten.view, aten.mul, aten.mean]
-@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512)
+@frozen_kernel(grid='Grid1D', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=256)
 @triton.jit
-def triton_poi_fused_mean_mul_sigmoid_view_0(in_ptr0, in_ptr1, out_ptr0, xnumel, XBLOCK : tl.constexpr):
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[:]
+def triton_poi_fused_mean_mul_sigmoid_view_0(in_ptr0, in_ptr1, out_ptr0, xnumel: tl.int64, XBLOCK : tl.constexpr):
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[:].to(tl.int64)
     xmask = xindex < xnumel
     x0 = (xindex % 2048)
     x1 = xindex // 2048
@@ -104,9 +104,9 @@ def triton_poi_fused_mean_mul_sigmoid_view_0(in_ptr0, in_ptr1, out_ptr0, xnumel,
 
 @frozen_kernel(grid='Grid1D', num_warps=1, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512)
 @triton.jit
-def triton_poi_fused_div_expand_mul_sigmoid_sigmoid_backward_unsqueeze_view_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, out_ptr1, xnumel, XBLOCK : tl.constexpr):
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[:]
+def triton_poi_fused_div_expand_mul_sigmoid_sigmoid_backward_unsqueeze_view_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, out_ptr1, xnumel: tl.int64, XBLOCK : tl.constexpr):
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[:].to(tl.int64)
     xmask = tl.full([XBLOCK], True, tl.int1)[:]
     x0 = (xindex % 2048)
     x2 = xindex // 8192

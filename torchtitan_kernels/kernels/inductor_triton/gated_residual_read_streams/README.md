@@ -17,16 +17,15 @@ the backward in two.
 One specialization per model D, compiled with the channel dims static
 (constant index math), and one with every dim symbolic for any other D; the
 token count is symbolic in all. `read_logits_TC` and `x_norm_TC` are
-contiguous bf16 `[T, 4 * D]`. Int64-indexed copies of the per-D ones,
-compiled at 256k tokens, cover inputs of 2^31 elements or more (from 210k
-tokens at D=2560, 256k at D=2048); their kernels index everything in int64,
-so they also cover outputs past 2^31 (1M tokens):
+contiguous bf16 `[T, 4 * D]`. Every specialization indexes with int64
+(`avoid_32bit_indexing_guards`), so it runs any token count, past 2^31
+elements included (from 210k tokens at D=2560, 256k at D=2048):
 
 | Name | D | Used by |
 |---|---|---|
-| `bf16_2560` (+ `_int64_indexing`) | 2560 | Qwen3.8 Flash Next |
-| `bf16_2048` (+ `_int64_indexing`) | 2048 | Qwen4 |
-| `bf16` | any, below 2^31 elements | |
+| `bf16_2560` | 2560 | Qwen3.8 Flash Next |
+| `bf16_2048` | 2048 | Qwen4 |
+| `bf16` | any | |
 
 Other dtypes, layouts or `num_streams`, and `T < 2` or `D < 2` (Inductor
 compiles a symbolic size as at least 2) raise `ValueError`.
@@ -42,8 +41,8 @@ compiles a symbolic size as at least 2) raise `ValueError`.
 `generate` checks the frozen kernels bitwise against Inductor's compiled
 reference and against native at every shape in `recipe.py`'s
 `VERIFY_CASES`. `tests/test_gated_residual_read_streams.py` checks each
-property on the target in `manifest.json` and the int64-indexed dispatch up
-to 1M tokens.
+property on the target in `manifest.json` and the dispatch up to 1M
+tokens.
 
 ## Performance
 

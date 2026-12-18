@@ -25,7 +25,10 @@ NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 # logits'), which keeps Inductor from fusing them, so the backward would read
 # the logits twice and compute every sigmoid twice. Tiled 1D, as
 # torch.compile does by default, one backward kernel writes both gradients.
-INDUCTOR_CONFIG = {"strict_pointwise": True}
+# avoid_32bit_indexing_guards indexes with int64 wherever a size can't be
+# proven to fit in int32, so each specialization runs every size (AGENTS.md,
+# index width).
+INDUCTOR_CONFIG = {"strict_pointwise": True, "avoid_32bit_indexing_guards": True}
 
 # num_streams, passed positionally, is 4 in every flavor.
 NUM_STREAMS = 4
@@ -33,18 +36,13 @@ NUM_STREAMS = 4
 # One specialization per model D, compiled with the channel dims static
 # (constant index math; 4x faster than all-symbolic in a probe), and one with
 # every dim symbolic for any other D, compiled at a D no model uses so that
-# its own inputs reach it. Int64-indexed copies of the per-D ones cover
-# inputs of 2^31 elements or more, compiled where the inputs reach it; their
-# kernels index everything in int64, so they also cover outputs past 2^31
-# (1M tokens). (The brief's rule, compile where the smallest tensor reaches
-# 2^31, means 16 GiB inputs: that compile case ran generate's checks out of
-# memory on a shared GPU.) Sizes are the hints Inductor picks launch configs
-# for.
+# its own inputs reach it. Indexing is int64, so each runs every token count,
+# past 2^31 elements included. Sizes are the hints Inductor picks launch
+# configs for.
 _MODEL_D = sorted({dims["D"] for dims in MODEL_DIMS.values()})
 SPECIALIZATIONS = {
     **{f"bf16_{d}": dict(num_tokens=4096, dim=d) for d in _MODEL_D},
     "bf16": dict(num_tokens=4096, dim=64),
-    **{f"bf16_{d}_int64_indexing": dict(num_tokens=2**18, dim=d) for d in _MODEL_D},
 }
 # Pin both inputs' channel dim.
 SPECIALIZATION_STATIC_DIMS = {
