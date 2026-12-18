@@ -127,6 +127,21 @@ class TestResidualSumAndOffsetRMSNorm(OpContract, unittest.TestCase):
                     ),
                 )
 
+    def test_triton_keeps_denormals(self):
+        # With eps = 0, a row of h below about 1e-19 has a denormal
+        # mean(h^2) + eps, whose rsqrt native keeps finite; libdevice must not
+        # flush it to zero.
+        primals, tangents = self.make_inputs((256, {"D": 2048}))
+        with torch.no_grad():
+            primals[0].mul_(1e-20)
+            primals[1].mul_(1e-20)
+        self.assert_bitwise(
+            forward_backward(self._op, primals, tangents, backend="triton", eps=0.0),
+            forward_backward(
+                op.native_residual_sum_and_offset_rmsnorm, primals, tangents, eps=0.0
+            ),
+        )
+
     def test_inductor_triton_close_to_native(self):
         # Not bitwise: Inductor's reductions add in their own order. Outputs
         # and gradients agree to bf16 rounding, relative to each one's largest
