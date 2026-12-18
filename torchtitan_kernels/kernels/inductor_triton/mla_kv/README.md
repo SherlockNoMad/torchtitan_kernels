@@ -21,16 +21,15 @@ makes for it. For T >= 2, that order depends only on H:
 Each thread adds its heads into 4 accumulators in turn, which are combined
 `((a0 + a1) + a2) + a3`, and the four threads' sums are combined
 `(v0 + v2) + (v1 + v3)`. One specialization per model layout and head count,
-plus an int64-indexed copy of each compiled where `k_THK` reaches 2^31
-elements, so they cover 1M tokens and beyond:
+with int64 indexing (`avoid_32bit_indexing_guards`), so each covers 1M tokens
+and beyond:
 
 | Name | `k_shared_TR` | Models | Covers |
 |---|---|---|---|
-| `bf16_contiguous_h16` | contiguous `[T, 64]` (mla_qk's rotated key) | DeepSeek-V3 16B, Kimi K2.7 moonlight and Kimi-VL | tensors below 2^31 elements |
-| `bf16_contiguous_h64` | as above | Kimi K2.7 Kimi-K2.5 | tensors below 2^31 elements |
-| `bf16_contiguous_h128` | as above | DeepSeek-V3 236B and 671B | tensors below 2^31 elements |
-| `bf16_kv_lora_slice_h96` | the last 64 columns of wkv_a's `[T, 576]` output | Kimi K3 | tensors below 2^31 elements |
-| `..._int64_indexing` (one per row above) | as above | as above | the rest |
+| `bf16_contiguous_h16` | contiguous `[T, 64]` (mla_qk's rotated key) | DeepSeek-V3 16B, Kimi K2.7 moonlight and Kimi-VL | any size |
+| `bf16_contiguous_h64` | as above | Kimi K2.7 Kimi-K2.5 | any size |
+| `bf16_contiguous_h128` | as above | DeepSeek-V3 236B and 671B | any size |
+| `bf16_kv_lora_slice_h96` | the last 64 columns of wkv_a's `[T, 576]` output | Kimi K3 | any size |
 
 `kv_THP` is contiguous bf16. Other dtypes, layouts, head counts or head dims,
 and a symbolic size below 2, raise `ValueError`.

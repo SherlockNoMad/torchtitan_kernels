@@ -103,15 +103,16 @@ class TestMLAKV(OpContract, unittest.TestCase):
                 )
 
     def test_int64_indexing(self):
-        # Shapes only: meta tensors. A tensor of 2^31 elements or more runs
-        # the int64-indexed specialization, up to 1M tokens and beyond.
+        # Shapes only: meta tensors. The specializations index with int64, so
+        # a tensor of 2^31 elements or more runs the same one, up to 1M tokens
+        # and beyond.
         kw = dict(device="meta", dtype=torch.bfloat16)
-        for num_tokens, num_heads, layout, suffix in [
-            (2**12, 128, "contiguous", ""),
-            (2**16, 128, "contiguous", "_int64_indexing"),
-            (2**20, 16, "contiguous", "_int64_indexing"),
-            (2**12, 96, "kv_lora_slice", ""),
-            (2**17, 96, "kv_lora_slice", "_int64_indexing"),
+        for num_tokens, num_heads, layout in [
+            (2**12, 128, "contiguous"),
+            (2**16, 128, "contiguous"),
+            (2**20, 16, "contiguous"),
+            (2**12, 96, "kv_lora_slice"),
+            (2**17, 96, "kv_lora_slice"),
         ]:
             kv_THP = torch.empty(num_tokens, num_heads, 256, **kw)
             if layout == "kv_lora_slice":
@@ -121,7 +122,7 @@ class TestMLAKV(OpContract, unittest.TestCase):
             with self.subTest(num_tokens=num_tokens, layout=layout):
                 self.assertEqual(
                     REGION.specialization([kv_THP, k_shared_TR, 128]),
-                    f"bf16_{layout}_h{num_heads}{suffix}",
+                    f"bf16_{layout}_h{num_heads}",
                 )
 
     def test_k_shared_grad_adds_heads_in_eager_order(self):

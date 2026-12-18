@@ -18,7 +18,14 @@ from torchtitan_kernels.interfaces.mla_kv import (
 REFERENCE = native_mla_kv_by_nope_dim
 NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 
-INDUCTOR_CONFIG = {"strict_pointwise": True, "triton.prefer_nd_tiling": True}
+# avoid_32bit_indexing_guards indexes with int64 wherever a size can't be
+# proven to fit in int32, so each specialization runs every size (AGENTS.md,
+# index width).
+INDUCTOR_CONFIG = {
+    "strict_pointwise": True,
+    "triton.prefer_nd_tiling": True,
+    "avoid_32bit_indexing_guards": True,
+}
 
 # The values each thread of ATen's CUDA sum adds serially for the expand
 # backward's sum over heads (Reduce.cuh, thread_reduce_impl's vt0).
@@ -93,15 +100,10 @@ _MODEL_LAYOUT_HEADS = sorted(
 # nope_head_dim compiles as a constant (128 in every model). H and R (64) are
 # pinned, since the sum over heads unrolls in ATen's order (see
 # _sum_heads_in_aten_order); T is symbolic. One specialization per model
-# layout and head count, plus an int64-indexed copy of each compiled where
-# k_THK, the smallest tensor that reaches 2^31 elements by 1M tokens, does.
+# layout and head count; indexing is int64, so each covers 1M tokens and
+# beyond.
 SPECIALIZATIONS = {
-    f"bf16_{layout}_h{h}{suffix}": _case(num_tokens, h, layout)
-    for layout, h in _MODEL_LAYOUT_HEADS
-    for suffix, num_tokens in (
-        ("", 4096),
-        ("_int64_indexing", -(-(2**31) // (h * (_N + _R)))),
-    )
+    f"bf16_{layout}_h{h}": _case(4096, h, layout) for layout, h in _MODEL_LAYOUT_HEADS
 }
 SPECIALIZATION_STATIC_DIMS = {name: [(0, 1), (1, 1)] for name in SPECIALIZATIONS}
 
