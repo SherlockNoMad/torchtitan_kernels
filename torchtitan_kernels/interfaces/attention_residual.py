@@ -25,6 +25,14 @@ block of layers, 2 to 9 values in Kimi K3 and K3.1), D model dim.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - TRITON: hand-written Triton kernels (``kernels/triton/attention_residual``)
+      that add, round and order every reduction as ATen's kernels do for
+      native: its row sums over D, warp softmax, sum over the entries and the
+      score weight's sum over rows. Bitwise with native on GB300 (sm_103) with
+      torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs
+      can change native's order. Nothing checks the target at run time.
+      Inputs the kernels don't take run native.
 """
 
 import enum
@@ -32,6 +40,10 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.attention_residual import (
+    covers as _triton_covers,
+    attention_residual as _triton_attention_residual,
+)
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -42,6 +54,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -50,6 +63,11 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 # over D schedule differently and change the scores' bits.
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Bitwise on the target above, so batch variant as native is: below 16
+    # rows (tokens x entries) the row sums' layout changes.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
@@ -104,7 +122,7 @@ def attention_residual(
         projection_weight_1D: The residual projection's weight, ``[1, D]``.
         norm_weight_D: The residual RMSNorm's weight, ``[D]``.
         eps: The residual RMSNorm's eps.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         The softmax-weighted sum of the entries, ``[T, D]``, in the entries'
@@ -117,7 +135,27 @@ def attention_residual(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_attention_residual(
+    if backend == Backend.NATIVE.value:
+        return native_attention_residual(
+            partial_block_TD,
+            block_residual_TND,
+            projection_weight_1D,
+            norm_weight_D,
+            eps=eps,
+        )
+    _NUMERICS[backend].check()
+    if not _triton_covers(
+        partial_block_TD, block_residual_TND, projection_weight_1D, norm_weight_D
+    ):
+        # Inputs the kernels don't take: native, which is bitwise with itself.
+        return native_attention_residual(
+            partial_block_TD,
+            block_residual_TND,
+            projection_weight_1D,
+            norm_weight_D,
+            eps=eps,
+        )
+    return _triton_attention_residual(
         partial_block_TD,
         block_residual_TND,
         projection_weight_1D,

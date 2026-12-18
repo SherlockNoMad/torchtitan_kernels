@@ -8,10 +8,11 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import attention_residual as op
 
 # The residual RMSNorm's eps in Kimi K3 and K3.1.
@@ -77,6 +78,67 @@ class TestAttentionResidual(OpContract, unittest.TestCase):
             norm_weight_D,
         ]
         return primals, [torch.randn(num_tokens, dim, **kw)]
+
+    def unsupported_inputs(self, backend):
+        return []  # the triton backend runs native on inputs its kernels don't take
+
+    def test_triton_falls_back_to_native(self):
+        # The model shapes run the kernels; inputs they don't take run native,
+        # through the triton backend too.
+        (partial_TD, residual_TND, proj_1D, norm_D), (grad_TD,) = self.make_inputs(
+            CASES[0]
+        )
+        (_, residual_only_TND, _, _), _ = self.make_inputs(CASES[1])
+        native = op.native_attention_residual
+        kw = self.scalars(CASES[0])
+        too_many_TND = residual_TND.repeat(1, 5, 1)  # 41 entries with the partial
+        for name, primals, uses_native in [
+            ("model case", [partial_TD, residual_TND, proj_1D, norm_D], False),
+            ("no partial block", [None, residual_only_TND, proj_1D, norm_D], False),
+            (
+                "fp32 values",
+                [partial_TD.float(), residual_TND.float(), proj_1D, norm_D],
+                True,
+            ),
+            (
+                "D % 4 != 0",
+                [
+                    partial_TD[:, :-2],
+                    residual_TND[..., :-2],
+                    proj_1D[:, :-2],
+                    norm_D[:-2],
+                ],
+                True,
+            ),
+            (
+                "fp16 weights",
+                [partial_TD, residual_TND, proj_1D.half(), norm_D.half()],
+                True,
+            ),
+            ("41 entries", [partial_TD, too_many_TND, proj_1D, norm_D], True),
+            (
+                "block residual [N, T, D] in memory, no partial block",
+                [
+                    None,
+                    residual_only_TND.transpose(0, 1).contiguous().transpose(0, 1),
+                    proj_1D,
+                    norm_D,
+                ],
+                True,
+            ),
+        ]:
+            out_dtype = primals[1].dtype
+            tangents = [grad_TD[:, : primals[1].shape[-1]].to(out_dtype)]
+            with self.subTest(name), mock.patch.object(
+                op, "native_attention_residual", wraps=native
+            ) as spy:
+                got = forward_backward(
+                    self._op, primals, tangents, backend="triton", **kw
+                )
+                self.assertEqual(spy.called, uses_native)
+                self.assert_bitwise(
+                    got, forward_backward(native, primals, tangents, **kw)
+                )
 
     def torchtitan_reference(self):
         from torchtitan.config.parallelism import ParallelismConfig
