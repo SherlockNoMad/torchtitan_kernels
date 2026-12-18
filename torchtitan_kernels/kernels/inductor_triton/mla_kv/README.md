@@ -11,26 +11,36 @@ does, and sums the keys' rope part over the heads for `k_shared_TR`.
 
 ## Specializations
 
-`nope_head_dim` (128 in every model) compiles as a constant; T and H are
-symbolic. One specialization per `k_shared_TR` layout, plus an int64-indexed
-copy of each compiled where `k_THK` reaches 2^31 elements at 16 heads (700k
-tokens), so they cover 1M tokens and beyond:
+`nope_head_dim` (128 in every model) compiles as a constant; H and R (64) are
+pinned and T is symbolic. The sum over heads for `k_shared_TR`'s gradient is
+written out (recipe's `DECOMPOSITIONS`) as the fp32 adds ATen's CUDA reduction
+makes for it. For T >= 2, that order depends only on H:
+- below 64 heads, one thread adds all of them;
+- from 64, four threads each take every fourth head.
+
+Each thread adds its heads into 4 accumulators in turn, which are combined
+`((a0 + a1) + a2) + a3`, and the four threads' sums are combined
+`(v0 + v2) + (v1 + v3)`. One specialization per model layout and head count,
+plus an int64-indexed copy of each compiled where `k_THK` reaches 2^31
+elements, so they cover 1M tokens and beyond:
 
 | Name | `k_shared_TR` | Models | Covers |
 |---|---|---|---|
-| `bf16_contiguous` | contiguous `[T, 64]` (mla_qk's rotated key) | DeepSeek-V3, Kimi K2.7 | tensors below 2^31 elements |
-| `bf16_kv_lora_slice` | the last 64 columns of wkv_a's `[T, 576]` output | Kimi K3 | tensors below 2^31 elements |
-| `bf16_contiguous_int64_indexing`, `bf16_kv_lora_slice_int64_indexing` | as above | as above | the rest |
+| `bf16_contiguous_h16` | contiguous `[T, 64]` (mla_qk's rotated key) | DeepSeek-V3 16B, Kimi K2.7 moonlight and Kimi-VL | tensors below 2^31 elements |
+| `bf16_contiguous_h64` | as above | Kimi K2.7 Kimi-K2.5 | tensors below 2^31 elements |
+| `bf16_contiguous_h128` | as above | DeepSeek-V3 236B and 671B | tensors below 2^31 elements |
+| `bf16_kv_lora_slice_h96` | the last 64 columns of wkv_a's `[T, 576]` output | Kimi K3 | tensors below 2^31 elements |
+| `..._int64_indexing` (one per row above) | as above | as above | the rest |
 
-`kv_THP` is contiguous bf16. Other dtypes, layouts or head dims, and a
-symbolic size below 2, raise `ValueError`.
+`kv_THP` is contiguous bf16. Other dtypes, layouts, head counts or head dims,
+and a symbolic size below 2, raise `ValueError`.
 
 ## Numerics
 
 | Property | Holds | Why |
 |---|---|---|
 | Deterministic | yes | copies, and a sum over the heads in a fixed order |
-| Bitwise with native | yes | the keys and `kv_THP`'s gradient are copies; `k_shared_TR`'s gradient sums over the heads in eager's order |
+| Bitwise with native | yes | the keys and `kv_THP`'s gradient are copies; `k_shared_TR`'s gradient sums over the heads in ATen's order (see above), for gradients of the keys laid out as autograd passes them (contiguous rows) |
 | Batch invariant | yes | each token's keys and gradients read only that token |
 
 Each holds on the target in `manifest.json` (GB300, sm_103, Triton 3.9.0) and
