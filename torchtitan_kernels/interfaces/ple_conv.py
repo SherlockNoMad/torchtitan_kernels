@@ -28,6 +28,14 @@ Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
       frozen (``kernels/inductor_triton/ple_conv``).
+    - TRITON: hand-written Triton kernels (``kernels/triton/ple_conv``) that
+      sum the weight's gradient over tokens in the order of ATen's column
+      reduction and round everything else where native's kernels do.
+      Bitwise with native on GB300 (sm_103) with torch
+      2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
+      change native's order. Nothing checks the target at run time. Inputs
+      the kernels don't take (not contiguous bf16, C not a multiple of 4,
+      more than 8 taps, a reach past 64 tokens) run native.
 """
 
 import enum
@@ -38,6 +46,8 @@ from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.ple_conv import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
+from torchtitan_kernels.kernels.triton.ple_conv import ple_conv as _triton_ple_conv
+from torchtitan_kernels.kernels.triton.ple_conv.kernels import covers as _triton_covers
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -49,6 +59,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 class Backend(enum.Enum):
     NATIVE = "native"
     INDUCTOR_TRITON = "inductor_triton"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -63,6 +74,10 @@ _NUMERICS: dict[str, Numerics] = {
     # the weight gradient, a sum over tokens, adds in Inductor's order.
     Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=False, is_batch_invariant=True
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
 
@@ -122,7 +137,7 @@ def ple_conv(
             int64; no gradient.
         conv_weight_C1W: The depthwise convolution's weight, ``[C, 1, W]``.
         dilation: The distance between taps, in tokens.
-        backend: ``"native"`` or ``"inductor_triton"``.
+        backend: ``"native"``, ``"inductor_triton"`` or ``"triton"``.
 
     Returns:
         ``gated_TC + silu(conv_TC)``, ``[T, C]`` in gated's dtype, forward and
@@ -138,5 +153,11 @@ def ple_conv(
     if backend == Backend.NATIVE.value:
         return native_ple_conv(*args, dilation=dilation)
     _NUMERICS[backend].check()
+    if backend == Backend.TRITON.value:
+        if not _triton_covers(*args, dilation):
+            # Inputs the kernels don't take (no model's): native, which is
+            # bitwise with itself.
+            return native_ple_conv(*args, dilation=dilation)
+        return _triton_ple_conv(*args, dilation=dilation)
     (out_TC,) = _INDUCTOR_TRITON_REGION(*args, dilation=dilation)
     return out_TC
