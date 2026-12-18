@@ -43,8 +43,8 @@ adds of the W tap gradients. These kernels reproduce every rounding:
   autograd's add of +0 (a tiny negative sum rounds to -0, which it turns
   into +0).
 
-The gated input's gradient is the output gradient; native returns that
-tensor, these kernels a copy (a custom op can't return its input).
+The gated input's gradient is the output gradient itself, which the op
+passes on as native does (``("tangent", 0)``).
 
 Validated environment: torch 2.17.0.dev20261215+cu132, NVIDIA GB300 (sm_103,
 152 SMs), Triton 3.9.0. The column sum's order is a property of ATen's
@@ -259,7 +259,6 @@ def _grad_conv_kernel(
     WEIGHT_WC,
     MASK,
     GRAD_CONV,
-    GRAD_GATED,
     T,
     blocks,
     C: tl.constexpr,
@@ -268,7 +267,7 @@ def _grad_conv_kernel(
     BC: tl.constexpr,
 ):
     # silu_backward of the recomputed bf16 conv (rows and loads as the
-    # forward's), and a copy of the output gradient for gated's.
+    # forward's).
     R: tl.constexpr = (W - 1) * DILATION + 1
     cols = tl.program_id(1) * BC + tl.arange(0, BC)
     cmask = cols < C
@@ -291,7 +290,6 @@ def _grad_conv_kernel(
             ring = _put(ring, x.to(tl.float32), u, R)
             conv = _conv_row(ring, bits, ws, u, W, DILATION)
             x = conv.to(tl.bfloat16).to(tl.float32)
-            tl.store(GRAD_GATED + t * C + cols, grad, mask=vmask)
             # ATen's silu_backward as compiled: accurate expf and IEEE
             # division (the fast exp differs on some bf16 pairs), the last
             # factor's add contracted.
@@ -618,23 +616,21 @@ def backward(
     weight_WC: torch.Tensor,
     *,
     dilation: int,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """``(grad_gated_TC, grad_normed_TC, grad_weight_C1W)`` from a contiguous
-    output gradient."""
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """``(grad_normed_TC, grad_weight_C1W)`` from a contiguous output
+    gradient (gated's is the output gradient itself)."""
     num_tokens, channels = normed_TC.shape
     width = weight_WC.shape[0]
     device = normed_TC.device
     common = dict(C=channels, W=width, DILATION=dilation, enable_fp_fusion=False)
     grid, blocks = _row_launch(num_tokens, channels, (width - 1) * dilation, device)
     grad_conv = torch.empty_like(normed_TC)
-    grad_gated = torch.empty_like(grad_TC)
     _grad_conv_kernel[grid](
         grad_TC,
         normed_TC,
         weight_WC,
         mask_T,
         grad_conv,
-        grad_gated,
         num_tokens,
         blocks,
         **common,
@@ -682,4 +678,4 @@ def backward(
         CB=_TAIL_CB,
         **common,
     )
-    return grad_gated, grad_normed, grad_weight
+    return grad_normed, grad_weight
