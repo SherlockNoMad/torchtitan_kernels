@@ -1,0 +1,86 @@
+# kernels/triton/sigmoid_gated_rmsnorm
+
+The `triton` backend of
+[`interfaces.sigmoid_gated_rmsnorm`](../../../interfaces/sigmoid_gated_rmsnorm.py):
+hand-written Triton kernels (`kernels.py`) for `rms_norm(x, weight) *
+sigmoid(gate)` over each head's V = 128 values, run as custom ops by a
+`TritonOp` (`__init__.py`).
+
+Native casts `x`, the gate and the weight to fp32, runs torch's fused RMSNorm
+on the fp32 rows (on sm_90 and newer, `torch._native`'s CuTe-DSL kernel),
+multiplies by ATen's sigmoid of the gate and casts back to bf16, each step a
+kernel of its own. These kernels do it in one pass forward and one pass
+backward, plus a small sum for the weight gradient:
+
+- Forward: a program takes a few rows (one per token and head). It sums each
+  row's squares, writes `out` and the per-row `rstd`, which the custom op
+  saves with `x`, the gate and the weight for the backward.
+- Backward: native's persistent grid. Each program computes `grad_x` and
+  `grad_gate` for its rows and accumulates the weight gradient over them as
+  native's kernel does. A second kernel adds the programs' partial sums in
+  native's order.
+
+The norm adds in the CuTe-DSL kernel's order, which
+[`rmsnorm_order.py`](../rmsnorm_order.py) spells out:
+- Each fp32 row is split into 16-byte vectors over 16 lanes.
+- Each lane runs a sequential fp32 fma chain over its vectors.
+- The lanes combine by halving trees.
+- `rstd = rsqrt.approx.ftz(div.rn(sum, V) + eps)`, and the input gradient's
+  multiply is folded into the subtraction.
+- The weight gradient takes native's grid of `min(rows, 16 * SMs)` programs,
+  its 8 row slots per program and its final sum's layout.
+
+The gating rounds as ATen's elementwise kernels do: CUDA's `expf` and IEEE
+division in the sigmoid, and the sigmoid backward's order. Kernels launch with
+fp fusion off, so nothing is contracted that native doesn't contract. The
+forward's launch shape (rows per program, warps) never changes the bits.
+
+## Inputs
+
+bf16 `x_THV` and `gate_THV` of one shape `[T, H, 128]` (any T >= 1, any H),
+and a bf16 or fp32 `weight_V` `[128]`. `eps` is a runtime argument.
+Non-contiguous inputs are copied to contiguous. Other inputs raise
+`ValueError`.
+
+## Numerics
+
+| Property | Holds | Why |
+|---|---|---|
+| Deterministic | yes | fixed launch shapes, no atomics |
+| Bitwise with native | on the target below | the order of native's fused RMSNorm, forward and backward, and ATen's roundings of the gating |
+| Batch invariant | yes | each row is computed alone; only the weight gradient sums over rows, in native's order |
+
+Target: GB300 (sm_103, 152 SMs) with torch 2.17.0.dev20261215+cu132,
+nvidia-cutlass-dsl 4.8.1 and Triton 3.9.0. Native's order belongs to torch's
+fused RMSNorm and the compiler it is built with, and its weight gradient's
+blocking to the GPU's SM count. Other torch builds, cutlass-dsl versions or
+GPUs can change it. Nothing checks the target at run time.
+
+Verified bitwise against native on that target, for `out` and every gradient:
+- at the models' H (96), `eps=1e-5`, at T in {1, 2, 17, 129, 256, 4096,
+  65536}, 8 seeds each;
+- the same shapes with extreme values (rows scaled from 1e-6 to 1e6,
+  saturated and zero gates, zero rows), 3 seeds each.
+
+`tests/test_sigmoid_gated_rmsnorm.py` checks each claim at the test cases and
+every model at 4096 tokens.
+
+## Performance
+
+`python benchmarks/bench.py sigmoid_gated_rmsnorm` on GB300, microseconds at
+16k tokens:
+
+| Models | H | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
+|---|---|---|---|---|
+| Kimi K3, Kimi K3.1 | 96 | 1313.9 / 1882.0 | 179.3 / 345.9 | 271.5 / 421.3 |
+
+At 4k to 256k tokens:
+- forward: 4.6x to 4.9x native's speed (geomean 4.83x), and 1.48x
+  `torch.compile`'s time (geomean, up to 1.54x);
+- backward: 4.1x to 4.7x native's speed (geomean 4.45x), and 1.19x
+  `torch.compile`'s time (geomean, up to 1.27x).
+
+`torch.compile` doesn't match native's bits: it uses approximate `exp` and
+division, and adds each row in its own order. At 16k tokens the exact sigmoid
+costs these kernels' forward about 33 us, and the fused norm's order about as
+much.

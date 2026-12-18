@@ -35,9 +35,24 @@ The lane counts depend only on D and the element size, never on the number
 of rows, and the launch shape (rows per program, warps) doesn't change the
 order. Measured on GB300 (sm_103) with torch 2.17.0.dev20261215+cu132,
 nvidia-cutlass-dsl 4.8.1 and Triton 3.9.0; other torch builds, cutlass-dsl
-versions or GPUs can change it. A weight gradient is best left to the same
-ATen reduction native's autograd runs (``sum_to_size`` on the same product),
-which matches at every row count without reproducing it.
+versions or GPUs can change it. A weight gradient that native's autograd
+computes is best left to the same ATen reduction (``sum_to_size`` on the same
+product), which matches at every row count without reproducing it. One that
+the fused kernel computes (its weight's gradient) depends on the row count
+and the GPU's SM count:
+
+- a persistent grid of ``weight_grad_programs`` programs; program ``b``
+  walks row tiles ``b, b + programs, ...`` (a tile is as many rows as the
+  backward's 128 threads hold, ``128 / backward_lanes`` for rows up to 512);
+  each row slot of the tile adds ``fma(dy, x * rstd, acc)`` from +0 over its
+  tiles, and the slots add in order into the program's fp32 partial;
+- ``reduce_rows_kernel`` then sums the partials per column, in the layout
+  ``reduce_rows_layout`` gives, and the weight gradient is that sum cast to
+  the weight's dtype.
+
+These rules are torch's (``torch._native``'s norm kernels and its CuTe-DSL
+row reduction); they're checked bitwise at 128-wide fp32 rows
+(``sigmoid_gated_rmsnorm``, ``silu_gated_rmsnorm``).
 """
 
 import triton
@@ -66,6 +81,62 @@ def backward_lanes(row_width: int, element_size: int) -> int:
         if row_width <= limit:
             return lanes
     return 256 if row_width * element_size > 16 * 1024 else 128
+
+
+def weight_grad_programs(num_rows: int, row_width: int, sm_count: int) -> int:
+    """Programs of the fused kernel's persistent weight-gradient grid."""
+    for limit, per_sm in ((256, 16), (1024, 8), (2048, 4)):
+        if row_width <= limit:
+            return min(num_rows, sm_count * per_sm)
+    return min(num_rows, sm_count * 2)
+
+
+def reduce_rows_layout(programs: int, row_width: int) -> tuple[int, int]:
+    """``(columns, threads)`` per program of ``reduce_rows_kernel``, for the
+    partials of ``programs`` programs."""
+    if programs <= 32:
+        return 32, 128
+    for limit, columns in ((1024, 4), (4096, 8)):
+        if row_width <= limit:
+            return columns, 256
+    return 16, 256
+
+
+@triton.jit
+def reduce_rows_kernel(PART, DW, NB, N, COLS: tl.constexpr, THREADS: tl.constexpr):
+    """``DW[n]`` = the sum of the fp32 partials ``PART[b, n]`` over ``b <
+    NB``, in the fused kernel's order; ``COLS`` columns per program, launched
+    with ``THREADS // 32`` warps (``reduce_rows_layout``). Thread ``32 w + g
+    COLS + c`` adds rows ``(32 / COLS) w + g + k (THREADS / COLS)`` of column
+    ``c`` in order from +0; a warp's ``g`` then combine by butterfly (offsets
+    ``COLS, 2 COLS, ..``, adjacent pairs first), and the warps' sums add in
+    order."""
+    G: tl.constexpr = THREADS // COLS
+    NWARP: tl.constexpr = THREADS // 32
+    GPW: tl.constexpr = 32 // COLS
+    c = tl.program_id(0) * COLS + tl.arange(0, COLS)
+    cmask = c < N
+    r0 = tl.arange(0, G)
+    acc = tl.zeros([G, COLS], tl.float32)
+    for k in range(0, tl.cdiv(NB, G)):
+        rows = r0 + k * G
+        m = (rows < NB)[:, None] & cmask[None, :]
+        acc += tl.load(
+            PART + rows.to(tl.int64)[:, None] * N + c[None, :], mask=m, other=0.0
+        )
+    s = tl.reshape(acc, [NWARP, GPW, COLS])
+    if GPW >= 2:
+        s = tl.sum(tl.reshape(s, [NWARP, GPW // 2, 2, COLS]), axis=2)
+    if GPW >= 4:
+        s = tl.sum(tl.reshape(s, [NWARP, GPW // 4, 2, COLS]), axis=2)
+    if GPW >= 8:
+        s = tl.sum(tl.reshape(s, [NWARP, GPW // 8, 2, COLS]), axis=2)
+    s = tl.reshape(s, [NWARP, COLS])
+    widx = tl.arange(0, NWARP)[:, None]
+    out = tl.sum(tl.where(widx == 0, s, 0.0), axis=0)
+    for i in tl.static_range(1, NWARP):
+        out = out + tl.sum(tl.where(widx == i, s, 0.0), axis=0)
+    tl.store(DW + c, out, mask=cmask)
 
 
 @triton.jit
