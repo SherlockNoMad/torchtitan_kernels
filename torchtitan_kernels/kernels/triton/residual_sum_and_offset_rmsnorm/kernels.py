@@ -14,11 +14,15 @@ reductions over D (the mean square, and the backward's sum for the rsqrt)
 are ATen's row reductions (``kernels/triton/row_sum_order.py``); the weight
 gradient sums the fp32 product ``grad.float() * x_normed`` over T in ATen's
 column order (``kernels/triton/column_sum_order.py``) and casts it to bf16.
-These kernels hold each row in registers and reread the reductions' chunks
-from cache in ATen's order:
+These kernels hold each row in registers:
 
 - forward: one pass per row; writes ``h``, ``rstd`` (saved) and the output.
-- backward: one pass per row; the rsqrt's gradient, then the input gradient.
+  Each thread holds the columns of its lane of ATen's row order and adds
+  them chunk by chunk with an in-thread ``tl.cumsum`` (Triton 3.9 runs it
+  sequentially; the bitwise tests guard this). A long row's chunks split
+  over warps, each warp's chains continuing from the previous warp's ends.
+- backward: one pass per row, rereading the reduction's chunks from cache in
+  ATen's order; the rsqrt's gradient, then the input gradient.
   With many rows (an accumulator program per SM or more, with 4 rows each or
   more) the pass visits them in the column sum's order, one program per
   accumulator of ATen's (CTA z, warp y, accumulator i), and keeps its running
@@ -64,6 +68,9 @@ _COLUMNS = 128  # columns per program of the weight gradient's other kernels
 # The one-pass backward takes at least one accumulator program per SM, each
 # with this many rows; with fewer, the two-pass backward is faster.
 _MIN_ROWS_PER_ACCUMULATOR = 4
+# Most of a row's reduction chunks per warp in the forward; longer rows
+# spread over more warps (32 was slower at D = 4096, 16 at D = 5120).
+_CHUNKS_PER_WARP = 24
 # No fma contraction, and libdevice's rsqrt without flushing denormals: with
 # eps = 0, a row below about 1e-19 has a denormal mean, whose rsqrt native
 # keeps finite.
@@ -73,6 +80,31 @@ _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 @triton.jit
 def _load_f32(PTR, offs, mask):
     return tl.load(PTR + offs, mask=mask, other=0.0).to(tl.float32)
+
+
+@triton.jit
+def _chain(
+    v_a,
+    c_a,
+    v_b,
+    c_b,
+    seg,
+    carry,
+    s,
+    NA: tl.constexpr,
+    NB: tl.constexpr,
+    CARRY: tl.constexpr,
+):
+    # [WARPS, LANES, 4]: the ends of each warp's segment of ATen's accumulator
+    # chains, over its pieces a then b in order (axis 0, within each thread);
+    # with CARRY, warp s's chains start from carry.
+    if CARRY:
+        v_a = tl.where((seg == s) & (c_a == 0), carry + v_a, v_a)
+    acc = tl.sum(tl.where(c_a == NA - 1, tl.cumsum(v_a, axis=0), -0.0), axis=0)
+    if NB > 0:
+        v_b = tl.where(c_b == 0, acc[None] + v_b, v_b)
+        acc = tl.sum(tl.where(c_b == NB - 1, tl.cumsum(v_b, axis=0), -0.0), axis=0)
+    return acc
 
 
 @triton.jit
@@ -86,45 +118,65 @@ def _forward_kernel(
     mean_factor,
     eps,
     D: tl.constexpr,
-    P0: tl.constexpr,
-    P1: tl.constexpr,
+    NA: tl.constexpr,
+    NB: tl.constexpr,
     LANES: tl.constexpr,
-    UNROLL: tl.constexpr,
+    WARPS: tl.constexpr,
 ):
-    # Row r, held as two power-of-2 pieces [0, P0) and [P0, P0 + P1).
-    r = tl.program_id(0).to(tl.int64)
-    base = r * D
-    c_0 = tl.arange(0, P0)
-    c_1 = P0 + tl.arange(0, P1)
-    m_0 = c_0 < D
-    m_1 = c_1 < D
-    h_0 = (_load_f32(RES, base + c_0, m_0) + _load_f32(DELTA, base + c_0, m_0)).to(
-        tl.bfloat16
-    )
-    h_1 = (_load_f32(RES, base + c_1, m_1) + _load_f32(DELTA, base + c_1, m_1)).to(
-        tl.bfloat16
-    )
-    tl.store(H + base + c_0, h_0, mask=m_0)
-    tl.store(H + base + c_1, h_1, mask=m_1)
-    # The mean square in ATen's row order, its chunks reread from cache.
+    # One row per program, held in registers. ATen's lane l holds columns
+    # 4 * LANES * c + 4 * l + e (e < 4) of chunk c, so the row is a
+    # [chunks, WARPS, LANES, 4] tensor whose chunk axis is within the thread:
+    # warp w holds chunks [w * S, (w + 1) * S) in pieces of NA and NB
+    # (S = NA + NB; columns past D load 0 and add +0 at the chains' ends).
+    # Each lane's 4 accumulators add their chunks in order by an in-thread
+    # cumsum, in WARPS rounds: round s restarts warp s's chains from warp
+    # s - 1's ends. Selecting one warp's or chunk's values by a sum with -0.0
+    # elsewhere is exact.
     R: tl.constexpr = 4 * LANES
-    lc = tl.arange(0, R)[None, :]
-    acc = tl.zeros([1, R], tl.float32)
-    for c0 in tl.range(0, D, R, loop_unroll_factor=UNROLL):
-        m = c0 + lc < D
-        x = (
-            (_load_f32(RES, base + c0 + lc, m) + _load_f32(DELTA, base + c0 + lc, m))
-            .to(tl.bfloat16)
-            .to(tl.float32)
-        )
-        acc += x * x
-    variance = lane_tree(lane_chain(acc, 1, LANES, 4), 1, LANES) * mean_factor
-    rstd = libdevice.rsqrt(variance + eps)
-    tl.store(RSTD + r + tl.arange(0, 1), rstd)
-    out_0 = (1.0 + _load_f32(W, c_0, m_0)) * (h_0.to(tl.float32) * rstd)
-    out_1 = (1.0 + _load_f32(W, c_1, m_1)) * (h_1.to(tl.float32) * rstd)
-    tl.store(OUT + base + c_0, out_0.to(tl.bfloat16), mask=m_0)
-    tl.store(OUT + base + c_1, out_1.to(tl.bfloat16), mask=m_1)
+    S: tl.constexpr = NA + NB
+    row = tl.program_id(0)
+    base = row.to(tl.int64) * D
+    seg = tl.arange(0, WARPS)[None, :, None, None]
+    seg3 = tl.arange(0, WARPS)[:, None, None]
+    lane = tl.arange(0, LANES)[None, None, :, None] * 4
+    lane += tl.arange(0, 4)[None, None, None, :]
+    c_a = tl.arange(0, NA)[:, None, None, None]
+    col_a = (seg * S + c_a) * R + lane
+    m_a = col_a < D
+    res_a = _load_f32(RES, base + col_a, m_a)
+    delta_a = _load_f32(DELTA, base + col_a, m_a)
+    if NB > 0:
+        c_b = tl.arange(0, NB)[:, None, None, None]
+        col_b = (seg * S + NA + c_b) * R + lane
+        m_b = col_b < D
+        res_b = _load_f32(RES, base + col_b, m_b)
+        delta_b = _load_f32(DELTA, base + col_b, m_b)
+    h_a = (res_a + delta_a).to(tl.bfloat16)
+    tl.store(H + base + col_a, h_a, mask=m_a)
+    x_a = h_a.to(tl.float32)
+    q_a = x_a * x_a
+    if NB > 0:
+        h_b = (res_b + delta_b).to(tl.bfloat16)
+        tl.store(H + base + col_b, h_b, mask=m_b)
+        x_b = h_b.to(tl.float32)
+        q_b = x_b * x_b
+    else:
+        c_b = c_a
+        q_b = q_a
+    ends = _chain(q_a, c_a, q_b, c_b, seg, 0.0, 0, NA, NB, False)
+    for s in tl.static_range(1, WARPS):
+        carry = tl.sum(tl.where(seg3 == s - 1, ends, -0.0), axis=0)[None, None]
+        ends = _chain(q_a, c_a, q_b, c_b, seg, carry, s, NA, NB, True)
+    acc = tl.sum(tl.where(seg3 == WARPS - 1, ends, -0.0), axis=0)
+    total = lane_tree(lane_chain(tl.reshape(acc, [1, R]), 1, LANES, 4), 1, LANES)
+    rstd = libdevice.rsqrt(total * mean_factor + eps)
+    tl.store(RSTD + row + tl.arange(0, 1), rstd)
+    rstd = rstd[None, None, None]
+    out_a = (1.0 + _load_f32(W, col_a, m_a)) * (x_a * rstd)
+    tl.store(OUT + base + col_a, out_a.to(tl.bfloat16), mask=m_a)
+    if NB > 0:
+        out_b = (1.0 + _load_f32(W, col_b, m_b)) * (x_b * rstd)
+        tl.store(OUT + base + col_b, out_b.to(tl.bfloat16), mask=m_b)
 
 
 @triton.jit
@@ -317,6 +369,22 @@ def _row_layout(d: int) -> dict:
     )
 
 
+def _forward_layout(d: int) -> dict:
+    # The row's chunks (4 * LANES columns each) over WARPS warps per lane
+    # group, at most _CHUNKS_PER_WARP each, in power-of-2 pieces.
+    lanes = row_sum_order.config(row_sum_order.MIN_ROWS, d, 4).lanes
+    chunks = triton.cdiv(d, 4 * lanes)
+    warps = 1
+    while triton.cdiv(chunks, warps) > _CHUNKS_PER_WARP:
+        warps *= 2
+    per_warp = triton.cdiv(chunks, warps)
+    na = 1 << (per_warp.bit_length() - 1)
+    nb = triton.next_power_of_2(per_warp - na) if per_warp > na else 0
+    return dict(
+        D=d, NA=na, NB=nb, LANES=lanes, WARPS=warps, num_warps=warps * lanes // 32
+    )
+
+
 def forward(residual_TD, delta_TD, weight_D, *, eps: float):
     """``(h_TD, out_TD, rstd_T)``."""
     t, d = residual_TD.shape
@@ -332,7 +400,7 @@ def forward(residual_TD, delta_TD, weight_D, *, eps: float):
         rstd,
         row_sum_order.mean_factor(t, d),
         eps,
-        **_row_layout(d),
+        **_forward_layout(d),
         **_OPTIONS,
     )
     return h, out, rstd
