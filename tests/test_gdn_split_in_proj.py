@@ -73,18 +73,18 @@ class TestGdnSplitInProj(OpContract, unittest.TestCase):
         ]
 
     def test_int64_indexing(self):
-        # Shapes only: meta tensors. 2^31 elements of projected_TC fail the
-        # int32 specializations' guards, so the int64 ones run, up to 1M
+        # Shapes only: meta tensors. The specializations index with int64, so
+        # 2^31 elements of projected_TC and more run the same ones, up to 1M
         # tokens. Each model's key heads run the ones that pin them; a TP
         # shard no model has (2 key heads) runs the symbolic ones.
         model_heads = {(d["G"], d["H"] // d["G"]) for d in op.MODEL_DIMS.values()}
-        for num_tokens, num_key_heads, heads_per_key, int64 in [
-            (2**17, 16, 2, False),
-            (2**18, 16, 2, True),
-            (2**12, 4, 3, False),
-            (2**12, 2, 4, False),
-            (2**20, 2, 8, True),
-        ] + [(2**20, g, r, True) for g, r in sorted(model_heads)]:
+        for num_tokens, num_key_heads, heads_per_key in [
+            (2**17, 16, 2),
+            (2**18, 16, 2),
+            (2**12, 4, 3),
+            (2**12, 2, 4),
+            (2**20, 2, 8),
+        ] + [(2**20, g, r) for g, r in sorted(model_heads)]:
             with self.subTest(num_tokens=num_tokens, num_key_heads=num_key_heads):
                 dims = {"G": num_key_heads, "H": num_key_heads * heads_per_key}
                 split_sizes = _split_sizes(dict(dims, K=128, V=128))
@@ -100,8 +100,7 @@ class TestGdnSplitInProj(OpContract, unittest.TestCase):
                 elif num_key_heads != 16:
                     name += f"_tp{16 // num_key_heads}"
                 self.assertEqual(
-                    REGION.specialization([projected_TC, split_sizes, 128]),
-                    name + ("_int64_indexing" if int64 else ""),
+                    REGION.specialization([projected_TC, split_sizes, 128]), name
                 )
 
     def test_native_matches_torchtitan_no_grad(self):
