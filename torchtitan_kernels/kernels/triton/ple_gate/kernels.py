@@ -678,23 +678,27 @@ def _weight_grads(args, t: int, c: int, d: int, *, score: bool) -> torch.Tensor:
     return out
 
 
-def check_inputs(key_TC, x_TC, value_TD, *weights_C) -> None:
-    """Raise ValueError for inputs these kernels don't cover."""
+def covers(key_TC, x_TC, value_TD, *weights_C) -> bool:
+    """Whether these kernels take the inputs: contiguous bf16 key and x
+    [T, C] with T >= 1, value [T, D] and weights [C], where C = S * D with
+    S <= 4 and D a multiple of 8 from 128 below 12288."""
     tensors = (key_TC, x_TC, value_TD, *weights_C)
-    if any(t.dtype != torch.bfloat16 for t in tensors):
-        raise ValueError("triton ple_gate takes bf16 inputs and weights")
+    if not all(t.dtype == torch.bfloat16 and t.is_contiguous() for t in tensors):
+        return False
     if key_TC.dim() != 2 or x_TC.shape != key_TC.shape or value_TD.dim() != 2:
-        raise ValueError("expected key and x [T, C], value [T, D]")
+        return False
     t, c = key_TC.shape
     d = value_TD.shape[1]
-    if value_TD.shape[0] != t or c % d or any(w.shape != (c,) for w in weights_C):
-        raise ValueError("expected C = S * D and weights [C]")
-    if c // d > 4:
-        raise ValueError(f"S = {c // d}: takes at most 4 streams")
-    if d % 8 or d < 128 or 4 * d >= 48 * 1024:
-        raise ValueError(f"D = {d}: needs a multiple of 8 from 128, below 12288")
-    if not all(t.is_contiguous() for t in tensors):
-        raise ValueError("expected contiguous inputs and weights")
+    return (
+        t >= 1
+        and value_TD.shape[0] == t
+        and all(w.shape == (c,) for w in weights_C)
+        and d % 8 == 0
+        and d >= 128
+        and 4 * d < 48 * 1024
+        and c % d == 0
+        and c // d <= 4
+    )
 
 
 def _launch(lanes, rows_per_program, num_warps, *, lanes_per_thread):
