@@ -15,9 +15,12 @@ for the weight. These kernels do it in one pass per direction:
   native's two kernels round, sums its squares, and writes `out` and the
   per-row `rstd`, which the custom op saves with `x` and `weight` for the
   backward.
-- Backward: per row, `grad_x` and the bf16 product `grad_scaled * x`. That
-  product's `sum_to_size(weight)` is the same ATen call native's autograd
-  makes, so the weight gradient sums in native's order at every T.
+- Backward: per row, `grad_x` and the bf16 product `grad_scaled * x` that
+  native's autograd forms. Two more kernels sum that product over rows in
+  the order of native's `sum_to_size(weight)`, ATen's column sum, from
+  `kernels/triton/column_sum_order.py`: fp32 partials per CTA of ATen's
+  grid, and a final combine that casts to bf16 once. A `[T, D]` past 2^31
+  bytes is summed in ATen's row pieces, added in fp32.
 
 The norm adds in the CuTe-DSL kernel's order, which the fused-norm kernels
 share from `kernels/triton/rmsnorm_order.py` (its docstring spells it out):
@@ -41,8 +44,8 @@ which is bitwise with itself.
 
 | Property | Holds | Why |
 |---|---|---|
-| Deterministic | yes | fixed launch shapes, no atomics; the weight gradient is ATen's reduction |
-| Bitwise with native | on the target below | the order of native's elementwise kernels, its fused RMSNorm, and the same weight-gradient reduction |
+| Deterministic | yes | fixed launch shapes, no atomics |
+| Bitwise with native | on the target below | the order of native's elementwise kernels, its fused RMSNorm, and ATen's column sum for the weight gradient |
 | Batch invariant | yes | each row is computed alone; only the weight gradient sums over rows, as native's does |
 
 Target: GB300 (sm_103) with torch 2.17.0.dev20261215+cu132, nvidia-cutlass-dsl
@@ -56,7 +59,11 @@ Verified bitwise against native on that target:
   `eps=1e-8`), at T in {1, 2, 17, 129, 256, 4096, 65536}, 14 seeds each,
   including extreme values;
 - D in {64, 128, 1024, 2880, 3584, 16384}, with other `gain_center` and `eps`,
-  at T in {1, 17, 4096}, 4 seeds each.
+  at T in {1, 17, 4096}, 4 seeds each;
+- the weight gradient's column sum against ATen's `sum_to_size` of the same
+  bf16 product: D in {4096, 8192} at 36 T from 1 to 131072, and past 2^31
+  bytes (T = 262144 and 300001 at D = 8192, 600000 at D = 4096, two or
+  more row pieces).
 
 `tests/test_muse_spark_input_scaled_rmsnorm.py` checks each claim at the test
 cases and every use at 4096 tokens.
@@ -68,11 +75,12 @@ microseconds at 16k rows:
 
 | Use | D | native fwd / bwd | torch.compile fwd / bwd | inductor_triton fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|---|
-| post_ffn_norm | 8192 | 364.7 / 593.2 | 84.0 / 253.9 | 83.2 / 269.2 | 83.4 / 228.1 |
-| routed_experts.output_postprocess | 4096 | 188.8 / 340.2 | 46.0 / 134.9 | 46.3 / 133.6 | 41.8 / 128.1 |
+| post_ffn_norm | 8192 | 365.0 / 593.5 | 84.2 / 254.6 | 83.4 / 270.1 | 81.0 / 216.2 |
+| routed_experts.output_postprocess | 4096 | 181.8 / 339.0 | 46.2 / 135.6 | 46.2 / 132.6 | 42.1 / 113.8 |
 
 Over both uses at 4k to 256k rows:
-- forward: 3.7x to 4.7x native's speed (geomean 4.35x), and 0.96x
-  `torch.compile`'s time (geomean, up to 1.01x);
-- backward: 2.1x to 3.0x native's speed (geomean 2.64x), and 0.94x
-  `torch.compile`'s time (geomean, up to 1.19x at 4k rows).
+- forward: 3.1x to 4.7x native's speed (geomean 4.23x), and 0.96x
+  `torch.compile`'s time (geomean; 0.88x to 1.01x). At D = 4096 from 64k
+  rows both run at about 90% of the DRAM roofline, a tie within 1%;
+- backward: 2.6x to 3.1x native's speed (geomean 2.87x), and 0.87x
+  `torch.compile`'s time (geomean; 0.83x to 0.96x).
