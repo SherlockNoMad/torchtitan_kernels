@@ -23,25 +23,13 @@ pass: each program takes a block of rows, writes their ``out`` gradient, sums
 their products in the order of ATen's reduction and applies
 ``sigmoid_backward``. They recompute ``s`` from the gate rather than save it.
 
-ATen's sum over the last dim of a contiguous bf16 ``[T, D]`` (``Reduce.cuh``
-with 8-element vectors, the 16-bit sum's; D a multiple of 8, at least 128)
-gives each row ``lanes x warps`` threads (``row_sum_layout``, from T and D):
-
-- a block is ``width x height`` threads (512 at most): ``width`` lanes
-  along a row, ``min(32, D / 8)`` rounded down to a power of 2, and a row
-  per warp, ``height = min(T, 512 / width)`` rounded down to a power of 2;
-  with fewer rows than that (T < 16 from D = 256) the lanes widen to fill
-  the block, ``width = min(D / 8, 512 / height)``, again a power of 2;
-- if each thread would still add ``min(16 height, 256)`` values or more,
-  the block's ``height`` warps split one row instead;
-- thread ``t = lane + lanes * warp`` adds vectors ``t, t + n, t + 2 n, ...``
-  (``n = lanes * warps``), element i of each into accumulator i, from +0;
-- it adds its 8 accumulators in order, ``((a0 + a1) + a2) + ... + a7``;
-- the lanes combine by a halving tree (``s[i] += s[i + w / 2]``, ``w`` the
-  lanes, down to 1), then the warps by another.
-
-A row's order depends on T only below 16 rows (32 for D < 256); above that
-it is the same at every T. Larger rows, where ATen also splits a row across CTAs, aren't
+ATen's sum over the last dim of a contiguous bf16 ``[T, D]`` is
+``Reduce.cuh``'s, with 8-element vectors: ``row_sum_order``'s 16-bit
+``config`` gives each row's threads from T and D (lanes widen to fill the
+block below 16 rows, 32 for D < 256, so a row's order depends on T only
+there; a block's warps split a row once each thread would add enough
+values), and ``lane_chain`` and ``lane_tree`` add a row's values in that
+order. Rows long enough that ATen also splits them across CTAs aren't
 modeled (``covers``). A ``[T, D]`` whose byte offsets don't fit in 32 bits is
 reduced in halves of whole rows, which doesn't change a row's order.
 
@@ -55,12 +43,8 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
-from torchtitan_kernels.kernels.triton.rmsnorm_order import split8
-
-_VEC = 8  # elements per 16-byte vector of the bf16 product
-_MAX_THREADS = 512  # ATen's reduction block size limit
-_WARP = 32
-_MAX_VALUES_PER_THREAD = 256  # setReduceConfig's max_values_per_thread
+from torchtitan_kernels.kernels.triton import row_sum_order
+from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain, lane_tree
 
 
 @triton.jit
@@ -83,31 +67,6 @@ def _forward_kernel(
     mask = rmask[:, None] & (cols < D)[None, :]
     x = tl.load(OUT + offs, mask=mask, other=0.0).to(tl.float32)
     tl.store(Y + offs, (s[:, None] * x).to(Y.dtype.element_ty), mask=mask)
-
-
-@triton.jit
-def _halving_tree(s, BM: tl.constexpr, G: tl.constexpr, N: tl.constexpr):
-    # [BM, G * N] -> [BM, G]: in each group of N, s[i] += s[i + n / 2] for
-    # n = N, N / 2, .., 2 (ATen's block_x_reduce and block_y_reduce).
-    if N >= 512:
-        s = tl.reshape(tl.sum(tl.reshape(s, [BM, G, 2, 256]), axis=2), [BM, G * 256])
-    if N >= 256:
-        s = tl.reshape(tl.sum(tl.reshape(s, [BM, G, 2, 128]), axis=2), [BM, G * 128])
-    if N >= 128:
-        s = tl.reshape(tl.sum(tl.reshape(s, [BM, G, 2, 64]), axis=2), [BM, G * 64])
-    if N >= 64:
-        s = tl.reshape(tl.sum(tl.reshape(s, [BM, G, 2, 32]), axis=2), [BM, G * 32])
-    if N >= 32:
-        s = tl.reshape(tl.sum(tl.reshape(s, [BM, G, 2, 16]), axis=2), [BM, G * 16])
-    if N >= 16:
-        s = tl.reshape(tl.sum(tl.reshape(s, [BM, G, 2, 8]), axis=2), [BM, G * 8])
-    if N >= 8:
-        s = tl.reshape(tl.sum(tl.reshape(s, [BM, G, 2, 4]), axis=2), [BM, G * 4])
-    if N >= 4:
-        s = tl.reshape(tl.sum(tl.reshape(s, [BM, G, 2, 2]), axis=2), [BM, G * 2])
-    if N >= 2:
-        s = tl.reshape(tl.sum(tl.reshape(s, [BM, G, 2, 1]), axis=2), [BM, G])
-    return s
 
 
 @triton.jit
@@ -146,14 +105,14 @@ def _backward_kernel(
     GROUP: tl.constexpr,
 ):
     # BM rows: their out gradient, and their gate gradient from the sum of
-    # bf16(dy * out) over the row in ATen's order (module docstring). Chunk k
-    # is each row's vectors k n .. k n + n - 1, [BM, n * 8], one per thread
-    # of the row, added in order. Each step loads GROUP chunks (1, 2 or 4)
+    # bf16(dy * out) over the row in ATen's order (row_sum_order's config:
+    # LANES threads per row, WARPS warps splitting it). Chunk k is each row's
+    # vectors k n .. k n + n - 1 (n = LANES), [BM, n * 8], one per thread of
+    # the row, added in order. Each step loads GROUP chunks (1, 2 or 4)
     # before it writes any: a load can't move above a store the compiler
     # can't prove disjoint, and would wait out each chunk's memory latency in
     # turn.
-    N: tl.constexpr = LANES * WARPS
-    CHUNK: tl.constexpr = N * 8
+    CHUNK: tl.constexpr = LANES * 8
     rows = tl.program_id(0) * BM + tl.arange(0, BM)
     rmask = rows < T
     s = _sigmoid(tl.load(GATE + rows, mask=rmask, other=0.0).to(tl.float32))
@@ -172,36 +131,13 @@ def _backward_kernel(
         if GROUP >= 4:
             acc = _chunk_step(GRAD_OUT, o2, m2, d2, x2, s, acc)
             acc = _chunk_step(GRAD_OUT, o3, m3, d3, x3, s, acc)
-    a0, a1, a2, a3, a4, a5, a6, a7 = split8(tl.reshape(acc, [BM, N, 8]), BM, N)
-    t = ((((((a0 + a1) + a2) + a3) + a4) + a5) + a6) + a7
-    t = _halving_tree(t, BM, WARPS, LANES)
-    t = tl.reshape(_halving_tree(t, BM, 1, WARPS), [BM])
+    t = lane_tree(lane_chain(acc, BM, LANES, 8), BM, LANES, WARPS)
     g = t.to(tl.bfloat16).to(tl.float32)
     tl.store(
         GRAD_GATE + rows,
         ((g * (1.0 - s)) * s).to(GRAD_GATE.dtype.element_ty),
         mask=rmask,
     )
-
-
-def _last_pow2(n: int) -> int:
-    return 1 << (n.bit_length() - 1)
-
-
-def row_sum_layout(t: int, d: int) -> tuple[int, int]:
-    """``(lanes, warps)`` per row of ATen's sum over the last dim of a
-    contiguous bf16 ``[t, d]`` (Reduce.cuh's setReduceConfig with 8-element
-    vectors, d a multiple of 8 and at least 128): ``lanes`` threads of a warp
-    and ``warps`` warps share each row."""
-    dim0 = d // _VEC
-    d0 = _last_pow2(dim0) if dim0 < _MAX_THREADS else _MAX_THREADS
-    d1 = _last_pow2(t) if t < _MAX_THREADS else _MAX_THREADS
-    width = min(d0, _WARP)
-    height = min(d1, _MAX_THREADS // width)
-    width = min(d0, _MAX_THREADS // height)
-    per_thread = -(-d // width)
-    split = per_thread >= min(height * 16, _MAX_VALUES_PER_THREAD)
-    return width, height if split else 1
 
 
 def covers(gate_T1: torch.Tensor, out_TD: torch.Tensor) -> bool:
@@ -216,7 +152,7 @@ def covers(gate_T1: torch.Tensor, out_TD: torch.Tensor) -> bool:
     if not (gate_T1.is_contiguous() and out_TD.is_contiguous()):
         return False
     t, d = out_TD.shape
-    return t >= 1 and d % _VEC == 0 and 128 <= d <= 65536
+    return row_sum_order.config(t, d, element_size=2) is not None
 
 
 def forward(gate_T1: torch.Tensor, out_TD: torch.Tensor) -> torch.Tensor:
@@ -248,11 +184,10 @@ def backward(
     t, d = out_TD.shape
     grad_gate = torch.empty_like(gate_T1)
     grad_out = torch.empty_like(out_TD)
-    lanes, warps = row_sum_layout(t, d)
-    n = lanes * warps
-    chunks = triton.cdiv(d, n * _VEC)
+    lanes, vec, warps = row_sum_order.config(t, d, element_size=2)
+    chunks = triton.cdiv(d, lanes * vec)
     # Rows per program: about 2048 elements per chunk.
-    bm = max(1, 2048 // (n * _VEC))
+    bm = max(1, 2048 // (lanes * vec))
     _backward_kernel[(triton.cdiv(t, bm),)](
         gate_T1,
         out_TD,
