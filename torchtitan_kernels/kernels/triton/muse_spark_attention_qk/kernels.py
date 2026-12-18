@@ -306,9 +306,9 @@ def covers(
 ) -> bool:
     """Whether these kernels take the inputs: bf16 qkv_TC [T, C] with T >= 1,
     contiguous rows and C a multiple of (heads_per_kv + 2) * head_dim,
-    head_dim a multiple of 8 up to _MAX_HEAD_DIM, int64 positions_T [T] or
-    None, and a contiguous complex64 cache_PF [P, H / 2] without a gradient,
-    or None."""
+    head_dim a multiple of 8 up to _MAX_HEAD_DIM, contiguous int64
+    positions_T [T] or None, and a contiguous complex64 cache_PF [P, H / 2]
+    without a gradient, or None."""
     if qkv_TC.dtype != torch.bfloat16 or qkv_TC.dim() != 2 or qkv_TC.stride(1) != 1:
         return False
     if head_dim % _VEC or not 0 < head_dim <= _MAX_HEAD_DIM:
@@ -316,8 +316,11 @@ def covers(
     num_tokens, channels = qkv_TC.shape
     if num_tokens < 1 or channels % ((heads_per_kv + 2) * head_dim):
         return False
+    # The kernels load token t's position from POSITIONS + t (unit stride).
     if positions_T is not None and (
-        positions_T.dtype != torch.int64 or positions_T.shape != (num_tokens,)
+        positions_T.dtype != torch.int64
+        or positions_T.shape != (num_tokens,)
+        or not positions_T.is_contiguous()
     ):
         return False
     return cache_PF is None or (

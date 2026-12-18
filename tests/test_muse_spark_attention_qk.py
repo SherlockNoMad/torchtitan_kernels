@@ -74,6 +74,9 @@ class TestMuseSparkAttentionQK(OpContract, unittest.TestCase):
         (qkv_TC, positions_T, cache_PF), tangents = self.make_inputs(CASES[0])
         kw = self.scalars(CASES[0])
         native = op.native_muse_spark_attention_qk
+        # positions_T at stride 2, interleaved with other valid positions: read
+        # as contiguous, token t would take the buffer's element t instead.
+        strided_T = torch.stack([positions_T, positions_T.flip(0)], dim=-1)[:, 0]
         for name, primals, tangents_, uses_native in [
             ("model case", [qkv_TC, positions_T, cache_PF], tangents, False),
             (
@@ -89,6 +92,7 @@ class TestMuseSparkAttentionQK(OpContract, unittest.TestCase):
                 True,
             ),
             ("int32 positions", [qkv_TC, positions_T.int(), cache_PF], tangents, True),
+            ("strided positions", [qkv_TC, strided_T, cache_PF], tangents, True),
             (
                 "cache gradient",
                 [qkv_TC, positions_T, cache_PF.detach().requires_grad_(True)],
