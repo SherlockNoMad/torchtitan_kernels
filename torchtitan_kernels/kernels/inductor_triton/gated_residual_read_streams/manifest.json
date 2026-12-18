@@ -22,11 +22,6 @@
     "bf16_2560": {
       "file": "generated/bf16_2560.py",
       "sha256": "4e2034ae463ad34fb44ce58c5bf53973aad8ae694f24ea98512ba5d4e32bcd0f"
-    },
-    "bf16": {
-      "file": "generated/bf16.py",
-      "sha256": "36b78da3a39d0b7acd339156b84f5b5268d3915515c245cb5925a9cf8e1f44f5",
-      "compile_case_sha256": "d2a9662405da243539b1e9a926e1a203c29a1167762c38f5aa89a4c0d0fb033c"
     }
   },
   "tune_cases_sha256": "75fa4617e43f7f3d53982241b97d1b639776c38b967b609dcb3de83926eb66ad"

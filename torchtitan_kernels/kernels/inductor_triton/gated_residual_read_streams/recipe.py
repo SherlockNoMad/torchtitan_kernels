@@ -34,20 +34,14 @@ INDUCTOR_CONFIG = {"strict_pointwise": True, "avoid_32bit_indexing_guards": True
 NUM_STREAMS = 4
 
 # One specialization per model D, compiled with the channel dims static
-# (constant index math; 4x faster than all-symbolic in a probe), and one with
-# every dim symbolic for any other D, compiled at a D no model uses so that
-# its own inputs reach it. Indexing is int64, so each runs every token count,
-# past 2^31 elements included. Sizes are the hints Inductor picks launch
+# (constant index math; 4x faster than all-symbolic in a probe); the interface
+# runs native on any other D. Indexing is int64, so each runs every token
+# count, past 2^31 elements included. Sizes are the hints Inductor picks launch
 # configs for.
 _MODEL_D = sorted({dims["D"] for dims in MODEL_DIMS.values()})
-SPECIALIZATIONS = {
-    **{f"bf16_{d}": dict(num_tokens=4096, dim=d) for d in _MODEL_D},
-    "bf16": dict(num_tokens=4096, dim=64),
-}
+SPECIALIZATIONS = {f"bf16_{d}": dict(num_tokens=4096, dim=d) for d in _MODEL_D}
 # Pin both inputs' channel dim.
-SPECIALIZATION_STATIC_DIMS = {
-    name: ((0, 1), (1, 1)) for name in SPECIALIZATIONS if name != "bf16"
-}
+SPECIALIZATION_STATIC_DIMS = {name: ((0, 1), (1, 1)) for name in SPECIALIZATIONS}
 
 # Every model's D at 4k to 256k tokens, up to 2^31 elements.
 TUNE_CASES = [
@@ -59,7 +53,7 @@ TUNE_CASES = [
 
 VERIFY_CASES = [
     dict(num_tokens=t, dim=d)
-    for t, d in [(2, 2), (7, 3), (129, 2560), (1000, 2048), (4096, 2560), (5, 40)]
+    for t, d in [(2, 2048), (7, 2560), (129, 2560), (1000, 2048), (4096, 2560)]
 ]
 
 

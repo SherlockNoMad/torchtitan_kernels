@@ -44,10 +44,16 @@ class TestGatedResidualReadStreams(OpContract, unittest.TestCase):
 
     def unsupported_inputs(self, backend):
         read_logits_TC, x_norm_TC, _ = self.make_inputs(CASES[0])[0]
+        return [[read_logits_TC, x_norm_TC, 2]]  # another num_streams
+
+    def uncovered_inputs(self, backend):
+        (read_logits_TC, x_norm_TC, _), (tangent_TD,) = self.make_inputs(CASES[0])
         return [
-            [read_logits_TC.float(), x_norm_TC.float(), 4],
-            [read_logits_TC.t().contiguous().t(), x_norm_TC, 4],
-            [read_logits_TC, x_norm_TC, 2],  # another num_streams
+            ([read_logits_TC.float(), x_norm_TC.float(), 4], [tangent_TD.float()]),
+            ([read_logits_TC.t().contiguous().t(), x_norm_TC, 4], [tangent_TD]),
+            # A D no model uses, and one token.
+            self.make_inputs((129, {"S": 4, "D": 64})),
+            self.make_inputs((1, CASES[0][1])),
         ]
 
     def test_int64_indexing(self):

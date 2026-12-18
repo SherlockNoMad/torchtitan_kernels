@@ -19,7 +19,9 @@ Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
       Default.
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
-      frozen (``kernels/inductor_triton/gated_residual_read_streams``).
+      frozen (``kernels/inductor_triton/gated_residual_read_streams``). Inputs
+      no specialization fits (a D no model uses, other dtypes or layouts, one
+      token) run native.
 """
 
 import enum
@@ -90,7 +92,8 @@ def gated_residual_read_streams(
 
     Raises:
         ValueError: An unknown backend, a mode the backend doesn't support
-            (deterministic, batch invariant), or inputs it doesn't support.
+            (deterministic, batch invariant), or a ``num_streams`` it wasn't
+            compiled for.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
@@ -99,5 +102,10 @@ def gated_residual_read_streams(
             read_logits_TC, x_norm_TC, num_streams
         )
     _NUMERICS[backend].check()
+    if not _INDUCTOR_TRITON_REGION.covers([read_logits_TC, x_norm_TC, num_streams]):
+        # Inputs no specialization fits: native, which is bitwise with itself.
+        return native_gated_residual_read_streams(
+            read_logits_TC, x_norm_TC, num_streams
+        )
     (read_TD,) = _INDUCTOR_TRITON_REGION(read_logits_TC, x_norm_TC, num_streams)
     return read_TD
