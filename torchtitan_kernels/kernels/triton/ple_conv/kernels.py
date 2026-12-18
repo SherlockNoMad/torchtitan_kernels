@@ -407,7 +407,7 @@ def _column_kernel(
     row0,
     n,
     stride,
-    ctas_per_warp,
+    part_strides,
     C: tl.constexpr,
     W: tl.constexpr,
     DILATION: tl.constexpr,
@@ -449,7 +449,7 @@ def _column_kernel(
         acc = new_acc
     for w in tl.static_range(W):
         store_partials(
-            PART + w * C * BH * ctas_per_warp,
+            PART + w * part_strides[0],
             acc[w * 4],
             acc[w * 4 + 1],
             acc[w * 4 + 2],
@@ -457,8 +457,7 @@ def _column_kernel(
             z,
             cols,
             cmask,
-            C,
-            ctas_per_warp,
+            part_strides,
             BH,
             CB,
         )
@@ -664,7 +663,7 @@ def backward(
             row0,
             n,
             stride,
-            part.shape[-1],
+            part.stride(),
             BH=height,
             **common,
             **_COLUMNS,

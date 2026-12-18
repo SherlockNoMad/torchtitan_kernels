@@ -484,7 +484,7 @@ def _query_grad_partial_kernel(
     row0,
     n,
     stride,
-    ctas_per_warp,
+    part_strides,
     D: tl.constexpr,
     Q: tl.constexpr,
     NB: tl.constexpr,
@@ -550,9 +550,9 @@ def _query_grad_partial_kernel(
             a2 += _block_product(S, GSCORE, row0 + r, r < n, d, q, cmask, b, D, Q, M)
             r = r + stride
             a3 += _block_product(S, GSCORE, row0 + r, r < n, d, q, cmask, b, D, Q, M)
-    sums = b.to(tl.int64) * C * BH * ctas_per_warp
+    sums = b.to(tl.int64) * part_strides[0]
     store_partials(
-        PARTIALS + sums, a0, a1, a2, a3, z, cols, cmask, C, ctas_per_warp, BH, CB
+        PARTIALS + sums, a0, a1, a2, a3, z, cols, cmask, part_strides, BH, CB
     )
 
 
@@ -809,7 +809,7 @@ def _query_grad(query, partial_TD, blocks_TD, rstd_T, grad_score):
             row0,
             n,
             stride,
-            part.shape[-1],
+            part.stride(),
             D=dim,
             Q=num_queries,
             NB=num_blocks,

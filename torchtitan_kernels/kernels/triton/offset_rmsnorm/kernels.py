@@ -330,7 +330,7 @@ def _backward_column_kernel(
     stride_t,
     stride_h,
     stride,
-    ctas_per_warp,
+    part_strides,
     D: tl.constexpr,
     BH: tl.constexpr,
     CB: tl.constexpr,
@@ -372,7 +372,7 @@ def _backward_column_kernel(
         a1 += dy1 * (x1 * s1)
         a2 += dy2 * (x2 * s2)
         a3 += dy3 * (x3 * s3)
-    store_partials(PART, a0, a1, a2, a3, z, cols, cmask, D, ctas_per_warp, BH, CB)
+    store_partials(PART, a0, a1, a2, a3, z, cols, cmask, part_strides, BH, CB)
 
 
 @triton.jit
@@ -389,7 +389,7 @@ def _backward_small_kernel(
     stride_t,
     stride_h,
     stride,
-    ctas_per_warp,
+    part_strides,
     inv_d,
     D: tl.constexpr,
     L: tl.constexpr,
@@ -460,7 +460,7 @@ def _backward_small_kernel(
     lo, hi = tl.split(a)  # i = 0, 2 and i = 1, 3 (i = 2 * q + p, split on p)
     a0, a2 = tl.split(lo)
     a1, a3 = tl.split(hi)
-    store_partials(PART, a0, a1, a2, a3, z, step, step < D, D, ctas_per_warp, BH, 128)
+    store_partials(PART, a0, a1, a2, a3, z, step, step < D, part_strides, BH, 128)
     if NC == 2:
         a = tl.reshape(
             tl.permute(tl.reshape(acc1, [2, 2, BH, 128]), (2, 3, 0, 1)), [BH, 128, 2, 2]
@@ -469,7 +469,7 @@ def _backward_small_kernel(
         a0, a2 = tl.split(lo)
         a1, a3 = tl.split(hi)
         store_partials(
-            PART, a0, a1, a2, a3, z, step + 128, step < 128, D, ctas_per_warp, BH, 128
+            PART, a0, a1, a2, a3, z, step + 128, step < 128, part_strides, BH, 128
         )
 
 
@@ -478,8 +478,8 @@ def _final_kernel(
     PART,
     OUT,
     ctas,
-    ctas_per_warp,
     C,
+    strides,
     BH: tl.constexpr,
     CB: tl.constexpr,
     UNROLL: tl.constexpr,
@@ -489,23 +489,32 @@ def _final_kernel(
     # column_sum_order's last step (combine_partials) for columns cols, with
     # the CTAs' chains software-pipelined: warp y adds CTAs y, y + BH, .. in
     # order (4 per load), then warp_tree; one CTA's result is final. Plus
-    # OUT's value with ACCUMULATE (a later row piece).
+    # OUT's value with ACCUMULATE (a later row piece). strides: the
+    # partials' .stride().
     cols = tl.program_id(0) * CB + tl.arange(0, CB)
     cmask = cols < C
     if ctas == 1:
-        s = tl.load(PART + cols * (BH * ctas_per_warp), mask=cmask, other=0.0)
+        s = tl.load(PART + cols * strides[1], mask=cmask, other=0.0)
     else:
         y = tl.arange(0, BH)
-        chain = tl.reshape((cols[None, :] * BH + y[:, None]) * ctas_per_warp, [BH * CB])
+        chain = tl.reshape(
+            cols[None, :] * strides[1] + y[:, None] * strides[2], [BH * CB]
+        )
         first = tl.reshape(tl.broadcast_to(y[:, None], [BH, CB]), [BH * CB])
         valid = tl.reshape(tl.broadcast_to(cmask[None, :], [BH, CB]), [BH * CB])
         acc = tl.zeros([BH * CB], tl.float32)
         m4 = tl.arange(0, 4)
-        for kk in tl.range(0, tl.cdiv(ctas_per_warp, 4 * UNROLL), num_stages=STAGES):
+        for kk in tl.range(
+            0, tl.cdiv(tl.cdiv(ctas, BH), 4 * UNROLL), num_stages=STAGES
+        ):
             for u in tl.static_range(UNROLL):
                 m = (kk * UNROLL + u) * 4 + m4
                 mask = valid[:, None] & (first[:, None] + m[None, :] * BH < ctas)
-                x = tl.load(PART + chain[:, None] + m[None, :], mask=mask, other=0.0)
+                x = tl.load(
+                    PART + chain[:, None] + m[None, :] * strides[3],
+                    mask=mask,
+                    other=0.0,
+                )
                 even, odd = tl.split(tl.reshape(x, [BH * CB, 2, 2]))
                 x0, x2 = tl.split(even)
                 x1, x3 = tl.split(odd)
@@ -518,15 +527,15 @@ def _final_kernel(
 
 def _combine(part, out, ctas, *, accumulate: bool):
     """``column_sum_order.combine`` (the same order) with a launch tuned for
-    long chains: ``part`` ``[1, C, height, ctas_per_warp]`` into ``out[0]``."""
-    _, c, height, ctas_per_warp = part.shape
+    long chains: ``part`` (a one-sum ``partials``) into ``out[0]``."""
+    _, c, height, _ = part.shape
     cb, unroll, stages = FINAL_LAUNCH
     _final_kernel[(triton.cdiv(c, cb),)](
         part,
         out,
         ctas,
-        ctas_per_warp,
         c,
+        part.stride(),
         BH=height,
         CB=cb,
         UNROLL=unroll,
@@ -551,7 +560,7 @@ def _backward_wide_kernel(
     stride_t,
     stride_h,
     stride,
-    ctas_per_warp,
+    part_strides,
     inv_d,
     D: tl.constexpr,
     L: tl.constexpr,
@@ -604,7 +613,7 @@ def _backward_wide_kernel(
     lo, hi = tl.split(a)  # i = 0, 2 and i = 1, 3
     a0, a2 = tl.split(lo)
     a1, a3 = tl.split(hi)
-    store_partials(PART, a0, a1, a2, a3, z, cols, cols < D, D, ctas_per_warp, BH, D)
+    store_partials(PART, a0, a1, a2, a3, z, cols, cols < D, part_strides, BH, D)
 
 
 def _layout(x):
@@ -745,7 +754,7 @@ def backward(grad_TD, x_TD, weight_D, rstd_R):
             stride_t,
             stride_h,
             stride,
-            part.shape[-1],
+            part.stride(),
             D=d,
             BH=height,
             CB=columns,
@@ -779,7 +788,7 @@ def _backward_small(grad_TD, x_TD, weight_D, rstd_R, lanes):
             stride_t,
             stride_h,
             stride,
-            part.shape[-1],
+            part.stride(),
             row_sum_order.mean_factor(1, d),
             D=d,
             L=lanes,
@@ -818,7 +827,7 @@ def _backward_wide(grad_TD, x_TD, weight_D, rstd_R, lanes):
             stride_t,
             stride_h,
             stride,
-            part.shape[-1],
+            part.stride(),
             row_sum_order.mean_factor(1, d),
             D=d,
             L=lanes,

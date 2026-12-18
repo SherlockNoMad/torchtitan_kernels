@@ -208,7 +208,7 @@ def _backward_kernel(
 
 @triton.jit
 def _fold_kernel(
-    ACC, PART, ctas_per_warp, D: tl.constexpr, BH: tl.constexpr, CB: tl.constexpr
+    ACC, PART, part_strides, D: tl.constexpr, BH: tl.constexpr, CB: tl.constexpr
 ):
     # CTA z's result for its columns from its 4 * BH accumulators.
     cols = tl.program_id(0) * CB + tl.arange(0, CB)
@@ -220,7 +220,7 @@ def _fold_kernel(
     a1 = tl.load(a + D, mask=m, other=0.0)
     a2 = tl.load(a + 2 * D, mask=m, other=0.0)
     a3 = tl.load(a + 3 * D, mask=m, other=0.0)
-    store_partials(PART, a0, a1, a2, a3, z, cols, cmask, D, ctas_per_warp, BH, CB)
+    store_partials(PART, a0, a1, a2, a3, z, cols, cmask, part_strides, BH, CB)
 
 
 @triton.jit
@@ -231,7 +231,7 @@ def _weight_partial_kernel(
     PART,
     T,
     stride,
-    ctas_per_warp,
+    part_strides,
     D: tl.constexpr,
     BH: tl.constexpr,
     CB: tl.constexpr,
@@ -276,7 +276,7 @@ def _weight_partial_kernel(
         a1 += g1 * (x1 * s1)
         a2 += g2 * (x2 * s2)
         a3 += g3 * (x3 * s3)
-    store_partials(PART, a0, a1, a2, a3, z, cols, cmask, D, ctas_per_warp, BH, CB)
+    store_partials(PART, a0, a1, a2, a3, z, cols, cmask, part_strides, BH, CB)
 
 
 def covers(residual_TD, delta_TD, weight_D) -> bool:
@@ -368,7 +368,7 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
             _fold_kernel[(triton.cdiv(d, _COLUMNS), ctas)](
                 acc,
                 part,
-                part.shape[-1],
+                part.stride(),
                 D=d,
                 BH=height,
                 CB=_COLUMNS,
@@ -400,7 +400,7 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
                 part,
                 n,
                 stride,
-                part.shape[-1],
+                part.stride(),
                 D=d,
                 BH=height,
                 CB=_COLUMNS,
