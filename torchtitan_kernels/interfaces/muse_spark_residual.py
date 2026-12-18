@@ -27,6 +27,14 @@ Backends:
       frozen (``kernels/inductor_triton/muse_spark_residual``), compiled for
       Muse Spark's ``temperature`` and ``eps``. Not bitwise with native: the
       gate's gradient sums over tokens in another order.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/muse_spark_residual``) that round each op as native's
+      do and sum the gate's gradient over tokens in the order of ATen's
+      column reduction. Bitwise with native on GB300 (sm_103) with torch
+      2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
+      change native's order. Nothing checks the target at run time. Inputs
+      the kernels don't take (other dtypes or layouts, D not a multiple of 4,
+      no tokens) run native.
 """
 
 import enum
@@ -36,6 +44,10 @@ import torch
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.muse_spark_residual import (
     REGION as _INDUCTOR_TRITON_REGION,
+)
+from torchtitan_kernels.kernels.triton.muse_spark_residual import (
+    covers as _triton_covers,
+    muse_spark_residual as _triton_muse_spark_residual,
 )
 
 # Fixed dims per model flavor, unsharded (TP 1).
@@ -47,6 +59,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 class Backend(enum.Enum):
     NATIVE = "native"
     INDUCTOR_TRITON = "inductor_triton"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -57,6 +70,10 @@ _NUMERICS: dict[str, Numerics] = {
     ),
     Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=False, is_batch_invariant=True
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
 
@@ -100,8 +117,8 @@ def muse_spark_residual(
         gate_D: The gate per model dim, ``[D]``.
         temperature: The gate's divisor.
         eps: The lower bound of ``alpha ** 2``.
-        backend: ``"native"`` or ``"inductor_triton"`` (``temperature=0.3``,
-            ``eps=1e-3`` only).
+        backend: ``"native"``, ``"inductor_triton"`` (``temperature=0.3``,
+            ``eps=1e-3`` only) or ``"triton"``.
 
     Returns:
         ``alpha_1D * stream_TD + beta_1D * branch_TD`` in ``stream_TD``'s
@@ -120,6 +137,16 @@ def muse_spark_residual(
             stream_TD, branch_TD, gate_D, temperature=temperature, eps=eps
         )
     _NUMERICS[backend].check()
+    if backend == Backend.TRITON.value:
+        if not _triton_covers(stream_TD, branch_TD, gate_D):
+            # Inputs the kernels don't take (no model's): native, which is
+            # bitwise with itself.
+            return native_muse_spark_residual(
+                stream_TD, branch_TD, gate_D, temperature=temperature, eps=eps
+            )
+        return _triton_muse_spark_residual(
+            stream_TD, branch_TD, gate_D, temperature=temperature, eps=eps
+        )
     (output_TD,) = _INDUCTOR_TRITON_REGION(
         stream_TD, branch_TD, gate_D, temperature=temperature, eps=eps
     )
