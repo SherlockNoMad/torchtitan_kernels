@@ -130,7 +130,7 @@ def _backward_partial_kernel(
     PART,
     T,
     stride,
-    ctas_per_warp,
+    part_strides,
     temperature,
     eps,
     D: tl.constexpr,
@@ -184,10 +184,9 @@ def _backward_partial_kernel(
         b2 += g2 * x2
         a3 += g3 * s3
         b3 += g3 * x3
-    sums = D * BH * ctas_per_warp
-    store_partials(PART, a0, a1, a2, a3, z, cols, cmask, D, ctas_per_warp, BH, CB)
+    store_partials(PART, a0, a1, a2, a3, z, cols, cmask, part_strides, BH, CB)
     store_partials(
-        PART + sums, b0, b1, b2, b3, z, cols, cmask, D, ctas_per_warp, BH, CB
+        PART + part_strides[0], b0, b1, b2, b3, z, cols, cmask, part_strides, BH, CB
     )
 
 
@@ -279,7 +278,7 @@ def backward(grad_TD, stream_TD, branch_TD, gate_D, *, temperature: float, eps: 
             part,
             n,
             stride,
-            part.shape[-1],
+            part.stride(),
             temperature,
             eps,
             D=d,

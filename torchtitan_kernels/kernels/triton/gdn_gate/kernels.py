@@ -34,15 +34,7 @@ products in the order of ATen's reduction, in one of two ways:
 
 A last kernel combines the CTAs' sums and applies the per-head tail. The
 column sum follows Reduce.cuh's configuration for a contiguous fp32 ``[T, H]``,
-which depends on T and the SM count (as in
-``kernels/triton/grouped_offset_rmsnorm``):
-- 4, 2 or 1 outputs per thread, as H % 4 and H % 2 allow;
-- warp y of CTA z sums rows y + BH z + (4 j + i) stride into accumulator i
-  and adds the four in order;
-- warps combine by a halving tree;
-- the CTAs' sums are added per warp (CTAs y, y + BH, ...) and combined by the
-  same tree;
-- rows past 2^31 bytes are split into halves summed in order.
+which depends on T and the SM count (``kernels/triton/column_sum_order.py``).
 
 Validated environment: torch 2.17.0.dev20261215+cu132, NVIDIA GB300 (sm_103,
 152 SMs), Triton 3.9.0. The elementwise math is CUDA's libdevice, compiled
@@ -55,6 +47,14 @@ import torch
 import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
+
+from torchtitan_kernels.kernels.triton.column_sum_order import (
+    column_sum_config,
+    combine_partials,
+    partials,
+    row_pieces,
+    store_partials,
+)
 
 # softplus's default threshold: above it, softplus(x) = x and its gradient is 1.
 _THRESHOLD = tl.constexpr(20.0)
@@ -169,32 +169,7 @@ def _backward_kernel(
 
 
 @triton.jit
-def _warp_tree(w, BH: tl.constexpr, CB: tl.constexpr):
-    # [BH, CB] -> [CB]: ATen's block_y_reduce, w[y] += w[y + o] for o = BH/2 .. 1
-    # (BH <= 512: 4, 2 or 1 outputs per thread, 512 threads at most).
-    if BH >= 512:
-        w = tl.sum(tl.reshape(w, [2, 256, CB]), axis=0)
-    if BH >= 256:
-        w = tl.sum(tl.reshape(w, [2, 128, CB]), axis=0)
-    if BH >= 128:
-        w = tl.sum(tl.reshape(w, [2, 64, CB]), axis=0)
-    if BH >= 64:
-        w = tl.sum(tl.reshape(w, [2, 32, CB]), axis=0)
-    if BH >= 32:
-        w = tl.sum(tl.reshape(w, [2, 16, CB]), axis=0)
-    if BH >= 16:
-        w = tl.sum(tl.reshape(w, [2, 8, CB]), axis=0)
-    if BH >= 8:
-        w = tl.sum(tl.reshape(w, [2, 4, CB]), axis=0)
-    if BH >= 4:
-        w = tl.sum(tl.reshape(w, [2, 2, CB]), axis=0)
-    if BH >= 2:
-        w = tl.sum(tl.reshape(w, [2, 1, CB]), axis=0)
-    return tl.reshape(w, [CB])
-
-
-@triton.jit
-def _store_partials(
+def _store_both(
     PART,
     a0,
     a1,
@@ -207,21 +182,14 @@ def _store_partials(
     z,
     cols,
     cmask,
-    H,
-    ctas_per_warp,
+    part_strides,
     BH: tl.constexpr,
     CB: tl.constexpr,
 ):
-    # CTA z's sums: ((a0 + a1) + a2) + a3 per warp, then a halving tree over
-    # the BH warps. PART is [2, H, BH, ctas_per_warp]: CTA z's sums go to
-    # warp z % BH's slot z // BH, so each chain of the final kernel is
-    # contiguous.
-    part = cols * (BH * ctas_per_warp) + (z % BH) * ctas_per_warp + z // BH
-    tl.store(PART + part, _warp_tree(((a0 + a1) + a2) + a3, BH, CB), mask=cmask)
-    tl.store(
-        PART + H * BH * ctas_per_warp + part,
-        _warp_tree(((b0 + b1) + b2) + b3, BH, CB),
-        mask=cmask,
+    # CTA z's results of both sums, in PART [2, H, BH, slots].
+    store_partials(PART, a0, a1, a2, a3, z, cols, cmask, part_strides, BH, CB)
+    store_partials(
+        PART + part_strides[0], b0, b1, b2, b3, z, cols, cmask, part_strides, BH, CB
     )
 
 
@@ -239,7 +207,7 @@ def _fused_backward_kernel(
     T,
     stride,
     H,
-    ctas_per_warp,
+    part_strides,
     BH: tl.constexpr,
     CB: tl.constexpr,
 ):
@@ -291,8 +259,8 @@ def _fused_backward_kernel(
         p, q = _grads(GRAD_A, GRAD_B, o3, m3, g3, gb3, x3, be3, dt, neg_exp)
         a3 += tl.where(m3, p, 0.0)
         b3 += tl.where(m3, q, 0.0)
-    _store_partials(
-        PART, a0, a1, a2, a3, b0, b1, b2, b3, z, cols, cmask, H, ctas_per_warp, BH, CB
+    _store_both(
+        PART, a0, a1, a2, a3, b0, b1, b2, b3, z, cols, cmask, part_strides, BH, CB
     )
 
 
@@ -304,7 +272,7 @@ def _column_partial_kernel(
     T,
     stride,
     H,
-    ctas_per_warp,
+    part_strides,
     BH: tl.constexpr,
     CB: tl.constexpr,
     UNROLL: tl.constexpr,
@@ -340,8 +308,8 @@ def _column_partial_kernel(
             mask = (r + 3 * stride < T)[:, None] & cmask[None, :]
             a3 += tl.load(P0 + offs + 3 * stride * H, mask=mask, other=0.0)
             b3 += tl.load(P1 + offs + 3 * stride * H, mask=mask, other=0.0)
-    _store_partials(
-        PART, a0, a1, a2, a3, b0, b1, b2, b3, z, cols, cmask, H, ctas_per_warp, BH, CB
+    _store_both(
+        PART, a0, a1, a2, a3, b0, b1, b2, b3, z, cols, cmask, part_strides, BH, CB
     )
 
 
@@ -353,8 +321,8 @@ def _column_final_kernel(
     GRAD_A_LOG,
     GRAD_DT,
     ctas,
-    ctas_per_warp,
     H,
+    part_strides,
     BH: tl.constexpr,
     CB: tl.constexpr,
     UNROLL: tl.constexpr,
@@ -371,28 +339,8 @@ def _column_final_kernel(
     cols = tl.program_id(0) * CB + tl.arange(0, CB)
     w = tl.program_id(1)
     cmask = cols < H
-    PART += w * (H * BH * ctas_per_warp)
-    if ctas == 1:
-        s = tl.load(PART + cols * (BH * ctas_per_warp), mask=cmask, other=0.0)
-    else:
-        # One chain per (warp, column), 4 CTAs per load, in order.
-        y = tl.arange(0, BH)
-        chain = (cols[None, :] * BH + y[:, None]) * ctas_per_warp
-        chain = tl.reshape(chain, [BH * CB])
-        first = tl.reshape(tl.broadcast_to(y[:, None], [BH, CB]), [BH * CB])
-        valid = tl.reshape(tl.broadcast_to(cmask[None, :], [BH, CB]), [BH * CB])
-        acc = tl.zeros([BH * CB], tl.float32)
-        m4 = tl.arange(0, 4)
-        for kk in range(0, tl.cdiv(ctas_per_warp, 4 * UNROLL)):
-            for u in tl.static_range(UNROLL):
-                m = (kk * UNROLL + u) * 4 + m4
-                mask = valid[:, None] & (first[:, None] + m[None, :] * BH < ctas)
-                x = tl.load(PART + chain[:, None] + m[None, :], mask=mask, other=0.0)
-                even, odd = tl.split(tl.reshape(x, [BH * CB, 2, 2]))
-                x0, x2 = tl.split(even)
-                x1, x3 = tl.split(odd)
-                acc = (((acc + x0) + x1) + x2) + x3
-        s = _warp_tree(tl.reshape(acc, [BH, CB]), BH, CB)
+    PART += w * part_strides[0]
+    s = combine_partials(PART, ctas, cols, cmask, part_strides, BH, CB, UNROLL)
     if ACCUMULATE:
         s = tl.load(SUMS + w * H + cols, mask=cmask, other=0.0) + s
     if TAIL:
@@ -407,57 +355,6 @@ def _column_final_kernel(
             tl.store(GRAD_DT + cols, s.to(GRAD_DT.dtype.element_ty), mask=cmask)
     else:
         tl.store(SUMS + w * H + cols, s, mask=cmask)
-
-
-def _last_pow2(n: int) -> int:
-    return 1 << (n.bit_length() - 1)
-
-
-def _column_sum_config(t: int, c: int, device: torch.device) -> tuple[int, int, int]:
-    """``(warps along T, CTAs along T, row stride)`` of ATen's reduction over
-    dim 0 of a contiguous fp32 ``[t, c]`` (Reduce.cuh's setReduceConfig: 512
-    threads at most, 4, 2 or 1 outputs per thread, 4 accumulators)."""
-    props = torch.cuda.get_device_properties(device)
-    out_vec = 4 if c % 4 == 0 else 2 if c % 2 == 0 else 1
-    max_threads = 512 // out_vec
-    dim0 = c // out_vec
-    d0p = _last_pow2(dim0) if dim0 < max_threads else max_threads
-    d1p = _last_pow2(t) if t < max_threads else max_threads
-    width = min(d0p, 32)
-    height = min(d1p, max_threads // width)
-    width = min(d0p, max_threads // height)
-    step_output = width
-    if t >= min(height * 16, 256):  # warps split the rows
-        warps, stride = height, height
-    else:
-        warps, stride = 1, 1
-        step_output *= height
-    ctas = 1
-    grid = -(-dim0 // step_output)
-    target = props.multi_processor_count * (
-        props.max_threads_per_multi_processor // (width * height)
-    )
-    per_thread = -(-t // stride)
-    if warps > 1 and per_thread >= 256 and grid <= target:
-        ctas = min(max(-(-target // grid), -(-per_thread // 256)), -(-per_thread // 16))
-        stride *= ctas
-    return warps, ctas, stride
-
-
-def _row_pieces(t: int, c: int) -> list[tuple[int, int]]:
-    """The row ranges ATen splits a contiguous fp32 ``[t, c]`` into so each
-    one's byte offsets fit in 32 bits (halving the rows), summed in order."""
-    pieces = []
-
-    def split(start: int, n: int) -> None:
-        if n * c * 4 - 3 <= 2**31 - 1:
-            pieces.append((start, n))
-        else:
-            split(start, n // 2)
-            split(start + n // 2, n - n // 2)
-
-    split(0, t)
-    return pieces
 
 
 def covers(a_TH, b_TH, A_log_H, dt_bias_H) -> bool:
@@ -511,8 +408,8 @@ def backward(grad_g_TH, grad_beta_TH, a_TH, beta_TH, A_log_H, dt_bias_H):
     device = a_TH.device
     grad_a = torch.empty_like(a_TH)
     grad_b = torch.empty_like(beta_TH)
-    pieces = _row_pieces(t, h)
-    configs = [_column_sum_config(rows, h, device) for _, rows in pieces]
+    pieces = row_pieces(t, h, element_size=4)
+    configs = [column_sum_config(rows, h, device) for _, rows in pieces]
     # Column blocks of the one-pass kernel: H's largest power-of-2 factor, so
     # no lane is masked for the models' H (12, 48, and powers of 2).
     fused_cb = min(h & -h, 128)
@@ -545,11 +442,7 @@ def backward(grad_g_TH, grad_beta_TH, a_TH, beta_TH, A_log_H, dt_bias_H):
     sums = torch.empty(2, h, device=device, dtype=torch.float32)
     cb = min(triton.next_power_of_2(h), 128)
     for k, ((row0, rows), (warps, ctas, stride)) in enumerate(zip(pieces, configs)):
-        # Each warp's CTAs, padded to 16 so the final kernel's loads align.
-        ctas_per_warp = triton.cdiv(triton.cdiv(ctas, warps), 16) * 16
-        part = torch.empty(
-            2, h, warps, ctas_per_warp, device=device, dtype=torch.float32
-        )
+        part = partials(2, h, warps, ctas, device)
         piece = slice(row0, row0 + rows)
         if fused:
             _fused_backward_kernel[(h // fused_cb, ctas)](
@@ -565,7 +458,7 @@ def backward(grad_g_TH, grad_beta_TH, a_TH, beta_TH, A_log_H, dt_bias_H):
                 rows,
                 stride,
                 h,
-                ctas_per_warp,
+                part.stride(),
                 BH=warps,
                 CB=fused_cb,
                 num_warps=max(1, min(4, warps * fused_cb // 64)),
@@ -581,7 +474,7 @@ def backward(grad_g_TH, grad_beta_TH, a_TH, beta_TH, A_log_H, dt_bias_H):
                 rows,
                 stride,
                 h,
-                ctas_per_warp,
+                part.stride(),
                 BH=warps,
                 CB=cb,
                 UNROLL=max(1, _PARTIAL_LOADS // (8 * per_thread)),
@@ -598,8 +491,8 @@ def backward(grad_g_TH, grad_beta_TH, a_TH, beta_TH, A_log_H, dt_bias_H):
             grad_A_log,
             grad_dt,
             ctas,
-            ctas_per_warp,
             h,
+            part.stride(),
             BH=warps,
             CB=final_cb,
             UNROLL=_FINAL_UNROLL,

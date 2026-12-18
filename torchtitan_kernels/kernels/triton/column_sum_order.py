@@ -34,10 +34,14 @@ for ``j = 0, 1, ...``, into accumulator i (from +0). Then:
 
 Using it, per row piece:
 
-- ``partials(...)`` allocates each sum's CTA results, ``[sums, C, height,
-  ctas_per_warp]`` fp32: CTA z's goes to warp ``z % height``'s slot
-  ``z // height``, so each of the last step's chains is contiguous (padded
-  to 16 for aligned loads).
+- ``partials(...)`` allocates each sum's CTA results, a strided ``[sums, C,
+  height, slots]`` fp32: CTA z's goes to warp ``z % height``'s slot
+  ``z // height``. Its memory layout depends on C. For a narrow C, each of
+  the last step's chains is contiguous (slots padded to 16). For a wide C,
+  the columns are, and CTA z writes row z as ATen does, so each CTA's
+  store is coalesced instead of a scatter of 4-byte stores. The kernels
+  take its ``.stride()``; Triton specializes a stride of 1, so the compiler
+  sees which dimension is contiguous.
 - The op's own kernel produces the values (products it recomputes or reads,
   or a fused pass that also writes other outputs), visits each
   ``(column block, CTA z)``'s rows in the order above with a
@@ -60,6 +64,11 @@ _MAX_THREADS = 512  # ATen's reduction block size limit
 # The last step's chains are dependent adds; each thread keeps this many
 # 4-CTA loads in flight to hide the memory latency.
 _FINAL_UNROLL = 16
+# From this C on, the partials are column-contiguous (see above). Measured on
+# the backwards of grouped_offset_rmsnorm, gdn_gate and attention_residual:
+# chain-contiguous is faster below it (up to 1.4x at C = 128, up to 2% at
+# 2048), the two tie at 4096, and column-contiguous is 4% faster at 7168.
+_WIDE_C = 4096
 
 
 def _last_pow2(n: int) -> int:
@@ -118,18 +127,22 @@ def row_pieces(t: int, c: int, *, element_size: int) -> list[tuple[int, int]]:
 def partials(
     num_sums: int, c: int, height: int, ctas: int, device: torch.device
 ) -> torch.Tensor:
-    """The CTAs' results of ``num_sums`` column sums, ``[num_sums, c, height,
-    ctas_per_warp]`` fp32 (``ctas_per_warp`` = ``partials.shape[-1]``)."""
-    ctas_per_warp = triton.cdiv(triton.cdiv(ctas, height), 16) * 16
-    return torch.empty(
-        num_sums, c, height, ctas_per_warp, device=device, dtype=torch.float32
-    )
+    """The CTAs' results of ``num_sums`` column sums, a strided ``[num_sums,
+    c, height, slots]`` fp32 (``slots``: ``ceil(ctas / height)``, padded to
+    16 when each chain is contiguous). Kernels take its ``.stride()``."""
+    slots = triton.cdiv(ctas, height)
+    kw = dict(device=device, dtype=torch.float32)
+    if c < _WIDE_C:  # each chain contiguous
+        slots = triton.cdiv(slots, 16) * 16
+        return torch.empty(num_sums, c, height, slots, **kw)
+    # Columns contiguous, CTA z = y + height * slot at row z.
+    return torch.empty(num_sums, slots, height, c, **kw).permute(0, 3, 2, 1)
 
 
 def combine(part: torch.Tensor, out: torch.Tensor, ctas: int, *, accumulate: bool):
     """The last step for each of ``part``'s sums into ``out`` (``[sums, C]``
     fp32), added onto it with ``accumulate`` (a later row piece)."""
-    num_sums, c, height, ctas_per_warp = part.shape
+    num_sums, c, height, _ = part.shape
     # Narrow column blocks, one chain per thread: each chain over the CTAs is
     # long, so the program keeps many loads in flight.
     cb = min(triton.next_power_of_2(c), max(1, 32 // height), 128)
@@ -137,8 +150,8 @@ def combine(part: torch.Tensor, out: torch.Tensor, ctas: int, *, accumulate: boo
         part,
         out,
         ctas,
-        ctas_per_warp,
-        C=c,
+        c,
+        part.stride(),
         BH=height,
         CB=cb,
         UNROLL=_FINAL_UNROLL,
@@ -183,15 +196,15 @@ def store_partials(
     z,
     cols,
     cmask,
-    C,
-    ctas_per_warp,
+    strides,
     BH: tl.constexpr,
     CB: tl.constexpr,
 ):
-    """CTA z's result of one sum (``PART`` points at that sum's ``[C, BH,
-    ctas_per_warp]``): ``((a0 + a1) + a2) + a3`` per warp (``[BH, CB]``
-    each), then ``warp_tree``, at warp ``z % BH``'s slot ``z // BH``."""
-    slot = cols * (BH * ctas_per_warp) + (z % BH) * ctas_per_warp + z // BH
+    """CTA z's result of one sum (``PART`` points at that sum in a
+    ``partials``, whose ``.stride()`` is ``strides``): ``((a0 + a1) + a2) +
+    a3`` per warp (``[BH, CB]`` each), then ``warp_tree``, at warp ``z %
+    BH``'s slot ``z // BH``."""
+    slot = cols * strides[1] + (z % BH) * strides[2] + (z // BH) * strides[3]
     tl.store(PART + slot, warp_tree(((a0 + a1) + a2) + a3, BH, CB), mask=cmask)
 
 
@@ -199,31 +212,37 @@ def store_partials(
 def combine_partials(
     PART,
     ctas,
-    ctas_per_warp,
     cols,
     cmask,
+    strides,
     BH: tl.constexpr,
     CB: tl.constexpr,
     UNROLL: tl.constexpr,
 ):
     """One sum's total for ``cols`` from its CTAs' results (``PART`` points at
-    its ``[C, BH, ctas_per_warp]``), as ATen's last CTA adds them: warp y
-    adds CTAs y, y + BH, .. in order (4 per load), then ``warp_tree``. One
-    CTA's result is final."""
+    that sum in a ``partials``, whose ``.stride()`` is ``strides``), as
+    ATen's last CTA adds them: warp y adds CTAs y, y + BH, .. in order (4 per
+    load), then ``warp_tree``. One CTA's result is final."""
     if ctas == 1:
-        s = tl.load(PART + cols * (BH * ctas_per_warp), mask=cmask, other=0.0)
+        s = tl.load(PART + cols * strides[1], mask=cmask, other=0.0)
     else:
         y = tl.arange(0, BH)
-        chain = tl.reshape((cols[None, :] * BH + y[:, None]) * ctas_per_warp, [BH * CB])
+        chain = tl.reshape(
+            cols[None, :] * strides[1] + y[:, None] * strides[2], [BH * CB]
+        )
         first = tl.reshape(tl.broadcast_to(y[:, None], [BH, CB]), [BH * CB])
         valid = tl.reshape(tl.broadcast_to(cmask[None, :], [BH, CB]), [BH * CB])
         acc = tl.zeros([BH * CB], tl.float32)
         m4 = tl.arange(0, 4)
-        for kk in range(0, tl.cdiv(ctas_per_warp, 4 * UNROLL)):
+        for kk in range(0, tl.cdiv(tl.cdiv(ctas, BH), 4 * UNROLL)):
             for u in tl.static_range(UNROLL):
                 m = (kk * UNROLL + u) * 4 + m4
                 mask = valid[:, None] & (first[:, None] + m[None, :] * BH < ctas)
-                x = tl.load(PART + chain[:, None] + m[None, :], mask=mask, other=0.0)
+                x = tl.load(
+                    PART + chain[:, None] + m[None, :] * strides[3],
+                    mask=mask,
+                    other=0.0,
+                )
                 even, odd = tl.split(tl.reshape(x, [BH * CB, 2, 2]))
                 x0, x2 = tl.split(even)
                 x1, x3 = tl.split(odd)
@@ -237,8 +256,8 @@ def column_sum_final_kernel(
     PART,
     OUT,
     ctas,
-    ctas_per_warp,
     C,
+    strides,
     BH: tl.constexpr,
     CB: tl.constexpr,
     UNROLL: tl.constexpr,
@@ -248,9 +267,9 @@ def column_sum_final_kernel(
     plus ``OUT``'s value with ``ACCUMULATE``. Grid ``(cdiv(C, CB), sums)``."""
     cols = tl.program_id(0) * CB + tl.arange(0, CB)
     cmask = cols < C
-    PART += tl.program_id(1).to(tl.int64) * C * BH * ctas_per_warp
+    PART += tl.program_id(1).to(tl.int64) * strides[0]
     OUT += tl.program_id(1) * C
-    s = combine_partials(PART, ctas, ctas_per_warp, cols, cmask, BH, CB, UNROLL)
+    s = combine_partials(PART, ctas, cols, cmask, strides, BH, CB, UNROLL)
     if ACCUMULATE:
         s = tl.load(OUT + cols, mask=cmask, other=0.0) + s
     tl.store(OUT + cols, s, mask=cmask)
