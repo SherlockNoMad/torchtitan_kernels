@@ -14,13 +14,16 @@ it by lse's gradient, adds the gather's `[T, V]` gradient, and (bf16 logits)
 casts. These kernels read the logits twice in the forward and once in the
 backward:
 
-- Forward: per row, `amax`, then logsumexp's sum of `exp(x - m')` (`m'`:
-  the max, or 0 where it is infinite) in the order of native's generic
+- Forward: per row, `amax` (taken in the logits' dtype, then upcast: the
+  same max), then logsumexp's sum of `exp(x - m')` (`m'`: the max, or 0
+  where it is infinite) in the order of native's generic
   reduction, then `lse`, the label's logit and the per-token `ce` and `lse`
   outputs; ATen sums `ce` over tokens, as native does. On rows that start
   16-byte aligned (V % 4 == 0 and aligned logits: every model but Inkling2)
   the same loads also give the softmax's row sum in the order of native's
-  softmax, which the forward saves.
+  softmax, which the forward saves. That second read of a row loads with
+  `evict_first`, which leaves more of L2 to rows still between their two
+  reads.
 - Backward: elementwise, `div.rn(exp(x - max), softmax_sum) * G` plus
   `-g_ce` at the label (`G`: lse's gradient, zeroed where lse isn't finite,
   as native's logsumexp backward does). On unaligned rows a program per row
@@ -76,7 +79,11 @@ gradient, byte for byte):
 - fp32 chunk views starting mid-vector (V = 200058, 202048, 16387), and
   V = 16384 and 16387;
 - rows with +inf, -inf or NaN logits and rows of all -inf, labeled (NaN ce)
-  and ignored, NaN payloads included.
+  and ignored, NaN payloads included; rows whose max is +0 or -0, and NaN
+  logits with other payloads (negative, or quiet with payload bits);
+- T = 65536 (T x V past 2^31) at V = 163840, 102400 and 248320 (bf16) and
+  202048 (fp32), forward only, and T = 16384 with the gradient at V =
+  163840 and 201088.
 
 `tests/test_cross_entropy_and_logsumexp.py` checks each claim at the test
 cases and every model at 4096 tokens, the non-finite rows on each forward
@@ -89,27 +96,29 @@ microseconds at 16k tokens:
 
 | Model | V | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| Llama 3 8B | 128256 | 11799.7 / 16570.9 | 1367.0 / 4315.7 | 1138.0 / 2151.1 |
-| Qwen3 32B | 151936 | 14224.4 / 19584.7 | 1549.0 / 5044.4 | 1488.4 / 2578.9 |
-| Qwen3.5 397B-A17B | 248320 | 23007.0 / 31862.7 | 2486.9 / 7993.1 | 2493.5 / 4100.0 |
-| DeepSeek-V3 16B | 102400 | 9436.0 / 13241.0 | 910.3 / 3230.6 | 838.7 / 1685.3 |
-| DeepSeek-V3 671B | 129280 | 11867.1 / 16742.9 | 1390.3 / 4357.9 | 1156.6 / 2155.1 |
-| GPT-OSS 120b | 201088 | 18732.7 / 25804.3 | 1998.6 / 6674.7 | 2033.5 / 3363.4 |
-| Kimi K3.1 Kimi-K3.1-Pro | 163840 | 15291.8 / 21068.2 | 1489.2 / 5205.8 | 1590.4 / 2698.8 |
-| Muse Glimmer 30B (+1), fp32 | 202048 | 16134.1 / 23294.8 | 3704.4 / 9389.8 | 3951.1 / 4086.8 |
-| Inkling2 2-small, fp32 | 200058 | 16025.0 / 23189.8 | 3987.0 / 9421.1 | 3889.7 / 7101.6 |
+| Llama 3 8B | 128256 | 11801.8 / 16586.2 | 1367.7 / 4316.4 | 990.2 / 2148.1 |
+| Qwen3 32B | 151936 | 14235.7 / 19593.0 | 1554.5 / 5070.7 | 1195.5 / 2553.9 |
+| Qwen3.5 397B-A17B | 248320 | 23023.8 / 31875.3 | 2484.4 / 7996.0 | 2223.0 / 4092.9 |
+| DeepSeek-V3 16B | 102400 | 9437.8 / 13239.6 | 910.5 / 3230.0 | 781.2 / 1683.2 |
+| DeepSeek-V3 671B | 129280 | 11861.0 / 16737.0 | 1390.2 / 4360.2 | 1008.9 / 2151.8 |
+| GPT-OSS 120b | 201088 | 18723.1 / 25794.0 | 2002.6 / 6683.1 | 1745.9 / 3357.9 |
+| Kimi K3.1 Kimi-K3.1-Pro | 163840 | 15290.6 / 21059.5 | 1489.3 / 5205.0 | 1281.2 / 2695.4 |
+| Muse Glimmer 30B (+1), fp32 | 202048 | 16122.7 / 23302.0 | 3715.3 / 9369.3 | 3474.0 / 4081.5 |
+| Inkling2 2-small, fp32 | 200058 | 16016.0 / 23177.5 | 3985.9 / 9426.0 | 3891.3 / 7099.3 |
 
-Over every model at 4k to 64k tokens, 25 cases (the others ran out of
-memory: every model at 256k, and GPT-OSS and Qwen3.5 at 64k):
-- forward: 3.9x to 11.6x native's speed (geomean 7.89x), and 0.96x
-  `torch.compile`'s time (geomean; 0.82x to 1.09x);
+Over every model at 4k to 64k tokens, 27 cases (at 256k `torch.compile`
+ran out of memory for every model, and native at 64k for GPT-OSS and
+Qwen3.5):
+- forward: 3.9x to 12.5x native's speed (geomean 8.93x over the 25 cases
+  native ran), and 0.85x `torch.compile`'s time (geomean; 0.72x to 0.99x);
 - backward: 3.2x to 7.9x native's speed (geomean 6.73x), and 0.52x
   `torch.compile`'s time (geomean; 0.41x to 0.76x). Inkling2's rows are
   unaligned (V % 4 != 0), so its backward recomputes the softmax sum.
 
 The label assert costs nothing: against the same launches with
-`debug=False`, the forward kernels take 0.94x to 1.002x the time (V = 128256,
-248320 and 200058 at 16k tokens, 200058 at 4k, 16387 bf16, and the split
-path at T = 256). The unaligned kernel launches with at most 32 registers:
-with the assert's code ptxas otherwise takes up to 37, which leaves three
-programs per SM instead of four and runs 10% slower at V = 200058.
+`debug=False`, the forward kernels take 0.97x to 1.01x the time (V = 128256,
+163840, 248320, 202048 and 200058 at 16k tokens, 102400 at 64k, 200058 at
+4k, 16387 bf16 at 16k, and the split path at T = 256). The unaligned kernel
+launches with at most 32 registers: with the assert's code ptxas otherwise
+takes up to 37, which leaves three programs per SM instead of four and runs
+10% slower at V = 200058.

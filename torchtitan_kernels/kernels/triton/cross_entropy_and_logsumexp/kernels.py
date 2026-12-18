@@ -123,12 +123,15 @@ def _add_vectors(acc, v, LANES: tl.constexpr):
 
 @triton.jit
 def _row_amax(x_row, V, UNROLL: tl.constexpr):
+    # The max in the logits' dtype, then upcast: exact and monotonic, so the
+    # same max (a bf16 row's NaN keeps bf16's payload; only arithmetic, which
+    # returns the canonical NaN, reads it).
     offs = tl.arange(0, 4096)
-    m = tl.full([4096], _NEG_INF, tl.float32)
+    m = tl.full([4096], _NEG_INF, x_row.dtype.element_ty)
     for c in tl.range(0, V, 4096, loop_unroll_factor=UNROLL):
         x = tl.load(x_row + c + offs, mask=c + offs < V, other=_NEG_INF)
-        m = _max_propagate_nan(m, x.to(tl.float32))
-    return tl.reduce(m, 0, _max_propagate_nan)
+        m = _max_propagate_nan(m, x)
+    return tl.reduce(m, 0, _max_propagate_nan).to(tl.float32)
 
 
 @triton.jit
@@ -292,10 +295,11 @@ def _forward_aligned_kernel(
     chain_b = tl.zeros([512], tl.float32)
     num_main = V - V % 4096
     for c in tl.range(0, num_main, 4096, loop_unroll_factor=UNROLL):
-        exp_a = libdevice.exp(tl.load(x_row + c + offs2).to(tl.float32) - max_lse)
-        exp_b = libdevice.exp(
-            tl.load(x_row + c + 2048 + offs2).to(tl.float32) - max_lse
-        )
+        # The row's last read: evict it first.
+        a = tl.load(x_row + c + offs2, eviction_policy="evict_first")
+        b = tl.load(x_row + c + 2048 + offs2, eviction_policy="evict_first")
+        exp_a = libdevice.exp(a.to(tl.float32) - max_lse)
+        exp_b = libdevice.exp(b.to(tl.float32) - max_lse)
         acc = acc + exp_a
         acc = acc + exp_b
         chain_a = _add_vectors(chain_a, exp_a, 512)
@@ -538,7 +542,9 @@ def forward(pred_TV, labels_T, *, ignore_index: int):
             IGNORE_INDEX=ignore_index,
             BW=bw,
             BH=bh,
-            UNROLL=unroll,
+            # Launch shape only: unrolled, the loops take more registers
+            # and leave fewer programs per SM (tuned on GB300).
+            UNROLL=1,
             num_warps=16,
             **_ASSERT_OPTIONS,
         )
