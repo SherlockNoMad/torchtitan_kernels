@@ -13,10 +13,12 @@ weights. These kernels do each direction in one pass:
 - Forward: one program per token and block of slots. It accumulates
   `bf16(relu(logits) * idx_w)` over the heads and writes the sum, rounded to
   bf16, or -inf in invalid slots.
-- Backward: one program per token and 8 heads, 256 slots at a time. It
-  zeroes the tangent in invalid slots, writes the logits' gradient
-  `bf16(g * idx_w)` (0 where `relu(logits) <= 0`) and accumulates
-  `bf16(g * relu(logits))` for the weights' gradient.
+- Backward: one program per few groups of heads of one token (the launch
+  shape per (H, K) is in `kernels.py`), in one software-pipelined loop over
+  512 slots of a group at a time, so the next step's loads are in flight
+  while a step computes. It zeroes the tangent in invalid slots, writes the
+  logits' gradient `bf16(g * idx_w)` (0 where `relu(logits) <= 0`) and
+  accumulates `bf16(g * relu(logits))` for the weights' gradient.
 
 Both sums add in the order of native's ATen reduction (`Reduce.cuh`), which
 `kernels.py`'s docstring spells out:
@@ -71,13 +73,13 @@ native.
 
 | Model | H, K | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| DeepSeek-V4 deepseek_v4_flash | 64, 512 | 1687.6 / 3047.2 | 337.0 / 341.1 | 179.3 / 433.2 |
-| DeepSeek-V4 deepseek_v4_pro | 64, 1024 | 3344.7 / 5924.4 | 670.9 / 767.1 | 345.2 / 801.1 |
-| Kimi K3.1 Kimi-K3.1-Pro | 32, 2048 | 3311.7 / 5848.5 | 438.4 / 738.5 | 353.4 / 797.3 |
+| DeepSeek-V4 deepseek_v4_flash | 64, 512 | 1687.8 / 3048.8 | 336.5 / 340.4 | 180.3 / 312.1 |
+| DeepSeek-V4 deepseek_v4_pro | 64, 1024 | 3348.4 / 5929.1 | 672.2 / 766.1 | 346.8 / 617.0 |
+| Kimi K3.1 Kimi-K3.1-Pro | 32, 2048 | 3314.3 / 5850.5 | 434.7 / 737.7 | 354.4 / 628.0 |
 
 Over every model at 4k to 256k tokens:
-- forward: 7.80x to 10.25x native's speed (geomean 9.43x), and 1.66x
-  `torch.compile`'s speed (geomean; 1.11x to 2.09x);
-- backward: 6.84x to 7.53x native's speed (geomean 7.28x), and 0.88x
-  `torch.compile`'s speed (geomean; 0.75x to 0.96x, slowest at
+- forward: 7.87x to 10.27x native's speed (geomean 9.45x), and 1.67x
+  `torch.compile`'s speed (geomean; 1.11x to 2.11x);
+- backward: 9.02x to 10.33x native's speed (geomean 9.63x), and 1.16x
+  `torch.compile`'s speed (geomean; 1.07x to 1.27x, slowest at
   deepseek_v4_flash).

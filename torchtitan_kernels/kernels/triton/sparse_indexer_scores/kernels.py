@@ -48,6 +48,10 @@ HEADS_SLOTS = ((64, 512), (64, 1024), (32, 2048))
 
 _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 
+# Backward (ROWS, GROUPS) per (H, K): GROUPS groups of ROWS heads per program,
+# ROWS * GROUPS dividing H. Launch shape only: tuned on GB300.
+_BACKWARD_LAUNCH = {(64, 512): (4, 2), (64, 1024): (2, 1), (32, 2048): (2, 1)}
+
 
 @triton.jit
 def _relu(x):
@@ -153,22 +157,33 @@ def _backward_kernel(
     H: tl.constexpr,
     K: tl.constexpr,
     ROWS: tl.constexpr,
+    GROUPS: tl.constexpr,
 ):
-    """ROWS heads of one token per program, 256 slots at a time."""
-    t = tl.program_id(0).to(tl.int64)
-    h = tl.program_id(1) * ROWS + tl.arange(0, ROWS)
-    c = tl.arange(0, 256)
-    w = tl.load(IDX_W + t * H + h).to(tl.float32)[:, None]
+    """GROUPS groups of ROWS heads of one token per program, in one
+    software-pipelined loop over (group, block of 512 slots) steps."""
+    BLOCKS: tl.constexpr = K // 512
+    c = tl.arange(0, 512)
+    group0 = tl.program_id(0).to(tl.int64) * GROUPS
     acc = tl.zeros([ROWS, 256], tl.float32)
-    for k in tl.range(0, K, 256):
+    for step in tl.range(0, GROUPS * BLOCKS, num_stages=3):
+        row0 = (group0 + step // BLOCKS) * ROWS  # the group's first row, t * H + h
+        t = row0 // H
+        rows = row0 + tl.arange(0, ROWS)
+        k = (step % BLOCKS) * 512
         valid = tl.load(VALID + t * K + k + c) != 0
         g = tl.where(valid, tl.load(GRAD + t * K + k + c).to(tl.float32), 0.0)[None, :]
-        offs = t * (H * K) + h[:, None] * K + k + c[None, :]
+        offs = rows[:, None] * K + k + c[None, :]
         relu = _relu(tl.load(LOGITS + offs).to(tl.float32))
-        acc += _bf16(g * relu)
+        # Slots k + j and k + 256 + j add into accumulator j, in that order.
+        prod = tl.reshape(_bf16(g * relu), [ROWS, 2, 256])
+        lo, hi = tl.split(tl.permute(prod, (0, 2, 1)))
+        acc = (acc + lo) + hi
+        w = tl.load(IDX_W + rows).to(tl.float32)[:, None]
         grad = tl.where(relu <= 0, 0.0, g * w)
         tl.store(GRAD_LOGITS + offs, grad.to(tl.bfloat16))
-    tl.store(GRAD_IDX_W + t * H + h, _slots_sum(acc).to(tl.bfloat16))
+        if step % BLOCKS == BLOCKS - 1:
+            tl.store(GRAD_IDX_W + rows, _slots_sum(acc).to(tl.bfloat16))
+            acc = tl.zeros([ROWS, 256], tl.float32)
 
 
 def covers(logits_THK, idx_w_TH, valid_TK) -> bool:
@@ -216,8 +231,8 @@ def backward(grad_TK, logits_THK, idx_w_TH, valid_TK):
     num_tokens, num_heads, num_slots = logits_THK.shape
     grad_logits_THK = torch.empty_like(logits_THK)
     grad_idx_w_TH = torch.empty_like(idx_w_TH)
-    rows = 8  # Launch shape only: tuned on GB300.
-    _backward_kernel[(num_tokens, num_heads // rows)](
+    rows, groups = _BACKWARD_LAUNCH[num_heads, num_slots]
+    _backward_kernel[(num_tokens * num_heads // (rows * groups),)](
         logits_THK,
         idx_w_TH,
         valid_TK,
@@ -227,6 +242,7 @@ def backward(grad_TK, logits_THK, idx_w_TH, valid_TK):
         H=num_heads,
         K=num_slots,
         ROWS=rows,
+        GROUPS=groups,
         num_warps=1,
         **_OPTIONS,
     )
