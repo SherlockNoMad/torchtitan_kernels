@@ -12,6 +12,9 @@ See README.md for the kernels, their numerics and the target they hold on.
 import torch
 
 from torchtitan_kernels.kernels.triton.muse_spark_input_scaled_rmsnorm import kernels
+from torchtitan_kernels.kernels.triton.muse_spark_input_scaled_rmsnorm.kernels import (
+    covers,
+)
 from torchtitan_kernels.kernels.triton.runtime import TritonOp
 
 
@@ -75,16 +78,12 @@ def muse_spark_input_scaled_rmsnorm(
     eps: float,
 ) -> torch.Tensor:
     """``rms_norm((weight_D + gain_center) * x_TD)``; raises ``ValueError`` for
-    inputs the kernels don't take."""
-    kernels.check_inputs(x_TD, weight_D)
-    if x_TD.shape[0] < 1:
-        raise ValueError("triton muse_spark_input_scaled_rmsnorm takes T >= 1")
-    # Native's RMSNorm takes another path for an input not 16-byte aligned,
-    # which these kernels don't follow.
-    if x_TD.storage_offset() % 8:
+    inputs the kernels don't take (``covers``)."""
+    if not covers(x_TD, weight_D):
         raise ValueError(
-            "triton muse_spark_input_scaled_rmsnorm takes x 16-byte aligned "
-            f"(a storage offset that is a multiple of 8), got {x_TD.storage_offset()}"
+            "triton muse_spark_input_scaled_rmsnorm takes contiguous bf16 x [T, D] "
+            "with T >= 1, 16-byte aligned, and weight [D], with D a multiple of 8 "
+            "up to 16384"
         )
     (out_TD,) = _OP(x_TD, weight_D, gain_center=gain_center, eps=eps)
     return out_TD

@@ -9,6 +9,7 @@
 import inspect
 import types
 import unittest
+from unittest import mock
 
 import torch
 
@@ -50,15 +51,46 @@ class TestMuseSparkInputScaledRMSNorm(OpContract, unittest.TestCase):
             [x_TD.float(), weight_D.float()],
             [x_TD.t().contiguous().t(), weight_D],  # column-major
         ]
-        if backend == "triton":
-            num_tokens, dim = x_TD.shape
-            unaligned_TD = x_TD.flatten()[4 : 4 + (num_tokens - 1) * dim]
-            return unsupported + [
-                [x_TD[:, :-4].contiguous(), weight_D[:-4]],  # D % 8 != 0
-                [unaligned_TD.view(num_tokens - 1, dim), weight_D],  # 8-byte offset
-            ]
+        if backend == "triton":  # runs native on inputs its kernels don't take
+            return []
         # Inductor compiles each symbolic size as >= 2.
         return unsupported + [[x_TD[:1], weight_D]]
+
+    def test_triton_falls_back_to_native(self):
+        # The model shapes run the kernels; inputs they don't take run native,
+        # through the triton backend too.
+        (x_TD, weight_D), (grad_TD,) = self.make_inputs(CASES[0])
+        num_tokens, dim = x_TD.shape
+        unaligned_TD = x_TD.flatten()[4 : 4 + (num_tokens - 1) * dim]
+        native = op.native_muse_spark_input_scaled_rmsnorm
+        kw = self.scalars(CASES[0])
+        for name, primals, tangents, uses_native in [
+            ("model case", [x_TD, weight_D], [grad_TD], False),
+            ("fp32", [x_TD.float(), weight_D.float()], [grad_TD.float()], True),
+            ("column-major", [x_TD.t().contiguous().t(), weight_D], [grad_TD], True),
+            (
+                "D % 8 != 0",
+                [x_TD[:, :-4].contiguous(), weight_D[:-4]],
+                [grad_TD[:, :-4]],
+                True,
+            ),
+            (
+                "8-byte offset",
+                [unaligned_TD.view(num_tokens - 1, dim), weight_D],
+                [grad_TD[1:]],
+                True,
+            ),
+        ]:
+            with self.subTest(name), mock.patch.object(
+                op, "native_muse_spark_input_scaled_rmsnorm", wraps=native
+            ) as spy:
+                got = forward_backward(
+                    self._op, primals, tangents, backend="triton", **kw
+                )
+                self.assertEqual(spy.called, uses_native)
+                self.assert_bitwise(
+                    got, forward_backward(native, primals, tangents, **kw)
+                )
 
     def test_int64_indexing(self):
         # Shapes only: meta tensors. From 2^31 / D rows the [T, D] tensors
