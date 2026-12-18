@@ -45,6 +45,9 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
     CASES = CASES
     # The kernel computes as eager does; default torch.compile doesn't.
     COMPILE_OPTIONS = {"strict_pointwise": True}
+    # TODO: no model passes a contiguous gate (Qwen3.5's is packed, QSA's
+    # output head-major); delete this kernel or add the model that needs it.
+    UNRUN_KERNELS = ("bf16_contiguous_gate",)
 
     def model_case(self, model, dims, num_tokens):
         return (num_tokens, dims["H"], dims["V"], _model_layout(model))
