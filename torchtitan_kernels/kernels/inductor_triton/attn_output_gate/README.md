@@ -19,11 +19,11 @@ elements or more:
 | Name | `out_THV` | `gate_THV` | Used by |
 |---|---|---|---|
 | `bf16` | contiguous | second half of the `[T, H, 2V]` query/gate projection | torchtitan's `Qwen35Attention` |
-| `bf16_contiguous_gate` | contiguous | contiguous | a separate gate projection, or a dense copy of the packed one |
 | `bf16_qsa` | head-major (`[H, T, V]` transposed) | contiguous | Qwen3.8 Flash Next, Qwen4-MoE |
 
-Other dtypes or layouts, and `T < 2` or `H < 2` (Inductor compiles a symbolic
-size as at least 2), raise `ValueError`.
+Other dtypes or layouts (such as both contiguous, which no model passes), and
+`T < 2` or `H < 2` (Inductor compiles a symbolic size as at least 2), raise
+`ValueError`.
 
 ## Numerics
 
