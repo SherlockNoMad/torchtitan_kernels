@@ -28,7 +28,9 @@ Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
       Default.
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
-      frozen (``kernels/inductor_triton/gdn_split_in_proj``).
+      frozen (``kernels/inductor_triton/gdn_split_in_proj``). Inputs no
+      specialization fits (other dtypes or layouts, one token or key head)
+      run native.
 """
 
 import enum
@@ -129,11 +131,15 @@ def gdn_split_in_proj(
 
     Raises:
         ValueError: An unknown backend, a mode the backend doesn't support
-            (deterministic, batch invariant), or inputs it doesn't support.
+            (deterministic, batch invariant), or a ``split_sizes`` or
+            ``value_head_dim`` it wasn't compiled for.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
     if backend == Backend.NATIVE.value:
         return native_gdn_split_in_proj(projected_TC, split_sizes, value_head_dim)
     _NUMERICS[backend].check()
+    if not _INDUCTOR_TRITON_REGION.covers([projected_TC, split_sizes, value_head_dim]):
+        # Inputs no specialization fits: native, which is bitwise with itself.
+        return native_gdn_split_in_proj(projected_TC, split_sizes, value_head_dim)
     return _INDUCTOR_TRITON_REGION(projected_TC, split_sizes, value_head_dim)

@@ -60,16 +60,27 @@ class TestGdnSplitInProj(OpContract, unittest.TestCase):
         return inspect.unwrap(_split_in_proj_with_grad)
 
     def unsupported_inputs(self, backend):
+        # 5 value heads per key head: no model's split_sizes.
+        return [self.make_inputs((64, {"G": 2, "H": 10, "K": 128, "V": 128}))[0]]
+
+    def uncovered_inputs(self, backend):
         dims = {"G": 4, "H": 8, "K": 128, "V": 128}
-        projected_TC, split_sizes, value_head_dim = self.make_inputs((64, dims))[0]
+        primals, tangents = self.make_inputs((64, dims))
+        projected_TC, split_sizes, value_head_dim = primals
+        three_heads = self.make_inputs((64, dict(dims, G=3, H=6)))[1]
         return [
-            [projected_TC.half(), split_sizes, value_head_dim],
+            (
+                [projected_TC.half(), split_sizes, value_head_dim],
+                [t.half() for t in tangents],
+            ),
             # Three of the four key heads: a row stride other than C.
-            [projected_TC[:, : 3 * sum(split_sizes)], split_sizes, value_head_dim],
-            # 5 value heads per key head: no model's split_sizes.
-            self.make_inputs((64, {"G": 2, "H": 10, "K": 128, "V": 128}))[0],
+            (
+                [projected_TC[:, : 3 * sum(split_sizes)], split_sizes, value_head_dim],
+                three_heads,
+            ),
             # Inductor compiles each symbolic size as >= 2.
-            [projected_TC[:1], split_sizes, value_head_dim],
+            self.make_inputs((1, dims)),
+            self.make_inputs((64, dict(dims, G=1, H=2))),
         ]
 
     def test_int64_indexing(self):

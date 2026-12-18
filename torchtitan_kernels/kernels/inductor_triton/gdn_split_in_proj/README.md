@@ -30,9 +30,10 @@ token count is symbolic in all, and indexing is int64
 | 4 | Qwen3.5 122B-A10B, 397B-A17B |
 | 8 | Qwen3.8 2.4T-A95B (also TP4) |
 
-`projected_TC` must be contiguous bf16. Other dtypes or layouts, another
-`split_sizes` or `value_head_dim`, `T < 2` (Inductor compiles a symbolic size
-as at least 2) and a single key head raise `ValueError`.
+`projected_TC` must be contiguous bf16. Other dtypes or layouts, `T < 2` and
+a single key head (Inductor compiles a symbolic size as at least 2) run
+native, which the backend is bitwise with; another `split_sizes` or
+`value_head_dim` raises `ValueError`.
 
 ## Numerics
 
