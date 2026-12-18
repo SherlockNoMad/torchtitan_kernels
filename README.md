@@ -72,7 +72,9 @@ An op is a callable that takes the overridden function's arguments (including
   so forward and backward are both replaced.
 - **States its target.** A generated backend's `manifest.json` records the
   hardware and compiler versions its numerics were verified on. Running
-  elsewhere raises.
+  elsewhere raises. A hand-written kernel's README names its target instead
+  (bitwise with a native that is itself a fused kernel can depend on the GPU
+  and library versions); nothing checks it at run time.
 - **Fails loudly.** An unknown backend, or inputs the backend does not support
   (shape, dtype, layout), raise `ValueError`. It never falls back to another
   backend.
@@ -90,12 +92,15 @@ torchtitan_kernels/
                               get_numerics, attn_output_gate(..., backend=)
     README.md                 the ops and their backends
   kernels/
+    custom_ops.py             how every backend registers its custom ops
     inductor_triton/          backend: Inductor's Triton kernels, frozen
       runtime.py              runs generated modules (custom ops, autograd)
       generate.py             generates a kernel's generated/ from its recipe.py
       attn_output_gate/       recipe.py, manifest.json, generated/, README.md
-    <backend>/                later: triton (hand-written), inductor_helion,
-                              ROCm or TPU kernels
+    triton/                   backend: hand-written Triton kernels
+      runtime.py              TritonOp: an op's kernels as custom ops, autograd
+      <op>/                   the kernels, __init__.py (its TritonOp), README.md
+    <backend>/                later: inductor_helion, ROCm or TPU kernels
 tests/contract.py             the checks every op's tests run (OpContract)
 tests/test_<op>.py            every backend of the op against native
 benchmarks/bench.py           every backend of an op at its models' dims

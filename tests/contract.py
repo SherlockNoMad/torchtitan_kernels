@@ -25,6 +25,11 @@ An op's test case subclasses ``OpContract`` and ``unittest.TestCase`` and sets:
   reference copies, or None if torchtitan isn't installed), and
   ``unsupported_inputs(backend)`` (primals that backend must reject).
 
+The numerics checks (bitwise with native, deterministic, batch invariant) run
+every backend that declares the property; the bitwise check runs the CASES and
+every model's case at 4096 tokens. The ``REGION`` checks below are the
+``inductor_triton`` backend's alone.
+
 ``COMPILE_OPTIONS`` records the Inductor options that ``torch.compile`` of the
 native reference takes in benchmarks/bench.py, its baseline for the op's
 kernels: the options of the kernel's recipe (such as ``strict_pointwise``,
@@ -267,7 +272,15 @@ class OpContract:
     def test_bitwise_with_native(self):
         if not self._claimed("is_bitwise"):
             self.skipTest("no backend or kernel besides native claims bitwise")
-        for case in self.CASES:
+        # Also every model case at 4096 tokens: an order that differs from
+        # native's only over many rows (a contraction's, or a weight
+        # gradient's sum over tokens) can round the same at 256.
+        model_dims = importlib.import_module(type(self).OP.__module__).MODEL_DIMS
+        many_tokens = {
+            repr(case): case
+            for case in (self.model_case(m, d, 4096) for m, d in model_dims.items())
+        }
+        for case in [*self.CASES, *many_tokens.values()]:
             primals, tangents = self.make_inputs(case)
             kw = self.scalars(case)
             want = None
