@@ -16,12 +16,15 @@ from torchtitan_kernels.interfaces import fp32_to_bf16_split as op
 from torchtitan_kernels.kernels.inductor_triton.fp32_to_bf16_split import recipe, REGION
 
 # (num_tokens, dims): every model's dims at a few token counts; fewer and
-# smaller for a vocab-wide LM head.
+# smaller for a vocab-wide LM head. Then the smallest LM head at as many
+# tokens as its out_features, the fewest at which HiMidLoLinear stacks an LM
+# head's pieces as columns (hi_mid_columns and its int64-indexed copy).
+_TP8_LM_HEAD = op.MODEL_DIMS["Muse Spark 816B-A42B (TP8) LM head"]
 CASES = [
     (t, dims)
     for dims in op.MODEL_DIMS.values()
     for t in ((256, 2) if dims["O"] > 4096 else (4096, 129, 2))
-]
+] + [(_TP8_LM_HEAD["O"], _TP8_LM_HEAD)]
 
 
 class TestFp32ToBf16Split(OpContract, unittest.TestCase):
