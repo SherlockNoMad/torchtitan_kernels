@@ -2171,6 +2171,20 @@ def main() -> None:
             config_patches={
                 **recipe.INDUCTOR_CONFIG,
                 "joint_custom_pre_pass": _cancel_complex_views,
+                # One launch config per pointwise kernel: _tune times its own
+                # candidates, so Inductor's autotuning here only costs compile
+                # time, and at an int64-indexed specialization's size hints
+                # (ynumel ~2^25) most of all. Each 2D config's YBLOCK is
+                # raised to 1024 to keep the launch grid's Y extent under
+                # 65535, though such a kernel spills Y blocks into grid Z;
+                # XBLOCK=1024 YBLOCK=1024 at 8 warps is 4096 elements a
+                # thread, which ptxas takes over ten minutes to compile.
+                # Inductor's config is still _tune's candidate 0: it competes
+                # with the others (and is kept where no case is tuned), so
+                # its untuned default instead of its autotuned pick can
+                # change which config wins a near tie. Speed only: every
+                # candidate writes the same bits.
+                "triton.autotune_pointwise": False,
             },
             decompositions=decompositions,
         )
