@@ -81,6 +81,8 @@ from torch._subclasses.fake_tensor import is_fake
 from triton import knobs
 from triton.runtime.driver import driver
 
+from torchtitan_kernels.kernels.custom_ops import define_op, plain_eager
+
 if TYPE_CHECKING:
     from torchtitan_kernels.interfaces.numerics import Numerics
 
@@ -571,24 +573,6 @@ def _call_key(args: Sequence[Any], kwargs: dict[str, Any]) -> tuple[Any, ...]:
 _MAX_CACHED_CALLS = 256
 
 
-def _plain_eager(tensors: Sequence[torch.Tensor]) -> bool:
-    """Whether a custom op call on ``tensors`` would only run its CUDA
-    implementation: no torch.compile or torch.export tracing, no dispatch or
-    function mode (fake tensors, make_fx, functionalization, selective
-    activation checkpointing), no functorch transform, and plain CUDA tensors
-    (no subclass such as FakeTensor or DTensor). Calling the implementation
-    directly then skips the dispatch, about 15 us per call."""
-    # TODO: private PyTorch APIs; a public check of whether a custom op call
-    # would run only its backend implementation would replace them.
-    return (
-        not torch.compiler.is_compiling()
-        and torch._C._len_torch_dispatch_stack() == 0
-        and not torch._C._is_torch_function_mode_enabled()
-        and torch._C._functorch.peek_interpreter_stack() is None
-        and all(type(t) is torch.Tensor and t.is_cuda for t in tensors)
-    )
-
-
 class _FrozenRegionFunction(torch.autograd.Function):
     @staticmethod
     def forward(  # pyrefly: ignore [bad-override]
@@ -618,7 +602,7 @@ class _FrozenRegionFunction(torch.autograd.Function):
         backward_tangents = [tangents[i] for i in module.TANGENTS]
         backward = (
             ctx.region._backward_impl
-            if _plain_eager((*primals, *outputs, *backward_tangents))
+            if plain_eager((*primals, *outputs, *backward_tangents))
             else ctx.region.backward_op
         )
         grads = backward(
@@ -691,22 +675,14 @@ class FrozenRegion:
             module = self.specializations[specialization]
             return module.backward(primals, forward_outputs, tangents)
 
-        self.forward_op = torch.library.custom_op(
-            f"{_OP_NAMESPACE}::{name}_forward",
-            forward,
-            mutates_args=(),
-            device_types="cuda",
+        self.forward_op = define_op(
+            _OP_NAMESPACE, f"{name}_forward", forward, forward_fake
         )
-        self.forward_op.register_fake(forward_fake)
-        self.backward_op = torch.library.custom_op(
-            f"{_OP_NAMESPACE}::{name}_backward",
-            backward,
-            mutates_args=(),
-            device_types="cuda",
+        self.backward_op = define_op(
+            _OP_NAMESPACE, f"{name}_backward", backward, backward_fake
         )
-        self.backward_op.register_fake(backward_fake)
         # The custom ops' implementations, which a call runs directly where
-        # dispatching to them would change nothing (_plain_eager).
+        # dispatching to them would change nothing (plain_eager).
         self._forward_impl = forward
         self._backward_impl = backward
 
@@ -891,6 +867,6 @@ class FrozenRegion:
         return _FrozenRegionFunction.apply(self, spec, *primals)
 
     def _forward(self, spec: str, primals: list[torch.Tensor]) -> list[torch.Tensor]:
-        if _plain_eager(primals):
+        if plain_eager(primals):
             return self._forward_impl(spec, primals)
         return self.forward_op(spec, primals)

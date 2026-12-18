@@ -7,7 +7,8 @@
 """Kernel implementations, one subpackage per backend.
 
 A backend is how kernels are made and for which hardware: ``inductor_triton``
-(Inductor-generated Triton); later, e.g., ``triton`` (hand-written),
-``inductor_helion``, or ROCm and TPU kernels. Each backend owns
-its runtime and tools and registers its custom ops in its own namespace.
+(Inductor-generated Triton) and ``triton`` (hand-written Triton); later, e.g.,
+``inductor_helion``, or ROCm and TPU kernels. Each backend owns its runtime
+and tools and registers its custom ops in its own namespace
+(``custom_ops.py``).
 """
