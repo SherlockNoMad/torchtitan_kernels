@@ -24,12 +24,18 @@ from torchtitan_kernels.kernels.inductor_triton.qwen3_8_flash_next_rope import R
 MROPE_SECTION = (11, 11, 10)
 
 # (num_tokens, call site, dims, positions): every model's dims at a few token
-# counts, with text ([T]) and multimodal ([T, 3]) positions.
+# counts, with text ([T]) and multimodal ([T, 3]) positions. Then each call
+# site at 32k tokens with text positions, the fewest the kernels compiled for
+# many tokens take (the recipe's SPECIALIZATION_MIN_SIZES).
 CASES = [
     (t, name, dims, positions)
     for name, dims in op.MODEL_DIMS.items()
     for t in (256, 129, 2)
     for positions in ("text", "multimodal")
+] + [
+    (2**15, name, dims, "text")
+    for name, dims in op.MODEL_DIMS.items()
+    if name.startswith("Qwen3.8 Flash Next ")
 ]
 
 
