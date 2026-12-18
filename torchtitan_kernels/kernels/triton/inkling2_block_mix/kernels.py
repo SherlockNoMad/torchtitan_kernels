@@ -46,6 +46,15 @@ intermediate but the output:
   ``[T, Q * D]`` (``kernels/triton/column_sum_order.py``); then the M sums
   added in the order autograd accumulates them, the last state's first.
 
+The kernels. Forward: one persistent kernel with a few programs per SM, a
+token per step: the rstd, then the scores, which read the blocks as one
+``[blocks, Q, W, 4]`` tile per chunk (a row per block, so every block's loads
+are in flight at once), the softmax, then the output, which reads the token's
+states again while they are still in L2. Backward: a persistent kernel, a
+token per step, for the probabilities' gradients (the same tile), the softmax
+backward and the rstd's gradient; a 2D kernel for every block's and the
+partial block's gradient; then the query's column sums.
+
 The row sums use ``kernels/triton/row_sum_order.py``'s ``lane_chain`` and
 ``mean_factor``. That module models 16 rows or more; with fewer, ATen widens a
 row to 64 to 512 lanes in one halving tree, which ``row_lanes`` and ``_tree``
@@ -177,7 +186,49 @@ def _block(S0, S1, S2, S3, S4, S5, S6, S7, b: tl.constexpr):
 
 
 @triton.jit
-def _scores_kernel(
+def _softmax(s, jmask, R: tl.constexpr, P: tl.constexpr):
+    # s: [R, P] scores (padded states masked) -> ATen's warp softmax per row
+    s = tl.where(jmask[None, :], s, float("-inf"))
+    e = libdevice.exp(s - tl.max(s, axis=1)[:, None])
+    total = _tree(e, R, P)  # from +0: e >= +0
+    return tl.math.div_rn(e, total[:, None])
+
+
+@triton.jit
+def _block_ptrs(
+    S0, S1, S2, S3, S4, S5, S6, S7, MP: tl.constexpr, ALIGNED: tl.constexpr
+):
+    # [MP]: block m's pointer in row m. With ALIGNED (every block 16-byte
+    # aligned) the hint keeps the loads vectorized through the select.
+    m = tl.arange(0, MP)
+    p = tl.where(m == 1, S1, S0)
+    if MP > 2:
+        p = tl.where(m == 2, S2, p)
+        p = tl.where(m == 3, S3, p)
+    if MP > 4:
+        p = tl.where(m == 4, S4, p)
+        p = tl.where(m == 5, S5, p)
+        p = tl.where(m == 6, S6, p)
+        p = tl.where(m == 7, S7, p)
+    if ALIGNED:
+        p = tl.multiple_of(p, 16)
+    return p
+
+
+@triton.jit
+def _variance(PART, row, W: tl.constexpr, D: tl.constexpr, UNROLL: tl.constexpr):
+    # the partial block's row of squares summed in ATen's order, [1]
+    K: tl.constexpr = (D // 4 + W - 1) // W
+    acc = tl.zeros([W, 4], tl.float32)
+    for k in tl.range(K, loop_unroll_factor=UNROLL):
+        c, cmask = _chunk(k, W, D)
+        x = tl.load(PART + row + c, mask=cmask, other=0.0).to(tl.float32)
+        acc += x * x
+    return _lane_total(acc[None], 1, W)
+
+
+@triton.jit
+def _forward_kernel(
     QUERY,
     PART,
     S0,
@@ -189,125 +240,94 @@ def _scores_kernel(
     S6,
     S7,
     RSTD,
-    SCORE,
+    PROBS,
+    OUT,
     T,
     factor,
     eps,
-    D: tl.constexpr,
-    Q: tl.constexpr,
-    QP: tl.constexpr,
-    NB: tl.constexpr,
-    WV: tl.constexpr,
-    WS: tl.constexpr,
-    BT: tl.constexpr,
-    UNROLL: tl.constexpr,
-):
-    # Per token: the partial block's rstd (a row sum over T rows, WV lanes),
-    # then each state's score for each query (row sums over T * Q rows, WS
-    # lanes).
-    M: tl.constexpr = NB + 1
-    tok = tl.program_id(0) * BT + tl.arange(0, BT)
-    tmask = tok < T
-    row = (tok.to(tl.int64) * D)[:, None, None]
-    KV: tl.constexpr = (D // 4 + WV - 1) // WV
-    acc = tl.zeros([BT, WV, 4], tl.float32)
-    for k in tl.range(KV, loop_unroll_factor=UNROLL):
-        c, cmask = _chunk(k, WV, D)
-        mask = tmask[:, None, None] & cmask[None]
-        x = tl.load(PART + row + c[None], mask=mask, other=0.0).to(tl.float32)
-        acc += x * x
-    rstd = _rsqrt(_lane_total(acc, BT, WV) * factor + eps)
-    tl.store(RSTD + tok, rstd, mask=tmask)
-    qi = tl.arange(0, QP)
-    qmask = qi < Q
-    KS: tl.constexpr = (D // 4 + WS - 1) // WS
-    for b in tl.static_range(M):
-        acc = tl.zeros([BT, QP, WS, 4], tl.float32)
-        for k in tl.range(KS, loop_unroll_factor=UNROLL):
-            c, cmask = _chunk(k, WS, D)
-            mask = tmask[:, None, None] & cmask[None]
-            if b == NB:
-                x = tl.load(PART + row + c[None], mask=mask, other=0.0)
-                x = x.to(tl.float32) * rstd[:, None, None]
-            else:
-                ptr = _block(S0, S1, S2, S3, S4, S5, S6, S7, b) + row + c[None]
-                x = tl.load(ptr, mask=mask, other=0.0)
-            qmask3 = qmask[:, None, None] & cmask[None]
-            qv = tl.load(
-                QUERY + qi[:, None, None] * D + c[None], mask=qmask3, other=0.0
-            )
-            acc += x[:, None] * qv[None]
-        score = _lane_total(tl.reshape(acc, [BT * QP, WS, 4]), BT * QP, WS)
-        offs = (tok[:, None] * Q + qi[None, :]) * M + b
-        smask = tmask[:, None] & qmask[None, :]
-        tl.store(SCORE + offs, tl.reshape(score, [BT, QP]), mask=smask)
-
-
-@triton.jit
-def _softmax(s, jmask, QP: tl.constexpr, P: tl.constexpr):
-    # s: [QP, P] scores (padded states masked) -> ATen's warp softmax per row
-    s = tl.where(jmask[None, :], s, float("-inf"))
-    e = libdevice.exp(s - tl.max(s, axis=1)[:, None])
-    total = _tree(e, QP, P)  # from +0: e >= +0
-    return tl.math.div_rn(e, total[:, None])
-
-
-@triton.jit
-def _output_kernel(
-    PART,
-    S0,
-    S1,
-    S2,
-    S3,
-    S4,
-    S5,
-    S6,
-    S7,
-    RSTD,
-    SCORE,
-    PROBS,
-    OUT,
     scale,
     D: tl.constexpr,
     Q: tl.constexpr,
     QP: tl.constexpr,
     NB: tl.constexpr,
+    MP: tl.constexpr,
     P: tl.constexpr,
+    WV: tl.constexpr,
+    WS: tl.constexpr,
     DB: tl.constexpr,
+    UNROLL: tl.constexpr,
+    ALIGNED: tl.constexpr,
 ):
-    # Token t, columns [DB * pid1, DB * (pid1 + 1)): the softmax over the
-    # states, then out = ((probs_0 * s_0) + probs_1 * s_1) + ...
+    # A persistent loop over tokens; per token: the partial block's rstd (a
+    # row sum over T rows, WV lanes), every state's score for each query (row
+    # sums over T * Q rows, WS lanes: a [MP, QP, WS, 4] tile of the blocks,
+    # one row per block, and the normed partial block), the softmax, then
+    # out = ((probs_0 * s_0) + probs_1 * s_1) + ..., which reads the token's
+    # states again while they are in L2.
     M: tl.constexpr = NB + 1
-    t = tl.program_id(0).to(tl.int64)
-    j = tl.arange(0, P)
-    jmask = j < M
+    m = tl.arange(0, MP)
+    mmask = m < NB
     qi = tl.arange(0, QP)
     qmask = qi < Q
-    smask = qmask[:, None] & jmask[None, :]
-    soffs = (t * Q + qi[:, None]) * M + j[None, :]
-    probs = _softmax(
-        tl.load(SCORE + soffs, mask=smask, other=0.0) * scale, jmask, QP, P
-    )
-    if tl.program_id(1) == 0:
-        tl.store(PROBS + soffs, probs, mask=smask)
-    cols = tl.program_id(1) * DB + tl.arange(0, DB)
-    cmask = cols < D
-    rstd = tl.load(RSTD + t)
-    out = tl.zeros([QP, DB], tl.float32)
-    for b in tl.static_range(M):
-        if b == NB:
-            x = tl.load(PART + t * D + cols, mask=cmask, other=0.0)
-            x = x.to(tl.float32) * rstd
-        else:
-            ptr = _block(S0, S1, S2, S3, S4, S5, S6, S7, b) + t * D + cols
-            x = tl.load(ptr, mask=cmask, other=0.0)
-        y = _pick(probs, j[None, :] == b, 1)[:, None] * x[None, :]
-        if b == 0:
-            out = y
-        else:
-            out = out + y
-    omask = qmask[:, None] & cmask[None, :]
-    tl.store(OUT + (t * Q + qi[:, None]) * D + cols[None, :], out, mask=omask)
+    j = tl.arange(0, P)
+    jmask = j < M
+    KS: tl.constexpr = (D // 4 + WS - 1) // WS
+    bptrs = _block_ptrs(S0, S1, S2, S3, S4, S5, S6, S7, MP, ALIGNED)
+    for t in tl.range(tl.program_id(0), T, tl.num_programs(0)):
+        t64 = t.to(tl.int64)
+        row = t64 * D
+        rstd = _rsqrt(_variance(PART, row, WV, D, UNROLL) * factor + eps)
+        # every tile is loaded at its final rank: [MP, QP, WS, 4], with size-1
+        # dims to broadcast, so no product changes the layout
+        accb = tl.zeros([MP, QP, WS, 4], tl.float32)
+        accp = tl.zeros([1, QP, WS, 4], tl.float32)
+        q4 = qi[None, :, None, None]
+        for k in tl.range(KS, loop_unroll_factor=UNROLL):
+            c, cmask = _chunk(k, WS, D)
+            c4 = c[None, None]
+            cmask4 = cmask[None, None]
+            qv = tl.load(QUERY + q4 * D + c4, mask=(q4 < Q) & cmask4, other=0.0)
+            bmask = mmask[:, None, None, None] & cmask4
+            xb = tl.load(bptrs[:, None, None, None] + row + c4, mask=bmask, other=0.0)
+            accb += xb * qv
+            xp = tl.load(PART + row + c4, mask=cmask4, other=0.0).to(tl.float32)
+            accp += (xp * rstd) * qv
+        sb = tl.reshape(
+            _lane_total(tl.reshape(accb, [MP * QP, WS, 4]), MP * QP, WS), [MP, QP]
+        )
+        sp = _lane_total(tl.reshape(accp, [QP, WS, 4]), QP, WS)
+        scores = tl.zeros([QP, P], tl.float32)
+        for b in tl.static_range(NB):
+            sel = (j == b)[None, :]
+            scores = tl.where(sel, _pick(sb, (m == b)[:, None], 0)[:, None], scores)
+        scores = tl.where((j == NB)[None, :], sp[:, None], scores)
+        probs = _softmax(scores * scale, jmask, QP, P)
+        tq = t64 * Q + qi
+        pmask = qmask[:, None] & jmask[None, :]
+        tl.store(PROBS + tq[:, None] * M + j[None, :], probs, mask=pmask)
+        tl.store(RSTD + t64 + tl.arange(0, 1), rstd)
+        # the stores above, visible to every thread of the program
+        tl.debug_barrier()
+        tq2 = tq[:, None]
+        qmask2 = qmask[:, None]
+        for c0 in tl.range(0, D, DB):
+            cols = c0 + tl.arange(0, DB)[None, :]
+            cmask = cols < D
+            out = tl.zeros([QP, DB], tl.float32)
+            for b in tl.static_range(M):
+                if b == NB:
+                    x = tl.load(PART + row + cols, mask=cmask, other=0.0)
+                    x = x.to(tl.float32) * rstd
+                else:
+                    ptr = _block(S0, S1, S2, S3, S4, S5, S6, S7, b) + row + cols
+                    x = tl.load(ptr, mask=cmask, other=0.0)
+                prob = tl.load(PROBS + tq2 * M + b, mask=qmask2, other=0.0)
+                y = prob * x
+                if b == 0:
+                    out = y
+                else:
+                    out = out + y
+            tl.store(OUT + tq2 * D + cols, out, mask=qmask2 & cmask)
 
 
 @triton.jit
@@ -353,7 +373,7 @@ def _state_grad(
 
 
 @triton.jit
-def _backward_kernel(
+def _grad_scores_kernel(
     QUERY,
     PART,
     S0,
@@ -368,6 +388,104 @@ def _backward_kernel(
     RSTD,
     PROBS,
     GSCORE,
+    GVAR,
+    T,
+    scale,
+    inv_d,
+    D: tl.constexpr,
+    Q: tl.constexpr,
+    QP: tl.constexpr,
+    NB: tl.constexpr,
+    MP: tl.constexpr,
+    P: tl.constexpr,
+    WV: tl.constexpr,
+    WS: tl.constexpr,
+    UNROLL: tl.constexpr,
+    ALIGNED: tl.constexpr,
+):
+    # A persistent loop over tokens; per token: every state's probability
+    # gradient for each query (row sums over T * Q rows, WS lanes: a [MP, QP,
+    # WS, 4] tile of the blocks, one row per block, and the normed partial
+    # block); the softmax backward; then the rstd's gradient (a row sum over
+    # T rows, WV lanes) and grad_var.
+    M: tl.constexpr = NB + 1
+    m = tl.arange(0, MP)
+    mmask = m < NB
+    qi = tl.arange(0, QP)
+    qmask = qi < Q
+    j = tl.arange(0, P)
+    jmask = j < M
+    KV: tl.constexpr = (D // 4 + WV - 1) // WV
+    KS: tl.constexpr = (D // 4 + WS - 1) // WS
+    bptrs = _block_ptrs(S0, S1, S2, S3, S4, S5, S6, S7, MP, ALIGNED)
+    for t in tl.range(tl.program_id(0), T, tl.num_programs(0)):
+        t64 = t.to(tl.int64)
+        row = t64 * D
+        tq = t64 * Q + qi
+        rstd = tl.load(RSTD + t64 + tl.arange(0, 1))
+        # every tile is loaded at its final rank (see _forward_kernel)
+        accb = tl.zeros([MP, QP, WS, 4], tl.float32)
+        accp = tl.zeros([1, QP, WS, 4], tl.float32)
+        grow = (tq * D)[None, :, None, None]
+        q4 = qi[None, :, None, None]
+        for k in tl.range(KS, loop_unroll_factor=UNROLL):
+            c, cmask = _chunk(k, WS, D)
+            c4 = c[None, None]
+            cmask4 = cmask[None, None]
+            g = tl.load(GRAD + grow + c4, mask=(q4 < Q) & cmask4, other=0.0)
+            bmask = mmask[:, None, None, None] & cmask4
+            xb = tl.load(bptrs[:, None, None, None] + row + c4, mask=bmask, other=0.0)
+            accb += xb * g
+            xp = tl.load(PART + row + c4, mask=cmask4, other=0.0).to(tl.float32)
+            accp += (xp * rstd) * g
+        sb = tl.reshape(
+            _lane_total(tl.reshape(accb, [MP * QP, WS, 4]), MP * QP, WS), [MP, QP]
+        )
+        sp = _lane_total(tl.reshape(accp, [QP, WS, 4]), QP, WS)
+        grad_probs = tl.zeros([QP, P], tl.float32)
+        for b in tl.static_range(NB):
+            sel = (j == b)[None, :]
+            grad_probs = tl.where(
+                sel, _pick(sb, (m == b)[:, None], 0)[:, None], grad_probs
+            )
+        grad_probs = tl.where((j == NB)[None, :], sp[:, None], grad_probs)
+        # ATen's softmax backward over each query's states
+        pmask = qmask[:, None] & jmask[None, :]
+        poffs = tq[:, None] * M + j[None, :]
+        probs = tl.load(PROBS + poffs, mask=pmask, other=0.0)
+        tmp = grad_probs * probs
+        # each lane adds its value to +0 first
+        total = _tree(tmp + 0.0, QP, P)
+        # nvcc's fma(-probs, sum, tmp); a multiply negates zeros too (Triton's
+        # unary minus is 0 - x)
+        grad_score = tl.fma(probs * -1.0, total[:, None], tmp) * scale
+        tl.store(GSCORE + poffs, grad_score, mask=pmask)
+        # the stores above, visible to every thread of the program
+        tl.debug_barrier()
+        tok64 = t64 + tl.arange(0, 1)
+        tmask = tok64 < T
+        acc = tl.zeros([1, WV, 4], tl.float32)
+        for k in tl.range(KV, loop_unroll_factor=UNROLL):
+            c, cmask = _chunk(k, WV, D)
+            grad_normed = _state_grad(
+                GRAD, QUERY, PROBS, GSCORE, tok64, tmask, c, cmask, NB, D, Q, M, 1, WV
+            )
+            x = tl.load(PART + row + c[None], mask=cmask[None], other=0.0)
+            acc += grad_normed * x.to(tl.float32)
+        grad_rstd = _lane_total(acc, 1, WV)
+        grad_var = ((grad_rstd * -0.5) * ((rstd * rstd) * rstd)) * inv_d
+        tl.store(GVAR + t64 + tl.arange(0, 1), grad_var)
+
+
+@triton.jit
+def _grad_states_kernel(
+    QUERY,
+    PART,
+    GRAD,
+    RSTD,
+    PROBS,
+    GSCORE,
+    GVAR,
     GPART,
     G0,
     G1,
@@ -378,93 +496,38 @@ def _backward_kernel(
     G6,
     G7,
     T,
-    scale,
-    inv_d,
     D: tl.constexpr,
     Q: tl.constexpr,
-    QP: tl.constexpr,
     NB: tl.constexpr,
-    P: tl.constexpr,
-    WV: tl.constexpr,
-    WS: tl.constexpr,
     BT: tl.constexpr,
-    UNROLL: tl.constexpr,
+    DB: tl.constexpr,
 ):
-    # Per token: each state's probability gradient (row sums over T * Q
-    # rows), the softmax backward, each block's gradient, the rstd's gradient
-    # (a row sum over T rows) and the partial block's gradient.
+    # Tokens [BT * pid0, BT * (pid0 + 1)), columns [DB * pid1, DB * (pid1 +
+    # 1)): each block's gradient, then the partial block's,
+    # (grad_normed * rstd) + grad_var * (2 p).
     M: tl.constexpr = NB + 1
     tok = tl.program_id(0) * BT + tl.arange(0, BT)
     tmask = tok < T
     tok64 = tok.to(tl.int64)
     row = (tok64 * D)[:, None, None]
-    qi = tl.arange(0, QP)
-    qmask = qi < Q
-    tq_mask = tmask[:, None] & qmask[None, :]
-    grow = ((tok64[:, None] * Q + qi[None, :]) * D)[:, :, None, None]
-    rstd = tl.load(RSTD + tok, mask=tmask, other=0.0)
-    j = tl.arange(0, P)
-    jmask = j < M
-    KS: tl.constexpr = (D // 4 + WS - 1) // WS
-    grad_probs = tl.zeros([BT, QP, P], tl.float32)
+    c = tl.program_id(1) * DB + tl.arange(0, DB // 4)[:, None] * 4 + tl.arange(0, 4)
+    cmask = c < D
+    mask = tmask[:, None, None] & cmask[None]
     for b in tl.static_range(M):
-        acc = tl.zeros([BT, QP, WS, 4], tl.float32)
-        for k in tl.range(KS, loop_unroll_factor=UNROLL):
-            c, cmask = _chunk(k, WS, D)
-            mask = tmask[:, None, None] & cmask[None]
-            if b == NB:
-                x = tl.load(PART + row + c[None], mask=mask, other=0.0)
-                x = x.to(tl.float32) * rstd[:, None, None]
-            else:
-                ptr = _block(S0, S1, S2, S3, S4, S5, S6, S7, b) + row + c[None]
-                x = tl.load(ptr, mask=mask, other=0.0)
-            gmask = tq_mask[:, :, None, None] & cmask[None, None]
-            g = tl.load(GRAD + grow + c[None, None], mask=gmask, other=0.0)
-            acc += g * x[:, None]
-        s = _lane_total(tl.reshape(acc, [BT * QP, WS, 4]), BT * QP, WS)
-        grad_probs = tl.where(
-            (j == b)[None, None, :], tl.reshape(s, [BT, QP])[:, :, None], grad_probs
+        grad_state = _state_grad(
+            GRAD, QUERY, PROBS, GSCORE, tok64, tmask, c, cmask, b, D, Q, M, BT, DB // 4
         )
-    # ATen's softmax backward over each (token, query)'s states
-    pmask = tq_mask[:, :, None] & jmask[None, None, :]
-    poffs = (tok64[:, None, None] * Q + qi[None, :, None]) * M + j[None, None, :]
-    probs = tl.load(PROBS + poffs, mask=pmask, other=0.0)
-    tmp = grad_probs * probs
-    # each lane adds its value to +0 first
-    total = tl.reshape(_tree(tl.reshape(tmp + 0.0, [BT * QP, P]), BT * QP, P), [BT, QP])
-    # nvcc's fma(-probs, sum, tmp); a multiply negates zeros too (Triton's
-    # unary minus is 0 - x)
-    grad_score = tl.fma(probs * -1.0, total[:, :, None], tmp) * scale
-    tl.store(GSCORE + poffs, grad_score, mask=pmask)
-    # the stores above, visible to every thread of the program
-    tl.debug_barrier()
-    # each block's gradient, and the rstd's gradient (WV lanes)
-    KV: tl.constexpr = (D // 4 + WV - 1) // WV
-    acc = tl.zeros([BT, WV, 4], tl.float32)
-    for k in tl.range(KV, loop_unroll_factor=UNROLL):
-        c, cmask = _chunk(k, WV, D)
-        mask = tmask[:, None, None] & cmask[None]
-        for b in tl.static_range(M):
-            grad_state = _state_grad(
-                GRAD, QUERY, PROBS, GSCORE, tok64, tmask, c, cmask, b, D, Q, M, BT, WV
+        if b == NB:
+            x = tl.load(PART + row + c[None], mask=mask, other=0.0).to(tl.float32)
+            rstd = tl.load(RSTD + tok, mask=tmask, other=0.0)[:, None, None]
+            grad_var = tl.load(GVAR + tok, mask=tmask, other=0.0)[:, None, None]
+            grad_p = grad_state * rstd + grad_var * (x * 2.0)
+            tl.store(
+                GPART + row + c[None], grad_p.to(GPART.dtype.element_ty), mask=mask
             )
-            if b == NB:
-                x = tl.load(PART + row + c[None], mask=mask, other=0.0)
-                acc += grad_state * x.to(tl.float32)
-            else:
-                ptr = _block(G0, G1, G2, G3, G4, G5, G6, G7, b) + row + c[None]
-                tl.store(ptr, grad_state, mask=mask)
-    grad_rstd = _lane_total(acc, BT, WV)
-    grad_var = ((grad_rstd * -0.5) * ((rstd * rstd) * rstd)) * inv_d
-    for k in tl.range(KV, loop_unroll_factor=UNROLL):
-        c, cmask = _chunk(k, WV, D)
-        mask = tmask[:, None, None] & cmask[None]
-        grad_normed = _state_grad(
-            GRAD, QUERY, PROBS, GSCORE, tok64, tmask, c, cmask, NB, D, Q, M, BT, WV
-        )
-        x = tl.load(PART + row + c[None], mask=mask, other=0.0).to(tl.float32)
-        grad_p = grad_normed * rstd[:, None, None] + grad_var[:, None, None] * (x * 2.0)
-        tl.store(GPART + row + c[None], grad_p.to(GPART.dtype.element_ty), mask=mask)
+        else:
+            ptr = _block(G0, G1, G2, G3, G4, G5, G6, G7, b) + row + c[None]
+            tl.store(ptr, grad_state, mask=mask)
 
 
 @triton.jit
@@ -623,26 +686,25 @@ def _query_grad_final_kernel(SUMS, OUT, C, M: tl.constexpr, CB: tl.constexpr):
 # No compiler contraction: every multiply and add rounds on its own, as ATen's
 # kernels do (the one fma above is nvcc's in the softmax backward).
 _LAUNCH = dict(enable_fp_fusion=False)
-# (tokens per program, warps, loop unroll) of the row kernels at 32 lanes per
-# row, by kernel and query count (tuned at 4k to 64k tokens, 8 blocks); free:
-# ATen's order fixes only what each lane adds in turn
-ROWS_BLOCK = {
-    ("scores", 1): (1, 4, 4),
-    ("scores", 3): (8, 4, 4),
-    ("backward", 1): (2, 4, 1),
-    ("backward", 3): (4, 4, 1),
+# (warps, loop unroll, programs per SM) of the probabilities' gradients;
+# free: ATen's order fixes only what each lane adds in turn
+GRAD_SCORES_BLOCK = (8, 4, 16)
+# (tokens, columns, warps) per program of the states' gradients; free: they
+# are elementwise
+GRAD_STATES_BLOCK = (2, 1024, 4)
+# (warps, loop unroll, programs per SM, output columns per step) of the
+# forward, by query count and partial block dtype (tuned at 4k to 64k tokens,
+# 8 blocks); free: ATen's order fixes only what each lane adds in turn. Few
+# programs per SM keep a token's states in L2 until its output reads them.
+FORWARD_BLOCK = {
+    (1, torch.float32): (8, 4, 4, 4096),
+    (1, torch.bfloat16): (8, 8, 16, 1024),
+    (3, torch.float32): (4, 4, 16, 1024),
+    (3, torch.bfloat16): (4, 4, 16, 1024),
 }
-OUTPUT_COLUMNS = 512
 # (columns per program, warps) of the query gradient's column sums; free:
 # ATen's order fixes only which rows each accumulator adds
 COLUMN_SUM_BLOCK = (128, 4)
-
-
-def _rows_block(lanes_v, lanes_s, kernel, num_queries):
-    # below 16 rows ATen gives each row more lanes: one token per program
-    if lanes_v == 32 and lanes_s == 32:
-        return ROWS_BLOCK[kernel, num_queries]
-    return 1, max(lanes_v, lanes_s) // 32, 1
 
 
 def covers(query, partial_TD, *blocks_TD) -> bool:
@@ -683,9 +745,17 @@ def _shape(query, partial_TD, blocks_TD):
     return num_tokens, dim, num_queries, len(blocks_TD)
 
 
+def _aligned(blocks_TD) -> bool:
+    return all(b.data_ptr() % 16 == 0 for b in blocks_TD)
+
+
 def _block_args(blocks_TD):
     # MAX_BLOCKS pointers of one type; the kernels never read the unused ones
     return [*blocks_TD, *[blocks_TD[0]] * (MAX_BLOCKS - len(blocks_TD))]
+
+
+def _num_sms(device) -> int:
+    return torch.cuda.get_device_properties(device).multi_processor_count
 
 
 def forward(query, partial_TD, *blocks_TD, eps):
@@ -696,51 +766,35 @@ def forward(query, partial_TD, *blocks_TD, eps):
     lanes_v = row_lanes(num_tokens, dim)
     lanes_s = row_lanes(num_tokens * num_queries, dim)
     dev = partial_TD.device
-    qp = triton.next_power_of_2(num_queries)
     rstd_T = torch.empty(num_tokens, device=dev, dtype=torch.float32)
-    score = torch.empty(
+    probs = torch.empty(
         num_tokens, num_queries, states, device=dev, dtype=torch.float32
     )
-    block, warps, unroll = _rows_block(lanes_v, lanes_s, "scores", num_queries)
-    blocks = _block_args(blocks_TD)
-    _scores_kernel[(triton.cdiv(num_tokens, block),)](
+    out = torch.empty(num_tokens, num_queries, dim, device=dev, dtype=torch.float32)
+    warps, unroll, per_sm, cols = FORWARD_BLOCK[num_queries, partial_TD.dtype]
+    _forward_kernel[(min(num_tokens, per_sm * _num_sms(dev)),)](
         query,
         partial_TD,
-        *blocks,
+        *_block_args(blocks_TD),
         rstd_T,
-        score,
+        probs,
+        out,
         num_tokens,
         mean_factor(num_tokens, dim),
         eps,
-        D=dim,
-        Q=num_queries,
-        QP=qp,
-        NB=num_blocks,
-        WV=lanes_v,
-        WS=lanes_s,
-        BT=block,
-        UNROLL=unroll,
-        num_warps=warps,
-        **_LAUNCH,
-    )
-    probs = torch.empty_like(score)
-    out = torch.empty(num_tokens, num_queries, dim, device=dev, dtype=torch.float32)
-    cols = OUTPUT_COLUMNS
-    _output_kernel[(num_tokens, triton.cdiv(dim, cols))](
-        partial_TD,
-        *blocks,
-        rstd_T,
-        score,
-        probs,
-        out,
         _fp32(dim**-0.5),
         D=dim,
         Q=num_queries,
-        QP=qp,
+        QP=triton.next_power_of_2(num_queries),
         NB=num_blocks,
+        MP=max(2, triton.next_power_of_2(num_blocks)),
         P=triton.next_power_of_2(states),
+        WV=lanes_v,
+        WS=lanes_s,
         DB=cols,
-        num_warps=4,
+        UNROLL=unroll,
+        ALIGNED=_aligned(blocks_TD),
+        num_warps=warps,
         **_LAUNCH,
     )
     return out, rstd_T, probs
@@ -752,14 +806,12 @@ def backward(grad_TQD, query, partial_TD, *blocks_TD, rstd_T, probs):
     states = num_blocks + 1
     lanes_v = row_lanes(num_tokens, dim)
     lanes_s = row_lanes(num_tokens * num_queries, dim)
+    dev = partial_TD.device
     grad_TQD = grad_TQD.contiguous()
-    qp = triton.next_power_of_2(num_queries)
-    scale = _fp32(dim**-0.5)
     grad_score = torch.empty_like(probs)
-    grad_partial = torch.empty_like(partial_TD)
-    grad_blocks = [torch.empty_like(b) for b in blocks_TD]
-    block, warps, unroll = _rows_block(lanes_v, lanes_s, "backward", num_queries)
-    _backward_kernel[(triton.cdiv(num_tokens, block),)](
+    grad_var = torch.empty_like(rstd_T)
+    warps, unroll, per_sm = GRAD_SCORES_BLOCK
+    _grad_scores_kernel[(min(num_tokens, per_sm * _num_sms(dev)),)](
         query,
         partial_TD,
         *_block_args(blocks_TD),
@@ -767,20 +819,42 @@ def backward(grad_TQD, query, partial_TD, *blocks_TD, rstd_T, probs):
         rstd_T,
         probs,
         grad_score,
-        grad_partial,
-        *_block_args(grad_blocks),
+        grad_var,
         num_tokens,
-        scale,
+        _fp32(dim**-0.5),
         _fp32(np.float32(1.0) / np.float32(dim)),
         D=dim,
         Q=num_queries,
-        QP=qp,
+        QP=triton.next_power_of_2(num_queries),
         NB=num_blocks,
+        MP=max(2, triton.next_power_of_2(num_blocks)),
         P=triton.next_power_of_2(states),
         WV=lanes_v,
         WS=lanes_s,
-        BT=block,
         UNROLL=unroll,
+        ALIGNED=_aligned(blocks_TD),
+        num_warps=warps,
+        **_LAUNCH,
+    )
+    grad_partial = torch.empty_like(partial_TD)
+    grad_blocks = [torch.empty_like(b) for b in blocks_TD]
+    block, cols, warps = GRAD_STATES_BLOCK
+    _grad_states_kernel[(triton.cdiv(num_tokens, block), triton.cdiv(dim, cols))](
+        query,
+        partial_TD,
+        grad_TQD,
+        rstd_T,
+        probs,
+        grad_score,
+        grad_var,
+        grad_partial,
+        *_block_args(grad_blocks),
+        num_tokens,
+        D=dim,
+        Q=num_queries,
+        NB=num_blocks,
+        BT=block,
+        DB=cols,
         num_warps=warps,
         **_LAUNCH,
     )

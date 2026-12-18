@@ -15,16 +15,23 @@ writing an fp32 `[T, Q, D]`. These kernels read the states in place, write
 no `[T, Q, D]` but the output, and keep every rounding and every order of
 native's:
 
-- Forward, two kernels: per token, the partial block's rstd and each state's
-  score for each query (row sums over D); then per token and column block,
-  the softmax over the states and `((p_0 * s_0) + p_1 * s_1) + ...`. They
-  save the per-token rstd and the probabilities.
-- Backward: one kernel per token computes each state's probability gradient
-  (a row sum), the softmax backward, each block's gradient, the rstd's
-  gradient (a row sum) and the partial block's gradient. Then the query's
-  gradient: per state, a sum over T in the order of ATen's column sum (the
-  shared `column_sum_order.py`), and the M sums added as autograd
-  accumulates them.
+- Forward, one kernel: a persistent loop over tokens with a few programs per
+  SM. Per token, the partial block's rstd, then every state's score for
+  each query (row sums over D), then the softmax over the states and
+  `((p_0 * s_0) + p_1 * s_1) + ...`. The scores read the blocks as one tile
+  with a row per block, so all the blocks' loads are in flight at once. With
+  few tokens in flight, the output's second read of a token's states mostly
+  hits L2 instead of DRAM. The kernel saves the per-token rstd and the
+  probabilities.
+- Backward, three steps:
+  - A persistent kernel, one token at a time, computes each state's
+    probability gradient (row sums over D, the same tile of blocks), the
+    softmax backward, and the rstd's gradient (a row sum).
+  - A 2D kernel over (tokens, columns) writes each block's gradient and the
+    partial block's.
+  - The query's gradient: per state, a sum over T in the order of ATen's
+    column sum (the shared `column_sum_order.py`). The M sums are then added
+    in the order autograd accumulates them.
 
 The orders, from ATen's kernels (`kernels.py`'s docstring spells out each
 rounding):
@@ -98,23 +105,25 @@ an fp32 partial block and 8 blocks), microseconds:
 
 | tokens | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|
-| 4k | 1422.8 / 2571.0 | 246.9 / 424.8 | 233.7 / 521.6 |
-| 16k | 5194.1 / 9059.3 | 842.6 / 1586.6 | 877.7 / 1733.6 |
-| 64k | 20208.5 / 34978.5 | 3210.3 / 6322.5 | 3395.4 / 6590.4 |
-| 256k | 80615.8 / 139266.7 | 12682.3 / 38057.3 | 13644.3 / 25440.0 |
+| 4k | 1422.0 / 2567.1 | 246.6 / 423.9 | 184.3 / 402.2 |
+| 16k | 5203.1 / 9054.9 | 840.3 / 1586.6 | 643.2 / 1469.3 |
+| 64k | 20228.5 / 35040.3 | 3208.8 / 6323.9 | 2480.9 / 5681.7 |
+| 256k | 80729.4 / 139522.4 | 12673.8 / 38061.5 | 9813.5 / 22611.6 |
 
 At 4k to 256k tokens:
-- forward: 5.9x to 6.1x native's speed (geomean 5.97x), and 1.03x
-  `torch.compile`'s time (geomean, 0.94x to 1.08x);
-- backward: 4.9x to 5.5x native's speed (geomean 5.23x), and 0.98x
-  `torch.compile`'s time (geomean, 0.67x to 1.23x).
+- forward: 7.7x to 8.2x native's speed (geomean 8.04x), and 0.75x to 0.77x
+  `torch.compile`'s time (geomean 0.77x);
+- backward: 6.2x to 6.4x native's speed (geomean 6.22x), and 0.59x to 0.95x
+  `torch.compile`'s time (geomean 0.83x).
 
 The other call sites, measured the same way at 4k to 64k tokens with 8
-blocks: the full-attention mix (Q = 3, a bf16 partial block) runs at 9.4x
-to 10.0x native's speed forward and 6.1x to 7.8x backward, the final mix
-(Q = 1, a bf16 partial block) at 6.3x to 6.4x and 5.0x to 5.5x. With one
-block the MLP mix runs at 5.1x to 5.2x and 3.8x to 4.3x.
+blocks: the full-attention mix (Q = 3, a bf16 partial block) runs at 9.2x
+to 10.3x native's speed forward and 8.2x to 8.4x backward, the final mix
+(Q = 1, a bf16 partial block) at 8.0x to 8.4x and 6.3x to 6.4x. With one
+block the MLP mix runs at 5.5x to 5.6x and 4.6x to 4.8x.
 
-The kernels read the states twice: forward for the scores, then the output;
-backward for the probabilities' gradients, then the query's, whose sum over
-tokens follows ATen's column order and so can't share the per-token pass.
+Both passes still read the states twice. About half the bytes of the
+forward's second read, for the output, come from L2 (measured with Nsight
+Compute at 16k tokens). The backward's second read, for the query's
+gradient, goes to DRAM: its sum over tokens follows ATen's column order, so
+it can't share the per-token pass.
