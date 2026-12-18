@@ -2,7 +2,8 @@
   "reference": "torchtitan_kernels.interfaces.mla_qk.native_mla_qk",
   "inductor_config": {
     "strict_pointwise": true,
-    "triton.prefer_nd_tiling": true
+    "triton.prefer_nd_tiling": true,
+    "avoid_32bit_indexing_guards": true
   },
   "decompositions": [],
   "target": {
@@ -17,16 +18,11 @@
   "specializations": {
     "bf16_n128_r64": {
       "file": "generated/bf16_n128_r64.py",
-      "sha256": "6944e40b0372607a6be40e2d811b619c851610a7d7a92f5339aba5d8ef2fa0d7"
-    },
-    "bf16_n128_r64_int64_indexing": {
-      "file": "generated/bf16_n128_r64_int64_indexing.py",
-      "sha256": "77308313a8a9d95fc30d1ea1bfa507a8824000a10fe9ec5351dce555fdedb75d",
-      "compile_case_sha256": "ecd25d65b9827acbac30ab5ec8a7ac7c04cb67958db0e196c292c1c89dc50266"
+      "sha256": "e74f0d6b54dea27687480b53374351864e9e07e5790f856050c02c01a1e2d8e7"
     },
     "bf16": {
       "file": "generated/bf16.py",
-      "sha256": "c7a4bdde644ffbce454f9d7ed45c9fccb7b0e8f7bd4862c1fb6688b3f9f3095e",
+      "sha256": "4e01edd6e950f1919430171359caea1d68e2bfc4c07a566e3841d204ae2c7f67",
       "compile_case_sha256": "1d92cab24435420d148a88da425522a58402935c81f81c03086774b035819ae5"
     }
   },
