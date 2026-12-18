@@ -8,6 +8,7 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
@@ -116,6 +117,35 @@ class TestPLEConv(OpContract, unittest.TestCase):
                 self.assert_bitwise(got, want)
                 torch.testing.assert_close(
                     got_weight, want_weight, rtol=2**-7, atol=0
+                )
+
+    def test_triton_falls_back_to_native(self):
+        # The models' inputs run the kernels; inputs they don't take (C not a
+        # multiple of 4, more than 8 taps, a reach past 64 tokens, fp32, a
+        # column-major normed) run native, through the triton backend too.
+        native = op.native_ple_conv
+        primals, tangents = self.make_inputs(CASES[0])
+        fp32 = [p.float() if p.is_floating_point() else p for p in primals]
+        column_major = [primals[0], primals[1].t().contiguous().t(), *primals[2:]]
+        kw = self.scalars(CASES[0])
+        cases = [(self.make_inputs(case), kw, False) for case in CASES[::3]]
+        cases += [
+            (self.make_inputs((129, {"C": 1022, "W": 4})), kw, True),
+            (self.make_inputs((129, {"C": 256, "W": 9})), kw, True),
+            ((primals, tangents), {"dilation": 22}, True),
+            ((fp32, [t.float() for t in tangents]), kw, True),
+            ((column_major, tangents), kw, True),
+        ]
+        for i, ((primals, tangents), kw, uses_native) in enumerate(cases):
+            with self.subTest(case=i), mock.patch.object(
+                op, "native_ple_conv", wraps=native
+            ) as spy:
+                got = forward_backward(
+                    self._op, primals, tangents, backend="triton", **kw
+                )
+                self.assertEqual(spy.called, uses_native)
+                self.assert_bitwise(
+                    got, forward_backward(native, primals, tangents, **kw)
                 )
 
     def torchtitan_reference(self):
