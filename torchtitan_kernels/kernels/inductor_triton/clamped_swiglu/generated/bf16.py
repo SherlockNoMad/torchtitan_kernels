@@ -24,19 +24,19 @@ INPUTS = [(('s39', 2, 's6'), ('2 * s6', 's6', 1), None, torch.bfloat16)]
 OUTPUTS = [0]
 TANGENTS = [0]
 GRADS = [0]
-GUARDS = ['s39*s6 <= 2147483647', '2*s39*s6 <= 2147483647', '2*s39*s6 <= 2147483647 + s6']
+GUARDS = []
 SCALARS = {'alpha': 1.702, 'limit': 7.0}
 
 
 # Topologically Sorted Source Nodes: [unbind, gate_TF_1, up_TF_1, mul, sigmoid, silu_TF, addcmul], Original ATen: [aten.unbind, aten.clamp, aten.mul, aten.sigmoid, aten.addcmul]
 @frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512, YBLOCK=1)
 @triton.jit
-def triton_poi_fused_addcmul_clamp_mul_sigmoid_unbind_0(in_ptr0, out_ptr0, ks0, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
-    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)) * YBLOCK
-    yindex = yoffset + tl.arange(0, YBLOCK)[:, None]
+def triton_poi_fused_addcmul_clamp_mul_sigmoid_unbind_0(in_ptr0, out_ptr0, ks0: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
+    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
+    yindex = yoffset + tl.arange(0, YBLOCK)[:, None].to(tl.int64)
     ymask = yindex < ynumel
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[None, :]
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[None, :].to(tl.int64)
     xmask = xindex < xnumel
     x1 = xindex
     y0 = yindex
@@ -68,14 +68,14 @@ def triton_poi_fused_addcmul_clamp_mul_sigmoid_unbind_0(in_ptr0, out_ptr0, ks0, 
     tl.store(out_ptr0 + (x1 + ks0*y0), tmp24, xmask & ymask)
 
 
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128, YBLOCK=8)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128, YBLOCK=4)
 @triton.jit
-def triton_poi_fused_add_clamp_gt_logical_and_lt_mul_scalar_tensor_sigmoid_sigmoid_backward_where_0(in_ptr0, in_ptr1, in_ptr2, out_ptr2, out_ptr3, ks0, ynumel, xnumel, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
-    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)) * YBLOCK
-    yindex = yoffset + tl.arange(0, YBLOCK)[:, None]
+def triton_poi_fused_add_clamp_gt_logical_and_lt_mul_scalar_tensor_sigmoid_sigmoid_backward_where_0(in_ptr0, in_ptr1, in_ptr2, out_ptr2, out_ptr3, ks0: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
+    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
+    yindex = yoffset + tl.arange(0, YBLOCK)[:, None].to(tl.int64)
     ymask = yindex < ynumel
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[None, :]
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[None, :].to(tl.int64)
     xmask = xindex < xnumel
     x1 = xindex
     y0 = yindex

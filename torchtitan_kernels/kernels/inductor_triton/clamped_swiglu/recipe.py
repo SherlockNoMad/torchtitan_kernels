@@ -28,20 +28,18 @@ INDUCTOR_CONFIG = {
     "triton.prefer_nd_tiling": True,
     "max_pointwise_cat_inputs": 0,
     "max_complex_pointwise_cat_inputs": 0,
+    "avoid_32bit_indexing_guards": True,
 }
 
 
 # gpt-oss's ClampedSwiGLU in every flavor: the only scalar values models use.
 GPT_OSS_SCALARS = {"alpha": 1.702, "limit": 7.0}
 
-# Every dim is symbolic, so one specialization covers every token count and
-# hidden dim up to 2^31 - 1 elements, and one compiled at 2^31 elements (int64
-# indexing) covers the rest. Their sizes are the hints Inductor picks launch
-# configs for. ``gate_up_T2F`` is w13's output, contiguous.
+# Every dim is symbolic and indexing is int64, so one specialization covers
+# every token count and hidden dim. Its sizes are the hints Inductor picks
+# launch configs for. ``gate_up_T2F`` is w13's output, contiguous.
 SPECIALIZATIONS = {
-    "bf16"
-    + suffix: dict(num_tokens=num_tokens, hidden_dim=2880, scalars=GPT_OSS_SCALARS)
-    for suffix, num_tokens in (("", 4096), ("_int64_indexing", 2**19))
+    "bf16": dict(num_tokens=4096, hidden_dim=2880, scalars=GPT_OSS_SCALARS),
 }
 
 # Every model's hidden dim at 4k to 256k tokens, up to 2^31 elements.
