@@ -14,6 +14,7 @@ asked for.
   - [`inductor_triton`](torchtitan_kernels/kernels/inductor_triton/README.md)
     Inductor's Triton kernels, generated ahead of time and frozen;
   - `triton`: hand-written Triton kernels.
+- **Ops wired into torchtitan so far:**
 - **Ops wired into torchtitan:**
 - **Ops for torchtitan's `@kernel_override` points:**
 - **Ops wired into torchtitan so far:**
@@ -22,6 +23,7 @@ asked for.
 | Op | Replaces (`@kernel_override` name) | Backends (default first) |
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/attn_output_gate.py) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
+| [`moe_weighted_gather_sum`](torchtitan_kernels/interfaces/moe_weighted_gather_sum.py) | `moe_weighted_gather_sum` (`token_dispatcher._weighted_gather_sum`) | `native` |
 | [`flux_apply_rope`](torchtitan_kernels/interfaces/flux_apply_rope.py) | `flux_apply_rope` (Flux's `apply_rope`, SherlockNoMad/torchtitan#25) | `native` |
 | [`deepseek_v4_hc_split_sinkhorn`](torchtitan_kernels/interfaces/deepseek_v4_hc_split_sinkhorn.py) | `deepseek_v4_hc_split_sinkhorn` (`deepseek_v4.mhc._hc_split_sinkhorn`) | `native` |
 | [`deepseek_v4_hc_pre_reduce`](torchtitan_kernels/interfaces/deepseek_v4_hc_pre_reduce.py) | `deepseek_v4_hc_pre_reduce` (`deepseek_v4.mhc._hc_pre_reduce`) | `native` |
