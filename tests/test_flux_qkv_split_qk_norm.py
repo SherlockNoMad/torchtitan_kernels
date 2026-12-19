@@ -11,7 +11,7 @@ import unittest
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import flux_qkv_split_qk_norm as op
 
 # Every Flux QKNorm's epsilon, query and key (RMSNorm.Config's default).
@@ -69,6 +69,35 @@ class TestFluxQkvSplitQkNorm(OpContract, unittest.TestCase):
     def scalars(self, case):
         query_eps, key_eps = case[-1]
         return dict(num_heads=case[2], query_eps=query_eps, key_eps=key_eps)
+
+    def unsupported_inputs(self, backend):
+        (qkv, query_weight_K, key_weight_K), _ = self.make_inputs(CASES[0])
+        num_heads = CASES[0][2]
+        return [
+            [qkv.float(), query_weight_K.float(), key_weight_K.float()],  # fp32
+            # A weight in another dtype or layout: native runs ATen's norm.
+            [qkv, query_weight_K.float(), key_weight_K],
+            [qkv, query_weight_K, torch.stack([key_weight_K] * 2, -1)[:, 0]],
+            [qkv[..., : 3 * num_heads * 64], query_weight_K, key_weight_K],  # K = 64
+            [torch.stack([qkv] * 2, -1)[..., 0], query_weight_K, key_weight_K],
+            [qkv[:, :0], query_weight_K, key_weight_K],  # no tokens
+        ]
+
+    def test_triton_sliced_tangents(self):
+        # The double blocks concatenate the text and image heads along L, so
+        # each stream's output gradients are slices of the concat's.
+        case = (3, 129, 24, 128, 9216, _FLUX_EPS)
+        primals, tangents = self.make_inputs(case)
+        tangents = [
+            torch.cat([t, torch.randn_like(t[:, :7])], dim=1)[:, : t.shape[1]]
+            for t in tangents
+        ]
+        self.assertFalse(tangents[0].is_contiguous())
+        kw = self.scalars(case)
+        self.assert_bitwise(
+            forward_backward(self._op, primals, tangents, backend="triton", **kw),
+            forward_backward(self.NATIVE, primals, tangents, **kw),
+        )
 
     def torchtitan_reference(self):
         # The kernel override point is SherlockNoMad/torchtitan#30's; before
