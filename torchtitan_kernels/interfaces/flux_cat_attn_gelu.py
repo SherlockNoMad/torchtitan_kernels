@@ -28,6 +28,15 @@ attention output; ``mlp_BLF`` is the last F columns of ``linear1``'s
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/flux_cat_attn_gelu``). Default. Takes
+      bf16 inputs in the block's layouts: ``attn_BLD`` contiguous, ``mlp_BLF``
+      a view of wider rows (any row stride).
+
+Example:
+    >>> out_BLC = flux_cat_attn_gelu(attn_BLD, mlp_BLF)
+    >>> ref_BLC = flux_cat_attn_gelu(attn_BLD, mlp_BLF, backend="native")
+    >>> assert torch.equal(out_BLC, ref_BLC)  # INDUCTOR_TRITON declares is_bitwise
 """
 
 import enum
@@ -35,6 +44,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.flux_cat_attn_gelu import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per recipe, rank-local. L is text plus image tokens: a 256-pixel
 # image is 256 latent patches, after 512 T5 tokens (flux-dev) or 256 (the
@@ -51,12 +63,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.INDUCTOR_TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -88,7 +104,7 @@ def flux_cat_attn_gelu(
     Args:
         attn_BLD: The attention output, ``[B, L, D]``.
         mlp_BLF: The MLP input, ``[B, L, F]``.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         ``cat(attn_BLD, gelu_tanh(mlp_BLF))``, a contiguous ``[B, L, D + F]``
@@ -101,4 +117,8 @@ def flux_cat_attn_gelu(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_flux_cat_attn_gelu(attn_BLD, mlp_BLF)
+    if backend == Backend.NATIVE.value:
+        return native_flux_cat_attn_gelu(attn_BLD, mlp_BLF)
+    _NUMERICS[backend].check()
+    (out_BLC,) = _INDUCTOR_TRITON_REGION(attn_BLD, mlp_BLF)
+    return out_BLC
