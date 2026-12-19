@@ -1,0 +1,56 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Tests for ``torchtitan_kernels.interfaces.deepseek_v4_hc_post``."""
+
+import inspect
+import unittest
+
+import torch
+
+from contract import OpContract
+from torchtitan_kernels.interfaces import deepseek_v4_hc_post as op
+
+# (num_tokens, dims): every model's dims at a few token counts.
+CASES = [(t, dims) for dims in op.MODEL_DIMS.values() for t in (256, 129, 2)]
+
+
+class TestDeepSeekV4HcPost(OpContract, unittest.TestCase):
+    OP = staticmethod(op.deepseek_v4_hc_post)
+    NATIVE = staticmethod(op.native_deepseek_v4_hc_post)
+    BACKEND = op.Backend
+    get_numerics = staticmethod(op.get_numerics)
+    CASES = CASES
+
+    def make_inputs(self, case, seed=0):
+        num_tokens, dims = case
+        m, d = dims["M"], dims["D"]
+        torch.manual_seed(seed)
+        bf16 = dict(device="cuda", dtype=torch.bfloat16)
+        f32 = dict(device="cuda", dtype=torch.float32)
+        x_TD = torch.randn(num_tokens, d, **bf16)
+        residual_TMD = torch.randn(num_tokens, m, d, **bf16)
+        # As HcSplitSinkhorn makes them: post = 2 * sigmoid(.) in (0, 2), and
+        # comb positive with rows and columns summing to about 1.
+        post_TM = 2 * torch.randn(num_tokens, m, **f32).sigmoid()
+        comb_TMM = torch.randn(num_tokens, m, m, **f32).softmax(-1)
+        comb_TMM = comb_TMM / comb_TMM.sum(-2, keepdim=True)
+        primals = [
+            t.requires_grad_(True) for t in (x_TD, residual_TMD, post_TM, comb_TMM)
+        ]
+        tangent_TMD = torch.randn(num_tokens, m, d, **bf16)
+        return primals, [tangent_TMD]
+
+    def torchtitan_reference(self):
+        from torchtitan.models.deepseek_v4 import mhc
+
+        if not hasattr(mhc, "_hc_post"):
+            return None  # torchtitan without the kernel override point
+        return inspect.unwrap(mhc._hc_post)
+
+
+if __name__ == "__main__":
+    unittest.main()
