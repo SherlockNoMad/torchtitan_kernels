@@ -19,7 +19,7 @@ asked for.
 | Op | Replaces (`@kernel_override` name) | Backends (default first) |
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/attn_output_gate.py) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
-| [`layer_norm`](torchtitan_kernels/interfaces/layer_norm.py) | `layer_norm` (`models.common.nn_modules._layer_norm`, SherlockNoMad/torchtitan#33) | `native` |
+| [`layer_norm`](torchtitan_kernels/interfaces/layer_norm.py) | `layer_norm` (`models.common.nn_modules._layer_norm`, SherlockNoMad/torchtitan#33) | `triton`, `native` |
 
 ## Use
 

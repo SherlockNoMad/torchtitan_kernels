@@ -8,11 +8,15 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import layer_norm as op
+from torchtitan_kernels.kernels.triton.layer_norm import kernels
+
+KERNEL = "torchtitan_kernels.interfaces.layer_norm.layer_norm"
 
 
 def _site(dims):
@@ -66,6 +70,49 @@ class TestLayerNorm(OpContract, unittest.TestCase):
 
     def scalars(self, case):
         return {"normalized_shape": (case[1],), "eps": case[2]}
+
+    def unsupported_inputs(self, backend):
+        (x, weight, bias), _ = self.make_inputs(CASES[0])
+        return [
+            [x.float(), weight.float(), bias.float()],
+            [x, weight, None],
+            [x[:, :-2], weight[:-2], bias[:-2]],  # D not a multiple of 4
+            [x.t().contiguous().t(), weight, bias],  # D not unit-stride
+        ]
+
+    def test_triton_weight_grad_row_counts(self):
+        # ATen sums the weight and bias gradients with 1, 8, 16 or 32 threads
+        # per column as the rows number fewer than 64, 128, 256 or more (the
+        # cases cover 1, 16 and 32), and from 65537 rows (D < 2432) over its
+        # CTAs' partials.
+        site = _site(op.MODEL_DIMS["Kimi K2.7 vision"])
+        for rows in (100, 65537):
+            with self.subTest(rows=rows):
+                case = (rows, *site)
+                primals, tangents = self.make_inputs(case)
+                kw = self.scalars(case)
+                self.assert_bitwise(
+                    forward_backward(self._op, primals, tangents, **kw),
+                    forward_backward(type(self).NATIVE, primals, tangents, **kw),
+                )
+
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's _layer_norm runs the kernel inside override_kernels
+        # (the op's default backend) and its own body outside it. Both give
+        # the same bits, so count the kernel's forward calls.
+        if self.torchtitan_reference() is None:
+            self.skipTest("no torchtitan reference")
+        from torchtitan.distributed.kernel_override import override_kernels
+        from torchtitan.models.common.nn_modules import _layer_norm
+
+        primals, tangents = self.make_inputs(CASES[0])
+        kw = self.scalars(CASES[0])
+        with mock.patch.object(kernels, "forward", wraps=kernels.forward) as spy:
+            with override_kernels({"layer_norm": KERNEL}):
+                got = forward_backward(_layer_norm, primals, tangents, **kw)
+            want = forward_backward(_layer_norm, primals, tangents, **kw)
+        spy.assert_called_once()
+        self.assert_bitwise(got, want)
 
     def torchtitan_reference(self):
         # SherlockNoMad/torchtitan#33 declares the override point; torchtitan
