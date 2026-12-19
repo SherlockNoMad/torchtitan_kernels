@@ -40,6 +40,7 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`attention_residual`](attention_residual.py) | `attention_residual` | Kimi K3, Kimi K3.1 | yes | no: eager's fp32 sums over D change order with the token count |
 | [`attn_output_gate`](attn_output_gate.py) | `qwen3_5_attn_output_gate` (kernel override) | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`attn_output_gate_flat`](attn_output_gate_flat.py) | `attn_output_gate` | Kimi K3, Kimi K3.1 | yes | yes |
+| [`deepseek_v4_hc_post`](deepseek_v4_hc_post.py) | `deepseek_v4_hc_post` (kernel override) | DeepSeek V4 | yes | no: eager's fp32 sums over D (`post`'s and `comb`'s gradients) change order with the token count |
 | [`mask_padded_routes`](mask_padded_routes.py) | `dist_moe_padded_route_mask` | DeepSeek V3, Inkling 2, Kimi K2.7, Kimi K3, Kimi K3.1, Muse Spark, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`fp32_to_bf16_split`](fp32_to_bf16_split.py) | `fp32_to_bf16_split` | DeepSeek V3, DeepSeek V4, gpt-oss, Kimi K2.7, Kimi K3, Kimi K3.1, Muse Spark, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`clamped_swiglu`](clamped_swiglu.py) | `fused_binary_activation` | gpt-oss | yes | yes |
