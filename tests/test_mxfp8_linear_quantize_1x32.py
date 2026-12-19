@@ -57,6 +57,57 @@ class TestMxfp8LinearQuantize1x32(OpContract, unittest.TestCase):
         _, dims = case
         return {"rowwise": dims["rowwise"], "colwise": dims["colwise"]}
 
+    def unsupported_inputs(self, backend):
+        num_tokens, dims = CASES[0]
+        x_MK = torch.randn(num_tokens, dims["K"], device="cuda", dtype=torch.bfloat16)
+        return [
+            [x_MK.float()],  # fp32
+            [x_MK[:, :-16]],  # K not a multiple of 32
+            [x_MK[:0]],  # no rows
+            [x_MK.unsqueeze(0)],  # [B, M, K]
+        ]
+
+    def _assert_triton_bitwise(self, x_MK):
+        for rowwise, colwise in ((True, False), (False, True), (True, True)):
+            kw = {"rowwise": rowwise, "colwise": colwise}
+            with self.subTest(**kw):
+                got = self._op(x_MK, backend="triton", **kw)
+                want = op.native_mxfp8_linear_quantize_1x32(x_MK, **kw)
+                for g, w in zip(got, want, strict=True):
+                    self.assertEqual(g.stride(), w.stride())
+                self.assert_bitwise(got, want)
+
+    def test_triton_bitwise_special_values(self):
+        # NaN and Inf blocks (e = 255), the largest bf16, subnormals, -0.0,
+        # values that land at and past 448, and a column-major x.
+        torch.manual_seed(0)
+        x_MK = torch.randn(96, 256, device="cuda", dtype=torch.bfloat16)
+        x_MK[0, 3] = float("nan")
+        x_MK[5, 40] = float("inf")
+        x_MK[9, 70] = -float("inf")
+        x_MK[12, 100:132] = torch.finfo(torch.bfloat16).max
+        x_MK[40:72, 7] = torch.finfo(torch.bfloat16).tiny / 64
+        x_MK[80, 160:192] = -0.0
+        x_MK[33:37, 200] = torch.tensor([448.0, 449.0, 464.0, 479.0])
+        self._assert_triton_bitwise(x_MK)
+        self._assert_triton_bitwise(x_MK.t().contiguous().t())
+
+    def test_triton_bitwise_every_amax(self):
+        # One rowwise and one colwise block per finite bf16 magnitude: every
+        # E8M0 scale RCEIL can round to, and the elements around it.
+        magnitudes = torch.arange(0x7F80, device="cuda", dtype=torch.int32)
+        amax = magnitudes.to(torch.int16).view(torch.bfloat16)
+        x_MK = torch.empty(amax.numel(), 32, device="cuda", dtype=torch.bfloat16)
+        x_MK[:] = torch.linspace(-1, 1, 32, device="cuda").bfloat16() * amax[:, None]
+        x_MK[:, 0] = amax
+        self._assert_triton_bitwise(x_MK)
+        self._assert_triton_bitwise(x_MK.t().contiguous())
+
+    def test_triton_needs_an_orientation(self):
+        (x_MK,), _ = self.make_inputs(CASES[0])
+        with self.assertRaises(ValueError):
+            self._op(x_MK, rowwise=False, colwise=False, backend="triton")
+
     def torchtitan_reference(self):
         try:
             from torchtitan.quantization.mxfp8 import linear
