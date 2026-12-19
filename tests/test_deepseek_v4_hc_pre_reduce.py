@@ -8,11 +8,16 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, HAS_TORCHTITAN, OpContract
 from torchtitan_kernels.interfaces import deepseek_v4_hc_pre_reduce as op
+
+KERNEL = (
+    "torchtitan_kernels.interfaces.deepseek_v4_hc_pre_reduce.deepseek_v4_hc_pre_reduce"
+)
 
 # (num_tokens, dims): every model's dims at a few token counts.
 CASES = [(t, dims) for dims in op.MODEL_DIMS.values() for t in (256, 129, 2)]
@@ -53,6 +58,29 @@ class TestDeepSeekV4HcPreReduce(OpContract, unittest.TestCase):
             # a D whose sum over D splits rows across warps
             [x_TMD.new_zeros(x_TMD.shape[:-1] + (8192,)), pre_TM],
         ]
+
+    @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's _hc_pre_reduce runs the default backend (triton) inside
+        # override_kernels, with the arguments it passes.
+        if self.torchtitan_reference() is None:
+            self.skipTest("no torchtitan override point")
+        from torchtitan.distributed.kernel_override import override_kernels
+        from torchtitan.models.deepseek_v4.mhc import _hc_pre_reduce
+
+        primals, tangents = self.make_inputs(CASES[0])
+        kw = self.scalars(CASES[0])
+        triton = op._triton_deepseek_v4_hc_pre_reduce
+        with mock.patch.object(
+            op, "_triton_deepseek_v4_hc_pre_reduce", wraps=triton
+        ) as spy:
+            with override_kernels({"deepseek_v4_hc_pre_reduce": KERNEL}):
+                got = forward_backward(_hc_pre_reduce, primals, tangents, **kw)
+        spy.assert_called_once()
+        self.assert_bitwise(
+            got,
+            forward_backward(inspect.unwrap(_hc_pre_reduce), primals, tangents, **kw),
+        )
 
     def torchtitan_reference(self):
         from torchtitan.models.deepseek_v4 import mhc

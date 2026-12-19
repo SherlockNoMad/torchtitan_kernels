@@ -23,7 +23,6 @@ of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
     - TRITON: hand-written Triton kernels
       (``kernels/triton/deepseek_v4_hc_pre_reduce``) that sum over the
       branches and over D in the order of ATen's reductions. Bitwise with
@@ -32,6 +31,7 @@ Backends:
       the target at run time. It raises ``ValueError`` for inputs it doesn't
       take (``covers``: other dtypes or layouts, ``out_dtype`` other than
       bf16, M other than 4, D outside 128-8064 or not a multiple of 4).
+      Default: a kernel override calls the op without ``backend``.
 """
 
 import enum
@@ -56,7 +56,7 @@ class Backend(enum.Enum):
     TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
@@ -95,7 +95,7 @@ def deepseek_v4_hc_pre_reduce(
         pre_TM: Each branch's weight, ``[T, M]`` float32.
         out_dtype: The output dtype, the stream dtype (bf16 in mixed-precision
             training).
-        backend: ``"native"`` or ``"triton"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         ``sum_m pre[:, m] * x[:, m]``, ``[T, D]`` in ``out_dtype``, forward
