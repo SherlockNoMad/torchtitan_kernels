@@ -9,11 +9,14 @@
 import importlib.util
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
 from contract import OpContract
 from torchtitan_kernels.interfaces import mxfp8_linear_quantize_1x32 as op
+
+KERNEL = "torchtitan_kernels.interfaces.mxfp8_linear_quantize_1x32.mxfp8_linear_quantize_1x32"
 
 # TorchAO's MXFP8 cast, the native reference, runs on compute capability 10.0+.
 HAS_MXFP8_CAST = (
@@ -107,6 +110,27 @@ class TestMxfp8LinearQuantize1x32(OpContract, unittest.TestCase):
         (x_MK,), _ = self.make_inputs(CASES[0])
         with self.assertRaises(ValueError):
             self._op(x_MK, rowwise=False, colwise=False, backend="triton")
+
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's _quantize_mxfp8_1x32 runs the default backend (triton)
+        # inside override_kernels, with the arguments it passes.
+        if self.torchtitan_reference() is None:
+            self.skipTest("no torchtitan override point")
+        from torchtitan.distributed.kernel_override import override_kernels
+        from torchtitan.quantization.mxfp8.linear import _quantize_mxfp8_1x32
+
+        # Both orientations, and rows padded to a 32-row block.
+        case = (33, op.MODEL_DIMS["DeepSeek-V3 671B wkv_b input"])
+        (x_MK,), _ = self.make_inputs(case)
+        kw = self.scalars(case)
+        triton = op._triton_mxfp8_linear_quantize_1x32
+        with mock.patch.object(
+            op, "_triton_mxfp8_linear_quantize_1x32", wraps=triton
+        ) as spy:
+            with override_kernels({"mxfp8_linear_quantize_1x32": KERNEL}):
+                got = _quantize_mxfp8_1x32(x_MK, **kw)
+        spy.assert_called_once()
+        self.assert_bitwise(got, inspect.unwrap(_quantize_mxfp8_1x32)(x_MK, **kw))
 
     def torchtitan_reference(self):
         try:

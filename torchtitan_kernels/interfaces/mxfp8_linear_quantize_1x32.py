@@ -32,7 +32,7 @@ through the same function at their own K.
 Backends:
     - NATIVE: TorchAO's CUDA cast and Triton scale swizzle, the reference.
       Reproduces torchtitan's function. Needs TorchAO and a GPU of compute
-      capability 10.0 or later. Default.
+      capability 10.0 or later.
     - TRITON: one hand-written Triton kernel
       (``kernels/triton/mxfp8_linear_quantize_1x32``) that casts both
       orientations and writes the swizzled scales in one pass over ``x``,
@@ -40,7 +40,8 @@ Backends:
       native on GB300 (sm_103) with torch 2.17.0.dev20261215+cu132, Triton
       3.9.0 and TorchAO 0.19.0.dev; nothing checks the target at run time.
       Doesn't need TorchAO. Inputs the kernel doesn't take raise
-      ``ValueError``.
+      ``ValueError``. Default: torchtitan's kernel override passes no
+      ``backend``.
 """
 
 import enum
@@ -105,7 +106,7 @@ class Backend(enum.Enum):
     TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     # Not batch invariant: a colwise block spans 32 rows (tokens), so a token's
@@ -166,7 +167,7 @@ def mxfp8_linear_quantize_1x32(
         x_MK: ``[M, K]`` bf16, any strides; ``K`` is a multiple of 32.
         rowwise: Produce the rowwise operand.
         colwise: Produce the colwise operand. At least one of the two is set.
-        backend: ``"native"`` or ``"triton"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         ``(qdata_row_MK, qdata_col_MK, scale_row, scale_col)``, with the
