@@ -44,6 +44,18 @@ class TestDeepSeekV4HcPost(OpContract, unittest.TestCase):
         tangent_TMD = torch.randn(num_tokens, m, d, **bf16)
         return primals, [tangent_TMD]
 
+    def unsupported_inputs(self, backend):
+        x_TD, residual_TMD, post_TM, comb_TMM = self.make_inputs(CASES[0])[0]
+        t = x_TD.shape[0]
+        strided_residual = residual_TMD.transpose(0, 1).contiguous().transpose(0, 1)
+        return [
+            [x_TD.float(), residual_TMD.float(), post_TM, comb_TMM],
+            [x_TD, residual_TMD, post_TM.bfloat16(), comb_TMM],
+            [x_TD, strided_residual, post_TM, comb_TMM],
+            # a D whose sums over D split rows across warps
+            [x_TD.new_zeros(t, 8192), x_TD.new_zeros(t, 4, 8192), post_TM, comb_TMM],
+        ]
+
     def torchtitan_reference(self):
         from torchtitan.models.deepseek_v4 import mhc
 
