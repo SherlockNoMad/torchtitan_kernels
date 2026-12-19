@@ -14,6 +14,7 @@ asked for.
   - [`inductor_triton`](torchtitan_kernels/kernels/inductor_triton/README.md)
     Inductor's Triton kernels, generated ahead of time and frozen;
   - `triton`: hand-written Triton kernels.
+- **Ops for torchtitan's `@kernel_override` points:**
 - **Ops wired into torchtitan:**
 - **Ops wired into torchtitan so far:**
 - **Ops wired into torchtitan:**
@@ -27,6 +28,7 @@ asked for.
 | Op | Replaces (`@kernel_override` name) | Backends (default first) |
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/attn_output_gate.py) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
+| [`moe_permute_and_pad`](torchtitan_kernels/interfaces/moe_permute_and_pad.py) | `moe_permute_and_pad` (`_permute_and_pad`) | `native` |
 | [`mxfp8_linear_quantize_1x32`](torchtitan_kernels/interfaces/mxfp8_linear_quantize_1x32.py) | `mxfp8_linear_quantize_1x32` (`mxfp8.linear._quantize_mxfp8_1x32`) | `native` |
 | [`scatter_vision_embeds`](torchtitan_kernels/interfaces/scatter_vision_embeds.py) | `scatter_vision_embeds` (`multimodal.scatter_vision_embeds`) | `native` |
 | [`flux_qkv_split_qk_norm`](torchtitan_kernels/interfaces/flux_qkv_split_qk_norm.py) | `flux_qkv_split_qk_norm` (Flux's `_split_qkv_and_qk_norm`, SherlockNoMad/torchtitan#30) | `native` |
