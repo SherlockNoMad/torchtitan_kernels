@@ -172,9 +172,11 @@ class TestMoeUnpermuteAndUnpad(OpContract, unittest.TestCase):
         ]
 
     def torchtitan_reference(self):
-        from torchtitan.models.common.moe.token_dispatcher import _unpermute_and_unpad
+        from torchtitan.models.common.moe import token_dispatcher
 
-        return inspect.unwrap(_unpermute_and_unpad)
+        if not hasattr(token_dispatcher, "_unpermute_and_unpad"):
+            return None  # torchtitan without the kernel override point
+        return inspect.unwrap(token_dispatcher._unpermute_and_unpad)
 
     def test_override_kernels_routes_to_kernel(self):
         # torchtitan's _unpermute_and_unpad runs the default backend (triton)
