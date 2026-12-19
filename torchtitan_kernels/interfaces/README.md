@@ -74,6 +74,7 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`qsa_selected_block_scores`](qsa_selected_block_scores.py) | `indexer_scores` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | no: eager's fp32 GEMMs pick a kernel by the query count |
 | [`sparse_indexer_teacher`](sparse_indexer_teacher.py) | `indexer_teacher` | DeepSeek V4, Kimi K3.1 | yes | yes |
 | [`inkling2_block_mix`](inkling2_block_mix.py) | `inkling2_block_mix` | Inkling 2 | yes | no: eager's fp32 sums over D change order with the token count |
+| [`inkling2_message_combine`](inkling2_message_combine.py) | `inkling2_message_combine` (kernel override) | Inkling 2 | yes | yes |
 | [`layer_norm`](layer_norm.py) | `layer_norm` (kernel override) | Flux, Kimi K2.7, Kimi K3.1, Muse Glimmer, Muse Spark, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`inkling2_message_gate_input`](inkling2_message_gate_input.py) | `inkling2_message_gate_input` (kernel override) | Inkling 2 | yes | no: eager's fp32 sums over D change order with the token count |
 | [`inkling2_dynamic_convolution`](inkling2_dynamic_convolution.py) | `inkling2_dynamic_convolution` (kernel override) | Inkling 2 | yes | yes |
