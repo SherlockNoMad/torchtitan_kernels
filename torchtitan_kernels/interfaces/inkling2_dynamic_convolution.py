@@ -39,7 +39,17 @@ Dims: T tokens (dynamic), D = J * N channels, J KV heads, K taps.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/inkling2_dynamic_convolution``) that sum
+      ``static_KD``'s gradient over tokens and ``taps_TJK``'s over each head's
+      channels in the orders of ATen's reductions and round everything else
+      where native's kernels do. Bitwise with native on GB300 (sm_103) with
+      torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs
+      can change native's order. Nothing checks the target at run time.
+      Default. Takes contiguous bf16 ``x_TD`` and ``taps_TJK`` with K = 4 and
+      a power-of-two head width N <= 128, bf16 or fp32 ``static_KD`` and
+      int64 ``positions_T`` (every Inkling 2 flavor's); raises ``ValueError``
+      for other inputs.
 """
 
 import enum
@@ -48,6 +58,12 @@ import math
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.inkling2_dynamic_convolution import (
+    inkling2_dynamic_convolution as _triton_inkling2_dynamic_convolution,
+)
+from torchtitan_kernels.kernels.triton.inkling2_dynamic_convolution.kernels import (
+    covers as _triton_covers,
+)
 
 # Fixed dims per model flavor, unsharded (Inkling 2 bans TP and CP).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -58,14 +74,19 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 # A token reads earlier tokens of its document only: the documents are the
 # sequences.
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -117,15 +138,39 @@ def inkling2_dynamic_convolution(
             order.
         positions_T: Each token's position in its document, ``[T]``,
             integer; no gradient.
-        backend: ``"native"``.
+        backend: ``"triton"`` or ``"native"``.
 
     Returns:
         ``(conv(x_TD) + x_TD) / sqrt(2 K + 1)``, ``[T, D]``, forward and
         backward, with the numerics ``get_numerics(backend)`` declares.
 
     Raises:
-        ValueError: An unknown backend.
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_inkling2_dynamic_convolution(x_TD, static_KD, taps_TJK, positions_T)
+    args = (x_TD, static_KD, taps_TJK, positions_T)
+    if backend == Backend.NATIVE.value:
+        return native_inkling2_dynamic_convolution(*args)
+    _NUMERICS[backend].check()
+    if not _triton_covers(*args):
+        raise ValueError(
+            "The triton backend of inkling2_dynamic_convolution takes contiguous "
+            "CUDA tensors: bf16 x_TD [T, D], bf16 or fp32 static_KD [4, D], bf16 "
+            "taps_TJK [T, J, 4] with D / J a power of two from 4 to 128, and "
+            "int64 positions_T [T]; got "
+            + ", ".join(
+                f"{name} {_describe(t)}"
+                for name, t in zip(
+                    ("x_TD", "static_KD", "taps_TJK", "positions_T"), args
+                )
+            )
+            + "."
+        )
+    return _triton_inkling2_dynamic_convolution(*args)
+
+
+def _describe(t: torch.Tensor) -> str:
+    layout = "contiguous" if t.is_contiguous() else f"strides {t.stride()}"
+    return f"{t.dtype} {list(t.shape)} {layout} on {t.device}"
