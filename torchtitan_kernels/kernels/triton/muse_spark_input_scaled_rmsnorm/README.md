@@ -75,10 +75,10 @@ cases and every use at 4096 tokens.
 `python benchmarks/bench.py muse_spark_input_scaled_rmsnorm` on GB300,
 microseconds at 16k rows:
 
-| Use | D | native fwd / bwd | torch.compile fwd / bwd | inductor_triton fwd / bwd | triton fwd / bwd |
-|---|---|---|---|---|---|
-| post_ffn_norm | 8192 | 365.0 / 593.5 | 84.2 / 254.6 | 83.4 / 270.1 | 81.0 / 216.2 |
-| routed_experts.output_postprocess | 4096 | 181.8 / 339.0 | 46.2 / 135.6 | 46.2 / 132.6 | 42.1 / 113.8 |
+| Use | D | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
+|---|---|---|---|---|
+| post_ffn_norm | 8192 | 365.0 / 593.5 | 84.2 / 254.6 | 81.0 / 216.2 |
+| routed_experts.output_postprocess | 4096 | 181.8 / 339.0 | 46.2 / 135.6 | 42.1 / 113.8 |
 
 Over both uses at 4k to 256k rows:
 - forward: 3.1x to 4.7x native's speed (geomean 4.23x), and 0.96x

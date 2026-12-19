@@ -14,10 +14,6 @@ import torch
 
 from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import muse_spark_attention_output as op
-from torchtitan_kernels.kernels.inductor_triton.muse_spark_attention_output import (
-    recipe,
-    REGION,
-)
 
 NORM_EPS = 1e-5
 
@@ -36,10 +32,7 @@ class TestMuseSparkAttentionOutput(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_muse_spark_attention_output)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
-    REGION = REGION
     CASES = CASES
-    # The kernel needs it to stay close to native; default torch.compile doesn't compute as native does.
-    COMPILE_OPTIONS = {"strict_pointwise": True}
 
     def model_case(self, model, dims, num_tokens):
         return (num_tokens, dims, "token_major", True)
@@ -48,13 +41,21 @@ class TestMuseSparkAttentionOutput(OpContract, unittest.TestCase):
         num_tokens, dims, layout, gated = case
         torch.manual_seed(seed)
         num_heads, head_dim = dims["N"], dims["H"]
-        primals = recipe.make_primals(
-            num_tokens=num_tokens,
-            num_heads=num_heads,
-            head_dim=head_dim,
-            layout=layout,
-            gated=gated,
-        )
+        kw = dict(device="cuda", dtype=torch.bfloat16)
+        # token_major: a contiguous [T, N, H]; head_major: a [N, T, H]
+        # attention output, transposed.
+        if layout == "token_major":
+            output_TNH = torch.randn(num_tokens, num_heads, head_dim, **kw)
+        else:
+            output_TNH = torch.randn(num_heads, num_tokens, head_dim, **kw)
+            output_TNH = output_TNH.transpose(0, 1)
+        output_gate_TO = None
+        if gated:
+            output_gate_TO = torch.randn(
+                num_tokens, num_heads * head_dim, **kw
+            ).requires_grad_(True)
+        # detach: the transposed view becomes a leaf.
+        primals = [output_TNH.detach().requires_grad_(True), output_gate_TO]
         tangent_TO = torch.randn(
             num_tokens, num_heads * head_dim, device="cuda", dtype=torch.bfloat16
         )
@@ -62,17 +63,6 @@ class TestMuseSparkAttentionOutput(OpContract, unittest.TestCase):
 
     def scalars(self, case):
         return {"norm_eps": NORM_EPS}
-
-    def unsupported_inputs(self, backend):
-        output_TNH, output_gate_TO = self.make_inputs(CASES[0])[0]
-        unsupported = [
-            [output_TNH.float(), output_gate_TO.float()],
-            [output_TNH.transpose(1, 2), output_gate_TO],
-            [output_TNH[..., :32], output_gate_TO[:, ::2]],  # another head dim
-        ]
-        if backend == "triton":  # runs native on inputs its kernels don't take
-            return []
-        return unsupported
 
     def test_triton_falls_back_to_native(self):
         # The model shapes run the kernels; inputs they don't take run native,
@@ -120,47 +110,6 @@ class TestMuseSparkAttentionOutput(OpContract, unittest.TestCase):
                 self.assertEqual(spy.called, uses_native)
                 self.assert_bitwise(
                     got, forward_backward(native, primals, tangents, **kw)
-                )
-
-    def test_int64_indexing(self):
-        # Shapes only: meta tensors at 1M tokens. 2^31 elements or more
-        # overflow the int32 specializations' indexing, a guard they check, so
-        # the int64 ones run.
-        kw = dict(device="meta", dtype=torch.bfloat16)
-        output_gate_TO = torch.empty(2**20, 128 * 64, **kw)
-        for output_TNH, name in [
-            (torch.empty(2**20, 128, 64, **kw), "bf16_token_major_int64_indexing"),
-            (
-                torch.empty(128, 2**20, 64, **kw).transpose(0, 1),
-                "bf16_head_major_int64_indexing",
-            ),
-        ]:
-            with self.subTest(name=name):
-                self.assertEqual(
-                    REGION.specialization(
-                        [output_TNH, output_gate_TO], norm_eps=NORM_EPS
-                    ),
-                    name,
-                )
-
-    def test_inductor_triton_close_to_native(self):
-        # Not bitwise: each head's mean square adds in Inductor's order, so
-        # outputs and gradients can differ by a bf16 rounding step.
-        for case in self.CASES:
-            with self.subTest(case=case):
-                primals, tangents = self.make_inputs(case)
-                kw = self.scalars(case)
-                torch.testing.assert_close(
-                    forward_backward(
-                        op.muse_spark_attention_output,
-                        primals,
-                        tangents,
-                        backend="inductor_triton",
-                        **kw,
-                    ),
-                    forward_backward(
-                        op.native_muse_spark_attention_output, primals, tangents, **kw
-                    ),
                 )
 
     def test_triton_every_bf16_gate(self):

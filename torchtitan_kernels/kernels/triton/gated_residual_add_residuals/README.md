@@ -66,15 +66,14 @@ cases and every use at 4096 tokens.
 `python benchmarks/bench.py gated_residual_add_residuals` on GB300,
 microseconds at 16k tokens (median of 2 runs):
 
-| Model | D | native fwd / bwd | torch.compile fwd / bwd | inductor_triton fwd / bwd | triton fwd / bwd |
-|---|---|---|---|---|---|
-| Qwen3.8 Flash Next 125B-A6B-text | 2560 | 491.6 / 955.7 | 110.3 / 137.1 | 118.8 / 137.9 | 112.2 / 107.7 |
-| Qwen4 35B-A3B | 2048 | 393.9 / 771.7 | 89.5 / 111.9 | 96.9 / 112.5 | 90.9 / 91.7 |
+| Model | D | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
+|---|---|---|---|---|
+| Qwen3.8 Flash Next 125B-A6B-text | 2560 | 491.6 / 955.7 | 110.3 / 137.1 | 112.2 / 107.7 |
+| Qwen4 35B-A3B | 2048 | 393.9 / 771.7 | 89.5 / 111.9 | 90.9 / 91.7 |
 
 At 4k to 256k tokens:
 - forward and backward together: 4.98x to 7.36x native's speed (geomean
-  6.41x; inductor_triton's 5.68x), and 0.89x to 0.99x `torch.compile`'s
-  time;
+  6.41x), and 0.89x to 0.99x `torch.compile`'s time;
 - forward: 3.6x to 4.5x native's speed, and 1.01x to 1.06x
   `torch.compile`'s time;
 - backward: 6.2x to 10.7x native's speed, and 0.73x to 0.94x

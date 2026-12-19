@@ -101,18 +101,17 @@ at 4096 tokens, and that uncovered inputs run native.
 
 `python benchmarks/bench.py ple_conv` on GB300, microseconds at 16k tokens:
 
-| Model | Dims | native fwd / bwd | torch.compile fwd / bwd | inductor_triton fwd / bwd | triton fwd / bwd |
-|---|---|---|---|---|---|
-| Qwen3.8 Flash Next 125B-A6B-text | C=10240 W=4 | 6390.8 / 8529.0 | 465.5 / 1775.2 | 453.8 / 1615.2 | 210.7 / 698.6 |
-| Qwen4 35B-A3B | C=8192 W=4 | 5148.2 / 6907.1 | 362.1 / 1961.3 | 362.9 / 1479.0 | 173.2 / 555.5 |
+| Model | Dims | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
+|---|---|---|---|---|
+| Qwen3.8 Flash Next 125B-A6B-text | C=10240 W=4 | 6390.8 / 8529.0 | 465.5 / 1775.2 | 210.7 / 698.6 |
+| Qwen4 35B-A3B | C=8192 W=4 | 5148.2 / 6907.1 | 362.1 / 1961.3 | 173.2 / 555.5 |
 
 Over both models at 4k to 256k tokens:
 - forward: 23.2x to 32.7x native's speed (geomean 29.4x), and 0.46x
   `torch.compile`'s time (geomean, up to 0.60x at 4k tokens);
 - backward: 10.5x to 13.6x native's speed (geomean 12.3x), and 0.34x
   `torch.compile`'s time (geomean, up to 0.47x at 4k tokens);
-- together: 13.4x to 18.0x native (geomean 16.3x), and 1.9x to 2.8x
-  `inductor_triton` (geomean 2.40x).
+- together: 13.4x to 18.0x native (geomean 16.3x).
 
 The backward's largest kernels at 16k tokens and C = 10240 are
 `grad_conv` (290 us), the weight's column sums (229 us) and `normed`'s

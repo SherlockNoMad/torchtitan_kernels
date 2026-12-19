@@ -14,7 +14,6 @@ import torch
 
 from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import ple_conv as op
-from torchtitan_kernels.kernels.inductor_triton.ple_conv import REGION
 
 # The n-gram size, PLE's dilation in every model.
 DILATION = 3
@@ -71,7 +70,6 @@ class TestPLEConv(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_ple_conv)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
-    REGION = REGION
     CASES = CASES
     # The convolution weight.
     NON_TOKEN_PRIMALS = (3,)
@@ -99,25 +97,6 @@ class TestPLEConv(OpContract, unittest.TestCase):
         conv_weight_C1W.requires_grad_(True)
         primals = [gated_TC, normed_TC, document_positions_T, conv_weight_C1W]
         return primals, [torch.randn(num_tokens, channels, **kw)]
-
-    def test_inductor_triton_close_to_native(self):
-        # The output and the gated and normed gradients are bitwise. The weight
-        # gradient sums over tokens in Inductor's order, in fp32, then rounds
-        # to bf16 once: at most one bf16 rounding step (2^-7) from native's.
-        for case in self.CASES:
-            with self.subTest(case=case):
-                primals, tangents = self.make_inputs(case)
-                kw = self.scalars(case)
-                *got, got_weight = forward_backward(
-                    op.ple_conv, primals, tangents, backend="inductor_triton", **kw
-                )
-                *want, want_weight = forward_backward(
-                    op.native_ple_conv, primals, tangents, **kw
-                )
-                self.assert_bitwise(got, want)
-                torch.testing.assert_close(
-                    got_weight, want_weight, rtol=2**-7, atol=0
-                )
 
     def test_triton_falls_back_to_native(self):
         # The models' inputs run the kernels; inputs they don't take (C not a

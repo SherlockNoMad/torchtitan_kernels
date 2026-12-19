@@ -17,8 +17,6 @@ runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
-      frozen (``kernels/inductor_triton/gated_residual_add_residuals``).
     - TRITON: hand-written Triton kernels
       (``kernels/triton/gated_residual_add_residuals``) that round each op as
       native's and sum the update's gradient over S and the write gates'
@@ -34,9 +32,6 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
-from torchtitan_kernels.kernels.inductor_triton.gated_residual_add_residuals import (
-    REGION as _INDUCTOR_TRITON_REGION,
-)
 from torchtitan_kernels.kernels.triton.gated_residual_add_residuals import (
     covers as _triton_covers,
     gated_residual_add_residuals as _triton_gated_residual_add_residuals,
@@ -51,7 +46,6 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
-    INDUCTOR_TRITON = "inductor_triton"
     TRITON = "triton"
 
 
@@ -60,14 +54,6 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
-    ),
-    # The output and the update and residual gradients are bitwise with
-    # native. write_TS's gradient sums over D in Inductor's order, and the
-    # int64-indexed specialization (2^31 elements and up) sums in another
-    # order than the int32 one, so a sequence's write gradient can change with
-    # the batch it runs in.
-    Backend.INDUCTOR_TRITON.value: Numerics(
-        is_deterministic=True, is_bitwise=False, is_batch_invariant=False
     ),
     Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
@@ -101,7 +87,7 @@ def gated_residual_add_residuals(
         update_TD: The block's update, ``[T, D]``.
         residual_TC: The residual streams, ``[T, C]``.
         write_TS: The per-stream write gates, ``[T, S]``.
-        backend: ``"native"``, ``"inductor_triton"`` or ``"triton"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         ``residual_TSD + write_TS * update_TD`` flattened to ``[T, C]``,
@@ -117,11 +103,8 @@ def gated_residual_add_residuals(
     if backend == Backend.NATIVE.value:
         return native_gated_residual_add_residuals(update_TD, residual_TC, write_TS)
     _NUMERICS[backend].check()
-    if backend == Backend.TRITON.value:
-        if not _triton_covers(update_TD, residual_TC, write_TS):
-            # Inputs the kernels don't take (no model's): native, which is
-            # what they match.
-            return native_gated_residual_add_residuals(update_TD, residual_TC, write_TS)
-        return _triton_gated_residual_add_residuals(update_TD, residual_TC, write_TS)
-    (out_TC,) = _INDUCTOR_TRITON_REGION(update_TD, residual_TC, write_TS)
-    return out_TC
+    if not _triton_covers(update_TD, residual_TC, write_TS):
+        # Inputs the kernels don't take (no model's): native, which is
+        # what they match.
+        return native_gated_residual_add_residuals(update_TD, residual_TC, write_TS)
+    return _triton_gated_residual_add_residuals(update_TD, residual_TC, write_TS)
