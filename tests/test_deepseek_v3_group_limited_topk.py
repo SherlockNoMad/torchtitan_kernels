@@ -111,6 +111,21 @@ class TestDeepSeekV3GroupLimitedTopk(OpContract, unittest.TestCase):
             [scores_TE, expert_bias_E.double()],
         ]
 
+    def test_triton_rejects_more_than_64_limited_groups(self):
+        # The kernel unrolls its loop over the L picked groups.
+        (scores_TE, expert_bias_E), _ = self.make_inputs(
+            (8, {"E": 256}, True, "random")
+        )
+        with self.assertRaises(ValueError):
+            self.OP(
+                scores_TE,
+                expert_bias_E,
+                num_expert_groups=128,
+                num_limited_groups=65,
+                top_k=6,
+                backend="triton",
+            )
+
     def torchtitan_reference(self):
         from torchtitan.models.deepseek_v3 import moe
 

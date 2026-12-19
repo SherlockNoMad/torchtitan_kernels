@@ -47,6 +47,9 @@ _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 MAX_EXPERTS = 1024
 MAX_GROUP_SIZE = 256
 MAX_TOP_K = 64
+# The kernel unrolls its loop over the L picked groups: at L = 512 its first
+# compile takes about 2 minutes. Models pick 3 or 4.
+MAX_LIMITED_GROUPS = 64
 
 # Tokens per program and warps (tuned on GB300).
 _BLOCK_T = 2
@@ -62,8 +65,8 @@ def covers(
 ) -> bool:
     """Whether the kernel takes these inputs: contiguous CUDA fp32 scores
     ``[T, E]`` with E <= 1024, a contiguous fp32 bias ``[E]`` on the same
-    device or None, G dividing E into groups of 2 to 256, 1 <= L <= G and
-    1 <= K <= min(64, L * E / G)."""
+    device or None, G dividing E into groups of 2 to 256, 1 <= L <= min(G, 64)
+    and 1 <= K <= min(64, L * E / G)."""
     if not (
         scores_TE.is_cuda
         and scores_TE.dim() == 2
@@ -85,7 +88,7 @@ def covers(
     group_size = num_experts // num_expert_groups
     return (
         2 <= group_size <= MAX_GROUP_SIZE
-        and 1 <= num_limited_groups <= num_expert_groups
+        and 1 <= num_limited_groups <= min(num_expert_groups, MAX_LIMITED_GROUPS)
         and 1 <= top_k <= min(MAX_TOP_K, num_limited_groups * group_size)
     )
 

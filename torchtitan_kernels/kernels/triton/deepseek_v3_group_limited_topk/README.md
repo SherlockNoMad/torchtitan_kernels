@@ -34,8 +34,10 @@ picks among themselves, not from a scan over the experts.
 
 Contiguous CUDA fp32 `scores_TE` `[T, E]` with E <= 1024; a contiguous fp32
 `expert_bias_E` `[E]` on the same device, or None; G dividing E into groups
-of 2 to 256 experts; 1 <= L <= G; 1 <= K <= min(64, L x E / G).
-`kernels.covers` checks these; other inputs raise `ValueError`.
+of 2 to 256 experts; 1 <= L <= min(G, 64); 1 <= K <= min(64, L x E / G).
+`kernels.covers` checks these; other inputs raise `ValueError`. The kernel
+unrolls its loop over the L picked groups, so L is capped: at L = 512 the
+first compile takes about 2 minutes. Models pick 3 or 4.
 
 ## Numerics
 
