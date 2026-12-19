@@ -41,6 +41,7 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`attn_output_gate`](attn_output_gate.py) | `qwen3_5_attn_output_gate` (kernel override) | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`attn_output_gate_flat`](attn_output_gate_flat.py) | `attn_output_gate` | Kimi K3, Kimi K3.1 | yes | yes |
 | [`mask_padded_routes`](mask_padded_routes.py) | `dist_moe_padded_route_mask` | DeepSeek V3, Inkling 2, Kimi K2.7, Kimi K3, Kimi K3.1, Muse Spark, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`flux_gated_residual`](flux_gated_residual.py) | `flux_gated_residual` (kernel override) | Flux | yes | yes |
 | [`fp32_to_bf16_split`](fp32_to_bf16_split.py) | `fp32_to_bf16_split` | DeepSeek V3, DeepSeek V4, gpt-oss, Kimi K2.7, Kimi K3, Kimi K3.1, Muse Spark, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`clamped_swiglu`](clamped_swiglu.py) | `fused_binary_activation` | gpt-oss | yes | yes |
 | [`limited_swiglu`](limited_swiglu.py) | `fused_binary_activation` | DeepSeek V4 | yes | yes |
