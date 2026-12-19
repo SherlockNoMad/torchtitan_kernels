@@ -38,7 +38,15 @@ each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/inkling2_message_gate_input``) that add each row's
+      sums over D in ATen's order and round every op as native does. Bitwise
+      with native on GB300 (sm_103) with torch 2.17.0.dev20261215+cu132 and
+      Triton 3.9.0; other builds or GPUs can change native's order. Nothing
+      checks the target at run time. Inputs the kernels don't take (other
+      than fp32 [T, D] with unit stride over D, D in the range they model,
+      ``dtype`` bf16 or fp32) raise ``ValueError``. Default: the kernel
+      override runs it.
 """
 
 import enum
@@ -46,6 +54,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.inkling2_message_gate_input import (
+    inkling2_message_gate_input as _triton_inkling2_message_gate_input,
+)
 
 # Fixed dims per model flavor, unsharded (Inkling 2 bans TP and CP). Only
 # Mini has message gates.
@@ -56,14 +67,19 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 # Not batch invariant: below 16 tokens, eager's fp32 sums over D spread a row
 # over more lanes and add in another order.
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Bitwise on the target above, so batch variant as native is.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
@@ -102,7 +118,7 @@ def inkling2_message_gate_input(
         message_TD: The previous pass's message for that stream, ``[T, D]``.
         eps: Added to each mean square before the reciprocal square root.
         dtype: The output's dtype (the down projection's weight dtype).
-        backend: ``"native"``.
+        backend: ``"triton"`` or ``"native"``.
 
     Returns:
         The normalized ``x_TD`` and ``message_TD`` side by side, ``[T, 2 D]``
@@ -110,8 +126,14 @@ def inkling2_message_gate_input(
         ``get_numerics(backend)`` declares.
 
     Raises:
-        ValueError: An unknown backend.
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_inkling2_message_gate_input(x_TD, message_TD, eps=eps, dtype=dtype)
+    if backend == Backend.NATIVE.value:
+        return native_inkling2_message_gate_input(
+            x_TD, message_TD, eps=eps, dtype=dtype
+        )
+    _NUMERICS[backend].check()
+    return _triton_inkling2_message_gate_input(x_TD, message_TD, eps=eps, dtype=dtype)

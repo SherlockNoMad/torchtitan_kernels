@@ -19,7 +19,7 @@ asked for.
 | Op | Replaces (`@kernel_override` name) | Backends (default first) |
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/attn_output_gate.py) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
-| [`inkling2_message_gate_input`](torchtitan_kernels/interfaces/inkling2_message_gate_input.py) | `inkling2_message_gate_input` (`inkling2.model._message_gate_input`, SherlockNoMad/torchtitan#18) | `native` |
+| [`inkling2_message_gate_input`](torchtitan_kernels/interfaces/inkling2_message_gate_input.py) | `inkling2_message_gate_input` (`inkling2.model._message_gate_input`, SherlockNoMad/torchtitan#18) | `triton`, `native` |
 
 ## Use
 
