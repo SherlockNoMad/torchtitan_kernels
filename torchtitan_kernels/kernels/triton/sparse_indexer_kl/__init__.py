@@ -39,12 +39,12 @@ def _backward(
     tangents: list[torch.Tensor],
     mass_weighted: bool,
 ) -> list[torch.Tensor]:
-    """``logits_TK``'s gradient."""
+    """``logits_TK``'s gradient. ``primals``: the KL's weight (``p_TK`` if
+    ``mass_weighted``, else ``t_TK``), ``logits_TK`` and ``slot_valid_TK``."""
+    w_TK, logits_TK, slot_valid_TK = primals
     max_T, log_sum_T = results
     return [
-        kernels.backward(
-            tangents[0], *primals, max_T, log_sum_T, mass_weighted=mass_weighted
-        )
+        kernels.backward(tangents[0], w_TK, logits_TK, slot_valid_TK, max_T, log_sum_T)
     ]
 
 
@@ -54,19 +54,25 @@ def _backward_fake(
     tangents: list[torch.Tensor],
     mass_weighted: bool,
 ) -> list[torch.Tensor]:
-    return [torch.empty_like(primals[2])]
+    return [torch.empty_like(primals[1])]
 
 
-_OP = TritonOp(
-    "sparse_indexer_kl",
-    forward=_forward,
-    forward_fake=_forward_fake,
-    backward=_backward,
-    backward_fake=_backward_fake,
-    num_outputs=1,
-    grads=(None, None, 0, None),
-    saved_results=(1, 2),  # not the loss
-)
+# One op per mass_weighted: the backward reads the KL's weight, p_TK or t_TK,
+# and not the other.
+_OPS = {
+    mass_weighted: TritonOp(
+        "sparse_indexer_kl" + ("_mass_weighted" if mass_weighted else ""),
+        forward=_forward,
+        forward_fake=_forward_fake,
+        backward=_backward,
+        backward_fake=_backward_fake,
+        num_outputs=1,
+        grads=(None, None, 0, None),
+        saved_primals=(0 if mass_weighted else 1, 2, 3),
+        saved_results=(1, 2),  # not the loss
+    )
+    for mass_weighted in (False, True)
+}
 
 
 def sparse_indexer_kl(
@@ -84,5 +90,7 @@ def sparse_indexer_kl(
             "triton sparse_indexer_kl takes contiguous fp32 [T, K] inputs with "
             f"T >= 1 and K in {kernels.NUM_SLOTS}, and no gradient for p and t"
         )
-    (loss,) = _OP(p_TK, t_TK, logits_TK, slot_valid_TK, mass_weighted=mass_weighted)
+    (loss,) = _OPS[mass_weighted](
+        p_TK, t_TK, logits_TK, slot_valid_TK, mass_weighted=mass_weighted
+    )
     return loss
