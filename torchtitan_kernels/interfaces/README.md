@@ -67,6 +67,7 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`mla_kv`](mla_kv.py) | `mla_kv` | DeepSeek V3, Kimi K2.7, Kimi K3 | yes | yes |
 | [`mla_qk`](mla_qk.py) | `mla_qk` | DeepSeek V3, Kimi K2.7 | yes | yes |
 | [`microbatch_load_balance_local_stats`](microbatch_load_balance_local_stats.py) | `moe_aux_loss` | DeepSeek V3 | yes | no: sums over tokens |
+| [`deepseek_v3_group_limited_topk`](deepseek_v3_group_limited_topk.py) | `deepseek_v3_group_limited_topk` (kernel override) | DeepSeek V3 | yes | yes |
 | [`muse_glimmer_logit_postprocess`](muse_glimmer_logit_postprocess.py) | `muse_glimmer_logit_postprocess` | Muse Glimmer | yes | yes |
 | [`muse_spark_attention_output`](muse_spark_attention_output.py) | `muse_spark_attention_output` | Muse Spark | yes | yes |
 | [`muse_spark_attention_qk`](muse_spark_attention_qk.py) | `muse_spark_attention_qk` | Muse Spark | yes | yes |
