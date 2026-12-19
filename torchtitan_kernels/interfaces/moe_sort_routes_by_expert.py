@@ -23,6 +23,15 @@ op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/moe_sort_routes_by_expert``): native's stable sort,
+      then a token-major copy that reads each token once, and a token-major
+      backward that adds each token's rows in native's order and rounding,
+      without native's second sort. Bitwise with native on GB300 (sm_103) with
+      torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs
+      can change native's order. Nothing checks the target at run time.
+      Inputs the kernels don't take raise ``ValueError``.
 """
 
 import enum
@@ -30,6 +39,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.moe_sort_routes_by_expert import (
+    moe_sort_routes_by_expert as _triton_moe_sort_routes_by_expert,
+)
 
 # Fixed dims per model flavor: the MoE layers' input dim, top-k and routed
 # experts. A multimodal flavor's MoE layers have its text flavor's dims.
@@ -74,6 +86,7 @@ def expert_ids_sort_dtype(num_experts: int) -> torch.dtype:
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -82,6 +95,10 @@ _NUMERICS: dict[str, Numerics] = {
     # Batch invariant: a token's rows are copies, and its gradient adds its own
     # K rows in the order of their experts.
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -131,7 +148,7 @@ def moe_sort_routes_by_expert(
         expert_ids_sort_dtype: An integer dtype that holds every expert id:
             the sort keys' width, not the order (``expert_ids_sort_dtype(E)``
             is torchtitan's choice).
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         ``(routed_input_ND, row_of_route_N)``: ``routed_input_ND[n] =
@@ -148,6 +165,11 @@ def moe_sort_routes_by_expert(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_moe_sort_routes_by_expert(
+    if backend == Backend.NATIVE.value:
+        return native_moe_sort_routes_by_expert(
+            x_TD, topk_expert_ids_TK, expert_ids_sort_dtype=expert_ids_sort_dtype
+        )
+    _NUMERICS[backend].check()
+    return _triton_moe_sort_routes_by_expert(
         x_TD, topk_expert_ids_TK, expert_ids_sort_dtype=expert_ids_sort_dtype
     )
