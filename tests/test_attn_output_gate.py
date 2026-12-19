@@ -109,10 +109,15 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
                 )
 
     def test_one_specialization_per_layout(self):
-        names = {"packed": "bf16", "qsa": "bf16_qsa"}
+        # The qsa layout's model head counts run their own specialization,
+        # compiled with the head count constant.
         for case in CASES:
+            num_heads, layout = case[1], case[3]
+            name = "bf16" if layout == "packed" else "bf16_qsa"
+            if layout == "qsa" and num_heads in (16, 24):
+                name = f"bf16_qsa_h{num_heads}"
             primals, _ = self.make_inputs(case)
-            self.assertEqual(REGION.specialization(primals), names[case[3]])
+            self.assertEqual(REGION.specialization(primals), name)
 
     def test_cached_specialization_checks_offset(self):
         # specialization() remembers its answer per call layout. A gate that
@@ -125,15 +130,15 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
             REGION.specialization([out_THV, at_offset_0])
 
     def test_int64_indexing(self):
-        # Shapes only: meta tensors. 2**31 elements overflow the int32
-        # specializations' indexing, a guard they check, so the int64 ones run.
+        # Shapes only: meta tensors. At 2**31 elements each layout's
+        # specialization indexes with int64 and runs them.
         kw = dict(device="meta", dtype=torch.bfloat16)
         out_THV = torch.empty(2**21, 4, 256, **kw)
         xq_gate_THC = torch.empty(2**21, 4, 512, **kw)
         out_HTV = torch.empty(4, 2**21, 256, **kw)
         for primals, name in [
-            ([out_THV, xq_gate_THC[..., 256:]], "bf16_int64_indexing"),
-            ([out_HTV.transpose(0, 1), out_THV], "bf16_qsa_int64_indexing"),
+            ([out_THV, xq_gate_THC[..., 256:]], "bf16"),
+            ([out_HTV.transpose(0, 1), out_THV], "bf16_qsa"),
         ]:
             self.assertEqual(REGION.specialization(primals), name)
 
