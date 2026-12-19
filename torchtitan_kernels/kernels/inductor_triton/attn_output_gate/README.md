@@ -12,14 +12,19 @@ tiling.
 
 Each is compiled with every dim symbolic, so it runs any token count, head
 count and head dim; Inductor tiles it 2D (heads x head dim), so the index math
-has no division by a runtime size. There is one per input layout
-(`recipe.LAYOUTS`), and an int64-indexed copy of each for inputs of 2^31
-elements or more:
+has no division by a runtime size, except the qsa layout's split of a row
+into token and head by the head count. Indexing is int64, so it runs any
+size. There is one per input layout (`recipe.LAYOUTS`), and the qsa layout
+also has one per model head count, compiled with the head count constant so
+that split is a multiply by a constant (with it symbolic, an int64 division,
+the forward runs about 15% slower):
 
 | Name | `out_THV` | `gate_THV` | Used by |
 |---|---|---|---|
 | `bf16` | contiguous | second half of the `[T, H, 2V]` query/gate projection | torchtitan's `Qwen35Attention` |
-| `bf16_qsa` | head-major (`[H, T, V]` transposed) | contiguous | Qwen3.8 Flash Next, Qwen4-MoE |
+| `bf16_qsa_h16` | head-major (`[H, T, V]` transposed), H = 16 | contiguous | Qwen4-MoE |
+| `bf16_qsa_h24` | the same, H = 24 | contiguous | Qwen3.8 Flash Next |
+| `bf16_qsa` | the same, any H | contiguous | other head counts |
 
 Other dtypes or layouts (such as both contiguous, which no model passes), and
 `T < 2` or `H < 2` (Inductor compiles a symbolic size as at least 2), raise

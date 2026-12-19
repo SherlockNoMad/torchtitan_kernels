@@ -20,27 +20,47 @@ NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 
 # strict_pointwise makes Inductor round and compute as CUDA eager does (bf16
 # rounding between ops, accurate exp and division).
-INDUCTOR_CONFIG = {"strict_pointwise": True, "triton.prefer_nd_tiling": True}
+INDUCTOR_CONFIG = {
+    "strict_pointwise": True,
+    "triton.prefer_nd_tiling": True,
+    "avoid_32bit_indexing_guards": True,
+}
 
 # Input layouts torchtitan's attentions produce (see make_primals).
 LAYOUTS = ("packed", "qsa")
 
-# Every dim is symbolic, so one specialization per layout covers every token
-# count, head count, head dim, and gate head stride up to 2^31 - 1 elements,
-# and one compiled at 2^31 elements (int64 indexing) covers the rest. Their
-# sizes are the hints Inductor picks launch configs for.
+# Every dim is symbolic and indexing is int64, so one specialization per
+# layout covers every token count, head count, head dim and gate head stride.
+# Its sizes are the hints Inductor picks launch configs for.
 SPECIALIZATIONS = {
-    ("bf16" if layout == "packed" else f"bf16_{layout}")
-    + suffix: dict(
-        num_tokens=num_tokens,
+    "bf16": dict(
+        num_tokens=4096,
         num_heads=16,
         head_dim=256,
         dtype=torch.bfloat16,
-        layout=layout,
-    )
-    for layout in LAYOUTS
-    for suffix, num_tokens in (("", 4096), ("_int64_indexing", 2**19))
+        layout="packed",
+    ),
+    # At a head count no model's qsa specialization below takes.
+    "bf16_qsa": dict(
+        num_tokens=4096,
+        num_heads=8,
+        head_dim=256,
+        dtype=torch.bfloat16,
+        layout="qsa",
+    ),
 }
+
+# The qsa layout's head count compiled as a constant for each model that runs
+# it (Qwen4-MoE: 16, Qwen3.8 Flash Next: 24): with it symbolic, the kernels
+# split each row index into token and head by an int64 division by the head
+# count, 15% slower forward at 64k tokens and more.
+_QSA_HEADS = (16, 24)
+for _h in _QSA_HEADS:
+    SPECIALIZATIONS[f"bf16_qsa_h{_h}"] = dict(
+        num_tokens=4096, num_heads=_h, head_dim=256, dtype=torch.bfloat16, layout="qsa"
+    )
+# out_THV's and gate_THV's H.
+SPECIALIZATION_STATIC_DIMS = {f"bf16_qsa_h{h}": [(0, 1), (1, 1)] for h in _QSA_HEADS}
 
 # Shapes the launch configs are tuned at: every model's head shape, in every
 # layout, at 4k to 256k tokens, up to 2^31 elements.

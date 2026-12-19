@@ -2,7 +2,8 @@
   "reference": "torchtitan_kernels.interfaces.attn_output_gate.native_attn_output_gate",
   "inductor_config": {
     "strict_pointwise": true,
-    "triton.prefer_nd_tiling": true
+    "triton.prefer_nd_tiling": true,
+    "avoid_32bit_indexing_guards": true
   },
   "decompositions": [],
   "target": {
@@ -17,21 +18,19 @@
   "specializations": {
     "bf16": {
       "file": "generated/bf16.py",
-      "sha256": "fa1def7c002e69e2e4ad0452c16dc7d9b2d4a9c06f4c9099f0ffb55293af6940"
-    },
-    "bf16_int64_indexing": {
-      "file": "generated/bf16_int64_indexing.py",
-      "sha256": "dcc9912e0ababe707dd8f804e7e8c534719b28ad9ad8406887518699b77170b8",
-      "compile_case_sha256": "bfdeeeb7487b5f5b1aa59300b58dbccbed8654c99d0144744d71194b616ad2e4"
+      "sha256": "f0ad7ebb1f4f0c1a26af1de28fc92f015b2766cff9a420b2311578b158aacfcc"
     },
     "bf16_qsa": {
       "file": "generated/bf16_qsa.py",
-      "sha256": "8ec6028b3f8c9f8636f63d159c15856bde00f7731aae2c3f2ac0ca4ca2baa168"
+      "sha256": "2475644c1874a8f19bfc0c210101bf17caa8464ab9df72b69a87ce55371ef600"
     },
-    "bf16_qsa_int64_indexing": {
-      "file": "generated/bf16_qsa_int64_indexing.py",
-      "sha256": "e25c401e443e95c182861427feafe8b71e359178aab398cdc8f92c444a463e85",
-      "compile_case_sha256": "eecf35aa9f15ec050eac83ce763c1d5515033d0eb8db767c49b76fd16bf77364"
+    "bf16_qsa_h16": {
+      "file": "generated/bf16_qsa_h16.py",
+      "sha256": "424e002d384547e015063e3c1685359b3a7a6f1b2e97af53a197c02ab69ea06b"
+    },
+    "bf16_qsa_h24": {
+      "file": "generated/bf16_qsa_h24.py",
+      "sha256": "459e4c5e63657c4ece309b5e0a413c5154c3b011465557743ae2a42e17d42c9f"
     }
   },
   "tune_cases_sha256": "e44deb2636b17cf7861d667b82fa91d2a55a168d94d00757ba2a7ca8b57679b2"
