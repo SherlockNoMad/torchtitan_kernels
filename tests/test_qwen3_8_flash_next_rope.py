@@ -94,8 +94,8 @@ class TestQwen38FlashNextRoPE(OpContract, unittest.TestCase):
 
     def test_int64_indexing(self):
         # Shapes only: meta tensors. At 1M tokens the attention's 256-wide
-        # query heads span 2^31 elements, past the int32 specializations'
-        # guards; the indexer's stay under 2^31.
+        # query heads span 2^31 elements; every specialization indexes with
+        # int64 and runs it.
         num_tokens = 2**20
         kw = dict(device="meta", dtype=torch.bfloat16)
         cache_PC = torch.empty(MAX_CONTEXT_LENGTH, 128, device="meta")
@@ -107,7 +107,6 @@ class TestQwen38FlashNextRoPE(OpContract, unittest.TestCase):
                 key = torch.empty(num_tokens, dims["K"], width, **kw)[..., :64]
             # "... attention", "... indexer query", "... indexer key".
             site = "_".join(name.split()[-2:]) if "indexer" in name else "attention"
-            suffix = "_int64_indexing" if width == 256 else ""
             for shape, positions in [
                 ((num_tokens,), "text"),
                 ((num_tokens, 3), "multimodal"),
@@ -121,7 +120,7 @@ class TestQwen38FlashNextRoPE(OpContract, unittest.TestCase):
                     ]
                     self.assertEqual(
                         REGION.specialization(primals, mrope_section=MROPE_SECTION),
-                        f"bf16_{site}_{positions}{suffix}",
+                        f"bf16_{site}_{positions}",
                     )
 
     def unsupported_inputs(self, backend):

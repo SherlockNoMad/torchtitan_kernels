@@ -25,156 +25,146 @@ INPUTS = [(('s21', 's50', 64), ('s5 * s50', 's5', 1), None, torch.bfloat16),
 OUTPUTS = [0]
 TANGENTS = [0]
 GRADS = [0, None, None]
-GUARDS = ['s21 >= 32768',
- 's5 != 64',
- 's5 != 32',
- '64*s21*s50 <= 2147483647',
- 's21*s5*s50 <= 2147483583 + s5',
- 's21 <= 2147483647',
- '128*s99 <= 2147483647']
+GUARDS = ['s21 >= 32768', 's5 != 64', 's5 != 32']
 SCALARS = {1: None, 'mrope_section': (11, 11, 10)}
 
 
-@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=1024)
+@frozen_kernel(grid='Grid1D', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=1024)
 @triton.jit
-def triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0(in_out_ptr0, in_ptr0, in_ptr1, in_ptr2, ks0, ks1, ks2, xnumel, XBLOCK : tl.constexpr):
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[:]
+def triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0(in_out_ptr0, in_ptr0, in_ptr1, in_ptr2, ks0: tl.int64, ks1: tl.int64, ks2: tl.int64, xnumel: tl.int64, XBLOCK : tl.constexpr):
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[:].to(tl.int64)
     xmask = xindex < xnumel
     x0 = (xindex % 64)
     x3 = xindex // 64
     x2 = xindex // ks1
     x4 = xindex
-    tmp22 = tl.load(in_ptr1 + (x2), xmask, eviction_policy='evict_last')
-    tmp34 = tl.load(in_ptr0 + (x0 + ks0*x3), xmask, eviction_policy='evict_last').to(tl.float32)
-    tmp0 = (x0).to(tl.int32)
+    tmp20 = tl.load(in_ptr1 + (x2), xmask, eviction_policy='evict_last')
+    tmp32 = tl.load(in_ptr0 + (x0 + ks0*x3), xmask, eviction_policy='evict_last').to(tl.float32)
+    tmp0 = (x0).to(tl.int64)
     tmp1 = tl.full([1], 0, tl.int64)
     tmp2 = tmp0 >= tmp1
-    tmp3 = (x0).to(tl.int64)
-    tmp4 = (tmp3).to(tl.int64)
-    tmp5 = tl.full([1], 32, tl.int64)
-    tmp6 = tmp4 < tmp5
-    tmp7 = tl.load(in_ptr0 + (32 + ks0*x3 + (x0)), tmp6 & xmask, eviction_policy='evict_last', other=0.0).to(tl.float32)
-    tmp8 = tmp7.to(tl.bfloat16)
-    tmp9 = tmp8.to(tl.float32)
-    tmp10 = -tmp9
-    tmp11 = tmp10.to(tl.bfloat16)
-    tmp12 = tmp11.to(tl.float32)
-    tmp13 = tl.full(tmp12.shape, 0.0, tmp12.dtype)
-    tmp14 = tl.where(tmp6, tmp12, tmp13)
-    tmp15 = tmp0 >= tmp5
-    tmp16 = tl.full([1], 64, tl.int64)
-    tmp17 = tmp0 < tmp16
-    tmp18 = tl.load(in_ptr0 + (ks0*x3 + ((-32) + x0)), tmp15 & xmask, eviction_policy='evict_last', other=0.0).to(tl.float32)
-    tmp19 = tl.where(tmp6, tmp14, tmp18)
-    tmp20 = tmp19.to(tl.bfloat16)
-    tmp21 = tmp20.to(tl.float32)
-    tmp23 = (ks2).to(tl.int32)
-    tmp24 = tmp22 + tmp23
-    tmp25 = tmp22 < 0
-    tmp26 = tl.where(tmp25, tmp24, tmp22)
-    tl.device_assert(((0 <= tmp26) & (tmp26 < ks2)) | ~(xmask), "index out of bounds: 0 <= tmp26 < ks2")
-    tmp28 = tl.load(in_ptr2 + (64 + x0 + 128*tmp26), xmask)
-    tmp29 = tmp28.to(tl.bfloat16)
-    tmp30 = tmp29.to(tl.float32)
-    tmp31 = tmp21 * tmp30
-    tmp32 = tmp31.to(tl.bfloat16)
-    tmp33 = tmp32.to(tl.float32)
-    tmp35 = tmp34.to(tl.bfloat16)
-    tmp36 = tmp35.to(tl.float32)
-    tmp37 = tl.load(in_ptr2 + (x0 + 128*tmp26), xmask)
-    tmp38 = tmp37.to(tl.bfloat16)
-    tmp39 = tmp38.to(tl.float32)
-    tmp40 = tmp36 * tmp39
-    tmp41 = tmp40.to(tl.bfloat16)
+    tmp3 = tl.full([1], 32, tl.int64)
+    tmp4 = tmp0 < tmp3
+    tmp5 = tl.load(in_ptr0 + (32 + ks0*x3 + (x0)), tmp4 & xmask, eviction_policy='evict_last', other=0.0).to(tl.float32)
+    tmp6 = tmp5.to(tl.bfloat16)
+    tmp7 = tmp6.to(tl.float32)
+    tmp8 = -tmp7
+    tmp9 = tmp8.to(tl.bfloat16)
+    tmp10 = tmp9.to(tl.float32)
+    tmp11 = tl.full(tmp10.shape, 0.0, tmp10.dtype)
+    tmp12 = tl.where(tmp4, tmp10, tmp11)
+    tmp13 = tmp0 >= tmp3
+    tmp14 = tl.full([1], 64, tl.int64)
+    tmp15 = tmp0 < tmp14
+    tmp16 = tl.load(in_ptr0 + (ks0*x3 + ((-32) + x0)), tmp13 & xmask, eviction_policy='evict_last', other=0.0).to(tl.float32)
+    tmp17 = tl.where(tmp4, tmp12, tmp16)
+    tmp18 = tmp17.to(tl.bfloat16)
+    tmp19 = tmp18.to(tl.float32)
+    tmp21 = (ks2).to(tl.int64)
+    tmp22 = tmp20 + tmp21
+    tmp23 = tmp20 < 0
+    tmp24 = tl.where(tmp23, tmp22, tmp20)
+    tl.device_assert(((0 <= tmp24) & (tmp24 < ks2)) | ~(xmask), "index out of bounds: 0 <= tmp24 < ks2")
+    tmp26 = tl.load(in_ptr2 + (64 + x0 + 128*tmp24), xmask)
+    tmp27 = tmp26.to(tl.bfloat16)
+    tmp28 = tmp27.to(tl.float32)
+    tmp29 = tmp19 * tmp28
+    tmp30 = tmp29.to(tl.bfloat16)
+    tmp31 = tmp30.to(tl.float32)
+    tmp33 = tmp32.to(tl.bfloat16)
+    tmp34 = tmp33.to(tl.float32)
+    tmp35 = tl.load(in_ptr2 + (x0 + 128*tmp24), xmask)
+    tmp36 = tmp35.to(tl.bfloat16)
+    tmp37 = tmp36.to(tl.float32)
+    tmp38 = tmp34 * tmp37
+    tmp39 = tmp38.to(tl.bfloat16)
+    tmp40 = tmp39.to(tl.float32)
+    tmp41 = tmp31.to(tl.bfloat16)
     tmp42 = tmp41.to(tl.float32)
-    tmp43 = tmp33.to(tl.bfloat16)
-    tmp44 = tmp43.to(tl.float32)
-    tmp45 = tmp42 + tmp44
-    tmp46 = tmp45.to(tl.bfloat16)
-    tmp47 = tmp46.to(tl.float32)
-    tl.store(in_out_ptr0 + (x4), tmp47, xmask)
+    tmp43 = tmp40 + tmp42
+    tmp44 = tmp43.to(tl.bfloat16)
+    tmp45 = tmp44.to(tl.float32)
+    tl.store(in_out_ptr0 + (x4), tmp45, xmask)
 
 
-@frozen_kernel(grid='Grid1D', num_warps=1, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=512)
+@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=1024)
 @triton.jit
-def triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0(in_out_ptr0, in_ptr0, in_ptr1, in_ptr2, ks0, ks1, xnumel, XBLOCK : tl.constexpr):
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[:]
+def triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0(in_out_ptr0, in_ptr0, in_ptr1, in_ptr2, ks0: tl.int64, ks1: tl.int64, xnumel: tl.int64, XBLOCK : tl.constexpr):
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[:].to(tl.int64)
     xmask = xindex < xnumel
     x0 = (xindex % 64)
     x3 = xindex // 64
     x2 = xindex // ks0
     x4 = xindex
-    tmp48 = tl.load(in_ptr0 + (x4), xmask, eviction_policy='evict_last').to(tl.float32)
-    tmp51 = tl.load(in_ptr1 + (x2), xmask, eviction_policy='evict_last')
-    tmp0 = (x0).to(tl.int32)
+    tmp46 = tl.load(in_ptr0 + (x4), xmask, eviction_policy='evict_last').to(tl.float32)
+    tmp49 = tl.load(in_ptr1 + (x2), xmask, eviction_policy='evict_last')
+    tmp0 = (x0).to(tl.int64)
     tmp1 = tl.full([1], 0, tl.int64)
     tmp2 = tmp0 >= tmp1
-    tmp3 = (x0).to(tl.int64)
-    tmp4 = (tmp3).to(tl.int64)
-    tmp5 = tl.full([1], 32, tl.int64)
-    tmp6 = tmp4 < tmp5
-    tmp7 = tl.load(in_ptr0 + (32 + 64*x3 + (x0)), tmp6 & xmask, eviction_policy='evict_last', other=0.0).to(tl.float32)
-    tmp8 = tmp7.to(tl.bfloat16)
-    tmp9 = tmp8.to(tl.float32)
-    tmp10 = tl.load(in_ptr1 + (x2), tmp6 & xmask, eviction_policy='evict_last', other=0.0)
-    tmp11 = (tl.broadcast_to(ks1, [XBLOCK])).to(tl.int32)
-    tmp12 = tmp10 + tmp11
-    tmp13 = tmp10 < 0
-    tmp14 = tl.where(tmp13, tmp12, tmp10)
-    tl.device_assert(((0 <= tl.broadcast_to(tmp14, [XBLOCK])) & (tl.broadcast_to(tmp14, [XBLOCK]) < ks1)) | ~(tmp6 & xmask), "index out of bounds: 0 <= tl.broadcast_to(tmp14, [XBLOCK]) < ks1")
-    tmp16 = tl.load(in_ptr2 + (96 + 128*tmp14 + (x0)), tmp6 & xmask, other=0.0)
-    tmp17 = tmp16.to(tl.bfloat16)
-    tmp18 = tmp17.to(tl.float32)
-    tmp19 = tmp9 * tmp18
-    tmp20 = tmp19.to(tl.bfloat16)
-    tmp21 = tmp20.to(tl.float32)
-    tmp22 = tl.full(tmp21.shape, 0.0, tmp21.dtype)
-    tmp23 = tl.where(tmp6, tmp21, tmp22)
-    tmp24 = tmp0 >= tmp5
-    tmp25 = tl.full([1], 64, tl.int64)
-    tmp26 = tmp0 < tmp25
-    tmp27 = tl.load(in_ptr0 + (64*x3 + ((-32) + x0)), tmp24 & xmask, eviction_policy='evict_last', other=0.0).to(tl.float32)
-    tmp28 = tmp27.to(tl.bfloat16)
-    tmp29 = tmp28.to(tl.float32)
-    tmp30 = tl.load(in_ptr1 + (x2), tmp24 & xmask, eviction_policy='evict_last', other=0.0)
-    tmp31 = (tl.broadcast_to(ks1, [XBLOCK])).to(tl.int32)
-    tmp32 = tmp30 + tmp31
-    tmp33 = tmp30 < 0
-    tmp34 = tl.where(tmp33, tmp32, tmp30)
-    tl.device_assert(((0 <= tl.broadcast_to(tmp34, [XBLOCK])) & (tl.broadcast_to(tmp34, [XBLOCK]) < ks1)) | ~(tmp24 & xmask), "index out of bounds: 0 <= tl.broadcast_to(tmp34, [XBLOCK]) < ks1")
-    tmp36 = tl.load(in_ptr2 + (64 + 128*tmp34 + ((-32) + x0)), tmp24 & xmask, other=0.0)
-    tmp37 = tmp36.to(tl.bfloat16)
-    tmp38 = tmp37.to(tl.float32)
-    tmp39 = tmp29 * tmp38
-    tmp40 = tmp39.to(tl.bfloat16)
-    tmp41 = tmp40.to(tl.float32)
-    tmp42 = -tmp41
-    tmp43 = tmp42.to(tl.bfloat16)
-    tmp44 = tmp43.to(tl.float32)
-    tmp45 = tl.full(tmp44.shape, 0.0, tmp44.dtype)
-    tmp46 = tl.where(tmp24, tmp44, tmp45)
-    tmp47 = tl.where(tmp6, tmp23, tmp46)
-    tmp49 = tmp48.to(tl.bfloat16)
-    tmp50 = tmp49.to(tl.float32)
-    tmp52 = (ks1).to(tl.int32)
-    tmp53 = tmp51 + tmp52
-    tmp54 = tmp51 < 0
-    tmp55 = tl.where(tmp54, tmp53, tmp51)
-    tl.device_assert(((0 <= tmp55) & (tmp55 < ks1)) | ~(xmask), "index out of bounds: 0 <= tmp55 < ks1")
-    tmp57 = tl.load(in_ptr2 + (x0 + 128*tmp55), xmask)
-    tmp58 = tmp57.to(tl.bfloat16)
-    tmp59 = tmp58.to(tl.float32)
-    tmp60 = tmp50 * tmp59
-    tmp61 = tmp60.to(tl.bfloat16)
+    tmp3 = tl.full([1], 32, tl.int64)
+    tmp4 = tmp0 < tmp3
+    tmp5 = tl.load(in_ptr0 + (32 + 64*x3 + (x0)), tmp4 & xmask, eviction_policy='evict_last', other=0.0).to(tl.float32)
+    tmp6 = tmp5.to(tl.bfloat16)
+    tmp7 = tmp6.to(tl.float32)
+    tmp8 = tl.load(in_ptr1 + (x2), tmp4 & xmask, eviction_policy='evict_last', other=0.0)
+    tmp9 = (tl.broadcast_to(ks1, [XBLOCK])).to(tl.int64)
+    tmp10 = tmp8 + tmp9
+    tmp11 = tmp8 < 0
+    tmp12 = tl.where(tmp11, tmp10, tmp8)
+    tl.device_assert(((0 <= tl.broadcast_to(tmp12, [XBLOCK])) & (tl.broadcast_to(tmp12, [XBLOCK]) < ks1)) | ~(tmp4 & xmask), "index out of bounds: 0 <= tl.broadcast_to(tmp12, [XBLOCK]) < ks1")
+    tmp14 = tl.load(in_ptr2 + (96 + 128*tmp12 + (x0)), tmp4 & xmask, other=0.0)
+    tmp15 = tmp14.to(tl.bfloat16)
+    tmp16 = tmp15.to(tl.float32)
+    tmp17 = tmp7 * tmp16
+    tmp18 = tmp17.to(tl.bfloat16)
+    tmp19 = tmp18.to(tl.float32)
+    tmp20 = tl.full(tmp19.shape, 0.0, tmp19.dtype)
+    tmp21 = tl.where(tmp4, tmp19, tmp20)
+    tmp22 = tmp0 >= tmp3
+    tmp23 = tl.full([1], 64, tl.int64)
+    tmp24 = tmp0 < tmp23
+    tmp25 = tl.load(in_ptr0 + (64*x3 + ((-32) + x0)), tmp22 & xmask, eviction_policy='evict_last', other=0.0).to(tl.float32)
+    tmp26 = tmp25.to(tl.bfloat16)
+    tmp27 = tmp26.to(tl.float32)
+    tmp28 = tl.load(in_ptr1 + (x2), tmp22 & xmask, eviction_policy='evict_last', other=0.0)
+    tmp29 = (tl.broadcast_to(ks1, [XBLOCK])).to(tl.int64)
+    tmp30 = tmp28 + tmp29
+    tmp31 = tmp28 < 0
+    tmp32 = tl.where(tmp31, tmp30, tmp28)
+    tl.device_assert(((0 <= tl.broadcast_to(tmp32, [XBLOCK])) & (tl.broadcast_to(tmp32, [XBLOCK]) < ks1)) | ~(tmp22 & xmask), "index out of bounds: 0 <= tl.broadcast_to(tmp32, [XBLOCK]) < ks1")
+    tmp34 = tl.load(in_ptr2 + (64 + 128*tmp32 + ((-32) + x0)), tmp22 & xmask, other=0.0)
+    tmp35 = tmp34.to(tl.bfloat16)
+    tmp36 = tmp35.to(tl.float32)
+    tmp37 = tmp27 * tmp36
+    tmp38 = tmp37.to(tl.bfloat16)
+    tmp39 = tmp38.to(tl.float32)
+    tmp40 = -tmp39
+    tmp41 = tmp40.to(tl.bfloat16)
+    tmp42 = tmp41.to(tl.float32)
+    tmp43 = tl.full(tmp42.shape, 0.0, tmp42.dtype)
+    tmp44 = tl.where(tmp22, tmp42, tmp43)
+    tmp45 = tl.where(tmp4, tmp21, tmp44)
+    tmp47 = tmp46.to(tl.bfloat16)
+    tmp48 = tmp47.to(tl.float32)
+    tmp50 = (ks1).to(tl.int64)
+    tmp51 = tmp49 + tmp50
+    tmp52 = tmp49 < 0
+    tmp53 = tl.where(tmp52, tmp51, tmp49)
+    tl.device_assert(((0 <= tmp53) & (tmp53 < ks1)) | ~(xmask), "index out of bounds: 0 <= tmp53 < ks1")
+    tmp55 = tl.load(in_ptr2 + (x0 + 128*tmp53), xmask)
+    tmp56 = tmp55.to(tl.bfloat16)
+    tmp57 = tmp56.to(tl.float32)
+    tmp58 = tmp48 * tmp57
+    tmp59 = tmp58.to(tl.bfloat16)
+    tmp60 = tmp59.to(tl.float32)
+    tmp61 = tmp45.to(tl.bfloat16)
     tmp62 = tmp61.to(tl.float32)
-    tmp63 = tmp47.to(tl.bfloat16)
-    tmp64 = tmp63.to(tl.float32)
-    tmp65 = tmp62 + tmp64
-    tmp66 = tmp65.to(tl.bfloat16)
-    tmp67 = tmp66.to(tl.float32)
-    tl.store(in_out_ptr0 + (x4), tmp67, xmask)
+    tmp63 = tmp60 + tmp62
+    tmp64 = tmp63.to(tl.bfloat16)
+    tmp65 = tmp64.to(tl.float32)
+    tl.store(in_out_ptr0 + (x4), tmp65, xmask)
 
 
 def forward(primals):

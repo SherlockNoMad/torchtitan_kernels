@@ -24,7 +24,7 @@ NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 # static, 1D kernels index each element with constant divisions, as
 # torch.compile's do; the indexer key's 2D-tiled backward took up to 1.4x
 # torch.compile's time.
-INDUCTOR_CONFIG = {"strict_pointwise": True}
+INDUCTOR_CONFIG = {"avoid_32bit_indexing_guards": True, "strict_pointwise": True}
 
 # Every flavor's MRoPE section (MRoPE.Config.mrope_section).
 MROPE_SECTION = (11, 11, 10)
@@ -71,9 +71,8 @@ def _case(
 # call site and positions kind covers every token count, head count, head
 # stride and cache length: the attention's (query and key), the indexer
 # query's (no key), and the indexer key's (no key, one head: a size-1 dim is
-# a constant). The attention's heads can span 2^31 elements at 1M tokens, so
-# it has an int64-indexed copy compiled with the query's heads spanning 2^32
-# (its 2-head key keeps int32 indexing, up to 4M tokens). Their sizes are the
+# a constant). Every specialization indexes with int64
+# (avoid_32bit_indexing_guards), so each runs every size. Their sizes are the
 # hints Inductor picks launch configs for, and the hints AOTAutograd's
 # partitioner weighs what to save for the backward with, as torch.compile's
 # static sizes do: below about 8k tokens the gathered cos and sin ([T, R]
@@ -92,8 +91,7 @@ _MANY_TOKENS = 2**15
 
 
 def _specializations() -> dict[str, dict]:
-    """In dispatch order: a min-size copy before the one it takes inputs from,
-    int32 indexing before int64."""
+    """In dispatch order: a min-size copy before the one it takes inputs from."""
     specs = {}
     for layout, (n, k, w) in _LAYOUTS.items():
         for positions in POSITIONS:
@@ -101,8 +99,6 @@ def _specializations() -> dict[str, dict]:
             specs[name] = _case(2**16, n, k, w, positions)
             if positions == "text":
                 specs[f"{name}_few_tokens"] = _case(4096, n, k, w, positions)
-            if layout == "attention":
-                specs[f"{name}_int64_indexing"] = _case(2**20, n, k, w, positions)
     return specs
 
 
