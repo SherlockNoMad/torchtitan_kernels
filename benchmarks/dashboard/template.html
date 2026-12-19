@@ -156,6 +156,7 @@ th.selcol { color: var(--text-primary); box-shadow: inset 0 -2px 0 var(--text-pr
 .props { display: inline-flex; gap: 4px; margin-left: 8px; vertical-align: 1px; }
 .prop { font-size: 11px; line-height: 16px; padding: 0 6px; border: 1px solid var(--axis); border-radius: 999px; color: var(--text-primary); white-space: nowrap; }
 .prop.no { border-color: var(--unmet); color: var(--unmet); font-weight: 600; }
+.prop.pending { border-style: dashed; color: var(--text-secondary); }
 td.unmet { color: var(--unmet); font-weight: 600; }
 tr.kernelrow td:first-child { padding-left: 20px; }
 .scale { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); }
@@ -709,7 +710,8 @@ function renderOverview() {
     gaps = el("section", { class: "card" },
       el("div", { class: "card-head" }, el("h2", {}, `No kernel numbers · ${who} (${unmeasured.length})`)),
       el("table", { class: "grid-table" }, el("tbody", {}, unmeasured.map(op => el("tr", {},
-        el("td", {}, el("span", { class: "opname mono" }, op), el("div", { class: "small muted" }, shapesText(op, M.selKeys(op, sel())))),
+        el("td", {}, el("span", { class: "opname mono" }, op), upstreamTag(op) ? el("span", { class: "props" }, upstreamTag(op)) : null,
+          el("div", { class: "small muted" }, shapesText(op, M.selKeys(op, sel())))),
         el("td", { class: "small muted" }, D.ops[op].merged ? "kernel not in these runs" : "no kernel"))))));
   } else if (unmeasured.length) {
     gaps = el("div", { class: "src" }, `No kernel numbers for ${unmeasured.length} interfaces: ${unmeasured.join(", ")}.`);
@@ -735,8 +737,22 @@ function propTags(n, who, kernels) {
   }));
 }
 function numericsTags(op, backend) {
-  const n = (D.ops[op].numerics || {})[backend];
-  return n ? propTags(n, backend, backend === INDUCTOR ? M.kernelNumerics(op) : null) : null;
+  const n = (D.ops[op].numerics || {})[backend], up = upstreamTag(op);
+  if (!n && !up) return null;
+  const tags = n ? propTags(n, backend, backend === INDUCTOR ? M.kernelNumerics(op) : null) : el("span", { class: "props" });
+  if (up) tags.appendChild(up);
+  return tags;
+}
+// Whether torchtitan's function for the op is in upstream torchtitan, or so far
+// only in a torchtitan PR (the interface's IN_UPSTREAM_TORCHTITAN). Nothing for
+// an interface that doesn't say.
+function upstreamTag(op) {
+  const u = D.ops[op].in_upstream;
+  if (u !== true && u !== false) return null;
+  return el("span", { class: "prop" + (u ? "" : " pending"),
+    title: u ? "torchtitan's function for this op is in upstream torchtitan"
+      : "torchtitan's function for this op is only in a torchtitan PR so far, not in upstream torchtitan" },
+    u ? "\u2713 upstream torchtitan" : "pending upstream");
 }
 // Each backend's declared numerics; under inductor_triton, each of its
 // kernels' and the measured cases it ran.
@@ -959,7 +975,8 @@ function renderOp(op) {
       link(`torchtitan_kernels/interfaces/${op}.py`, "interface"),
       (info.kernel_dirs || []).map(b => link(`torchtitan_kernels/kernels/${b}/${op}/README.md`, info.kernel_dirs.length > 1 ? `${b} README` : "kernel README"))),
     el("div", {}, info.doc),
-    el("div", { class: "small muted", style: "margin-top:6px" }, `torchtitan region: ${info.region} · models: ${info.models}`),
+    el("div", { class: "small muted", style: "margin-top:6px" }, `torchtitan region: ${info.region} · models: ${info.models}`,
+      upstreamTag(op) ? el("span", { class: "props" }, upstreamTag(op)) : null),
     pickKernel,
     numericsTable(op));
   const charts = el("section", { class: "card" },
