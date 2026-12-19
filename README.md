@@ -21,6 +21,7 @@ asked for.
 | Op | Replaces (`@kernel_override` name) | Backends (default first) |
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/attn_output_gate.py) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
+| [`deepseek_v4_hc_pre_reduce`](torchtitan_kernels/interfaces/deepseek_v4_hc_pre_reduce.py) | `deepseek_v4_hc_pre_reduce` (`deepseek_v4.mhc._hc_pre_reduce`) | `native` |
 | [`deepseek_v4_hc_post`](torchtitan_kernels/interfaces/deepseek_v4_hc_post.py) | `deepseek_v4_hc_post` (`deepseek_v4.mhc._hc_post`) | `native` |
 | [`moe_sort_routes_by_expert`](torchtitan_kernels/interfaces/moe_sort_routes_by_expert.py) | `moe_sort_routes_by_expert` (`_sort_routes_by_expert`) | `native` |
 | [`inkling2_dynamic_convolution`](torchtitan_kernels/interfaces/inkling2_dynamic_convolution.py) | `inkling2_dynamic_convolution` (`inkling2.attention._local_dynamic_convolution`, SherlockNoMad/torchtitan#24) | `native` |
