@@ -44,6 +44,16 @@ class TestDeepSeekV4HcPreReduce(OpContract, unittest.TestCase):
     def scalars(self, case):
         return {"out_dtype": torch.bfloat16}
 
+    def unsupported_inputs(self, backend):
+        x_TMD, pre_TM = self.make_inputs(CASES[0])[0]
+        return [
+            [x_TMD.bfloat16(), pre_TM],
+            [x_TMD, pre_TM.bfloat16()],
+            [x_TMD.transpose(0, 1).contiguous().transpose(0, 1), pre_TM],
+            # a D whose sum over D splits rows across warps
+            [x_TMD.new_zeros(x_TMD.shape[:-1] + (8192,)), pre_TM],
+        ]
+
     def torchtitan_reference(self):
         from torchtitan.models.deepseek_v4 import mhc
 

@@ -24,6 +24,14 @@ of each model that runs the op.
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
       Default.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/deepseek_v4_hc_pre_reduce``) that sum over the
+      branches and over D in the order of ATen's reductions. Bitwise with
+      native on GB300 (sm_103) with torch 2.17.0.dev20261215+cu132 and Triton
+      3.9.0; other builds or GPUs can change native's order. Nothing checks
+      the target at run time. It raises ``ValueError`` for inputs it doesn't
+      take (``covers``: other dtypes or layouts, ``out_dtype`` other than
+      bf16, M other than 4, D outside 128-8064 or not a multiple of 4).
 """
 
 import enum
@@ -31,6 +39,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.deepseek_v4_hc_pre_reduce import (
+    deepseek_v4_hc_pre_reduce as _triton_deepseek_v4_hc_pre_reduce,
+)
 
 # Fixed dims per model flavor. The residual stream isn't tensor-parallel: TP
 # (with sequence parallelism) shards T only.
@@ -42,12 +53,17 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Bitwise on the target above, so batch-variant as native is.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
@@ -79,7 +95,7 @@ def deepseek_v4_hc_pre_reduce(
         pre_TM: Each branch's weight, ``[T, M]`` float32.
         out_dtype: The output dtype, the stream dtype (bf16 in mixed-precision
             training).
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         ``sum_m pre[:, m] * x[:, m]``, ``[T, D]`` in ``out_dtype``, forward
@@ -91,4 +107,7 @@ def deepseek_v4_hc_pre_reduce(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_deepseek_v4_hc_pre_reduce(x_TMD, pre_TM, out_dtype=out_dtype)
+    if backend == Backend.NATIVE.value:
+        return native_deepseek_v4_hc_pre_reduce(x_TMD, pre_TM, out_dtype=out_dtype)
+    _NUMERICS[backend].check()
+    return _triton_deepseek_v4_hc_pre_reduce(x_TMD, pre_TM, out_dtype=out_dtype)
