@@ -23,6 +23,12 @@ dtypes and strides). ``TritonOp`` registers them as
 them from an autograd function, as the ``inductor_triton`` backend's
 ``FrozenRegion`` does (``kernels/custom_ops.py``).
 
+A custom op can't return a view of its input, so an output that native returns
+as a view of an input (the value heads of a fused qkv) is a ``view_outputs``
+entry instead: the autograd function builds the view from the primals and
+returns it after the custom op's outputs, and its tangent reaches the backward
+like any output's, which writes it into that primal's gradient.
+
 The kernels' numerics are their own: they can be bitwise with the op's native
 on the GPU, PyTorch and library versions they were written against (a native
 that is itself a fused kernel), which their README names, and nothing checks
@@ -54,7 +60,7 @@ class _TritonOpFunction(torch.autograd.Function):
         # fills (a memset per call); backward zero-fills only the tangents the
         # op's backward reads.
         ctx.set_materialize_grads(False)
-        outputs = tuple(results[: op.num_outputs])
+        outputs = op._outputs(list(primals), results, scalars)
         ctx.mark_non_differentiable(
             *(o for i, o in enumerate(outputs) if i not in op.tangents)
         )
@@ -67,10 +73,17 @@ class _TritonOpFunction(torch.autograd.Function):
         primals, results = list(saved[: ctx.num_primals]), list(
             saved[ctx.num_primals :]
         )
+
+        def output(i: int) -> torch.Tensor:
+            if i < op.num_outputs:
+                return results[i]
+            # A view output, rebuilt from the primals.
+            return op.view_outputs[i - op.num_outputs](primals, **ctx.scalars)
+
         # The tangents of the outputs that take a gradient (``tangents``); one
         # whose output didn't reach the loss is None, and reads as zeros.
         tangents = [
-            torch.zeros_like(results[i]) if tangents[i] is None else tangents[i]
+            torch.zeros_like(output(i)) if tangents[i] is None else tangents[i]
             for i in op.tangents
         ]
         backward = (
@@ -100,7 +113,8 @@ class TritonOp:
         num_outputs: How many leading ``results`` are the op's outputs.
         tangents: The outputs that take a gradient (default: every output),
             in order; the backward gets their tangents. The others don't
-            require grad, as native's (counts, for example).
+            require grad, as native's (counts, for example). Output
+            ``num_outputs + j`` is ``view_outputs[j]``'s.
         grads: For each primal, the index of its gradient in ``grads``,
             ``("tangent", i)`` if its gradient is tangent ``i`` itself (``i``
             indexes the backward's tangents; ``x``'s in ``x + f(y)``, passed
@@ -108,6 +122,14 @@ class TritonOp:
             can't return its input), or None if it takes none. Two primals
             can share one gradient tensor (``a`` and ``b`` in ``a + b``), as
             eager autograd passes them.
+        view_outputs: Outputs after the ``num_outputs`` that are views of a
+            primal: each ``view(primals, **scalars)`` builds the view native
+            returns (same storage, offset and strides), without a copy. Its
+            tangent goes to the backward, which writes it into the primal's
+            gradient, so the primal takes that one gradient, not the
+            backward's plus a zero-filled one for the view. Autograd raises
+            on an in-place change to it, as for any view a custom function
+            returns.
 
     Raises:
         ValueError: ``tangents`` that aren't distinct output indices, or a
@@ -126,15 +148,17 @@ class TritonOp:
         num_outputs: int,
         grads: Sequence[int | tuple[str, int] | None],
         tangents: Sequence[int] | None = None,
+        view_outputs: Sequence[Callable[..., torch.Tensor]] = (),
     ) -> None:
         # Checked before the custom ops are defined, so a bad op defines none.
-        self.tangents = tuple(range(num_outputs) if tangents is None else tangents)
-        if not set(self.tangents) <= set(range(num_outputs)) or len(
+        num_all_outputs = num_outputs + len(view_outputs)
+        self.tangents = tuple(range(num_all_outputs) if tangents is None else tangents)
+        if not set(self.tangents) <= set(range(num_all_outputs)) or len(
             set(self.tangents)
         ) != len(self.tangents):
             raise ValueError(
                 f"{name}: tangents must be distinct output indices below "
-                f"{num_outputs}, got {self.tangents}"
+                f"{num_all_outputs}, got {self.tangents}"
             )
         for g in grads:
             if isinstance(g, tuple) and not (
@@ -158,6 +182,7 @@ class TritonOp:
         self._forward_impl = forward
         self._backward_impl = backward
         self.num_outputs = num_outputs
+        self.view_outputs = tuple(view_outputs)
         self.grads = tuple(grads)
 
     def __call__(
@@ -166,7 +191,19 @@ class TritonOp:
         """The op's outputs; with autograd if a primal requires grad."""
         if torch.is_grad_enabled() and any(p.requires_grad for p in primals):
             return _TritonOpFunction.apply(self, scalars, *primals)
-        return tuple(self._forward(list(primals), scalars)[: self.num_outputs])
+        results = self._forward(list(primals), scalars)
+        return self._outputs(list(primals), results, scalars)
+
+    def _outputs(
+        self,
+        primals: list[torch.Tensor],
+        results: list[torch.Tensor],
+        scalars: dict[str, Any],
+    ) -> tuple[torch.Tensor, ...]:
+        return (
+            *results[: self.num_outputs],
+            *(view(primals, **scalars) for view in self.view_outputs),
+        )
 
     def _forward(
         self, primals: list[torch.Tensor], scalars: dict[str, Any]
