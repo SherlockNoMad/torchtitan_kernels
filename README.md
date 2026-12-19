@@ -28,6 +28,7 @@ asked for.
 | Op | Replaces (`@kernel_override` name) | Backends (default first) |
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/attn_output_gate.py) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
+| [`moe_unpermute_and_unpad`](torchtitan_kernels/interfaces/moe_unpermute_and_unpad.py) | `moe_unpermute_and_unpad` (`_unpermute_and_unpad`) | `native` |
 | [`moe_permute_and_pad`](torchtitan_kernels/interfaces/moe_permute_and_pad.py) | `moe_permute_and_pad` (`_permute_and_pad`) | `native` |
 | [`mxfp8_linear_quantize_1x32`](torchtitan_kernels/interfaces/mxfp8_linear_quantize_1x32.py) | `mxfp8_linear_quantize_1x32` (`mxfp8.linear._quantize_mxfp8_1x32`) | `native` |
 | [`scatter_vision_embeds`](torchtitan_kernels/interfaces/scatter_vision_embeds.py) | `scatter_vision_embeds` (`multimodal.scatter_vision_embeds`) | `native` |
