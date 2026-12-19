@@ -35,14 +35,19 @@ division in the SiLU, and in its backward the one multiply-add nvcc contracts
 (`1 + g * (1 - s)`). Kernels launch with fp fusion off, so nothing else is
 contracted. The forward's launch shape (rows per program, warps) never changes
 the bits.
+[`exact_div.py`](../exact_div.py) issues that `expf` and the division's
+fast path itself, packed two elements per instruction, and the full
+division only when an element is outside the fast path's exact range
+(one check per call of 4 to 16 elements).
 
 ## Inputs
 
 bf16 `x_THV` and `gate_THV` of one shape `[T, H, 128]` (T, H >= 1), and a
 bf16 or fp32 `weight_V` `[128]` (the models keep it in fp32). `x_THV` is
 contiguous or token-minor (storage `[H, V, T]`, as the packed GatedDeltaNet
-kernel returns it); each direction starts with one transposing copy of a
-token-minor `x_THV`, and a non-contiguous gate is copied to contiguous. `eps`
+kernel returns it). The forward reads a token-minor `x_THV` in place (a
+program takes a block of tokens of one head); the backward starts with one
+transposing copy of it. A non-contiguous gate is copied to contiguous. `eps`
 is a runtime argument. `kernels.covers` checks these; the interface runs
 native on other inputs, which is bitwise with itself.
 
@@ -72,25 +77,25 @@ every model at 4096 tokens.
 
 ## Performance
 
-`python benchmarks/bench.py silu_gated_rmsnorm` on GB300 (token-minor
-`x_THV`), microseconds at 16k tokens:
+`python benchmarks/bench.py silu_gated_rmsnorm --compile-tries 3` on
+GB300 (token-minor `x_THV`), microseconds at 16k tokens:
 
 | Models | H | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| Qwen3.6 27B (TP4), Qwen3.8 27B (TP4) | 12 | 209.6 / 284.3 | 54.4 / 162.5 | 61.2 / 109.7 |
-| Qwen3.5 0.8B and 2B, Qwen3.6 35B-A3B (TP2) | 16 | 273.8 / 374.2 | 60.5 / 224.4 | 80.9 / 140.8 |
-| Qwen3.5 4B, 9B and 35B-A3B, Qwen3.6 35B-A3B, Qwen3.8 2.4T-A95B (TP4) | 32 | 530.2 / 724.9 | 110.9 / 517.3 | 150.6 / 259.4 |
-| Qwen3.5 27B, Qwen3.6 27B, Qwen3.8 27B | 48 | 783.0 / 1073.3 | 160.0 / 787.0 | 221.5 / 386.3 |
-| Qwen3.5 122B-A10B and 397B-A17B | 64 | 1045.1 / 1426.5 | 192.1 / 1027.8 | 291.5 / 501.9 |
-| Qwen3.8 2.4T-A95B | 128 | 2052.8 / 2813.7 | 375.0 / 3227.3 | 572.6 / 990.7 |
+| Qwen3.6 27B (TP4), Qwen3.8 27B (TP4) | 12 | 209.2 / 284.1 | 49.9 / 164.4 | 48.0 / 111.1 |
+| Qwen3.5 0.8B and 2B, Qwen3.6 35B-A3B (TP2) | 16 | 275.0 / 373.8 | 62.0 / 224.9 | 60.0 / 139.8 |
+| Qwen3.5 4B, 9B and 35B-A3B, Qwen3.6 35B-A3B, Qwen3.8 2.4T-A95B (TP4) | 32 | 529.9 / 725.8 | 104.9 / 517.7 | 109.0 / 260.6 |
+| Qwen3.5 27B, Qwen3.6 27B, Qwen3.8 27B | 48 | 781.7 / 1068.1 | 160.2 / 783.2 | 157.3 / 382.0 |
+| Qwen3.5 122B-A10B and 397B-A17B | 64 | 1040.7 / 1425.3 | 194.9 / 1030.1 | 206.3 / 496.7 |
+| Qwen3.8 2.4T-A95B | 128 | 2049.8 / 2810.5 | 374.6 / 3521.6 | 401.9 / 975.2 |
 
 Over every model at 4k to 256k tokens:
-- forward: 2.3x to 3.6x native's speed (geomean 3.37x), and 1.35x
-  `torch.compile`'s time (geomean, up to 1.53x);
-- backward: 2.0x to 2.9x native's speed (geomean 2.69x), and 0.44x
-  `torch.compile`'s time (geomean, up to 0.75x).
+- forward: 2.9x to 5.1x native's speed (geomean 4.65x), and 0.99x
+  `torch.compile`'s time (geomean, 0.80x to 1.07x);
+- backward: 1.9x to 2.9x native's speed (geomean 2.71x), and 0.43x
+  `torch.compile`'s time (geomean, 0.22x to 0.75x).
 
 `torch.compile` doesn't match native's bits: it uses approximate `exp` and
-division, and adds each row in its own order. The exact SiLU, the fused
-norm's order and the copy of the token-minor `x_THV` take most of the
+division, and adds each row in its own order. The exact SiLU's arithmetic
+(libdevice's `expf` and a correctly rounded division) takes most of the
 forward's gap to it.

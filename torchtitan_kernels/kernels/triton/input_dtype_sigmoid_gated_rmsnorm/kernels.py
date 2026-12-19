@@ -143,23 +143,18 @@ def _chain_pairs(lo, hi, s):
 
 
 @triton.jit
-def _bf16_round2(lo, hi):
-    # (lo, hi) rounded to bf16 (round to nearest even) and back to fp32, one
-    # packed convert for both
+def _pack(lo, hi):
+    # (lo, hi) fp32 -> int32 holding bf16(lo) (low half) and bf16(hi)
     return tl.inline_asm_elementwise(
-        """{
-        .reg .b32 p, t;
-        cvt.rn.bf16x2.f32 p, $3, $2;
-        shl.b32 t, p, 16;
-        mov.b32 $0, t;
-        and.b32 t, p, 0xFFFF0000;
-        mov.b32 $1, t;
-        }""",
-        "=f,=f,f,f",
-        [lo, hi],
-        dtype=(tl.float32, tl.float32),
-        is_pure=True,
-        pack=1,
+        "cvt.rn.bf16x2.f32 $0, $2, $1;", "=r,f,f", [lo, hi], dtype=tl.int32, is_pure=True, pack=1
+    )
+
+
+@triton.jit
+def _bf16x2_mul(a, b):
+    # bf16 pairs a * b, each rounded to bf16 (round to nearest even)
+    return tl.inline_asm_elementwise(
+        "mul.rn.bf16x2 $0, $1, $2;", "=r,r,r", [a, b], dtype=tl.int32, is_pure=True, pack=1
     )
 
 
@@ -192,15 +187,13 @@ def _forward_kernel(X, G, W, OUT, RSTD, eps, M, BM: tl.constexpr):
     wc = (2 * pc)[None, :, :]
     # nb = bf16(x * rstd), nbw = bf16(nb * w): -nbw from -w (rounding is
     # symmetric); out = bf16(nbw * sigmoid(g)) (exact_div)
-    nal, nah = _bf16_round2(xal * r3, xah * r3)
-    nbl, nbh = _bf16_round2(xbl * r3, xbh * r3)
-    nal, nah = _bf16_round2(
-        nal * -tl.load(W + wc).to(tl.float32), nah * -tl.load(W + wc + 1).to(tl.float32)
-    )
-    nbl, nbh = _bf16_round2(
-        nbl * -tl.load(W + wc + N // 2).to(tl.float32),
-        nbh * -tl.load(W + wc + N // 2 + 1).to(tl.float32),
-    )
+    # -w as bf16 pairs (both sign bits flipped); bf16 x bf16 products are
+    # exact in fp32, so mul.rn.bf16x2 rounds them once, like bf16(nb * w)
+    W2 = W.to(tl.pointer_type(tl.int32))
+    nwa = tl.load(W2 + pc)[None, :, :] ^ -2147450880
+    nwb = tl.load(W2 + pc + P // 2)[None, :, :] ^ -2147450880
+    nal, nah = _unpack(_bf16x2_mul(_pack(xal * r3, xah * r3), nwa))
+    nbl, nbh = _unpack(_bf16x2_mul(_pack(xbl * r3, xbh * r3), nwb))
     oa, ob = sigmoid_gate_bf16(nal, nah, ga, nbl, nbh, gb)
     tl.store(O2 + offs, oa, mask=m3)
     tl.store(O2 + offs + P // 2, ob, mask=m3)

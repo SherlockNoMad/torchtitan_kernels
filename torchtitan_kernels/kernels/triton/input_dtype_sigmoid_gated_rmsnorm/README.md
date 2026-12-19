@@ -38,6 +38,10 @@ The gating rounds as ATen's elementwise kernels do: CUDA's `expf` and IEEE
 division in the sigmoid, and the sigmoid backward's order. Kernels launch with
 fp fusion off, so nothing is contracted that native doesn't contract. The
 forward's launch shape (rows per program, warps) never changes the bits.
+[`exact_div.py`](../exact_div.py) issues that `expf` and the division's
+fast path itself, packed two elements per instruction, and the full
+division only when an element is outside the fast path's exact range
+(one check per call of 4 to 16 elements).
 
 ## Inputs
 
@@ -75,20 +79,21 @@ test cases and every model at 4096 tokens.
 
 ## Performance
 
-`python benchmarks/bench.py input_dtype_sigmoid_gated_rmsnorm` on GB300,
-microseconds at 16k tokens:
+`python benchmarks/bench.py input_dtype_sigmoid_gated_rmsnorm --compile-tries 3`
+on GB300, microseconds at 16k tokens:
 
 | Models | H | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| Qwen4 35B-A3B | 32 | 766.2 / 1244.5 | 65.6 / 133.4 | 104.5 / 180.4 |
-| Qwen3.8 Flash Next 125B-A6B | 48 | 1136.7 / 1775.4 | 93.9 / 185.5 | 151.2 / 250.0 |
+| Qwen4 35B-A3B | 32 | 766.4 / 1254.9 | 64.1 / 133.4 | 72.2 / 135.7 |
+| Qwen3.8 Flash Next 125B-A6B | 48 | 1137.8 / 1803.3 | 92.3 / 185.1 | 102.9 / 191.0 |
 
 Over both models at 4k to 256k tokens:
-- forward: 5.6x to 7.8x native's speed (geomean 7.22x), and 1.60x
-  `torch.compile`'s time (geomean, up to 1.68x);
-- backward: 6.4x to 7.8x native's speed (geomean 7.18x), and 1.34x
-  `torch.compile`'s time (geomean, up to 1.36x).
+- forward: 7.3x to 11.9x native's speed (geomean 10.51x), and 1.12x
+  `torch.compile`'s time (geomean, 1.10x to 1.14x);
+- backward: 8.6x to 10.0x native's speed (geomean 9.39x), and 1.03x
+  `torch.compile`'s time (geomean, 0.98x to 1.07x).
 
 `torch.compile` doesn't match native's bits: it uses approximate `exp` and
-division, and adds in its own orders. The exact sigmoid and the fused norm's
-order take most of the forward's gap to it.
+division, and adds in its own orders. The exact sigmoid's arithmetic
+(libdevice's `expf` and a correctly rounded division) takes most of the
+forward's gap to it.

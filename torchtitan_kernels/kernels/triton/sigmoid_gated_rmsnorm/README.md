@@ -34,6 +34,10 @@ The gating rounds as ATen's elementwise kernels do: CUDA's `expf` and IEEE
 division in the sigmoid, and the sigmoid backward's order. Kernels launch with
 fp fusion off, so nothing is contracted that native doesn't contract. The
 forward's launch shape (rows per program, warps) never changes the bits.
+[`exact_div.py`](../exact_div.py) issues that `expf` and the division's
+fast path itself, packed two elements per instruction, and the full
+division only when an element is outside the fast path's exact range
+(one check per call of 4 to 16 elements).
 
 ## Inputs
 
@@ -68,20 +72,21 @@ every model at 4096 tokens.
 
 ## Performance
 
-`python benchmarks/bench.py sigmoid_gated_rmsnorm` on GB300, microseconds at
-16k tokens:
+`python benchmarks/bench.py sigmoid_gated_rmsnorm --compile-tries 3` on
+GB300, microseconds at 16k tokens:
 
 | Models | H | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| Kimi K3, Kimi K3.1 | 96 | 1313.9 / 1882.0 | 179.3 / 345.9 | 271.5 / 421.3 |
+| Kimi K3, Kimi K3.1 | 96 | 1314.4 / 1885.7 | 178.3 / 344.3 | 186.7 / 341.8 |
 
 At 4k to 256k tokens:
-- forward: 4.6x to 4.9x native's speed (geomean 4.83x), and 1.48x
-  `torch.compile`'s time (geomean, up to 1.54x);
-- backward: 4.1x to 4.7x native's speed (geomean 4.45x), and 1.19x
-  `torch.compile`'s time (geomean, up to 1.27x).
+- forward: 6.3x to 7.3x native's speed (geomean 6.96x), and 1.05x
+  `torch.compile`'s time (geomean, 1.03x to 1.09x);
+- backward: 4.8x to 5.8x native's speed (geomean 5.43x), and 0.98x
+  `torch.compile`'s time (geomean, 0.87x to 1.03x).
 
 `torch.compile` doesn't match native's bits: it uses approximate `exp` and
-division, and adds each row in its own order. At 16k tokens the exact sigmoid
-costs these kernels' forward about 33 us, and the fused norm's order about as
-much.
+division, and adds each row in its own order. What is left of the forward's
+gap is the exact sigmoid's arithmetic (libdevice's `expf` and a correctly
+rounded division, about 20 instructions per element): with the sigmoid taken
+out, the forward runs at `torch.compile`'s speed.

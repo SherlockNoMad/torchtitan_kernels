@@ -47,7 +47,7 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
-from torchtitan_kernels.kernels.triton.exact_div import silu_gate4, silu_gate_bf16
+from torchtitan_kernels.kernels.triton.exact_div import silu_gate_bf16
 from torchtitan_kernels.kernels.triton.rmsnorm_order import (
     backward_lanes,
     fma_chain,
@@ -56,7 +56,6 @@ from torchtitan_kernels.kernels.triton.rmsnorm_order import (
     reduce_rows_layout,
     row_sum,
     rsqrt_approx_ftz,
-    split4,
     vector_width,
     weight_grad_programs,
 )
@@ -97,28 +96,6 @@ def _over_v(s):
 def _half_cols():
     # [16, 4]: lane c's vector in one half of a row, columns 4 c + e
     return tl.arange(0, _LANES)[:, None] * _VEC + tl.arange(0, _VEC)[None, :]
-
-
-@triton.jit
-def _chain(a, b, s, BM: tl.constexpr):
-    # s = fma(a_e, b_e, s) over a lane's 4 elements of one half, in order
-    a0, a1, a2, a3 = split4(a, BM, _LANES)
-    b0, b1, b2, b3 = split4(b, BM, _LANES)
-    s = tl.fma(a0, b0, s)
-    s = tl.fma(a1, b1, s)
-    s = tl.fma(a2, b2, s)
-    return tl.fma(a3, b3, s)
-
-
-@triton.jit
-def _row_dot2(a0, a1, b0, b1, BM: tl.constexpr):
-    # The row's sum of a * b in the fused RMSNorm's order, from its halves
-    # ([BM, 16, 4] each, lane c holding columns 4 c + e and 64 + 4 c + e): each
-    # lane's chain over its two vectors, then the 16 lanes' halving tree, which
-    # is tl.sum's butterfly over one value per lane.
-    s = _chain(a0, b0, tl.zeros([BM, _LANES], tl.float32), BM)
-    s = _chain(a1, b1, s, BM)
-    return tl.sum(s, axis=1)
 
 
 @triton.jit
@@ -170,8 +147,8 @@ def _forward_kernel(
     P: tl.constexpr = N // 2
     if TOKEN_MINOR:
         # x's storage is [H, V, T]: a program takes BM tokens of one head, and
-        # its loads run along the tokens. Lane c holds columns 4 c + e of each
-        # half (bf16 pairs here lose to that layout's conversions).
+        # its loads run along the tokens (lane c's columns 4 c + e, split into
+        # the pairs after the load).
         t = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
         h = tl.program_id(1).to(tl.int64)
         rows = t * H + h
@@ -179,24 +156,34 @@ def _forward_kernel(
         cols = _half_cols()
         m3 = rmask[:, None, None]
         xoffs = h * N * T + cols[None, :, :] * T + t[:, None, None]
-        offs = rows[:, None, None] * N + cols[None, :, :]
         x0 = tl.load(X + xoffs, mask=m3, other=0.0).to(tl.float32)
         x1 = tl.load(X + xoffs + (N // 2) * T, mask=m3, other=0.0).to(tl.float32)
-        g0 = tl.load(G + offs, mask=m3, other=0.0).to(tl.float32)
-        g1 = tl.load(G + offs + N // 2, mask=m3, other=0.0).to(tl.float32)
+        xal, xah = tl.split(tl.reshape(x0, [BM, _LANES, 2, 2]))
+        xbl, xbh = tl.split(tl.reshape(x1, [BM, _LANES, 2, 2]))
+        pc = _pair_cols()
+        offs = rows[:, None, None] * P + pc[None, :, :]
+        G2 = G.to(tl.pointer_type(tl.int32))
+        O2 = OUT.to(tl.pointer_type(tl.int32))
+        ga = tl.load(G2 + offs, mask=m3, other=0)
+        gb = tl.load(G2 + offs + P // 2, mask=m3, other=0)
+        s = _chain_pairs(xal, xah, tl.zeros([BM, _LANES], tl.float32))
+        s = _chain_pairs(xbl, xbh, s)
         rstd = rsqrt_approx_ftz(
-            tl.math.div_rn(_row_dot2(x0, x1, x0, x1, BM), tl.full([BM], N, tl.float32))
-            + eps
+            tl.math.div_rn(tl.sum(s, axis=1), tl.full([BM], N, tl.float32)) + eps
         )
         tl.store(RSTD + rows, rstd, mask=rmask)
-        r3 = rstd[:, None, None] + tl.zeros([BM, _LANES, _VEC], tl.float32)
-        nw0 = -tl.load(W + cols).to(tl.float32)[None, :, :] + tl.zeros_like(x0)
-        nw1 = -tl.load(W + cols + N // 2).to(tl.float32)[None, :, :] + tl.zeros_like(x1)
-        # out = bf16(((x * rstd) * w) * silu(g)), packed (exact_div)
-        out0 = silu_gate4(x0, r3, nw0, g0)
-        out1 = silu_gate4(x1, r3, nw1, g1)
-        tl.store(OUT + offs, out0.to(OUT.dtype.element_ty), mask=m3)
-        tl.store(OUT + offs + N // 2, out1.to(OUT.dtype.element_ty), mask=m3)
+        r3 = rstd[:, None, None]
+        wc = (2 * pc)[None, :, :]
+        oa, ob = silu_gate_bf16(
+            (xal * r3) * -tl.load(W + wc).to(tl.float32),
+            (xah * r3) * -tl.load(W + wc + 1).to(tl.float32),
+            ga,
+            (xbl * r3) * -tl.load(W + wc + N // 2).to(tl.float32),
+            (xbh * r3) * -tl.load(W + wc + N // 2 + 1).to(tl.float32),
+            gb,
+        )
+        tl.store(O2 + offs, oa, mask=m3)
+        tl.store(O2 + offs + P // 2, ob, mask=m3)
     else:
         # Rows of 64 bf16 pairs (int32); lane c holds pairs 2 c + j of each half.
         rows = tl.program_id(0).to(tl.int64) * BM + tl.arange(0, BM)
