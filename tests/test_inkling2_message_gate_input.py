@@ -8,11 +8,17 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import inkling2_message_gate_input as op
+
+KERNEL = (
+    "torchtitan_kernels.interfaces.inkling2_message_gate_input."
+    "inkling2_message_gate_input"
+)
 
 # Inkling 2's message gate eps.
 EPS = 1e-6
@@ -34,6 +40,7 @@ CASES = [
         (129, "full_attention_key", 1, torch.float32),
         (129, "contiguous", 2, torch.bfloat16),
         (2, "contiguous", 3, torch.bfloat16),
+        (1, "full_attention_key", 0, torch.float32),
     )
 ]
 
@@ -68,6 +75,16 @@ class TestInkling2MessageGateInput(OpContract, unittest.TestCase):
         tangent_TG = torch.randn(num_tokens, 2 * dim, **kw).to(dtype)
         return primals, [tangent_TG]
 
+    def unsupported_inputs(self, backend):
+        (x_TD, message_TD), _ = self.make_inputs(CASES[0])
+        return [
+            [x_TD.bfloat16(), message_TD],
+            [x_TD, message_TD.t().contiguous().t()],  # [D, T] in memory
+            [x_TD[:, :-2], message_TD[:, :-2]],  # D % 4 != 0
+            [x_TD[:, :64], message_TD[:, :64]],  # D < 128
+            [x_TD, message_TD[:-1]],
+        ]
+
     def torchtitan_reference(self):
         # SherlockNoMad/torchtitan#18 declares the override point; torchtitan
         # without it has no reference.
@@ -76,6 +93,28 @@ class TestInkling2MessageGateInput(OpContract, unittest.TestCase):
         except ImportError:
             return None
         return inspect.unwrap(_message_gate_input)
+
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's _message_gate_input runs the default backend (triton)
+        # inside override_kernels, with the arguments it passes.
+        if self.torchtitan_reference() is None:
+            self.skipTest("no torchtitan override point")
+        from torchtitan.distributed.kernel_override import override_kernels
+        from torchtitan.models.inkling2.model import _message_gate_input
+
+        primals, tangents = self.make_inputs(CASES[1])
+        kw = self.scalars(CASES[1])
+        triton = op._triton_inkling2_message_gate_input
+        with mock.patch.object(
+            op, "_triton_inkling2_message_gate_input", wraps=triton
+        ) as spy:
+            with override_kernels({"inkling2_message_gate_input": KERNEL}):
+                got = forward_backward(_message_gate_input, primals, tangents, **kw)
+        spy.assert_called_once()
+        self.assert_bitwise(
+            got,
+            forward_backward(self.NATIVE, primals, tangents, **kw),
+        )
 
 
 if __name__ == "__main__":
