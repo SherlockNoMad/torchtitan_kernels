@@ -23,6 +23,7 @@ asked for.
 | Op | Replaces (`@kernel_override` name) | Backends (default first) |
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/attn_output_gate.py) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
+| [`inkling2_message_gate_input`](torchtitan_kernels/interfaces/inkling2_message_gate_input.py) | `inkling2_message_gate_input` (`inkling2.model._message_gate_input`, SherlockNoMad/torchtitan#18) | `native` |
 | [`gpt_oss_expand_grouped_bias`](torchtitan_kernels/interfaces/gpt_oss_expand_grouped_bias.py) | `gpt_oss_expand_grouped_bias` (`GptOssGroupedLinear._expand_grouped_bias`, SherlockNoMad/torchtitan#23) | `native` |
 | [`moe_weighted_gather_sum`](torchtitan_kernels/interfaces/moe_weighted_gather_sum.py) | `moe_weighted_gather_sum` (`token_dispatcher._weighted_gather_sum`) | `native` |
 | [`flux_apply_rope`](torchtitan_kernels/interfaces/flux_apply_rope.py) | `flux_apply_rope` (Flux's `apply_rope`, SherlockNoMad/torchtitan#25) | `native` |
