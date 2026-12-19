@@ -124,9 +124,11 @@ class TestCosSinRoPE(OpContract, unittest.TestCase):
                 )
 
     def test_int64_indexing(self):
-        # Shapes only: meta tensors. Query heads spanning 2^31 elements
-        # overflow the int32 specializations' indexing, a guard they check,
-        # so the int64 ones run.
+        # Shapes only: meta tensors. Query heads spanning 2^31 elements: every
+        # specialization indexes with int64 (avoid_32bit_indexing_guards), so
+        # a model's head counts run their constant-head specialization, and
+        # head counts no model runs (16 heads, 4 key heads at R = 128) the
+        # layout's dynamic one.
         kw = dict(device="meta", dtype=torch.bfloat16)
         num_tokens = 2**20
         positions_T = torch.empty(num_tokens, device="meta", dtype=torch.int64)
@@ -135,22 +137,22 @@ class TestCosSinRoPE(OpContract, unittest.TestCase):
             (
                 torch.empty(num_tokens, 16, 128, **kw),
                 torch.empty(num_tokens, 4, 128, **kw),
-                "bf16_r128_int64_indexing",
+                "bf16_r128",
             ),
             (
                 torch.empty(num_tokens, 64, 64, **kw),
                 torch.empty(num_tokens, 8, 64, **kw),
-                "bf16_r64_int64_indexing",
+                "bf16_r64_h64_kv8",
             ),
             (
                 query_TNW[..., :64],
                 torch.empty(num_tokens, 4, 256, **kw)[..., :64],
-                "bf16_partial_r64_int64_indexing",
+                "bf16_partial_r64_h16_kv4",
             ),
             (
                 query_TNW[..., :64],
                 torch.empty(num_tokens, 1, 256, **kw)[..., :64],
-                "bf16_partial_r64_one_kv_head_int64_indexing",
+                "bf16_partial_r64_one_kv_head_h16",
             ),
         ]:
             cache_PC = torch.empty(4096, 2 * query_TNR.shape[-1], device="meta")

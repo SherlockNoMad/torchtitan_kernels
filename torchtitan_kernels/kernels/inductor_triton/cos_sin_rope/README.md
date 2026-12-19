@@ -14,21 +14,49 @@ the cache is a buffer.
 
 The models' rotary widths are compiled as constants (R and the cache's 2R):
 with them symbolic, the kernels split each head with masks and offsets they
-can't prove aligned, and load unvectorized. Token, head and key-head counts,
-head strides and cache lengths stay symbolic. Each has an int64-indexed copy
-for query or key heads spanning 2^31 elements or more:
+can't prove aligned, and load unvectorized. So are the models' head and
+key-head counts: each kernel's 2D tiles find a row's token by dividing by the
+head count, which with int64 indexing costs 7-9% when the count is symbolic.
+Token counts, head strides and cache lengths stay symbolic, and every
+specialization indexes with int64 (Inductor's `avoid_32bit_indexing_guards`),
+so each also runs heads spanning 2^31 elements or more.
 
-| Name | `query_TNR`, `key_TKR` | Used by |
+There are four layouts:
+
+| Layout | `query_TNR`, `key_TKR` | Used by |
 |---|---|---|
 | `bf16_r128` | contiguous: whole heads, R = 128 | Qwen3 |
 | `bf16_r64` | contiguous: whole heads, R = 64 | gpt-oss |
 | `bf16_partial_r64` | the first R = 64 channels of wider heads (`partial_rope`) | Qwen3.5, Qwen3.6, Qwen3.8 |
 | `bf16_partial_r64_one_kv_head` | as `bf16_partial_r64`, with one key head | Qwen3.6 and Qwen3.8 at TP2 and TP4 |
 
-Three more have every dim symbolic, for widths no model uses: `bf16` (whole
-heads), `bf16_partial` and `bf16_partial_one_kv_head`, up to 2^31 - 1 elements
-per head tensor. `generate` checks them bitwise at `recipe.py`'s
-`VERIFY_CASES`; no test case runs them.
+Each layout has a specialization per (heads, key heads) pair its models run,
+both constant (`_h{N}_kv{K}`, or `_h{N}` with one key head):
+
+| Name | Used by |
+|---|---|
+| `bf16_partial_r64_h8_kv2` | Qwen3.5 0.8B, Qwen3.5 2B |
+| `bf16_partial_r64_h16_kv2` | Qwen3.5 35B-A3B, Qwen3.6 35B-A3B |
+| `bf16_partial_r64_h16_kv4` | Qwen3.5 4B, Qwen3.5 9B |
+| `bf16_partial_r64_h24_kv4` | Qwen3.5 27B, Qwen3.6 27B, Qwen3.8 27B |
+| `bf16_partial_r64_h32_kv2` | Qwen3.5 122B-A10B, Qwen3.5 397B-A17B |
+| `bf16_partial_r64_h64_kv4` | Qwen3.8 2.4T-A95B |
+| `bf16_partial_r64_one_kv_head_h6` | Qwen3.6 27B (TP4), Qwen3.8 27B (TP4) |
+| `bf16_partial_r64_one_kv_head_h8` | Qwen3.6 35B-A3B (TP2) |
+| `bf16_partial_r64_one_kv_head_h16` | Qwen3.8 2.4T-A95B (TP4) |
+| `bf16_r128_h16_kv8` | Qwen3 0.6B, Qwen3 1.7B |
+| `bf16_r128_h32_kv4` | Qwen3 30B-A3B |
+| `bf16_r128_h32_kv8` | Qwen3 4B, Qwen3 8B |
+| `bf16_r128_h40_kv8` | Qwen3 14B |
+| `bf16_r128_h64_kv4` | Qwen3 235B-A22B |
+| `bf16_r128_h64_kv8` | Qwen3 32B |
+| `bf16_r64_h64_kv8` | GPT-OSS 20b, GPT-OSS 120b |
+
+The layout's own name (`bf16_r128`, ...) has the head counts symbolic, for
+counts no model runs, so every input it took before still runs. Three more
+have every dim symbolic, for widths no model uses: `bf16` (whole heads),
+`bf16_partial` and `bf16_partial_one_kv_head`. `generate` checks them bitwise
+at `recipe.py`'s `VERIFY_CASES`; no test case runs them.
 
 `positions_T` is `[T]` int64 and the cache `[P, 2R]` fp32, both contiguous.
 Other dtypes or layouts, no `key_TKR` or `positions_T`, a cache that requires
@@ -58,10 +86,15 @@ equality with native at every shape in `recipe.py`'s `VERIFY_CASES`.
 
 `python benchmarks/bench.py cos_sin_rope` measures `native`, `torch.compile`
 and this kernel at every model's case. On GB300 at 4k to 256k tokens:
-- forward: 4.6x to 21.8x native's speed (geomean 13.3x), and 1.03x
-  `torch.compile`'s time with every shape static (geomean, 0.88x to 1.20x);
-- backward: 4.7x to 16.4x native's speed (geomean 10.8x), and 1.05x
-  `torch.compile`'s time (geomean, 0.92x to 1.16x).
+- forward: 4.4x to 18.7x native's speed (geomean 12.8x), and 1.04x
+  `torch.compile`'s time with every shape static (geomean, 0.94x to 1.13x);
+- backward: 4.6x to 15.0x native's speed (geomean 10.7x), and 1.05x
+  `torch.compile`'s time (geomean, 0.91x to 1.24x; the most at 256k tokens
+  with one key head and 6 heads, Qwen3.6 and Qwen3.8 27B at TP4).
+
+With the head counts constant, int64 indexing costs 3% forward and 1%
+backward against the int32 build it replaced (geomean); with them symbolic
+it cost 7% and 9%, as each 2D tile's rows divide by the head count.
 
 Its host time per forward call, about 60 us, is Triton's launcher for its
 two kernels and the custom-op wrapper.

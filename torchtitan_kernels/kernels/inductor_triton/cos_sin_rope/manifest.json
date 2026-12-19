@@ -2,7 +2,8 @@
   "reference": "torchtitan_kernels.interfaces.cos_sin_rope.native_cos_sin_rope",
   "inductor_config": {
     "strict_pointwise": true,
-    "triton.prefer_nd_tiling": true
+    "triton.prefer_nd_tiling": true,
+    "avoid_32bit_indexing_guards": true
   },
   "decompositions": [],
   "target": {
@@ -15,56 +16,101 @@
     "torch": "2.17.0.dev20261215+cu132"
   },
   "specializations": {
+    "bf16_partial_r64_h8_kv2": {
+      "file": "generated/bf16_partial_r64_h8_kv2.py",
+      "sha256": "971567e5a2421bd95cedb65df3d9b05f6ed371293229100ca77dac4184e7a4af"
+    },
+    "bf16_partial_r64_h16_kv2": {
+      "file": "generated/bf16_partial_r64_h16_kv2.py",
+      "sha256": "d51e8b8679dd6065880b88eab293e8991b357e6e2346b3dd37c8eb077e17ccad"
+    },
+    "bf16_partial_r64_h16_kv4": {
+      "file": "generated/bf16_partial_r64_h16_kv4.py",
+      "sha256": "11855cb6906cd82d4c746dbf4885d30004f103667f894f1a092182dc266994c6"
+    },
+    "bf16_partial_r64_h24_kv4": {
+      "file": "generated/bf16_partial_r64_h24_kv4.py",
+      "sha256": "b8755d1c946273bfd0da7d3bb5000678aee8494532bd8995ddb8c24ca79d2a98"
+    },
+    "bf16_partial_r64_h32_kv2": {
+      "file": "generated/bf16_partial_r64_h32_kv2.py",
+      "sha256": "7e3d3d8b829c207db6da935e03f18b3d89c16862480eb7f6904b78e8682e81cd"
+    },
+    "bf16_partial_r64_h64_kv4": {
+      "file": "generated/bf16_partial_r64_h64_kv4.py",
+      "sha256": "4a2fd499903a92ebb2acb4e560913929223b7877c421f8eb87e96e26b4210c79"
+    },
+    "bf16_partial_r64_one_kv_head_h6": {
+      "file": "generated/bf16_partial_r64_one_kv_head_h6.py",
+      "sha256": "84790a940a76699aa746f89c21b2ccf0c5f57001f351d24c3168efcbdd952f3a"
+    },
+    "bf16_partial_r64_one_kv_head_h8": {
+      "file": "generated/bf16_partial_r64_one_kv_head_h8.py",
+      "sha256": "ac22ff4296e7cc022ea555568695fbadeba5dc2085d1d4664b0eb03d4330a5ce"
+    },
+    "bf16_partial_r64_one_kv_head_h16": {
+      "file": "generated/bf16_partial_r64_one_kv_head_h16.py",
+      "sha256": "5530b0cd41de82d41cc00ad770dd2d9254630695c63ea9992ceaf93477b819a9"
+    },
+    "bf16_r128_h16_kv8": {
+      "file": "generated/bf16_r128_h16_kv8.py",
+      "sha256": "7bd885a3631e64f980a8ef2f121adfaab97593fd3ec6301038a011513eeaea0a"
+    },
+    "bf16_r128_h32_kv4": {
+      "file": "generated/bf16_r128_h32_kv4.py",
+      "sha256": "8a98198569750a74e94126638e976a640fcbcbe1048a070373438036a4562ec2"
+    },
+    "bf16_r128_h32_kv8": {
+      "file": "generated/bf16_r128_h32_kv8.py",
+      "sha256": "19df5a7b4d5a2aaf3d01dbbec4c20f88080144408542c1facc0585c7445e6e1c"
+    },
+    "bf16_r128_h40_kv8": {
+      "file": "generated/bf16_r128_h40_kv8.py",
+      "sha256": "2bb7a139e010269eec7296de8232fffcc395809ba770b035407391d23bf12534"
+    },
+    "bf16_r128_h64_kv4": {
+      "file": "generated/bf16_r128_h64_kv4.py",
+      "sha256": "06658276fad9d2c9e119133776503b5e21c389bacb0615797cea064fa85c851a"
+    },
+    "bf16_r128_h64_kv8": {
+      "file": "generated/bf16_r128_h64_kv8.py",
+      "sha256": "496f07d3b6e6674a6303ab988188dd2e63099b71ff8cceba2efa2d14e5d2df94"
+    },
+    "bf16_r64_h64_kv8": {
+      "file": "generated/bf16_r64_h64_kv8.py",
+      "sha256": "dd54b55daa2f5f147fbef93341bdb8014d63c881f6fb33abe3574495d1ea98bc"
+    },
     "bf16_r128": {
       "file": "generated/bf16_r128.py",
-      "sha256": "4a65c0aa5fa0e03fa753ecafed1aea6aad2c1f7ee1f727fbb51365849411272e"
+      "sha256": "54534aec47531787363c8c1815f1979c29358ed76a54944bc69bf1b562d141a8"
     },
     "bf16_r64": {
       "file": "generated/bf16_r64.py",
-      "sha256": "475a0dc60e4d5b4b06a084cd4246da0805de2ab8c91a27cf09639ce9809982f3"
+      "sha256": "8181e6e6d1a8a5b7d17ab0055068baf741f0b09f20691811511bcd761b840b6b"
     },
     "bf16_partial_r64": {
       "file": "generated/bf16_partial_r64.py",
-      "sha256": "8f655cd581af542990d39351d3a2f9caf0c8059422178a7283837e7450e51d79"
+      "sha256": "9f5b7ba4b6d92400e00824596d7f2ee35bb71d0e567c58bd8cfab3db3890ee0d"
     },
     "bf16_partial_r64_one_kv_head": {
       "file": "generated/bf16_partial_r64_one_kv_head.py",
-      "sha256": "d497f08e511c894f84e526f17497165ee694b0099f3c225d58b0091fc4daaaa4"
+      "sha256": "96171cd01cbd9e0c8a55759c8ad2349694a3ce09a3e2fb956426d96f400ac112"
     },
     "bf16": {
       "file": "generated/bf16.py",
-      "sha256": "99801f68cf9e95a1ab6c2d6ef39b577de315fdebbbea1610834261e297a64dba",
+      "sha256": "fa9eeb317ab21512677fb7aa8ce6693e099f3b36c155b296a66002d253cfca28",
       "compile_case_sha256": "2df828c76d7236c3511d8535797e405e6df82e71a2d6e2ea29a91a00b29193e7"
     },
     "bf16_partial": {
       "file": "generated/bf16_partial.py",
-      "sha256": "2d4024206a260f2d58c209025f2b48d6502bbd94b3100e1a025a0858f6e8f220",
+      "sha256": "f76a77f75a01598fb85868f3d6a1974bad9b782b29b576bcaae953c19c453c84",
       "compile_case_sha256": "436f040ae0bcbfd85e46f5e771d9796003233dee3b436a9d83d8bbe9da4920d6"
     },
     "bf16_partial_one_kv_head": {
       "file": "generated/bf16_partial_one_kv_head.py",
-      "sha256": "23e5dd19079fc7ab761500db0b4bec541854c24ca99e665a4ec796f3d0719737",
+      "sha256": "e9ac087be5b5ce4e7f2216d7cff36378162817c001d3e288f35f88edfb7f9155",
       "compile_case_sha256": "2f48dfb2125da96063a7ee30b52c8ef4bf5bffa6ce5c977310a821e17371ab48"
-    },
-    "bf16_r128_int64_indexing": {
-      "file": "generated/bf16_r128_int64_indexing.py",
-      "sha256": "12b442369cdff6ad0fcc57c930294b41d742a0ac721055651fb9280c8d53494c",
-      "compile_case_sha256": "f87eb6113ed3483fbddd9c8b5d463fa126c06333640f1d28101f4a049558f411"
-    },
-    "bf16_r64_int64_indexing": {
-      "file": "generated/bf16_r64_int64_indexing.py",
-      "sha256": "7e41180cafd7daad53dab54cf0b4427fe4b2d53bc4aef022b2cfe54e28abb313",
-      "compile_case_sha256": "e24dd9b9bf4a18e0cac056318c1ad8732ed7be7287d367877af67d12652d7367"
-    },
-    "bf16_partial_r64_int64_indexing": {
-      "file": "generated/bf16_partial_r64_int64_indexing.py",
-      "sha256": "fa88a40323d6592c413c501bd5b3a553f0b4a3291ae40c96656c74ab485f2faf",
-      "compile_case_sha256": "aa7b54220810868076dccaebeb39cb2724862bfd4aedf453f16d080f4a2a2f21"
-    },
-    "bf16_partial_r64_one_kv_head_int64_indexing": {
-      "file": "generated/bf16_partial_r64_one_kv_head_int64_indexing.py",
-      "sha256": "2a0c0eb5476e810b4ecf03e9eed4ae75af5eafd7c66890d576be1876d715e012"
     }
   },
-  "tune_cases_sha256": "16fbc7beebfc4d2fc3b0f31ab0e17474a0decef7f028ea622324518db66bfec8"
+  "tune_cases_sha256": "364732b115e56a118277ebb6ee7270e0570e576f88fbe971cb6a630b55680367"
 }
