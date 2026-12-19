@@ -32,6 +32,7 @@ asked for.
 | Op | Replaces (`@kernel_override` name) | Backends (default first) |
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/attn_output_gate.py) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
+| [`flux_apply_rope`](torchtitan_kernels/interfaces/flux_apply_rope.py) | `flux_apply_rope` (Flux's `apply_rope`, SherlockNoMad/torchtitan#25) | `inductor_triton`, `native` |
 | [`inkling2_message_combine`](torchtitan_kernels/interfaces/inkling2_message_combine.py) | `inkling2_message_combine` (Inkling 2's `_combine_message`, SherlockNoMad/torchtitan#19) | `inductor_triton`, `native` |
 | [`inkling2_l2_clip`](torchtitan_kernels/interfaces/inkling2_l2_clip.py) | `inkling2_l2_clip` (`inkling2.attention._clip`, SherlockNoMad/torchtitan#11) | `native` |
 | [`inkling2_message_combine`](torchtitan_kernels/interfaces/inkling2_message_combine.py) | `inkling2_message_combine` (Inkling 2's `_combine_message`, SherlockNoMad/torchtitan#19) | `native` |
