@@ -19,7 +19,11 @@ REFERENCE = native_fp32_to_bf16_split
 NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 
 # strict_pointwise makes Inductor round as CUDA eager does.
-INDUCTOR_CONFIG = {"strict_pointwise": True, "triton.prefer_nd_tiling": True}
+INDUCTOR_CONFIG = {
+    "strict_pointwise": True,
+    "triton.prefer_nd_tiling": True,
+    "avoid_32bit_indexing_guards": True,
+}
 
 
 def stack_dim(num_tokens: int, num_features: int) -> int:
@@ -37,19 +41,13 @@ def _case(num_tokens: int, num_features: int, num_pieces: int) -> dict:
 
 
 # num_pieces and dim are compile-time constants: one specialization per pair,
-# every dim symbolic. Int64-indexed copies where a model's tensors reach 2^31
-# elements by 1M tokens, compiled where they do: the LM head's input (rows
-# until T > O, columns after), and Kimi K3's router output ([T, 3 * 896] at
-# 1M tokens; its input stays below). Sizes are the hints Inductor picks launch
-# configs for.
+# every dim symbolic and indexing int64, so each covers every size. Sizes are
+# the hints Inductor picks launch configs for.
 SPECIALIZATIONS = {
     "hi_mid_rows": _case(4096, 50512, 2),
     "hi_mid_columns": _case(32768, 25256, 2),
     "hi_mid_lo_rows": _case(512, 896, 3),
     "hi_mid_lo_columns": _case(4096, 256, 3),
-    "hi_mid_rows_int64_indexing": _case(2**14, 2**17, 2),
-    "hi_mid_columns_int64_indexing": _case(2**17, 2**14, 2),
-    "hi_mid_lo_columns_int64_indexing": _case(2**20, 896, 3),
 }
 
 
