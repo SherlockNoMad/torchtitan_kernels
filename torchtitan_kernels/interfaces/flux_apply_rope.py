@@ -31,6 +31,18 @@ recipe). ``MODEL_DIMS`` lists each recipe's fixed dims, rank-local.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - TRITON: hand-written Triton kernels (``kernels/triton/flux_apply_rope``),
+      one launch forward and one backward, each reading a token's
+      ``freqs_cis`` once for its heads of both tensors. Default: a kernel
+      override calls the op without ``backend=``. Takes contiguous bf16
+      queries and keys of one shape with K = 128 (every Flux flavor) and a
+      contiguous bf16 or fp32 ``freqs_cis`` that takes no gradient; other
+      inputs raise ``ValueError``.
+
+Example:
+    >>> xq_out, xk_out = flux_apply_rope(xq, xk, freqs_cis)
+    >>> ref_q, ref_k = flux_apply_rope(xq, xk, freqs_cis, backend="native")
+    >>> assert torch.equal(xq_out, ref_q)  # TRITON declares is_bitwise
 """
 
 import enum
@@ -38,6 +50,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.flux_apply_rope import (
+    flux_apply_rope as _triton_flux_apply_rope,
+)
 
 # Fixed dims per recipe, rank-local. L is text plus image tokens: a 256-pixel
 # image is 256 latent patches, after 512 T5 tokens (flux-dev) or 256 (the
@@ -54,12 +69,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -106,7 +125,7 @@ def flux_apply_rope(
         xk: The keys, ``[B, L, H, K]``.
         freqs_cis: One rotation matrix per token and channel pair,
             ``[B, L, 1, K / 2, 2, 2]``, float32 or bf16; no gradient.
-        backend: ``"native"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         The rotated queries and keys, contiguous, in the shapes and dtypes of
@@ -119,4 +138,7 @@ def flux_apply_rope(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_flux_apply_rope(xq, xk, freqs_cis)
+    if backend == Backend.NATIVE.value:
+        return native_flux_apply_rope(xq, xk, freqs_cis)
+    _NUMERICS[backend].check()
+    return _triton_flux_apply_rope(xq, xk, freqs_cis)
