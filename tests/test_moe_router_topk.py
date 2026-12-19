@@ -8,11 +8,14 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import OpContract, forward_backward
 from torchtitan_kernels.interfaces import moe_router_topk as op
+
+KERNEL = "torchtitan_kernels.interfaces.moe_router_topk.moe_router_topk"
 
 _DIMS = sorted({tuple(d.items()) for d in op.MODEL_DIMS.values()})
 
@@ -105,6 +108,29 @@ class TestMoeRouterTopk(OpContract, unittest.TestCase):
         from torchtitan.models.common.moe.moe import _topk_experts
 
         return inspect.unwrap(_topk_experts)
+
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's _topk_experts runs the default backend (triton) inside
+        # override_kernels, with the arguments it passes. The reference runs
+        # eager: torch.compile returns the experts in another column order.
+        try:
+            from torchtitan.models.common.moe.moe import _topk_experts
+        except ImportError:
+            self.skipTest("no torchtitan override point")
+        from torchtitan.distributed.kernel_override import override_kernels
+
+        case = self.CASES[0]
+        primals, tangents = self.make_inputs(case)
+        kw = self.scalars(case)
+        triton = op._triton_moe_router_topk
+        with mock.patch.object(op, "_triton_moe_router_topk", wraps=triton) as spy:
+            with override_kernels({"moe_router_topk": KERNEL}):
+                got = forward_backward(_topk_experts, primals, tangents, **kw)
+        spy.assert_called_once()
+        self.assert_bitwise(
+            got,
+            forward_backward(inspect.unwrap(_topk_experts), primals, tangents, **kw),
+        )
 
     def test_column_order(self):
         # torch.topk(sorted=False) on CUDA: ties at the k-th value toward the

@@ -26,13 +26,13 @@ the load-balancing bias.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
     - TRITON: a hand-written Triton kernel (``kernels/triton/moe_router_topk``):
       the bias add and the selection in one pass over the scores, ordering
       values as ATen's CUDA topk does. Bitwise with native on GB300 (sm_103)
       with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or
       GPUs can change native's order. Nothing checks the target at run time.
-      Inputs the kernel doesn't take raise ``ValueError``.
+      Inputs the kernel doesn't take raise ``ValueError``. Default: a kernel
+      override calls the op without ``backend``.
 """
 
 import enum
@@ -90,7 +90,7 @@ class Backend(enum.Enum):
     TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
@@ -134,7 +134,7 @@ def moe_router_topk(
         scores_TE: The router's scores, ``[T, E]`` float32.
         expert_bias_E: The load-balancing bias, ``[E]`` float32, or None.
         top_k: K, the experts per token.
-        backend: ``"native"`` or ``"triton"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         The expert ids, ``[T, K]`` int64, in ``torch.topk(sorted=False)``'s
