@@ -71,11 +71,11 @@ class TestMoeSortRoutesByExpert(OpContract, unittest.TestCase):
         return [rows_TKD, *grads]
 
     def torchtitan_reference(self):
-        from torchtitan.models.common.moe.token_dispatcher import (
-            _sort_routes_by_expert,
-        )
+        from torchtitan.models.common.moe import token_dispatcher
 
-        return inspect.unwrap(_sort_routes_by_expert)
+        if not hasattr(token_dispatcher, "_sort_routes_by_expert"):
+            return None  # torchtitan without the kernel override point
+        return inspect.unwrap(token_dispatcher._sort_routes_by_expert)
 
     def test_gradient_order(self):
         # x_TD's gradient adds a token's K rows in ascending row order from
