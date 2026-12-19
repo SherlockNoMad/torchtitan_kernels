@@ -12,16 +12,17 @@ import unittest
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import moe_weighted_gather_sum as op
 
 # (num_tokens, D, K, dtype of the expert outputs and the output): every
-# model's dims at a few token counts, then fp32 activations (training without
-# bf16 mixed precision) and dims no model uses.
+# model's dims at a few token counts (the triton kernels take 16 routes or
+# more), then fp32 activations (training without bf16 mixed precision) and
+# dims no model uses.
 CASES = [
     (t, d, k, torch.bfloat16)
     for d, k in dict.fromkeys((dims["D"], dims["K"]) for dims in op.MODEL_DIMS.values())
-    for t in (256, 129, 2)
+    for t in (256, 129, 8)
 ] + [(129, 2048, 8, torch.float32), (64, 136, 3, torch.bfloat16)]
 
 
@@ -74,6 +75,36 @@ class TestMoEWeightedGatherSum(OpContract, unittest.TestCase):
 
     def scalars(self, case):
         return {"output_dtype": case[3]}
+
+    def unsupported_inputs(self, backend):
+        primals, _ = self.make_inputs((64, 2048, 8, torch.bfloat16))
+        routed_output_ND, topk_scores_TK, row_of_route_N = primals
+        wide_ND = torch.randn(512, 4096, device="cuda", dtype=torch.bfloat16)
+        return [
+            # Fewer than 16 routes: ATen sums the scores' gradient in another
+            # order.
+            self.make_inputs((2, 2880, 4, torch.bfloat16))[0],
+            # D below 128 (Inkling 2's debug flavors), and not a multiple of 4.
+            self.make_inputs((64, 64, 2, torch.bfloat16))[0],
+            self.make_inputs((64, 130, 2, torch.bfloat16))[0],
+            [routed_output_ND, topk_scores_TK.bfloat16(), row_of_route_N],
+            [routed_output_ND, topk_scores_TK, row_of_route_N.int()],
+            [wide_ND[:, :2048], topk_scores_TK, row_of_route_N],
+            # fp16 expert outputs, and an output dtype that isn't theirs.
+            [routed_output_ND.half(), topk_scores_TK, row_of_route_N],
+        ]
+
+    def test_triton_non_contiguous_grad(self):
+        # The triton backward reads a contiguous copy of the output gradient:
+        # native's bits don't depend on its layout.
+        case = (256, 2048, 8, torch.bfloat16)
+        primals, (grad_TD,) = self.make_inputs(case)
+        grad_TD = grad_TD.t().contiguous().t()
+        kw = self.scalars(case)
+        self.assert_bitwise(
+            forward_backward(self._op, primals, [grad_TD], backend="triton", **kw),
+            forward_backward(type(self).NATIVE, primals, [grad_TD], **kw),
+        )
 
     def torchtitan_reference(self):
         try:
