@@ -39,7 +39,18 @@ fixed dims of each call site of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
+    - TRITON: hand-written Triton kernels (``kernels/triton/inkling2_l2_clip``)
+      that add each row's sums in the order of ATen's row reduction and the
+      scale's gradient over tokens in the order of its column reduction, and
+      round everything else where native's kernels do. Bitwise with native on
+      GB300 (sm_103) with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0;
+      other builds or GPUs can change native's order. Nothing checks the
+      target at run time. Default, so a kernel override (which passes no
+      ``backend``) runs it. Takes a contiguous bf16 or fp32 ``x`` with W =
+      128 or a power of 2 from 4 to 32 (16-byte aligned if fp32 without a
+      scale) and a contiguous bf16 or fp32 ``scale`` or None (every Inkling 2
+      flavor's, debug ones included); raises ``ValueError`` for other
+      inputs.
 """
 
 import enum
@@ -47,6 +58,12 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.inkling2_l2_clip import (
+    inkling2_l2_clip as _triton_inkling2_l2_clip,
+)
+from torchtitan_kernels.kernels.triton.inkling2_l2_clip.kernels import (
+    covers as _triton_covers,
+)
 
 # Fixed dims per model flavor and call site, unsharded (Inkling 2 bans TP and
 # CP; EP doesn't shard attention).
@@ -62,15 +79,20 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 # ATen's row reduction gives each row of 128 or 16 the same lanes at any row
 # count, so a token's rows don't depend on the batch; the scale's gradient sums
 # over tokens.
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -103,7 +125,7 @@ def inkling2_l2_clip(
         x: The rows to clip, ``[T, H, W]``; its dtype is the output's.
         threshold: The largest L2 norm a row keeps.
         scale: Per-head scales, ``[H, W]``, or None.
-        backend: ``"native"``.
+        backend: ``"triton"`` or ``"native"``.
 
     Returns:
         ``y * min(1, threshold / (norm(y) + 1e-6))`` with ``y = x * scale``,
@@ -111,8 +133,25 @@ def inkling2_l2_clip(
         numerics ``get_numerics(backend)`` declares.
 
     Raises:
-        ValueError: An unknown backend.
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_inkling2_l2_clip(x, threshold, scale=scale)
+    if backend == Backend.NATIVE.value:
+        return native_inkling2_l2_clip(x, threshold, scale=scale)
+    _NUMERICS[backend].check()
+    if not _triton_covers(x, scale):
+        raise ValueError(
+            "The triton backend of inkling2_l2_clip takes contiguous CUDA "
+            "tensors: bf16 or fp32 x [T, H, W] with W = 128 or 4, 8, 16, 32 "
+            "(16-byte aligned if fp32 without a scale), and scale None or "
+            f"bf16 or fp32 [H, W]; got x {_describe(x)}, scale "
+            f"{None if scale is None else _describe(scale)}."
+        )
+    return _triton_inkling2_l2_clip(x, threshold, scale)
+
+
+def _describe(t: torch.Tensor) -> str:
+    layout = "contiguous" if t.is_contiguous() else f"strides {t.stride()}"
+    return f"{t.dtype} {list(t.shape)} {layout} on {t.device}"
