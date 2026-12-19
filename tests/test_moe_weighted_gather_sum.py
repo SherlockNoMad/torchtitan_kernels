@@ -9,11 +9,14 @@
 import functools
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
 from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import moe_weighted_gather_sum as op
+
+KERNEL = "torchtitan_kernels.interfaces.moe_weighted_gather_sum.moe_weighted_gather_sum"
 
 # (num_tokens, D, K, dtype of the expert outputs and the output): every
 # model's dims at a few token counts (the triton kernels take 16 routes or
@@ -104,6 +107,45 @@ class TestMoEWeightedGatherSum(OpContract, unittest.TestCase):
         self.assert_bitwise(
             forward_backward(self._op, primals, [grad_TD], backend="triton", **kw),
             forward_backward(type(self).NATIVE, primals, [grad_TD], **kw),
+        )
+
+    def test_triton_saves_no_output(self):
+        # The backward reads only the inputs: the [T, D] output must not stay
+        # alive for it.
+        case = self.CASES[0]
+        primals, _ = self.make_inputs(case)
+        out_TD = self._op(*primals, backend="triton", **self.scalars(case))
+        saved = out_TD.grad_fn.saved_tensors
+        self.assertEqual([t.data_ptr() for t in saved], [p.data_ptr() for p in primals])
+
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's _weighted_gather_sum runs the default backend (triton)
+        # inside override_kernels, with the arguments it passes.
+        if self.torchtitan_reference() is None:
+            self.skipTest("no torchtitan override point")
+        from torchtitan.distributed.kernel_override import override_kernels
+        from torchtitan.models.common.moe.token_dispatcher import _weighted_gather_sum
+
+        case = (256, 2048, 8, torch.bfloat16)
+        primals, tangents = self.make_inputs(case)
+        kw = self.scalars(case)
+        triton = op._triton_moe_weighted_gather_sum
+        with mock.patch.object(
+            op, "_triton_moe_weighted_gather_sum", wraps=triton
+        ) as spy:
+            with override_kernels({"moe_weighted_gather_sum": KERNEL}):
+                got = forward_backward(
+                    _positional(_weighted_gather_sum), primals, tangents, **kw
+                )
+        spy.assert_called_once()
+        self.assert_bitwise(
+            got,
+            forward_backward(
+                _positional(inspect.unwrap(_weighted_gather_sum)),
+                primals,
+                tangents,
+                **kw,
+            ),
         )
 
     def torchtitan_reference(self):
