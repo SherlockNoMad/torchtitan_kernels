@@ -217,7 +217,9 @@ kernels.
   such as matmuls), with 1D or 2D grids, split scans or mix-order reductions.
 - Outputs that don't alias their inputs, and gradients that don't alias the
   backward's inputs, except a gradient that is a tangent itself (`x`'s in
-  `x + f(y)`), which is passed on as eager autograd does.
+  `x + f(y)`), which is passed on as eager autograd does, or a slice of one
+  (an input's gradient in `cat`'s backward, a slice of the output's), which
+  the runtime narrows from the tangent, aliasing it as eager's does.
 - Gradients that are views of one buffer (`cat`'s backward) are rebuilt from
   it at run time, aliasing as eager's do. So are outputs that are views of an
   input (`split`'s), which the autograd function returns, as AOTAutograd does:
