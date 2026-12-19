@@ -40,10 +40,9 @@ specializations:
   (`SPECIALIZATION_MIN_SIZES`);
 - `_few_tokens`, compiled at 4k tokens, below that.
 
-Multimodal positions have only the 64k one. The attention's specializations
-have int64-indexed copies (`_int64_indexing`) for queries spanning 2^31
-elements or more. The
-positions are int64, and the cache is fp32 `[P, 2R]`. The following raise
+Multimodal positions have only the 64k one. Every specialization indexes with
+int64, so each runs any size. The positions are int64, and the cache is fp32
+`[P, 2R]`. The following raise
 `ValueError`:
 - no positions;
 - other dtypes, layouts, rotary widths, or `mrope_section` values;
