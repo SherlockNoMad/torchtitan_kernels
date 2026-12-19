@@ -105,9 +105,11 @@ class TestMoeRouterTopk(OpContract, unittest.TestCase):
         ]
 
     def torchtitan_reference(self):
-        from torchtitan.models.common.moe.moe import _topk_experts
+        from torchtitan.models.common.moe import moe
 
-        return inspect.unwrap(_topk_experts)
+        if not hasattr(moe, "_topk_experts"):
+            return None  # torchtitan without the kernel override point
+        return inspect.unwrap(moe._topk_experts)
 
     def test_override_kernels_routes_to_kernel(self):
         # torchtitan's _topk_experts runs the default backend (triton) inside
