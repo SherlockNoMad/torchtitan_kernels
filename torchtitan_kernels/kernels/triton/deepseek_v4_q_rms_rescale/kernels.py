@@ -159,10 +159,16 @@ def _backward_kernel(
 
 
 def covers(q_THD: torch.Tensor) -> bool:
-    """Whether these kernels take the input: a contiguous bf16 ``[T, H, D]``
-    with T, H >= 1 and D a multiple of 8 from 128 to ``MAX_HEAD_DIM`` (ATen's
-    sum over D is vectorized and doesn't split a row across CTAs)."""
-    if q_THD.dtype != torch.bfloat16 or q_THD.dim() != 3 or not q_THD.is_contiguous():
+    """Whether these kernels take the input: a contiguous bf16 CUDA
+    ``[T, H, D]`` with T, H >= 1 and D a multiple of 8 from 128 to
+    ``MAX_HEAD_DIM`` (ATen's sum over D is vectorized and doesn't split a row
+    across CTAs)."""
+    if (
+        not q_THD.is_cuda
+        or q_THD.dtype != torch.bfloat16
+        or q_THD.dim() != 3
+        or not q_THD.is_contiguous()
+    ):
         return False
     t, h, d = q_THD.shape
     if t * h < 1 or d > MAX_HEAD_DIM:

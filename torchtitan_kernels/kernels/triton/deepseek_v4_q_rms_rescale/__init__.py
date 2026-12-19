@@ -73,7 +73,7 @@ def deepseek_v4_q_rms_rescale(q_THD: torch.Tensor, *, eps: float) -> torch.Tenso
     the kernels don't take (``covers``)."""
     if not covers(q_THD):
         raise ValueError(
-            "triton deepseek_v4_q_rms_rescale takes a contiguous bf16 q [T, H, D] "
+            "triton deepseek_v4_q_rms_rescale takes a contiguous bf16 CUDA q [T, H, D] "
             f"with T, H >= 1 and D a multiple of 8 from 128 to {kernels.MAX_HEAD_DIM}"
         )
     (out_THD,) = _OP(q_THD, eps=eps)

@@ -51,6 +51,7 @@ class TestDeepSeekV4QRmsRescale(OpContract, unittest.TestCase):
         (q_THD,), _ = self.make_inputs(CASES[0])
         return [
             [q_THD.float()],  # fp32
+            [q_THD.cpu()],  # not on CUDA
             [q_THD.transpose(0, 1)],  # not contiguous
             [q_THD[..., :64].contiguous()],  # D below ATen's vectorized sum
             [q_THD[..., :500].contiguous()],  # D not a multiple of 8
