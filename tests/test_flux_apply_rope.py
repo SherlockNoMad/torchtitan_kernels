@@ -31,6 +31,9 @@ CASES = list(
 ) + [(5, 7, 3, 128, torch.bfloat16), (2, 33, 2, 128, torch.float32)]
 
 
+_BF16 = dict(device="cuda", dtype=torch.bfloat16)
+
+
 def _with_signed_zeros(x):
     # Exact zeros of both signs, which a sum's order and its zero-init can
     # turn into the other sign.
@@ -81,17 +84,69 @@ class TestFluxApplyRope(OpContract, unittest.TestCase):
         small_xq, small_xk, small_freqs = self.make_inputs(
             (4, 64, 4, 64, torch.bfloat16)
         )[0]
-        return [
+        unsupported = [
             [xq.half(), xk.half(), freqs_cis],
             [xq, xk, freqs_cis.half()],
             [xq.transpose(1, 2).contiguous().transpose(1, 2), xk, freqs_cis],
             [xq, xk[:, :, :2], freqs_cis],  # xq and xk differ
             # The head dim compiles as Flux's 128.
             [small_xq, small_xk, small_freqs],
-            # Inductor compiles each symbolic size as >= 2.
+        ]
+        if backend == op.Backend.TRITON.value:
+            return unsupported + [
+                [xq[:0], xk[:0], freqs_cis[:0]],  # no tokens
+                # A gradient the kernels would drop.
+                [xq, xk, freqs_cis.detach().requires_grad_(True)],
+            ]
+        # Inductor compiles each symbolic size as >= 2.
+        return unsupported + [
             self.make_inputs((1, 64, 4, 128, torch.bfloat16))[0],
             self.make_inputs((4, 64, 1, 128, torch.bfloat16))[0],
         ]
+
+    def test_triton_bitwise_sweep(self):
+        # What the contract's cases don't hold: B, L or H of 1 (which
+        # inductor_triton doesn't take, so they can't be CASES), each
+        # head-block width (H = 0, 4, 2 and 1 mod 8), inputs and output
+        # gradients from 2^-120 to 2^120 (fp32 denormal products) with signed
+        # zeros, random matrices with signed zeros, all -0 output gradients,
+        # and sliced (non-contiguous) output gradients.
+        def wide(shape):
+            exponent = torch.randint(-120, 121, shape, device="cuda")
+            x = torch.randn(shape, device="cuda") * torch.exp2(exponent.float())
+            return _with_signed_zeros(x.to(torch.bfloat16))
+
+        for num_images, seq_len, num_heads in [
+            (1, 1, 1),
+            (1, 7, 24),
+            (3, 1, 12),
+            (2, 5, 6),
+            (2, 9, 5),
+            (1, 300, 16),
+        ]:
+            shape = (num_images, seq_len, num_heads, 128)
+            for freqs_dtype in (torch.bfloat16, torch.float32):
+                torch.manual_seed(num_heads)
+                xq, xk = wide(shape), wide(shape)
+                freqs_cis = _with_signed_zeros(
+                    torch.randn(num_images, seq_len, 1, 64, 2, 2, device="cuda")
+                ).to(freqs_dtype)
+                primals = [xq.requires_grad_(True), xk.requires_grad_(True), freqs_cis]
+                sliced = torch.randn(
+                    num_images, seq_len, num_heads + 1, 128, device="cuda"
+                ).to(torch.bfloat16)[:, :, :num_heads]
+                for kind, tangents in [
+                    ("wide", [wide(shape), wide(shape)]),
+                    ("-0", [torch.full(shape, -0.0, **_BF16)] * 2),
+                    ("sliced", [sliced, sliced]),
+                ]:
+                    with self.subTest(shape=shape, freqs=freqs_dtype, tangents=kind):
+                        self.assert_bitwise(
+                            forward_backward(
+                                self._op, primals, tangents, backend="triton"
+                            ),
+                            forward_backward(self.NATIVE, primals, tangents),
+                        )
 
     def test_int64_indexing(self):
         # Shapes only: meta tensors. flux-dev at 1M tokens is 2^31 elements
@@ -111,25 +166,21 @@ class TestFluxApplyRope(OpContract, unittest.TestCase):
 
     @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
     def test_override_kernels_routes_to_kernel(self):
-        # torchtitan's apply_rope runs the kernel inside override_kernels and
-        # its own body outside it. Both give the same bits, so count the
-        # region's calls.
+        # torchtitan's apply_rope runs the default backend (triton) inside
+        # override_kernels and its own body outside it, with the same bits.
         if self.torchtitan_reference() is None:
             self.skipTest("no torchtitan reference")
         from torchtitan.distributed.kernel_override import override_kernels
         from torchtitan.models.flux.layers import apply_rope
 
         primals, tangents = self.make_inputs((4, 64, 4, 128, torch.bfloat16))
-        with mock.patch.object(
-            REGION, "specialization", wraps=REGION.specialization
-        ) as specialization:
+        triton = op._triton_flux_apply_rope
+        with mock.patch.object(op, "_triton_flux_apply_rope", wraps=triton) as spy:
             with override_kernels({"flux_apply_rope": KERNEL}):
                 got = forward_backward(apply_rope, primals, tangents)
-            forward_backward(apply_rope, primals, tangents)
-        specialization.assert_called_once()
-        self.assert_bitwise(
-            got, forward_backward(op.flux_apply_rope, primals, tangents)
-        )
+            want = forward_backward(apply_rope, primals, tangents)
+        spy.assert_called_once()
+        self.assert_bitwise(got, want)
 
 
 if __name__ == "__main__":
