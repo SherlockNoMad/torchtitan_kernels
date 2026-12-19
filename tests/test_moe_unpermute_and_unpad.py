@@ -160,6 +160,14 @@ class TestMoeUnpermuteAndUnpad(OpContract, unittest.TestCase):
             {k for k in (2, num_rows // 3, num_rows - 1) if 2 <= k < num_rows}
         )
 
+    def unsupported_inputs(self, backend):
+        (y_PD, perm_P), _ = self.make_inputs(self.CASES[0])
+        return [
+            [y_PD.double(), perm_P],
+            [y_PD.t().contiguous().t(), perm_P],
+            [y_PD, perm_P.long()],
+        ]
+
     def torchtitan_reference(self):
         from torchtitan.models.common.moe.token_dispatcher import _unpermute_and_unpad
 

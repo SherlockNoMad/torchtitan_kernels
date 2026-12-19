@@ -128,6 +128,15 @@ class TestMoePermuteAndPad(OpContract, unittest.TestCase):
         padded_PD, perm_P, _, grad_x_RD = results
         return [padded_PD[_output_row_of_input(perm_P)], grad_x_RD]
 
+    def unsupported_inputs(self, backend):
+        (x_RD, counts_E), _ = self.make_inputs(self.CASES[0])
+        return [
+            [x_RD.double(), counts_E],
+            [x_RD.t().contiguous().t(), counts_E],
+            [x_RD, counts_E.float()],
+            [x_RD, counts_E.cpu()],
+        ]
+
     def torchtitan_reference(self):
         from torchtitan.models.common.moe.token_dispatcher import _permute_and_pad
 
