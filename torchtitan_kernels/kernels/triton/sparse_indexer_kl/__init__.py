@@ -40,7 +40,7 @@ def _backward(
     mass_weighted: bool,
 ) -> list[torch.Tensor]:
     """``logits_TK``'s gradient."""
-    _, max_T, log_sum_T = results
+    max_T, log_sum_T = results
     return [
         kernels.backward(
             tangents[0], *primals, max_T, log_sum_T, mass_weighted=mass_weighted
@@ -65,6 +65,7 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(None, None, 0, None),
+    saved_results=(1, 2),  # not the loss
 )
 
 

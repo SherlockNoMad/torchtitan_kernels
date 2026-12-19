@@ -12,10 +12,11 @@ gradients of `a` and `b` and sums two fp32 `[T, H]` products over T for
 CTAs' sums one after another. These kernels compute the same values in fewer
 passes:
 
-- Forward: one pointwise pass writes `g` (fp32) and `beta`, which the custom
-  op saves with the inputs for the backward. From 2^22 elements on, where the
-  math bounds it, a tile kernel computes `exp(A_log)` once per column a
-  thread holds rather than per element; smaller inputs run a flat kernel.
+- Forward: one pointwise pass writes `g` (fp32) and `beta`. The custom op
+  saves `beta` with `a`, `A_log` and `dt_bias` for the backward. From 2^22
+  elements on, where the math bounds it, a tile kernel computes `exp(A_log)`
+  once per column a thread holds rather than per element; smaller inputs run
+  a flat kernel.
 - Backward, one pass (many tokens): one program per CTA of ATen's column
   reduction computes its rows' `grad_a` and `grad_b` and sums their two
   products as that CTA would.
