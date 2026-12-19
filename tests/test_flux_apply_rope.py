@@ -8,14 +8,15 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, HAS_TORCHTITAN, OpContract
 from torchtitan_kernels.interfaces import flux_apply_rope as op
+from torchtitan_kernels.kernels.inductor_triton.flux_apply_rope import recipe, REGION
 
-_THETA = 10_000
-
+KERNEL = "torchtitan_kernels.interfaces.flux_apply_rope.flux_apply_rope"
 
 # (num_images, seq_len, num_heads, head_dim, freqs_cis dtype): every recipe's
 # dims (bf16 freqs, as FSDP casts them) at a few image counts, the same with
@@ -27,30 +28,7 @@ CASES = list(
         for b, seq_len in ((4, dims["L"]), (3, 129), (2, 2))
         for dtype in (torch.bfloat16, torch.float32)
     )
-) + [(5, 7, 3, 32, torch.bfloat16), (2, 33, 1, 64, torch.float32)]
-
-
-def _flux_freqs_cis(num_images, seq_len, head_dim, dtype):
-    """``EmbedND``'s ``[B, L, 1, K / 2, 2, 2]`` rotations of Flux's position
-    ids: text tokens at (0, 0, 0) (identity matrices, with a -0.0), then image
-    patches at (0, row, column) of a 16-wide grid. Flux's axes split K = 128
-    as (16, 56, 56); other K split in the same proportions."""
-    num_text = seq_len // 2
-    index_I = torch.arange(seq_len - num_text, device="cuda")
-    image_I3 = torch.stack(
-        [torch.zeros_like(index_I), index_I // 16, index_I % 16], dim=-1
-    )
-    ids_L3 = torch.cat([image_I3.new_zeros(num_text, 3), image_I3]).float()
-    ids_BL3 = ids_L3.expand(num_images, seq_len, 3)
-    axes_dim = (head_dim // 8, 7 * head_dim // 16, 7 * head_dim // 16)
-    rotations = []
-    for axis, dim in enumerate(axes_dim):
-        # torchtitan's rope(): cos, -sin, sin, cos of position * omega.
-        scale = torch.arange(0, dim, 2, dtype=torch.float32, device="cuda") / dim
-        angles_BLF = ids_BL3[..., axis, None] * (1.0 / (_THETA**scale))
-        cos, sin = torch.cos(angles_BLF), torch.sin(angles_BLF)
-        rotations.append(torch.stack([cos, -sin, sin, cos], -1).unflatten(-1, (2, 2)))
-    return torch.cat(rotations, dim=-3).unsqueeze(2).to(dtype)
+) + [(5, 7, 3, 128, torch.bfloat16), (2, 33, 2, 128, torch.float32)]
 
 
 def _with_signed_zeros(x):
@@ -66,7 +44,10 @@ class TestFluxApplyRope(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_flux_apply_rope)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
+    # The kernel computes as eager does; default torch.compile doesn't.
+    COMPILE_OPTIONS = {"strict_pointwise": True}
 
     def model_case(self, model, dims, num_tokens):
         # A recipe varies the images per microbatch; each has L tokens.
@@ -81,7 +62,7 @@ class TestFluxApplyRope(OpContract, unittest.TestCase):
         # Contiguous, as Flux's QKNorm (and the double blocks' text-image
         # concat) writes the queries and keys.
         xq, xk = (_with_signed_zeros(torch.randn(shape, **kw)) for _ in range(2))
-        freqs_cis = _flux_freqs_cis(num_images, seq_len, head_dim, freqs_dtype)
+        freqs_cis = recipe.flux_freqs_cis(num_images, seq_len, head_dim, freqs_dtype)
         tangents = [_with_signed_zeros(torch.randn(shape, **kw)) for _ in range(2)]
         return [xq.requires_grad_(True), xk.requires_grad_(True), freqs_cis], tangents
 
@@ -94,6 +75,61 @@ class TestFluxApplyRope(OpContract, unittest.TestCase):
         except ImportError:
             return None
         return inspect.unwrap(apply_rope)
+
+    def unsupported_inputs(self, backend):
+        (xq, xk, freqs_cis), _ = self.make_inputs((4, 64, 4, 128, torch.bfloat16))
+        small_xq, small_xk, small_freqs = self.make_inputs(
+            (4, 64, 4, 64, torch.bfloat16)
+        )[0]
+        return [
+            [xq.half(), xk.half(), freqs_cis],
+            [xq, xk, freqs_cis.half()],
+            [xq.transpose(1, 2).contiguous().transpose(1, 2), xk, freqs_cis],
+            [xq, xk[:, :, :2], freqs_cis],  # xq and xk differ
+            # The head dim compiles as Flux's 128.
+            [small_xq, small_xk, small_freqs],
+            # Inductor compiles each symbolic size as >= 2.
+            self.make_inputs((1, 64, 4, 128, torch.bfloat16))[0],
+            self.make_inputs((4, 64, 1, 128, torch.bfloat16))[0],
+        ]
+
+    def test_int64_indexing(self):
+        # Shapes only: meta tensors. flux-dev at 1M tokens is 2^31 elements
+        # and more per input; each specialization indexes with int64 and runs
+        # them.
+        num_images, seq_len, num_heads = 2**20 // 768 + 1, 768, 24
+        kw = dict(device="meta", dtype=torch.bfloat16)
+        xq = torch.empty(num_images, seq_len, num_heads, 128, **kw)
+        for dtype, name in [
+            (torch.bfloat16, "bf16"),
+            (torch.float32, "bf16_fp32_freqs"),
+        ]:
+            freqs_cis = torch.empty(
+                num_images, seq_len, 64, 2, 2, device="meta", dtype=dtype
+            ).unsqueeze(2)
+            self.assertEqual(REGION.specialization([xq, xq, freqs_cis]), name)
+
+    @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's apply_rope runs the kernel inside override_kernels and
+        # its own body outside it. Both give the same bits, so count the
+        # region's calls.
+        if self.torchtitan_reference() is None:
+            self.skipTest("no torchtitan reference")
+        from torchtitan.distributed.kernel_override import override_kernels
+        from torchtitan.models.flux.layers import apply_rope
+
+        primals, tangents = self.make_inputs((4, 64, 4, 128, torch.bfloat16))
+        with mock.patch.object(
+            REGION, "specialization", wraps=REGION.specialization
+        ) as specialization:
+            with override_kernels({"flux_apply_rope": KERNEL}):
+                got = forward_backward(apply_rope, primals, tangents)
+            forward_backward(apply_rope, primals, tangents)
+        specialization.assert_called_once()
+        self.assert_bitwise(
+            got, forward_backward(op.flux_apply_rope, primals, tangents)
+        )
 
 
 if __name__ == "__main__":
