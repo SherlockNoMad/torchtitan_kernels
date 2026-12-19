@@ -39,6 +39,10 @@ from torchtitan_kernels.kernels.custom_ops import define_op, plain_eager
 # One namespace per backend, so two backends can each implement an op.
 _OP_NAMESPACE = "torchtitan_kernels_triton"
 
+# A primal's gradient: an index into the backward's grads, a tangent or a
+# slice of one, or None (TritonOp's ``grads``).
+_Grad = int | tuple[str, int] | tuple[str, int, int, int] | None
+
 
 class _TritonOpFunction(torch.autograd.Function):
     @staticmethod
@@ -80,13 +84,21 @@ class _TritonOpFunction(torch.autograd.Function):
         )
         grads = backward(primals, results, tangents, **ctx.scalars)
 
-        def grad(g: int | tuple[str, int] | None) -> torch.Tensor | None:
+        def grad(primal: torch.Tensor, g: _Grad) -> torch.Tensor | None:
             if g is None:
                 return None
-            # ("tangent", i): the backward's tangent i, passed on as eager's is.
-            return tangents[g[1]] if isinstance(g, tuple) else grads[g]
+            if not isinstance(g, tuple):
+                return grads[g]
+            # ("tangent", i): the backward's tangent i, passed on as eager's is;
+            # ("tangent", i, dim, start): the primal's slice of it, a view of
+            # it as eager's cat backward gives.
+            tangent = tangents[g[1]]
+            if len(g) == 2:
+                return tangent
+            _, _, dim, start = g
+            return tangent.narrow(dim, start, primal.shape[dim])
 
-        return (None, None, *(grad(g) for g in op.grads))
+        return (None, None, *(grad(p, g) for p, g in zip(primals, op.grads)))
 
 
 class TritonOp:
@@ -105,14 +117,18 @@ class TritonOp:
             ``("tangent", i)`` if its gradient is tangent ``i`` itself (``i``
             indexes the backward's tangents; ``x``'s in ``x + f(y)``, passed
             on without a copy, as eager autograd does, since a custom op
-            can't return its input), or None if it takes none. Two primals
-            can share one gradient tensor (``a`` and ``b`` in ``a + b``), as
-            eager autograd passes them.
+            can't return its input), ``("tangent", i, dim, start)`` if it is
+            ``tangent_i.narrow(dim, start, primal.shape[dim])`` (``a``'s in
+            ``cat((a, f(b)), dim)``, a view of the tangent, as eager's cat
+            backward gives), or None if it takes none. Two primals can share
+            one gradient tensor (``a`` and ``b`` in ``a + b``), as eager
+            autograd passes them.
 
     Raises:
         ValueError: ``tangents`` that aren't distinct output indices, or a
-            ``grads`` entry that is a tuple but not ``("tangent", i)`` with
-            ``i`` a tangent's index.
+            ``grads`` entry that is a tuple but not ``("tangent", i)`` or
+            ``("tangent", i, dim, start)`` with ``i`` a tangent's index and
+            ``dim``, ``start`` ints.
     """
 
     def __init__(
@@ -124,7 +140,7 @@ class TritonOp:
         backward: Callable,
         backward_fake: Callable,
         num_outputs: int,
-        grads: Sequence[int | tuple[str, int] | None],
+        grads: Sequence[_Grad],
         tangents: Sequence[int] | None = None,
     ) -> None:
         # Checked before the custom ops are defined, so a bad op defines none.
@@ -138,14 +154,15 @@ class TritonOp:
             )
         for g in grads:
             if isinstance(g, tuple) and not (
-                len(g) == 2
+                len(g) in (2, 4)
                 and g[0] == "tangent"
-                and type(g[1]) is int
+                and all(type(v) is int for v in g[1:])
                 and 0 <= g[1] < len(self.tangents)
             ):
                 raise ValueError(
-                    f"{name}: grads entry {g!r} is not ('tangent', i) with i a "
-                    f"tangent's index (0 to {len(self.tangents) - 1})"
+                    f"{name}: grads entry {g!r} is not ('tangent', i) or "
+                    f"('tangent', i, dim, start) with i a tangent's index (0 to "
+                    f"{len(self.tangents) - 1}) and dim, start ints"
                 )
         self.forward_op = define_op(
             _OP_NAMESPACE, f"{name}_forward", forward, forward_fake
