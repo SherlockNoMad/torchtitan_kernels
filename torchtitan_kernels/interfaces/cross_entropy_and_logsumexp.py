@@ -14,7 +14,8 @@ Copies torchtitan's ``loss`` local_compile region
 (``torchtitan.components.loss.cross_entropy_and_logsumexp``) at TP 1.
 ``CrossEntropyLoss`` runs it instead of ``cross_entropy_loss`` when z-loss is
 on (``z_loss_weight``), which any language model flavor can enable; the z-loss
-is ``sum(lse_T ** 2)``.
+is ``sum(lse_T ** 2)``. At TP > 1 torchtitan computes it vocab-parallel over
+each rank's vocab shard instead; a shard raises here, on every backend.
 
 Dims: T tokens (dynamic), V vocabulary size. ``MODEL_DIMS`` lists one flavor
 per distinct production vocabulary size.
@@ -28,8 +29,8 @@ Backends:
       GB300 (sm_103, 152 SMs) with torch 2.17.0.dev20261215+cu132 and Triton
       3.9.0; other builds or GPUs can change native's order, and how native
       splits logsumexp's sum depends on the SM count and threads per SM.
-      Nothing checks the target at run time. Inputs the kernels don't take
-      (V outside [16384, 262144], fp16 logits) run native.
+      Nothing checks the target at run time. Inputs the kernels don't take (V
+      outside [16384, 262144], fp16 logits) raise ``ValueError``.
 """
 
 import enum
@@ -38,7 +39,6 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.triton.cross_entropy_and_logsumexp import (
-    covers as _triton_covers,
     cross_entropy_and_logsumexp as _triton_cross_entropy_and_logsumexp,
 )
 
@@ -112,14 +112,18 @@ def cross_entropy_and_logsumexp(
     pred_TV: torch.Tensor,
     labels_T: torch.Tensor,
     *,
+    global_vocab_size: int | None = None,
     backend: str = _DEFAULT_BACKEND,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Summed cross-entropy and per-token logsumexp of the fp32-upcast logits.
 
     Args:
         pred_TV: The logits, ``[T, V]`` (bf16, or fp32 for models whose LM head
-            returns fp32).
+            returns fp32), over the whole vocabulary.
         labels_T: The target ids, ``[T]`` int64; ``IGNORE_INDEX`` skips a token.
+        global_vocab_size: The vocabulary size torchtitan passes, V or None.
+            Another value means ``pred_TV`` is a TP rank's vocab shard, which
+            no backend supports.
         backend: ``"native"`` or ``"triton"``.
 
     Returns:
@@ -130,17 +134,20 @@ def cross_entropy_and_logsumexp(
 
     Raises:
         ValueError: An unknown backend, a mode the backend doesn't support
-            (deterministic, batch invariant), or inputs it doesn't support.
+            (deterministic, batch invariant), inputs it doesn't support, or a
+            vocab shard.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
+    if global_vocab_size not in (None, pred_TV.shape[-1]):
+        raise ValueError(
+            "vocab-parallel cross-entropy isn't supported: pred_TV's V = "
+            f"{pred_TV.shape[-1]} is not global_vocab_size = {global_vocab_size} "
+            "(a TP > 1 vocab shard)"
+        )
     if backend == Backend.NATIVE.value:
         return native_cross_entropy_and_logsumexp(pred_TV, labels_T)
     _NUMERICS[backend].check()
-    if not _triton_covers(pred_TV, labels_T):
-        # Inputs the kernels don't take (no model's): native, which is
-        # bitwise with itself.
-        return native_cross_entropy_and_logsumexp(pred_TV, labels_T)
     return _triton_cross_entropy_and_logsumexp(
         pred_TV, labels_T, ignore_index=IGNORE_INDEX
     )

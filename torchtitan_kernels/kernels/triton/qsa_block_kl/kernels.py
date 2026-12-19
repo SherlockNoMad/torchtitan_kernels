@@ -384,8 +384,8 @@ def _backward_kernel(SCORES, TEACHER, STATS, GRAD, GRAD_SCORES, B: tl.constexpr)
 
 
 def covers(scores_QB, teacher_QB) -> bool:
-    """Whether these kernels take the inputs: contiguous fp32 scores and
-    teacher, both [Q, B] with Q >= 1 and B in NUM_BLOCKS."""
+    """Contiguous fp32 ``scores_QB`` and ``teacher_QB`` [Q, B] with Q >= 1 and B
+    256, 512 or 1024."""
     return (
         scores_QB.dim() == 2
         and teacher_QB.shape == scores_QB.shape

@@ -24,9 +24,9 @@ Backends:
       reductions, and the weight gradient's sum over rows, in ATen's order.
       Bitwise with native on GB300 (sm_103) with torch
       2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
-      change native's order. Nothing checks the target at run time. Inputs
-      the kernels don't take (fewer than 16 rows, other dtypes, layouts or
-      D) run native.
+      change native's order. Nothing checks the target at run time. Inputs the
+      kernels don't take (fewer than 16 rows, other dtypes, layouts or D) raise
+      ``ValueError``.
 """
 
 import enum
@@ -36,7 +36,6 @@ import torch
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.interfaces.offset_rmsnorm import native_offset_rmsnorm
 from torchtitan_kernels.kernels.triton.residual_sum_and_offset_rmsnorm import (
-    covers as _triton_covers,
     residual_sum_and_offset_rmsnorm as _triton_residual_sum_and_offset_rmsnorm,
 )
 
@@ -130,12 +129,6 @@ def residual_sum_and_offset_rmsnorm(
             residual_TD, delta_TD, weight_D, eps=eps
         )
     _NUMERICS[backend].check()
-    if not _triton_covers(residual_TD, delta_TD, weight_D):
-        # Inputs the kernels don't take (no model's at 16 tokens or more):
-        # native, which is bitwise with itself.
-        return native_residual_sum_and_offset_rmsnorm(
-            residual_TD, delta_TD, weight_D, eps=eps
-        )
     return _triton_residual_sum_and_offset_rmsnorm(
         residual_TD, delta_TD, weight_D, eps=eps
     )

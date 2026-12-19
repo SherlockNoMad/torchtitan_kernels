@@ -28,8 +28,8 @@ Backends:
       tokens in the order of ATen's reductions and divide as ATen does.
       Bitwise with native on GB300 (sm_103) with torch
       2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
-      change native's order. Nothing checks the target at run time. Inputs
-      the kernels don't take run native.
+      change native's order. Nothing checks the target at run time. Inputs the
+      kernels don't take raise ``ValueError``.
 """
 
 import enum
@@ -38,7 +38,6 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.triton.microbatch_load_balance_local_stats import (
-    covers as _triton_covers,
     microbatch_load_balance_local_stats as _triton_microbatch_load_balance_local_stats,
 )
 
@@ -120,11 +119,6 @@ def microbatch_load_balance_local_stats(
             scores_TE, routing_map_TE, padding_mask_T
         )
     _NUMERICS[backend].check()
-    if not _triton_covers(scores_TE, routing_map_TE, padding_mask_T):
-        # Inputs the kernels don't take: native, which is bitwise with itself.
-        return native_microbatch_load_balance_local_stats(
-            scores_TE, routing_map_TE, padding_mask_T
-        )
     return _triton_microbatch_load_balance_local_stats(
         scores_TE, routing_map_TE, padding_mask_T
     )

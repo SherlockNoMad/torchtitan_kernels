@@ -257,9 +257,8 @@ def _weight_grad(grad_TC, x_TC, rstd_R, d: int, dtype: torch.dtype) -> torch.Ten
 
 
 def covers(x_TC: torch.Tensor, weight_C: torch.Tensor, group_size: int) -> bool:
-    """Whether these kernels take the inputs: contiguous bf16 ``x_TC``
-    [T, C] with T >= 1 and ``weight_C`` [C], C a multiple of ``group_size``,
-    and ``group_size`` a multiple of 4 below 12288."""
+    """Contiguous bf16 ``x_TC`` [T, C] with T >= 1 and ``weight_C`` [C], C a multiple
+    of ``group_size``, and ``group_size`` a multiple of 4 below 12288."""
     return (
         x_TC.dtype == torch.bfloat16
         and weight_C.dtype == torch.bfloat16

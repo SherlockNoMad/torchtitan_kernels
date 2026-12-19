@@ -13,7 +13,7 @@ import torch
 
 from torchtitan_kernels.kernels.triton.ple_gate import kernels
 from torchtitan_kernels.kernels.triton.ple_gate.kernels import covers
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 
 
 def _forward(primals: list[torch.Tensor], eps: float) -> list[torch.Tensor]:
@@ -88,11 +88,6 @@ def ple_gate(
         norm_query_weight_C,
         norm_conv_weight_C,
     )
-    if not covers(*primals):
-        raise ValueError(
-            "triton ple_gate takes contiguous bf16 key and x [T, C] with T >= 1, "
-            "value [T, D] and weights [C], where C = S * D with S <= 4 and D a "
-            "multiple of 8 from 128 below 12288"
-        )
+    require_covered("ple_gate", covers, *primals)
     gated_TC, out_TC = _OP(*primals, eps=eps)
     return gated_TC, out_TC

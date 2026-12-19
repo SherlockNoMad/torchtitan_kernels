@@ -13,7 +13,7 @@ import torch
 
 from torchtitan_kernels.kernels.triton.attention_residual import kernels
 from torchtitan_kernels.kernels.triton.attention_residual.kernels import covers
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 
 
 def _split(primals: list[torch.Tensor], has_partial: bool):
@@ -97,14 +97,14 @@ def attention_residual(
 ) -> torch.Tensor:
     """``sum_N softmax_N(rms_norm(v_TND) . (g_D * w_D)) * v_TND``; raises
     ``ValueError`` for inputs the kernels don't take (``covers``)."""
-    if not covers(
-        partial_block_TD, block_residual_TND, projection_weight_1D, norm_weight_D
-    ):
-        raise ValueError(
-            "triton attention_residual takes bf16 values with 1 to "
-            f"{kernels.MAX_ENTRIES} entries and D a multiple of 4 (see "
-            "kernels.covers), and bf16 or fp32 weights [1, D] and [D]"
-        )
+    require_covered(
+        "attention_residual",
+        covers,
+        partial_block_TD,
+        block_residual_TND,
+        projection_weight_1D,
+        norm_weight_D,
+    )
     if partial_block_TD is None:
         (out_TD,) = _BLOCK_OP(
             block_residual_TND, projection_weight_1D, norm_weight_D, eps=eps

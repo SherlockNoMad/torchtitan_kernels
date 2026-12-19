@@ -543,14 +543,15 @@ COLUMN_SUM_BLOCK = (512, 4)
 def covers(
     partial_block_TD, block_residual_TND, projection_weight_1D, norm_weight_D
 ) -> bool:
-    """Whether these kernels take the inputs: bf16 values (a block residual
-    [T, N, D] with T >= 1 and, if given, a partial block [T, D]) with 1 to
-    MAX_ENTRIES entries in all, each with its last dim contiguous, D a
-    multiple of 4 small enough that ATen keeps a row in one warp, and bf16 or
-    fp32 weights [1, D] and [D]. Without a partial block, native reduces the
-    block residual in its own layout, so it must be contiguous (native's bits
-    for other layouts aren't checked); with one, native's concatenation is
-    contiguous whatever the inputs' layouts."""
+    """A bf16 ``block_residual_TND`` [T, N, D] with T >= 1 and, if given, a bf16
+    ``partial_block_TD`` [T, D], both with unit stride over D (the block residual
+    contiguous if there is no partial block), with 1 to 32 entries in all, D a
+    multiple of 4 small enough that ATen keeps a row in one warp, and bf16 or fp32
+    ``projection_weight_1D`` [1, D] and ``norm_weight_D`` [D].
+
+    Without a partial block, native reduces the block residual in its own layout,
+    so it must be contiguous (native's bits for other layouts aren't checked);
+    with one, native's concatenation is contiguous whatever the inputs' layouts."""
     if block_residual_TND.dtype != torch.bfloat16 or block_residual_TND.dim() != 3:
         return False
     num_tokens, num_entries, dim = block_residual_TND.shape

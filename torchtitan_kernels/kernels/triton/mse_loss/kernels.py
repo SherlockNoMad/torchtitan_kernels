@@ -83,9 +83,10 @@ def _backward_kernel(GRAD, PRED, LABELS, GRAD_PRED, N, BLOCK: tl.constexpr):
 
 
 def covers(pred_BLC, labels_BLC) -> bool:
-    """Whether these kernels take the inputs: contiguous bf16 ``pred_BLC``
-    and ``labels_BLC`` of one shape, with N elements a multiple of 4 from
-    2048 to 2^29 (ATen's order for N >= 2048 in 32-bit indexing)."""
+    """Contiguous bf16 ``pred_BLC`` and ``labels_BLC`` of one shape, with N elements
+    a multiple of 4 from 2048 to 2^29.
+
+    The kernels add in ATen's order for N >= 2048 in 32-bit indexing."""
     n = pred_BLC.numel()
     return (
         pred_BLC.dtype == torch.bfloat16

@@ -11,7 +11,6 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
-from unittest import mock
 
 import torch
 
@@ -63,22 +62,53 @@ class TestCrossEntropyLoss(OpContract, unittest.TestCase):
         # The summed loss is divided by the step's token count.
         return [pred_TV, labels_T], [torch.rand((), device="cuda") / num_tokens]
 
-    def test_triton_falls_back_to_native(self):
-        # The model shapes run the kernels; inputs they don't take (V < 16384,
-        # fp16 logits) run native, through the triton backend too.
-        native = op.native_cross_entropy_loss
-        for case, uses_native in [
-            (CASES[0], False),
-            ((129, {"V": 8192}, torch.bfloat16), True),
-            ((129, {"V": 32000}, torch.float16), True),
-        ]:
-            primals, tangents = self.make_inputs(case)
-            with self.subTest(case=case), mock.patch.object(
-                op, "native_cross_entropy_loss", wraps=native
-            ) as spy:
-                got = forward_backward(self._op, primals, tangents, backend="triton")
-                self.assertEqual(spy.called, uses_native)
-                self.assert_bitwise(got, forward_backward(native, primals, tangents))
+    def unsupported_inputs(self, backend):
+        # V < 16384, fp16 logits: the triton kernels don't take them.
+        cases = [(129, {"V": 8192}, torch.bfloat16), (129, {"V": 32000}, torch.float16)]
+        return [self.make_inputs(case)[0] for case in cases]
+
+    def test_vocab_shard_raises(self):
+        # At TP > 1 torchtitan passes this rank's vocab shard and the full
+        # vocabulary size; no backend computes vocab-parallel cross-entropy.
+        (pred_TV, labels_T), _ = self.make_inputs(CASES[0])
+        vocab_size = pred_TV.shape[-1]
+        for backend in [b.value for b in op.Backend]:
+            with self.subTest(backend=backend):
+                self._op(
+                    pred_TV, labels_T, global_vocab_size=vocab_size, backend=backend
+                )
+                with self.assertRaisesRegex(ValueError, "vocab-parallel"):
+                    self._op(
+                        pred_TV,
+                        labels_T,
+                        global_vocab_size=8 * vocab_size,
+                        backend=backend,
+                    )
+
+    def test_reduction(self):
+        # "none" (native only) gives each token's loss, as torchtitan's TP-1
+        # path does; other reductions raise on every backend, as in torchtitan.
+        primals, _ = self.make_inputs(CASES[0])
+        tangents = [torch.randn(primals[0].shape[0], device="cuda")]
+
+        def per_token(pred_TV, labels_T):
+            return torch.nn.functional.cross_entropy(
+                pred_TV.float(),
+                labels_T,
+                reduction="none",
+                ignore_index=op.IGNORE_INDEX,
+            )
+
+        self.assert_bitwise(
+            forward_backward(self._op, primals, tangents, reduction="none"),
+            forward_backward(per_token, primals, tangents),
+        )
+        with self.assertRaisesRegex(ValueError, 'reduction="sum" only'):
+            self._op(*primals, reduction="none", backend="triton")
+        for backend in [b.value for b in op.Backend]:
+            with self.subTest(backend=backend):
+                with self.assertRaisesRegex(ValueError, "Unsupported"):
+                    self._op(*primals, reduction="mean", backend=backend)
 
     def test_nonfinite_rows(self):
         # Rows with +inf, -inf or NaN logits (one each, then all three), and

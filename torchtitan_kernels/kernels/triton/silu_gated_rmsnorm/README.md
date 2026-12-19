@@ -48,8 +48,8 @@ contiguous or token-minor (storage `[H, V, T]`, as the packed GatedDeltaNet
 kernel returns it). The forward reads a token-minor `x_THV` in place (a
 program takes a block of tokens of one head); the backward starts with one
 transposing copy of it. A non-contiguous gate is copied to contiguous. `eps`
-is a runtime argument. `kernels.covers` checks these; the interface runs
-native on other inputs, which is bitwise with itself.
+is a runtime argument. `kernels.covers` checks these; other inputs raise
+`ValueError`.
 
 ## Numerics
 

@@ -18,7 +18,7 @@ from torchtitan_kernels.kernels.triton.microbatch_load_balance_local_stats impor
 from torchtitan_kernels.kernels.triton.microbatch_load_balance_local_stats.kernels import (
     covers,
 )
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 
 
 def _forward(primals: list[torch.Tensor]) -> list[torch.Tensor]:
@@ -91,13 +91,13 @@ def microbatch_load_balance_local_stats(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """``(counts_E, prob_sums_E)``; raises ``ValueError`` for inputs the
     kernels don't take (``covers``)."""
-    if not covers(scores_TE, routing_map_TE, padding_mask_T):
-        raise ValueError(
-            "triton microbatch_load_balance_local_stats takes contiguous, 16-byte "
-            "aligned fp32 scores [T, E] with T >= 1 and E in "
-            f"{kernels.EXPERTS}, a contiguous bool routing map [T, E] and a "
-            "contiguous bool padding mask [T] or None"
-        )
+    require_covered(
+        "microbatch_load_balance_local_stats",
+        covers,
+        scores_TE,
+        routing_map_TE,
+        padding_mask_T,
+    )
     if padding_mask_T is None:
         return _OPS[False](scores_TE, routing_map_TE)
     return _OPS[True](scores_TE, routing_map_TE, padding_mask_T)

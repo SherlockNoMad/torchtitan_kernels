@@ -39,8 +39,8 @@ multiple of 8 up to 16384, and `x_TD` 16-byte aligned (native's RMSNorm takes
 another path otherwise). T = 0 happens in `routed_experts.output_postprocess`
 when a rank's routed experts receive no tokens: the outputs are empty and the
 weight gradient, a sum over no rows, is +0, as native's. `gain_center` and
-`eps` are runtime arguments. `kernels.covers` checks these; the interface runs native on other inputs,
-which is bitwise with itself.
+`eps` are runtime arguments. `kernels.covers` checks these; other inputs
+raise `ValueError`.
 
 ## Numerics
 

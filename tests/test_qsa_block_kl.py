@@ -8,7 +8,6 @@
 
 import inspect
 import unittest
-from unittest import mock
 
 import torch
 
@@ -54,25 +53,18 @@ class TestQsaBlockKl(OpContract, unittest.TestCase):
         grad_loss = torch.rand((), device="cuda") / num_tokens
         return [scores_QB, teacher_QB], [grad_loss]
 
-    def test_triton_falls_back_to_native(self):
-        # The model shapes run the kernels; inputs they don't take (a
-        # microbatch's smaller B) run native, through the triton backend too.
-        native = op.native_qsa_block_kl
-        for case, uses_native in [
-            (CASES[0], False),
-            # The fewest slots whose sum takes more than 1024 CTAs (1025): the
-            # last CTA's threads each add three CTAs' sums.
-            ((262160, {"B": 512}), False),
-            ((129, {"B": 384}), True),
-            ((129, {"B": 100}), True),
-        ]:
-            primals, tangents = self.make_inputs(case)
-            with self.subTest(case=case), mock.patch.object(
-                op, "native_qsa_block_kl", wraps=native
-            ) as spy:
-                got = forward_backward(self._op, primals, tangents, backend="triton")
-                self.assertEqual(spy.called, uses_native)
-                self.assert_bitwise(got, forward_backward(native, primals, tangents))
+    def unsupported_inputs(self, backend):
+        # B the triton kernels don't take, such as a microbatch's smaller B.
+        return [self.make_inputs((129, {"B": b}))[0] for b in (384, 100)]
+
+    def test_triton_edge_inputs(self):
+        # The fewest slots whose sum takes more than 1024 CTAs (1025): the
+        # last CTA's threads each add three CTAs' sums.
+        primals, tangents = self.make_inputs((262160, {"B": 512}))
+        self.assert_bitwise(
+            forward_backward(self._op, primals, tangents, backend="triton"),
+            forward_backward(op.native_qsa_block_kl, primals, tangents),
+        )
 
     def test_nonfinite_rows(self):
         # Rows with +inf or NaN scores (one each, then both with a -inf

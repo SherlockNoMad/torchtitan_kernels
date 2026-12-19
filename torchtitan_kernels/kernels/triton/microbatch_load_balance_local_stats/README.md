@@ -57,8 +57,8 @@ Contiguous fp32 `scores_TE` `[T, E]` with T >= 1, E one of the models' (64,
 160, 256) and a storage offset that is a multiple of 4 elements (16 bytes:
 native's vector loads shift at other offsets). A contiguous bool
 `routing_map_TE` of the same shape, and a contiguous bool `padding_mask_T`
-`[T]` or None. `kernels.covers` checks these; the interface runs native on
-other inputs, which is bitwise with itself.
+`[T]` or None. `kernels.covers` checks these; other inputs raise
+`ValueError`.
 
 ## Numerics
 

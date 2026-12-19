@@ -23,12 +23,16 @@ An op's test case subclasses ``OpContract`` and ``unittest.TestCase`` and sets:
   keyword, such as an epsilon; passed to ``OP``, ``NATIVE``, ``REGION`` and
   the torchtitan reference), ``torchtitan_reference()`` (the torchtitan function the native
   reference copies, or None if torchtitan isn't installed), and
-  ``unsupported_inputs(backend)`` (primals that backend must reject).
+  ``unsupported_inputs(backend)`` (primals that backend must reject, with the
+  scalars of ``CASES[0]``; the triton backend's are those its covers()
+  rejects).
 
 The numerics checks (bitwise with native, deterministic, batch invariant) run
 every backend that declares the property; the bitwise check runs the CASES and
-every model's case at 4096 tokens. The ``REGION`` checks below are the
-``inductor_triton`` backend's alone.
+every model's case at 4096 tokens. The ``triton`` backend's claims cover the
+inputs its package's ``covers()`` takes, which must include every model's case
+at 4096 tokens. The ``REGION`` checks below are the ``inductor_triton``
+backend's alone.
 
 ``COMPILE_OPTIONS`` records the Inductor options that ``torch.compile`` of the
 native reference takes in benchmarks/bench.py, its baseline for the op's
@@ -69,6 +73,7 @@ hide at 2.
 
 import importlib
 import importlib.util
+import inspect
 from unittest import mock
 
 import torch
@@ -186,8 +191,11 @@ class OpContract:
         """The kernels of ``backend`` that declare ``claim`` and can run
         ``primals``: for ``inductor_triton``, its fitting specializations (none
         for inputs it doesn't support, which claims don't cover); for another
-        backend, None (its one kernel) if it declares ``claim``."""
+        backend, None (its one kernel) if it declares ``claim`` (and, for
+        ``triton``, takes the inputs)."""
         region = type(self).REGION
+        if backend == "triton" and not self._triton_covers(primals, kw):
+            return []
         if backend != "inductor_triton" or region is None:
             return [None] if getattr(type(self).get_numerics(backend), claim) else []
         return [
@@ -195,6 +203,16 @@ class OpContract:
             for spec in self._fitting(primals, kw)
             if getattr(region.numerics(spec), claim)
         ]
+
+    def _triton_covers(self, primals, kw):
+        """Whether the ``triton`` backend takes ``primals``: its package's
+        ``covers``, given the scalars it reads."""
+        op_name = type(self).OP.__module__.rsplit(".", 1)[1]
+        covers = importlib.import_module(
+            f"torchtitan_kernels.kernels.triton.{op_name}"
+        ).covers
+        params = inspect.signature(covers).parameters
+        return covers(*primals, **{k: v for k, v in kw.items() if k in params})
 
     def _fitting(self, primals, kw):
         """The ``inductor_triton`` specializations that can run ``primals``."""
@@ -283,6 +301,11 @@ class OpContract:
         for case in [*self.CASES, *many_tokens.values()]:
             primals, tangents = self.make_inputs(case)
             kw = self.scalars(case)
+            if "triton" in self._accelerated_backends() and repr(case) in many_tokens:
+                # The kernels take every model's case (they raise on others).
+                self.assertTrue(
+                    self._triton_covers(primals, kw), f"triton doesn't cover {case}"
+                )
             want = None
             for backend in self._accelerated_backends():
                 for kernel in self._kernels(backend, "is_bitwise", primals, kw):
@@ -571,9 +594,11 @@ class OpContract:
         with self.assertRaisesRegex(ValueError, "Unknown backend"):
             self._op(*primals, backend="no_such_backend", **kw)
         for backend in self._accelerated_backends():
+            # The triton backend raises from its covers() check.
+            message = "doesn't cover" if backend == "triton" else ""
             for i, bad in enumerate(self.unsupported_inputs(backend)):
                 with self.subTest(backend=backend, case=i):
-                    with self.assertRaises(ValueError):
+                    with self.assertRaisesRegex(ValueError, message):
                         self._op(*bad, backend=backend, **kw)
         # A float input generated without a gradient must not drop one.
         for i, p in enumerate(primals if type(self).REGION else ()):

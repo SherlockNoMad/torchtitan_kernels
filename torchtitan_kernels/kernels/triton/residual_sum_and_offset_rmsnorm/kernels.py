@@ -336,9 +336,10 @@ def _weight_partial_kernel(
 
 
 def covers(residual_TD, delta_TD, weight_D) -> bool:
-    """Whether these kernels take the inputs: contiguous bf16 ``residual_TD``
-    and ``delta_TD`` [T, D] and bf16 ``weight_D`` [D], where ATen's row order
-    is ``row_sum_order``'s (T >= 16, D a multiple of 4 from 128 to 16384)."""
+    """Contiguous bf16 ``residual_TD`` and ``delta_TD`` [T, D] with T >= 16 and a
+    contiguous bf16 ``weight_D`` [D], with D a multiple of 4 from 128 to 16384.
+
+    There ATen's row order is ``row_sum_order``'s."""
     return (
         residual_TD.dtype == torch.bfloat16
         and delta_TD.dtype == torch.bfloat16

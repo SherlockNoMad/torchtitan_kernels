@@ -13,7 +13,7 @@ import torch
 
 from torchtitan_kernels.kernels.triton.muse_spark_attention_output import kernels
 from torchtitan_kernels.kernels.triton.muse_spark_attention_output.kernels import covers
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 
 
 def _forward(primals: list[torch.Tensor], norm_eps: float) -> list[torch.Tensor]:
@@ -84,12 +84,7 @@ def muse_spark_attention_output(
 ) -> torch.Tensor:
     """``rms_norm(output_TNH).reshape(T, N * H) * sigmoid(output_gate_TO)``;
     raises ``ValueError`` for inputs the kernels don't take (``covers``)."""
-    if not covers(output_TNH, output_gate_TO):
-        raise ValueError(
-            "triton muse_spark_attention_output takes bf16 output_TNH [T, N, H] "
-            "with T, N >= 1, contiguous heads, H a multiple of 8, 16-byte aligned "
-            "if contiguous, and a contiguous bf16 gate [T, N * H] or None"
-        )
+    require_covered("muse_spark_attention_output", covers, output_TNH, output_gate_TO)
     if output_gate_TO is None:
         (out_TO,) = _UNGATED_OP(output_TNH, norm_eps=norm_eps)
     else:

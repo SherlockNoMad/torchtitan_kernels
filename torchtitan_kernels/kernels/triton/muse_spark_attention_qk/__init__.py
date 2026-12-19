@@ -13,7 +13,7 @@ import torch
 
 from torchtitan_kernels.kernels.triton.muse_spark_attention_qk import kernels
 from torchtitan_kernels.kernels.triton.muse_spark_attention_qk.kernels import covers
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 
 
 def _unpack(
@@ -138,14 +138,15 @@ def muse_spark_attention_qk(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """The query, key and value heads, normed, scaled and rotated as native
     does; raises ``ValueError`` for inputs the kernels don't take (``covers``)."""
-    if not covers(
-        qkv_TC, positions_T, cache_PF, heads_per_kv=heads_per_kv, head_dim=head_dim
-    ):
-        raise ValueError(
-            "triton muse_spark_attention_qk takes bf16 qkv_TC [T, C] with T >= 1 "
-            "and contiguous rows, head_dim a multiple of 8, contiguous int64 "
-            "positions_T, and a contiguous complex64 cache_PF without a gradient"
-        )
+    require_covered(
+        "muse_spark_attention_qk",
+        covers,
+        qkv_TC,
+        positions_T,
+        cache_PF,
+        heads_per_kv=heads_per_kv,
+        head_dim=head_dim,
+    )
     temperature = (
         position_temperature_floor_scale is not None
         and position_temperature_query_scale is not None

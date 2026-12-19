@@ -118,11 +118,12 @@ def covers(
     *,
     num_heads: int,
 ) -> bool:
-    """Whether the kernel takes the inputs: contiguous fp32 ``logits_THK``
-    with T >= 1, 1 <= H <= ``MAX_HEADS``, K % 4 == 0 and T * K >= 128
-    (ATen's layout depends on both), fp32 ``attn_lse_TH`` (any strides),
-    contiguous bool ``valid_TK``, 1 <= num_heads < 2^24, and no input that
-    requires grad (the kernel has no backward)."""
+    """A contiguous fp32 ``logits_THK`` [T, H, K] with T >= 1, 1 <= H <= 256, K a
+    multiple of 4, T * K >= 128 and fewer than 2^31 elements, an fp32
+    ``attn_lse_TH`` [T, H] (any strides), a contiguous bool ``valid_TK`` [T, K],
+    1 <= ``num_heads`` < 2^24, and no input that requires grad.
+
+    ATen's layout depends on K % 4 and T * K; the kernel has no backward."""
     if logits_THK.dim() != 3:
         return False
     t, h, k = logits_THK.shape

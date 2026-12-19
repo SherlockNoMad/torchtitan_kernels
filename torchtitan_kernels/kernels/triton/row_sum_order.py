@@ -47,7 +47,7 @@ at +0; ``lane_tree(lane_chain(acc), warps)`` then gives each row's sum.
 Neither the rows per program nor the kernel's warps change the result.
 
 Fewer fp32 rows, and rows longer than ``config``'s range (where ATen also
-splits a row across CTAs), aren't modeled; a kernel leaves those to native.
+splits a row across CTAs), aren't modeled; a kernel's ``covers()`` rejects them.
 ``tree`` is one halving tree over a row of threads, for kernels that model
 those layouts themselves.
 A ``mean`` multiplies the sum by ``mean_factor(rows, D)``, ``fp32(rows) /

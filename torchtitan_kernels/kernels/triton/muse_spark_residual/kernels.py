@@ -220,9 +220,8 @@ def _gate_gradient_kernel(
 
 
 def covers(stream_TD, branch_TD, gate_D) -> bool:
-    """Whether these kernels take the inputs: contiguous fp32 ``stream_TD``
-    and bf16 ``branch_TD`` [T, D] with T >= 1, and bf16 ``gate_D`` [D], with
-    D a multiple of 4."""
+    """Contiguous fp32 ``stream_TD`` and bf16 ``branch_TD`` [T, D] with T >= 1, and a
+    contiguous bf16 ``gate_D`` [D], with D a multiple of 4."""
     return (
         stream_TD.dtype == torch.float32
         and branch_TD.dtype == torch.bfloat16

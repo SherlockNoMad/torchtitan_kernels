@@ -50,8 +50,8 @@ the width at which ATen splits a row across warps). The weights
 With a partial block, any strides work as long as the last dim is contiguous
 (native concatenates the values into a contiguous tensor); without one, the
 block residual must be contiguous, as native reduces it in its own layout.
-`eps` is a runtime argument. `kernels.covers` checks these; the interface runs
-native on other inputs, which is bitwise with itself.
+`eps` is a runtime argument. `kernels.covers` checks these; other inputs
+raise `ValueError`.
 
 ## Numerics
 

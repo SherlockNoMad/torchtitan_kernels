@@ -9,7 +9,6 @@
 import importlib.util
 import inspect
 import unittest
-from unittest import mock
 
 import torch
 
@@ -81,34 +80,16 @@ class TestPLEGate(OpContract, unittest.TestCase):
         tangents = [torch.randn(num_tokens, channels, **kw) for _ in range(2)]
         return [key_TC, x_TC, value_TD, *weights_C], tangents
 
-    def test_triton_falls_back_to_native(self):
-        # The model shapes run the kernels; inputs they don't take (more than
-        # 4 streams, D not a multiple of 8 or below 128, fp32, a column-major
-        # key) run native, through the triton backend too.
-        native = op.native_ple_gate
-        primals, tangents = self.make_inputs(CASES[0])
-        fp32 = [p.float() for p in primals], [t.float() for t in tangents]
-        column_major = [primals[0].t().contiguous().t(), *primals[1:]], tangents
-        odd_cases = [
-            (129, {"S": 8, "D": 256}),
-            (129, {"S": 4, "D": 1020}),
-            (129, {"S": 4, "D": 64}),
+    def unsupported_inputs(self, backend):
+        # More than 4 streams, D not a multiple of 8 or below 128, fp32 and a
+        # column-major key: the triton kernels don't take them.
+        primals, _ = self.make_inputs(CASES[0])
+        cases = [(129, {"S": 8, "D": 256}), (129, {"S": 4, "D": 1020})]
+        cases += [(129, {"S": 4, "D": 64})]
+        return [self.make_inputs(case)[0] for case in cases] + [
+            [p.float() for p in primals],
+            [primals[0].t().contiguous().t(), *primals[1:]],
         ]
-        cases = [(self.make_inputs(case), False) for case in CASES[::3]]
-        cases += [(self.make_inputs(case), True) for case in odd_cases]
-        cases += [(fp32, True), (column_major, True)]
-        kw = self.scalars(CASES[0])
-        for i, ((primals, tangents), uses_native) in enumerate(cases):
-            with self.subTest(case=i), mock.patch.object(
-                op, "native_ple_gate", wraps=native
-            ) as spy:
-                got = forward_backward(
-                    self._op, primals, tangents, backend="triton", **kw
-                )
-                self.assertEqual(spy.called, uses_native)
-                self.assert_bitwise(
-                    got, forward_backward(native, primals, tangents, **kw)
-                )
 
     def _reference(self, method):
         """``method(ple_layer, key_TC, x_TC, value_TD)`` with native's signature."""

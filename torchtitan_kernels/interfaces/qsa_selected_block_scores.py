@@ -33,8 +33,8 @@ Backends:
       mask, and their backward into the einsum's; autograd runs native's
       einsum backward. Bitwise with native on GB300 (sm_103) with torch
       2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
-      change native's order. Nothing checks the target at run time. Inputs
-      the kernels don't take (see ``kernels.covers``) run native.
+      change native's order. Nothing checks the target at run time. Inputs the
+      kernels don't take (see ``kernels.covers``) raise ``ValueError``.
 """
 
 import enum
@@ -43,7 +43,6 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.triton.qsa_selected_block_scores import (
-    covers as _triton_covers,
     qsa_selected_block_scores as _triton_qsa_selected_block_scores,
 )
 
@@ -130,9 +129,4 @@ def qsa_selected_block_scores(
             query_QHK, key_GK, blocks_QB, scale=scale
         )
     _NUMERICS[backend].check()
-    if not _triton_covers(query_QHK, key_GK, blocks_QB, scale=scale):
-        # Inputs the kernels don't take: native, which is bitwise with itself.
-        return native_qsa_selected_block_scores(
-            query_QHK, key_GK, blocks_QB, scale=scale
-        )
     return _triton_qsa_selected_block_scores(query_QHK, key_GK, blocks_QB, scale=scale)

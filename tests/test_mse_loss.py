@@ -8,7 +8,6 @@
 
 import inspect
 import unittest
-from unittest import mock
 
 import torch
 
@@ -51,47 +50,31 @@ class TestMseLoss(OpContract, unittest.TestCase):
         return [pred_BLC, labels_BLC], [grad_loss]
 
     def unsupported_inputs(self, backend):
-        if backend == "triton":  # runs native on inputs its kernels don't take
-            return []
         pred_BLC, labels_BLC = self.make_inputs(CASES[0])[0]
-        return [
+        unsupported = [
             [pred_BLC.float(), labels_BLC.float()],
             [pred_BLC.transpose(1, 2), labels_BLC.transpose(1, 2)],
-            # Inductor compiles each symbolic size as >= 2.
-            [pred_BLC[:1], labels_BLC[:1]],
         ]
+        if backend == "triton":
+            # Fewer than 2048 elements, where ATen sums with a smaller block,
+            # and an element count not a multiple of 4.
+            return unsupported + [
+                self.make_inputs((1, 31, {"C": 64}))[0],
+                self.make_inputs((3, 129, {"C": 63}))[0],
+            ]
+        # Inductor compiles each symbolic size as >= 2.
+        return unsupported + [[pred_BLC[:1], labels_BLC[:1]]]
 
-    def test_triton_falls_back_to_native(self):
-        # The model cases run the kernels; inputs they don't take (fewer than
-        # 2048 elements, where ATen sums with a smaller block, fp32, a
-        # transposed layout, an element count not a multiple of 4) run native,
-        # through the triton backend too.
-        native = op.native_mse_loss
-        (pred_BLC, labels_BLC), tangents = self.make_inputs(CASES[0])
-        for name, (primals, case_tangents), uses_native in [
-            ("model case", self.make_inputs(CASES[0]), False),
-            ("2048 elements", self.make_inputs((1, 32, {"C": 64})), False),
-            # The fewest elements with more than 1024 CTAs (1025): the last
-            # CTA's threads each add three CTAs' sums.
-            ("1025 CTAs", self.make_inputs((1, 2**21 + 32, {"C": 64})), False),
-            ("1984 elements", self.make_inputs((1, 31, {"C": 64})), True),
-            ("fp32", ([pred_BLC.float(), labels_BLC.float()], tangents), True),
-            (
-                "transposed",
-                ([pred_BLC.transpose(1, 2), labels_BLC.transpose(1, 2)], tangents),
-                True,
-            ),
-            ("C % 4 != 0", self.make_inputs((3, 129, {"C": 63})), True),
-        ]:
-            with self.subTest(name), mock.patch.object(
-                op, "native_mse_loss", wraps=native
-            ) as spy:
-                got = forward_backward(
-                    self._op, primals, case_tangents, backend="triton"
-                )
-                self.assertEqual(spy.called, uses_native)
+    def test_triton_edge_inputs(self):
+        # The fewest elements the kernels take (2048), and the fewest with more
+        # than 1024 CTAs (1025): the last CTA's threads each add three CTAs'
+        # sums.
+        for case in [(1, 32, {"C": 64}), (1, 2**21 + 32, {"C": 64})]:
+            primals, tangents = self.make_inputs(case)
+            with self.subTest(case=case):
                 self.assert_bitwise(
-                    got, forward_backward(native, primals, case_tangents)
+                    forward_backward(self._op, primals, tangents, backend="triton"),
+                    forward_backward(op.native_mse_loss, primals, tangents),
                 )
 
     def test_inductor_triton_close_to_native(self):

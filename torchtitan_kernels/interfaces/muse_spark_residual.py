@@ -28,9 +28,9 @@ Backends:
       do and sum the gate's gradient over tokens in the order of ATen's
       column reduction. Bitwise with native on GB300 (sm_103) with torch
       2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
-      change native's order. Nothing checks the target at run time. Inputs
-      the kernels don't take (other dtypes or layouts, D not a multiple of 4,
-      no tokens) run native.
+      change native's order. Nothing checks the target at run time. Inputs the
+      kernels don't take (other dtypes or layouts, D not a multiple of 4, no
+      tokens) raise ``ValueError``.
 """
 
 import enum
@@ -39,7 +39,6 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.triton.muse_spark_residual import (
-    covers as _triton_covers,
     muse_spark_residual as _triton_muse_spark_residual,
 )
 
@@ -125,12 +124,6 @@ def muse_spark_residual(
             stream_TD, branch_TD, gate_D, temperature=temperature, eps=eps
         )
     _NUMERICS[backend].check()
-    if not _triton_covers(stream_TD, branch_TD, gate_D):
-        # Inputs the kernels don't take (no model's): native, which is
-        # bitwise with itself.
-        return native_muse_spark_residual(
-            stream_TD, branch_TD, gate_D, temperature=temperature, eps=eps
-        )
     return _triton_muse_spark_residual(
         stream_TD, branch_TD, gate_D, temperature=temperature, eps=eps
     )

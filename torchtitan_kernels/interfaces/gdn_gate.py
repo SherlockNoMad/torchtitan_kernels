@@ -27,7 +27,7 @@ Backends:
       with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or
       GPUs can change native's order. Nothing checks the target at run time.
       Inputs the kernels don't take (other dtypes or layouts, one head, no
-      tokens) run native.
+      tokens) raise ``ValueError``.
 """
 
 import enum
@@ -35,10 +35,7 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
-from torchtitan_kernels.kernels.triton.gdn_gate import (
-    covers as _triton_covers,
-    gdn_gate as _triton_gdn_gate,
-)
+from torchtitan_kernels.kernels.triton.gdn_gate import gdn_gate as _triton_gdn_gate
 
 # Fixed dims per model flavor, including observed tensor-parallel cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -131,8 +128,4 @@ def gdn_gate(
     if backend == Backend.NATIVE.value:
         return native_gdn_gate(a_TH, b_TH, A_log_H, dt_bias_H)
     _NUMERICS[backend].check()
-    if not _triton_covers(a_TH, b_TH, A_log_H, dt_bias_H):
-        # Inputs the kernels don't take (no model's): native, which is
-        # bitwise with itself.
-        return native_gdn_gate(a_TH, b_TH, A_log_H, dt_bias_H)
     return _triton_gdn_gate(a_TH, b_TH, A_log_H, dt_bias_H)

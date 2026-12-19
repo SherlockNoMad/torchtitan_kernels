@@ -157,10 +157,10 @@ def _backward_kernel(
 
 
 def covers(gate_T1: torch.Tensor, out_TD: torch.Tensor) -> bool:
-    """Whether these kernels take the inputs: contiguous bf16 ``gate_T1``
-    ``[T, 1]`` and ``out_TD`` ``[T, D]``, T >= 1, D a multiple of 8 from 128
-    to 65536 (ATen's sum over D is vectorized, and doesn't split a row across
-    CTAs)."""
+    """Contiguous bf16 ``gate_T1`` [T, 1] and ``out_TD`` [T, D] with T >= 1 and D a
+    multiple of 8 from 128 to 65536.
+
+    There ATen's sum over D is vectorized, and doesn't split a row across CTAs."""
     if gate_T1.dtype != torch.bfloat16 or out_TD.dtype != torch.bfloat16:
         return False
     if out_TD.dim() != 2 or gate_T1.shape != (out_TD.shape[0], 1):

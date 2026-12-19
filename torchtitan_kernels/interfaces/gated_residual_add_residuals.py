@@ -24,7 +24,7 @@ Backends:
       GB300 (sm_103) with torch 2.17.0.dev20261215+cu132; other torch builds
       can change native's order. Nothing checks the target at run time.
       Inputs the kernels don't take (other dtypes, layouts or S, D outside
-      256-4096 or not a multiple of 8, no tokens) run native.
+      256-4096 or not a multiple of 8, no tokens) raise ``ValueError``.
 """
 
 import enum
@@ -33,7 +33,6 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.triton.gated_residual_add_residuals import (
-    covers as _triton_covers,
     gated_residual_add_residuals as _triton_gated_residual_add_residuals,
 )
 
@@ -103,8 +102,4 @@ def gated_residual_add_residuals(
     if backend == Backend.NATIVE.value:
         return native_gated_residual_add_residuals(update_TD, residual_TC, write_TS)
     _NUMERICS[backend].check()
-    if not _triton_covers(update_TD, residual_TC, write_TS):
-        # Inputs the kernels don't take (no model's): native, which is
-        # what they match.
-        return native_gated_residual_add_residuals(update_TD, residual_TC, write_TS)
     return _triton_gated_residual_add_residuals(update_TD, residual_TC, write_TS)

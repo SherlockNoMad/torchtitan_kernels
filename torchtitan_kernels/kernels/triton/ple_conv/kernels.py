@@ -510,10 +510,10 @@ def covers(
     conv_weight_C1W: torch.Tensor,
     dilation: int,
 ) -> bool:
-    """Whether these kernels take the inputs: contiguous bf16 gated and normed
-    ``[T, C]`` (T >= 1, C a multiple of 4), contiguous int64 positions
-    ``[T]``, a contiguous bf16 weight ``[C, 1, W]`` (1 <= W <= 8), and
-    dilation >= 1 with ``(W - 1) * dilation <= MAX_REACH``."""
+    """Contiguous bf16 ``gated_TC`` and ``normed_TC`` [T, C] with T >= 1 and C a
+    multiple of 4, contiguous int64 ``document_positions_T`` [T], a contiguous
+    bf16 ``conv_weight_C1W`` [C, 1, W] with 1 <= W <= 8, and ``dilation`` >= 1
+    with (W - 1) * ``dilation`` <= 64."""
     if gated_TC.dim() != 2 or conv_weight_C1W.dim() != 3:
         return False
     num_tokens, channels = gated_TC.shape

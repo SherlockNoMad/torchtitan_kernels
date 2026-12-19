@@ -8,7 +8,6 @@
 
 import inspect
 import unittest
-from unittest import mock
 
 import torch
 
@@ -77,35 +76,20 @@ class TestSparseIndexerTeacher(OpContract, unittest.TestCase):
             softmax_scale=SOFTMAX_SCALES[model], num_heads=op.MODEL_DIMS[model]["H"]
         )
 
-    def test_triton_falls_back_to_native(self):
-        # The models' chunks run the kernel; inputs it doesn't take (K % 4 !=
-        # 0, T x K < 128, more than 256 heads, non-contiguous logits, logits
-        # or an LSE that require grad) run native, through the triton backend
-        # too.
-        native = op.native_sparse_indexer_teacher
-        cases = [
-            (self.make_inputs(case)[0], self.scalars(case), False)
-            for case in CASES[::3]
-        ]
-        scale = 512**-0.5
-        for t, h, k in [(37, 64, 510), (1, 64, 64), (17, 264, 128)]:
-            primals = make_primals(t, h, k, scale)
-            cases.append((primals, dict(softmax_scale=scale, num_heads=h), True))
+    def unsupported_inputs(self, backend):
+        # K % 4 != 0, T x K < 128, more than 256 heads, non-contiguous logits,
+        # and logits or an LSE that require grad: the triton kernel doesn't
+        # take them.
+        scale = SOFTMAX_SCALES[CASES[0][1]]
+        shapes = [(37, 64, 510), (1, 64, 64), (17, 264, 128)]
+        unsupported = [make_primals(t, h, k, scale) for t, h, k in shapes]
         logits_THK, attn_lse_TH, valid_TK = make_primals(37, 64, 512, scale)
-        kw = dict(softmax_scale=scale, num_heads=64)
         transposed = logits_THK.transpose(0, 1).contiguous().transpose(0, 1)
-        cases.append(([transposed, attn_lse_TH, valid_TK], kw, True))
-        requires_grad = logits_THK.clone().requires_grad_(True)
-        cases.append(([requires_grad, attn_lse_TH, valid_TK], kw, True))
-        lse_requires_grad = attn_lse_TH.clone().requires_grad_(True)
-        cases.append(([logits_THK, lse_requires_grad, valid_TK], kw, True))
-        for i, (primals, kw, uses_native) in enumerate(cases):
-            with self.subTest(case=i), mock.patch.object(
-                op, "native_sparse_indexer_teacher", wraps=native
-            ) as spy:
-                got = self._op(*primals, backend="triton", **kw)
-                self.assertEqual(spy.called, uses_native)
-                self.assert_bitwise([got.detach()], [native(*primals, **kw).detach()])
+        return unsupported + [
+            [transposed, attn_lse_TH, valid_TK],
+            [logits_THK.clone().requires_grad_(True), attn_lse_TH, valid_TK],
+            [logits_THK, attn_lse_TH.clone().requires_grad_(True), valid_TK],
+        ]
 
     def torchtitan_reference(self):
         from torchtitan.models.deepseek_v4.compressor import (

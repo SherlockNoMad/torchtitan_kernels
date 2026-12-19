@@ -43,8 +43,8 @@ The launch shapes never change the bits.
 ## Inputs
 
 Contiguous bf16 `gate_T1` `[T, 1]` and `out_TD` `[T, D]`, T >= 1, D a multiple
-of 8 from 128 to 65536. `kernels.covers` checks these; the interface runs
-native on other inputs (no model's), which is bitwise with itself:
+of 8 from 128 to 65536. `kernels.covers` checks these; other inputs (no
+model's) raise `ValueError`.
 - Other D take other paths through ATen's reduction: unvectorized rows, or
   rows split across CTAs.
 - A gradient `dy` that isn't contiguous runs native's backward ops in the
