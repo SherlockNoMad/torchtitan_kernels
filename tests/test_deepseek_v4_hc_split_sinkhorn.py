@@ -1,0 +1,67 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Tests for ``torchtitan_kernels.interfaces.deepseek_v4_hc_split_sinkhorn``."""
+
+import inspect
+import unittest
+
+import torch
+
+from contract import OpContract
+from torchtitan_kernels.interfaces import deepseek_v4_hc_split_sinkhorn as op
+
+# (num_tokens, dims): every model's dims at a few token counts.
+CASES = [
+    (t, dims)
+    for dims in {repr(d): d for d in op.MODEL_DIMS.values()}.values()
+    for t in (256, 129, 2)
+]
+
+
+class TestDeepSeekV4HcSplitSinkhorn(OpContract, unittest.TestCase):
+    OP = staticmethod(op.deepseek_v4_hc_split_sinkhorn)
+    NATIVE = staticmethod(op.native_deepseek_v4_hc_split_sinkhorn)
+    BACKEND = op.Backend
+    get_numerics = staticmethod(op.get_numerics)
+    CASES = CASES
+    # hc_scale and hc_base are parameters: their gradients sum over tokens.
+    NON_TOKEN_PRIMALS = (1, 2)
+
+    def make_inputs(self, case, seed=0):
+        num_tokens, dims = case
+        m = dims["M"]
+        c = (2 + m) * m
+        torch.manual_seed(seed)
+        # HcPre's mixes: an fp32 linear of the RMS-normalized branches.
+        mixes_TC = torch.randn(num_tokens, c, device="cuda")
+        hc_scale_3 = 0.5 + torch.rand(3, device="cuda")
+        hc_base_C = 0.5 * torch.randn(c, device="cuda")
+        primals = [t.requires_grad_(True) for t in (mixes_TC, hc_scale_3, hc_base_C)]
+        tangents = [
+            torch.randn(num_tokens, m, device="cuda"),
+            torch.randn(num_tokens, m, device="cuda"),
+            torch.randn(num_tokens, m, m, device="cuda"),
+        ]
+        return primals, tangents
+
+    def scalars(self, case):
+        return {
+            "hc_mult": case[1]["M"],
+            "sinkhorn_iters": op.SINKHORN_ITERS,
+            "eps": op.EPS,
+        }
+
+    def torchtitan_reference(self):
+        from torchtitan.models.deepseek_v4 import mhc
+
+        if not hasattr(mhc, "_hc_split_sinkhorn"):
+            return None  # torchtitan without the kernel override point
+        return inspect.unwrap(mhc._hc_split_sinkhorn)
+
+
+if __name__ == "__main__":
+    unittest.main()
