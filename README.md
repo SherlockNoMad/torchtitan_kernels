@@ -19,7 +19,8 @@ asked for.
 | Op | Replaces (`@kernel_override` name) | Backends (default first) |
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/attn_output_gate.py) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
-| [`moe_permute_and_pad`](torchtitan_kernels/interfaces/moe_permute_and_pad.py) | `moe_permute_and_pad` (`_permute_and_pad`) | `native` |
+| [`moe_permute_and_pad`](torchtitan_kernels/interfaces/moe_permute_and_pad.py) | `moe_permute_and_pad` (`_permute_and_pad`) | `native`, `triton` |
+| [`moe_unpermute_and_unpad`](torchtitan_kernels/interfaces/moe_unpermute_and_unpad.py) | `moe_unpermute_and_unpad` (`_unpermute_and_unpad`) | `native`, `triton` |
 
 ## Use
 
