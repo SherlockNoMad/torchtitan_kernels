@@ -14,11 +14,12 @@ asked for.
   - [`inductor_triton`](torchtitan_kernels/kernels/inductor_triton/README.md)
     Inductor's Triton kernels, generated ahead of time and frozen;
   - `triton`: hand-written Triton kernels.
-- **One op is wired into torchtitan so far:**
+- **Ops wired into torchtitan's `@kernel_override` points:**
 
 | Op | Replaces (`@kernel_override` name) | Backends (default first) |
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/attn_output_gate.py) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
+| [`deepseek_v4_q_rms_rescale`](torchtitan_kernels/interfaces/deepseek_v4_q_rms_rescale.py) | `deepseek_v4_q_rms_rescale` (`deepseek_v4.attention._q_rms_rescale`) | `native` |
 
 ## Use
 
