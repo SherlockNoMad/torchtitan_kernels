@@ -14,10 +14,18 @@ sorted `index_put_` with `accumulate` that adds each expert's rows one at a
 time in row order.
 
 These kernels run one launch forward and one backward:
-- Forward: each program finds the expert of 4 rows by comparing them with
-  every expert's row end, then copies the expert's bias row (L2-resident)
-  into them, in 512-column strips. Tail rows get +0. The output is written
-  once, at 83-98% of the DRAM roofline from 64k tokens up.
+- Forward: each program writes a tile of 8 rows by 1024 columns, and
+  consecutive programs take consecutive column strips of a row block, so
+  the programs in flight write one contiguous span of the output. A program
+  finds the expert of its first and last row by comparing them with every
+  expert's row end. If one expert owns all 8 rows (in every row block but
+  at most E), it loads that expert's bias strip (L2-resident) once and
+  stores it to each row; otherwise each row loads its own expert's strip.
+  Tail rows get +0. The output is written once, at 95-99% of the DRAM
+  roofline from 64k tokens up. At 4k and 16k tokens (59-93%) it takes 1 to
+  1.5 us more than the same tiles stored without loads: a program reads the
+  offsets, then the bias, before its first store, and the first programs
+  read them from DRAM.
 - Backward: one warp per (64-column strip, expert) walks the expert's rows
   in row order. It adds each row in fp32 and rounds to the bias dtype after
   each add, as native's deterministic `index_put_` does. It loads 128 rows
@@ -63,17 +71,23 @@ Target: GB300 (sm_103, 152 SMs) with torch 2.17.0.dev20261215+cu132 and
 Triton 3.9.0. Nothing checks the target at run time.
 
 Verified on that target against native under deterministic algorithms,
-forward and backward, every bit compared, 472 runs, all bitwise:
-- every model's (E, O), bf16 and fp32, at 4, 68 and 16384 rows (1, 17 and
-  4096 tokens), 2 seeds each of six kinds of inputs: normal values with
-  uneven expert loads, balanced loads, NaN/inf/-0 gradients (with a NaN and
-  a -inf bias), gradients near the largest finite value (sums overflow to
-  inf), denormal gradients, and exact values that round to ties. At 262144
-  rows (65536 tokens), 1 seed of the first and third kinds;
-- tail rows (700 rows, 37 of them tail, E = 6, O = 384), a single expert,
-  all rows tail, and zero rows;
-- 1048576 rows (262144 tokens, past 2^31 elements) at E = 16, O = 5760 in
-  bf16 and E = 128, O = 5760 in fp32.
+every bit compared, all bitwise:
+- the backward, 472 runs: every model's (E, O), bf16 and fp32, at 4, 68
+  and 16384 rows (1, 17 and 4096 tokens), 2 seeds each of six kinds of
+  inputs: normal values with uneven expert loads, balanced loads,
+  NaN/inf/-0 gradients (with a NaN and a -inf bias), gradients near the
+  largest finite value (sums overflow to inf), denormal gradients, and
+  exact values that round to ties. At 262144 rows (65536 tokens), 1 seed of
+  the first and third kinds. Tail rows (700 rows, 37 of them tail, E = 6,
+  O = 384), a single expert, all rows tail, and zero rows. 1048576 rows
+  (262144 tokens, past 2^31 elements) at E = 16, O = 5760 in bf16 and
+  E = 128, O = 5760 in fp32;
+- the forward, 162 runs: every model's (E, O), bf16 and fp32, at 4, 60, 64,
+  68 and 16384 rows (1, 15, 16, 17 and 4096 tokens) with normal biases and
+  with NaN, inf and -0 biases, and at 262144 rows with normal biases; every
+  model's (E, O) at 1048576 rows (past 2^31 elements) in bf16; tail rows,
+  a single expert, all rows tail, zero rows, experts that own no rows,
+  E = 1000 and 1024, and O = 1, 250, 384 and 1025.
 
 `tests/test_gpt_oss_expand_grouped_bias.py` checks each claim at the test
 cases and every model at 4096 tokens. It also checks that the backward
@@ -88,19 +102,19 @@ algorithms), microseconds at 16k tokens:
 
 | Model | Dims | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| gpt-oss 20b w13 | E=32 O=5760 | 143.2 / 376.6 | 147.2 / 568.6 | 110.0 / 168.3 |
-| gpt-oss 20b w2 | E=32 O=2880 | 98.1 / 229.2 | 80.6 / 430.1 | 62.1 / 101.1 |
-| gpt-oss 20b w13 (EP2), 120b w13 (EP8) | E=16 O=5760 | 139.9 / 421.9 | 149.5 / 618.9 | 110.7 / 195.8 |
-| gpt-oss 20b w2 (EP2), 120b w2 (EP8) | E=16 O=2880 | 96.3 / 256.6 | 80.6 / 508.6 | 57.9 / 170.6 |
-| gpt-oss 120b w13 | E=128 O=5760 | 156.4 / 316.3 | 155.2 / 394.0 | 113.8 / 139.0 |
-| gpt-oss 120b w2 | E=128 O=2880 | 106.3 / 179.7 | 86.5 / 218.7 | 66.3 / 86.7 |
+| gpt-oss 20b w13 | E=32 O=5760 | 141.9 / 391.6 | 147.5 / 578.2 | 102.9 / 167.8 |
+| gpt-oss 20b w2 | E=32 O=2880 | 96.9 / 238.0 | 80.3 / 446.5 | 55.5 / 100.8 |
+| gpt-oss 20b w13 (EP2), 120b w13 (EP8) | E=16 O=5760 | 139.7 / 431.8 | 149.3 / 625.1 | 102.9 / 194.2 |
+| gpt-oss 20b w2 (EP2), 120b w2 (EP8) | E=16 O=2880 | 95.8 / 264.6 | 80.5 / 518.1 | 55.7 / 170.5 |
+| gpt-oss 120b w13 | E=128 O=5760 | 155.7 / 323.7 | 155.4 / 405.5 | 104.9 / 138.3 |
+| gpt-oss 120b w2 | E=128 O=2880 | 105.5 / 186.0 | 86.5 / 225.0 | 55.9 / 86.7 |
 
 Over every model at 4k to 256k tokens:
-- forward: 1.07x to 2.24x native's speed (geomean 1.44x), and 0.73x
-  `torch.compile`'s time (geomean, at most 0.79x);
-- backward: 1.42x to 2.43x native's speed (geomean 2.02x), and 0.30x
+- forward: 1.11x to 2.73x native's speed (geomean 1.55x), and 0.68x
+  `torch.compile`'s time (geomean, at most 0.71x);
+- backward: 1.51x to 2.45x native's speed (geomean 2.09x), and 0.30x
   `torch.compile`'s time (geomean, at most 0.74x);
-- together: 1.42x to 2.14x native (geomean 1.81x).
+- together: 1.49x to 2.25x native (geomean 1.90x).
 
 Native's backward under deterministic algorithms, the only mode where
 these kernels are bitwise with it, takes 2.2 to 14 ms in bf16 at 16k tokens
