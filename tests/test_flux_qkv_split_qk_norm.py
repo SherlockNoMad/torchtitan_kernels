@@ -102,6 +102,26 @@ class TestFluxQkvSplitQkNorm(OpContract, unittest.TestCase):
             forward_backward(self.NATIVE, primals, tangents, **kw),
         )
 
+    def test_triton_value_is_native_view(self):
+        # v is native's view of qkv (same storage, offset and strides), not a
+        # copy, eager and compiled, in both layouts; the bitwise checks can't
+        # tell a copy from the view.
+        layouts = {case[4] == 3 * case[2] * case[3]: case for case in CASES}
+        for case in layouts.values():
+            primals, _ = self.make_inputs(case)
+            kw = self.scalars(case)
+            want = self.NATIVE(*primals, **kw)[2]
+            torch._dynamo.reset()
+            compiled = torch.compile(self.OP, fullgraph=True)
+            for name, fn in (("eager", self._op), ("compiled", compiled)):
+                with self.subTest(case=case, run=name):
+                    got = fn(*primals, backend="triton", **kw)[2]
+                    self.assertEqual(
+                        (got.untyped_storage().data_ptr(), got.storage_offset()),
+                        (want.untyped_storage().data_ptr(), want.storage_offset()),
+                    )
+                    self.assertEqual(got.stride(), want.stride())
+
     def test_override_kernels_routes_to_kernel(self):
         # torchtitan's _split_qkv_and_qk_norm runs the default backend
         # (triton) inside override_kernels, with the arguments it passes.
