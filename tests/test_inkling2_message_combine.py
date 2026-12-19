@@ -8,11 +8,20 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import inkling2_message_combine as op
+from torchtitan_kernels.kernels.inductor_triton.inkling2_message_combine import (
+    recipe,
+    REGION,
+)
+
+KERNEL = (
+    "torchtitan_kernels.interfaces.inkling2_message_combine.inkling2_message_combine"
+)
 
 # Call site -> (queries of the mix x_TD slices, its query): the MLP's and a
 # sliding-window layer's x_TD is a contiguous [T, D]; a full-attention
@@ -35,23 +44,15 @@ CASES = [
 ] + [(17, "contiguous", 3, {"D": 64}), (5, "full_attention_key", 2, {"D": 520})]
 
 
-def _with_special_values(x_TD):
-    """``x_TD`` with signed zeros, subnormals and values where tanh rounds to
-    +-1 sprinkled in."""
-    special = torch.tensor(
-        [0.0, -0.0, 1e-40, -1e-40, 1e-30, -3e-39, 9.5, -12.0], device=x_TD.device
-    )
-    pick = torch.rand_like(x_TD) < 0.05
-    index = torch.randint_like(x_TD, len(special), dtype=torch.long)
-    return torch.where(pick, special[index], x_TD)
-
-
 class TestInkling2MessageCombine(OpContract, unittest.TestCase):
     OP = staticmethod(op.inkling2_message_combine)
     NATIVE = staticmethod(op.native_inkling2_message_combine)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
+    # The kernels compute as eager does; default torch.compile doesn't.
+    COMPILE_OPTIONS = {"strict_pointwise": True}
 
     def model_case(self, model, dims, num_tokens):
         # Most gates: an MLP or sliding-window input.
@@ -60,25 +61,71 @@ class TestInkling2MessageCombine(OpContract, unittest.TestCase):
     def make_inputs(self, case, seed=0):
         num_tokens, site, slot, dims = case
         num_queries, query = SITES[site]
-        dim = dims["D"]
         torch.manual_seed(seed)
-        kw = dict(device="cuda", dtype=torch.float32)
-        # x_TD and message_TD are fp32 block mixes: slices of [T, Q, D] mix
-        # outputs. The gate projections are contiguous linear outputs.
-        x_TQD = _with_special_values(torch.randn(num_tokens, num_queries, dim, **kw))
-        message_T4D = _with_special_values(torch.randn(num_tokens, 4, dim, **kw))
-        forget_TD, gain_TD = (
-            _with_special_values(2 * torch.randn(num_tokens, dim, **kw))
-            for _ in range(2)
+        primals = recipe.make_primals(
+            num_tokens=num_tokens,
+            dim=dims["D"],
+            num_queries=num_queries,
+            query=query,
+            slot=slot,
         )
-        primals = [
-            x_TQD[:, query].requires_grad_(True),
-            message_T4D[:, slot].requires_grad_(True),
-            forget_TD.requires_grad_(True),
-            gain_TD.requires_grad_(True),
+        tangent_TD = torch.randn_like(primals[2])
+        return primals, [recipe.with_special_values(tangent_TD)]
+
+    def slice_tokens(self, tensors, k):
+        # The layout a k-token batch has: the default's dense copy, except
+        # that a slice of a [T, Q, D] mix stays a slice of a [k, Q, D] one.
+        sliced = super().slice_tokens(tensors, k)
+        for i, t in enumerate(tensors):
+            if isinstance(t, torch.Tensor) and t.dim() == 2:
+                row_stride, dim = t.stride(0), t.shape[1]
+                if row_stride != dim:
+                    mix_TQD = t.new_empty(k, row_stride // dim, dim)
+                    query = t.storage_offset() % row_stride // dim
+                    sliced[i] = mix_TQD[:, query].copy_(t[:k])
+        return sliced
+
+    def unsupported_inputs(self, backend):
+        (x_TD, message_TD, forget_TD, gain_TD), _ = self.make_inputs(CASES[0])
+        return [
+            [x_TD.bfloat16(), message_TD, forget_TD, gain_TD],
+            [x_TD, message_TD, forget_TD.t().contiguous().t(), gain_TD],
+            [x_TD[:1], message_TD[:1], forget_TD[:1], gain_TD[:1]],  # T < 2
+            [x_TD, message_TD[:-1], forget_TD, gain_TD],
         ]
-        tangent_TD = _with_special_values(torch.randn(num_tokens, dim, **kw))
-        return primals, [tangent_TD]
+
+    def test_int64_indexing(self):
+        # Shapes only: meta tensors. 2^20 tokens of 2304 is past 2^31
+        # elements; each specialization indexes with int64 and runs it.
+        num_tokens, dim = 2**20, 2304
+        kw = dict(device="meta", dtype=torch.float32)
+        forget_TD = torch.empty(num_tokens, dim, **kw)
+        message_TD = torch.empty(num_tokens, 4, dim, **kw)[:, 3]
+        for x_TD, name in [
+            (torch.empty(num_tokens, 3, dim, **kw)[:, 1], "fp32"),
+            (torch.empty(num_tokens, dim, **kw), "fp32_contiguous_x"),
+        ]:
+            primals = [x_TD, message_TD, forget_TD, forget_TD]
+            self.assertEqual(REGION.specialization(primals), name)
+
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's _combine_message runs the default backend
+        # (inductor_triton) inside override_kernels, with the arguments it
+        # passes, and its own body outside it.
+        if self.torchtitan_reference() is None:
+            self.skipTest("no torchtitan override point")
+        from torchtitan.distributed.kernel_override import override_kernels
+        from torchtitan.models.inkling2.model import _combine_message
+
+        primals, tangents = self.make_inputs(CASES[1])
+        with mock.patch.object(
+            REGION, "specialization", wraps=REGION.specialization
+        ) as specialization:
+            with override_kernels({"inkling2_message_combine": KERNEL}):
+                got = forward_backward(_combine_message, primals, tangents)
+            want = forward_backward(_combine_message, primals, tangents)
+        specialization.assert_called_once()
+        self.assert_bitwise(got, want)
 
     def torchtitan_reference(self):
         # SherlockNoMad/torchtitan#19 declares the override point; torchtitan

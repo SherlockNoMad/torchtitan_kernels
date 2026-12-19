@@ -38,7 +38,10 @@ each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/inkling2_message_combine``): one
+      kernel forward, one backward. Bitwise with native. Default: a kernel
+      override calls the op without ``backend``.
 """
 
 import enum
@@ -46,6 +49,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.inkling2_message_combine import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Fixed dims per model flavor, unsharded (Inkling 2 bans TP and CP). Only
 # Mini has message gates.
@@ -56,12 +62,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.INDUCTOR_TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -98,7 +108,7 @@ def inkling2_message_combine(
         message_TD: The previous pass's message for that stream, ``[T, D]``.
         forget_TD: The forget gate's fp32 projection, ``[T, D]``.
         gain_TD: The message gate's fp32 projection, ``[T, D]``.
-        backend: ``"native"``.
+        backend: ``"inductor_triton"`` (default) or ``"native"``.
 
     Returns:
         ``(1 - tanh(forget_TD)) * x_TD + tanh(gain_TD) * message_TD``, fp32
@@ -106,8 +116,13 @@ def inkling2_message_combine(
         ``get_numerics(backend)`` declares.
 
     Raises:
-        ValueError: An unknown backend.
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_inkling2_message_combine(x_TD, message_TD, forget_TD, gain_TD)
+    if backend == Backend.NATIVE.value:
+        return native_inkling2_message_combine(x_TD, message_TD, forget_TD, gain_TD)
+    _NUMERICS[backend].check()
+    (out_TD,) = _INDUCTOR_TRITON_REGION(x_TD, message_TD, forget_TD, gain_TD)
+    return out_TD
