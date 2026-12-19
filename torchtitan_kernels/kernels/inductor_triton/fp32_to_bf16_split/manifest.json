@@ -2,7 +2,8 @@
   "reference": "torchtitan_kernels.interfaces.fp32_to_bf16_split.native_fp32_to_bf16_split",
   "inductor_config": {
     "strict_pointwise": true,
-    "triton.prefer_nd_tiling": true
+    "triton.prefer_nd_tiling": true,
+    "avoid_32bit_indexing_guards": true
   },
   "decompositions": [],
   "target": {
@@ -17,35 +18,20 @@
   "specializations": {
     "hi_mid_rows": {
       "file": "generated/hi_mid_rows.py",
-      "sha256": "cb72b3037c4c2f58ba2ef51327933185cfaf11bb39f2fef9ddfd2d537197405f"
+      "sha256": "32cc45c1fee5a3c8e6ae32d6e643fcc9867aa5e6451a1fad6aada1115993d24b"
     },
     "hi_mid_columns": {
       "file": "generated/hi_mid_columns.py",
-      "sha256": "df5da8e9ed8f2471bc0007d9df7e80043096e6dfb0a3742aa0790a37b7ad6f45"
+      "sha256": "794f28077d7d1fcebaac3b5bfde12896835ea5a7ef34b8e3217e2da190877ad4"
     },
     "hi_mid_lo_rows": {
       "file": "generated/hi_mid_lo_rows.py",
-      "sha256": "154c9b9d0fd3c5cc56550e353cd50493c95fcf529a0d24c1f034d5b3aacb7755",
+      "sha256": "7a76d1b214a0e55e8ec9a30fd9219df24e883069529242db7b0ed8a4865ac291",
       "compile_case_sha256": "44dd57262b021dfc5d9b62b7b0c13251c28e11d419926b1db245aa6ea0ed2098"
     },
     "hi_mid_lo_columns": {
       "file": "generated/hi_mid_lo_columns.py",
-      "sha256": "22897771e14f24650b8e67437152d6f39145059b4f97b9a8f27c3a25f0aecf34"
-    },
-    "hi_mid_rows_int64_indexing": {
-      "file": "generated/hi_mid_rows_int64_indexing.py",
-      "sha256": "b7f5bf69aefd8e9ab872b64674a08cbbdd189dc910e7723656f526c43c154079",
-      "compile_case_sha256": "39bb5ed701edf819ae8b00075dbd2a0aa2026a5703186d54af14ab6a6187b10e"
-    },
-    "hi_mid_columns_int64_indexing": {
-      "file": "generated/hi_mid_columns_int64_indexing.py",
-      "sha256": "7a9ce9ab7b3b59a2b1cc2308c10fcc248433eb1d3c6f33d84b3ac33eec6dc8e6",
-      "compile_case_sha256": "00d0d7a77840c9583a108e773647be8b9c887f81df11d4149ef96096296b9c76"
-    },
-    "hi_mid_lo_columns_int64_indexing": {
-      "file": "generated/hi_mid_lo_columns_int64_indexing.py",
-      "sha256": "c7672f5a2bab2d17a28e81bc2aad58d2650f9f5e5a549126fc5e5aeb54ed7402",
-      "compile_case_sha256": "69daed04010359be337d9071d4ca0c73901c5e1e389af171fce3d934cb241365"
+      "sha256": "18ca674750dd984db7fc1a2099184e6044b4976f8a130c24bd3067e82a1af3f9"
     }
   },
   "tune_cases_sha256": "24bc28ae1691872a20a70da7840c4b7a4f5810888582f5fa802a6cfc7eb35989"

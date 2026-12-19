@@ -23,16 +23,16 @@ INPUTS = [(('s78', 's21'), ('s21', 1), None, torch.float32)]
 OUTPUTS = [0]
 TANGENTS = []
 GRADS = [None]
-GUARDS = ['s21*s78 <= 2147483647']
+GUARDS = []
 SCALARS = {1: 2, 2: 0}
 
 
 # Topologically Sorted Source Nodes: [hi_TO, view, to_1, lshift, view_1, rest_TO, to_2], Original ATen: [aten._to_copy, aten.view, aten.__lshift__, aten.sub]
-@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=1024)
+@frozen_kernel(grid='Grid1D', num_warps=1, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512)
 @triton.jit
-def triton_poi_fused___lshift____to_copy_sub_view_0(in_ptr0, out_ptr0, out_ptr1, xnumel, XBLOCK : tl.constexpr):
-    xoffset = tl.program_id(0) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[:]
+def triton_poi_fused___lshift____to_copy_sub_view_0(in_ptr0, out_ptr0, out_ptr1, xnumel: tl.int64, XBLOCK : tl.constexpr):
+    xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
+    xindex = xoffset + tl.arange(0, XBLOCK)[:].to(tl.int64)
     xmask = xindex < xnumel
     x0 = xindex
     tmp0 = tl.load(in_ptr0 + (x0), xmask)

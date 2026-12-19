@@ -18,7 +18,7 @@ from torchtitan_kernels.kernels.inductor_triton.fp32_to_bf16_split import recipe
 # (num_tokens, dims): every model's dims at a few token counts; fewer and
 # smaller for a vocab-wide LM head. Then the smallest LM head at as many
 # tokens as its out_features, the fewest at which HiMidLoLinear stacks an LM
-# head's pieces as columns (hi_mid_columns and its int64-indexed copy).
+# head's pieces as columns (hi_mid_columns).
 _TP8_LM_HEAD = op.MODEL_DIMS["Muse Spark 816B-A42B (TP8) LM head"]
 CASES = [
     (t, dims)
@@ -76,13 +76,13 @@ class TestFp32ToBf16Split(OpContract, unittest.TestCase):
         ]
 
     def test_int64_indexing(self):
-        # Shapes only: meta tensors. 2^31 elements or more overflow the int32
-        # specializations' indexing, a guard they check, so the int64 ones run.
+        # Shapes only: meta tensors. At 2^31 elements or more each
+        # specialization indexes with int64 and runs them.
         for (num_tokens, num_features, num_pieces), name in [
-            ((2**14, 202048, 2), "hi_mid_rows_int64_indexing"),
-            ((2**20, 202048, 2), "hi_mid_columns_int64_indexing"),
-            ((2**20, 25256, 2), "hi_mid_columns_int64_indexing"),
-            ((2**20, 896, 3), "hi_mid_lo_columns_int64_indexing"),
+            ((2**14, 202048, 2), "hi_mid_rows"),
+            ((2**20, 202048, 2), "hi_mid_columns"),
+            ((2**20, 25256, 2), "hi_mid_columns"),
+            ((2**20, 896, 3), "hi_mid_lo_columns"),
             ((2**20, 512, 3), "hi_mid_lo_columns"),
         ]:
             x_TO = torch.empty(num_tokens, num_features, device="meta")
