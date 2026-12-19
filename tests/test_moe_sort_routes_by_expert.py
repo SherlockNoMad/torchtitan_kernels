@@ -15,7 +15,8 @@ from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import moe_sort_routes_by_expert as op
 
 # (num_tokens, dims): every model's dims at a few token counts; then D <= 32
-# (the gather's backward sums in float32 there), more experts than int16 holds
+# (the gather's backward sums in float32 there) and D = 33 (it rounds after
+# each add), more experts than int16 holds
 # (int64 sort keys), and ids with repeats within a token (ties by route).
 CASES = [
     (t, dims)
@@ -23,6 +24,7 @@ CASES = [
     for t in (256, 129, 2)
 ] + [
     (300, {"D": 32, "K": 4, "E": 8}),
+    (77, {"D": 33, "K": 3, "E": 5}),
     (64, {"D": 64, "K": 2, "E": 40000}),
     (200, {"D": 128, "K": 8, "E": 6, "repeats": True}),
 ]
@@ -50,6 +52,15 @@ class TestMoeSortRoutesByExpert(OpContract, unittest.TestCase):
             ids_TK = torch.rand(num_tokens, e, device="cuda").topk(k, dim=-1).indices
         grad_ND = torch.randn(num_tokens * k, d, device="cuda", dtype=torch.bfloat16)
         return [x_TD.requires_grad_(True), ids_TK], [grad_ND, None]
+
+    def unsupported_inputs(self, backend):
+        (x_TD, ids_TK), _ = self.make_inputs(self.CASES[0])
+        return [
+            [x_TD.double(), ids_TK],
+            [x_TD, ids_TK.int()],
+            [x_TD, ids_TK.t().contiguous().t()],
+            [x_TD.t().contiguous().t(), ids_TK],
+        ]
 
     def _first_tokens(self, primals, tangents, k):
         # The output gradient's rows follow the batch's expert-sorted order:
