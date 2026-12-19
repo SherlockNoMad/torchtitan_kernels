@@ -14,6 +14,7 @@ asked for.
   - [`inductor_triton`](torchtitan_kernels/kernels/inductor_triton/README.md)
     Inductor's Triton kernels, generated ahead of time and frozen;
   - `triton`: hand-written Triton kernels.
+- **Ops for torchtitan's `@kernel_override` points:**
 - **Ops wired into torchtitan so far:**
 - **Ops for torchtitan's `@kernel_override` points:**
 - **Ops wired into torchtitan:**
@@ -29,6 +30,7 @@ asked for.
 | Op | Replaces (`@kernel_override` name) | Backends (default first) |
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/attn_output_gate.py) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
+| [`moe_router_topk`](torchtitan_kernels/interfaces/moe_router_topk.py) | `moe_router_topk` (`_topk_experts`) | `native` |
 | [`layer_norm`](torchtitan_kernels/interfaces/layer_norm.py) | `layer_norm` (`models.common.nn_modules._layer_norm`, SherlockNoMad/torchtitan#33) | `native` |
 | [`deepseek_v4_compressor_pool`](torchtitan_kernels/interfaces/deepseek_v4_compressor_pool.py) | `deepseek_v4_compressor_pool` (`deepseek_v4.compressor._compress_pool`) | `native` |
 | [`moe_unpermute_and_unpad`](torchtitan_kernels/interfaces/moe_unpermute_and_unpad.py) | `moe_unpermute_and_unpad` (`_unpermute_and_unpad`) | `native` |
