@@ -129,9 +129,11 @@ class TestMoePermuteAndPad(OpContract, unittest.TestCase):
         return [padded_PD[_output_row_of_input(perm_P)], grad_x_RD]
 
     def torchtitan_reference(self):
-        from torchtitan.models.common.moe.token_dispatcher import _permute_and_pad
+        from torchtitan.models.common.moe import token_dispatcher
 
-        return inspect.unwrap(_permute_and_pad)
+        if not hasattr(token_dispatcher, "_permute_and_pad"):
+            return None  # torchtitan without the kernel override point
+        return inspect.unwrap(token_dispatcher._permute_and_pad)
 
     def test_layout(self):
         # The documented indices, group sizes, zero padding rows, and the
