@@ -7,6 +7,7 @@
 """Tests for ``torchtitan_kernels.interfaces.flux_cat_attn_gelu``."""
 
 import inspect
+import itertools
 import unittest
 from unittest import mock
 
@@ -95,9 +96,18 @@ class TestFluxCatAttnGelu(OpContract, unittest.TestCase):
 
     def unsupported_inputs(self, backend):
         (attn_BLD, mlp_BLF), _ = self.make_inputs((4, 64, 48, 192))
-        return [
+        unsupported = [
             [attn_BLD.half(), mlp_BLF.half()],
             [attn_BLD.float(), mlp_BLF.float()],
+        ]
+        if backend == op.Backend.TRITON.value:
+            return unsupported + [
+                # Columns that aren't contiguous, or B and L that differ.
+                [attn_BLD.transpose(1, 2).contiguous().transpose(1, 2), mlp_BLF],
+                [attn_BLD, mlp_BLF.transpose(0, 1)],
+                [attn_BLD[:, :0], mlp_BLF[:, :0]],  # no tokens
+            ]
+        return unsupported + [
             # A transposed attention output, or a contiguous MLP input, which
             # the block doesn't pass.
             [attn_BLD.transpose(0, 1).contiguous().transpose(0, 1), mlp_BLF],
@@ -120,27 +130,36 @@ class TestFluxCatAttnGelu(OpContract, unittest.TestCase):
         )
         with torch.no_grad():
             mlp_BLF.copy_(values_N.view(num_images, seq_len, hidden_dim))
-        self.assert_bitwise(
-            forward_backward(
-                self._op, [attn_BLD, mlp_BLF], tangents, backend="inductor_triton"
-            ),
-            forward_backward(
-                op.native_flux_cat_attn_gelu, [attn_BLD, mlp_BLF], tangents
-            ),
+        want = forward_backward(
+            op.native_flux_cat_attn_gelu, [attn_BLD, mlp_BLF], tangents
         )
+        for backend in self._accelerated_backends():
+            with self.subTest(backend=backend):
+                self.assert_bitwise(
+                    forward_backward(
+                        self._op, [attn_BLD, mlp_BLF], tangents, backend=backend
+                    ),
+                    want,
+                )
 
     def test_attn_gradient_is_tangent_slice(self):
         # attn_BLD's gradient is the output gradient's first D columns, a view
         # of it as in eager, also when the gradient arrives in another layout
-        # (which the backward kernel copies into its compiled one).
+        # (which inductor_triton's backward copies into its compiled one).
         (attn_BLD, mlp_BLF), (tangent_BLC,) = self.make_inputs((4, 64, 48, 192))
-        for name, tangent in [
-            ("contiguous", tangent_BLC),
-            ("transposed", tangent_BLC.transpose(0, 1).contiguous().transpose(0, 1)),
-        ]:
-            with self.subTest(name):
+        for backend, (name, tangent) in itertools.product(
+            self._accelerated_backends(),
+            [
+                ("contiguous", tangent_BLC),
+                (
+                    "transposed",
+                    tangent_BLC.transpose(0, 1).contiguous().transpose(0, 1),
+                ),
+            ],
+        ):
+            with self.subTest(backend=backend, tangent=name):
                 got = forward_backward(
-                    self._op, [attn_BLD, mlp_BLF], [tangent], backend="inductor_triton"
+                    self._op, [attn_BLD, mlp_BLF], [tangent], backend=backend
                 )
                 self.assert_bitwise(
                     got,
@@ -150,6 +169,39 @@ class TestFluxCatAttnGelu(OpContract, unittest.TestCase):
                 )
                 self.assertEqual(got[1].data_ptr(), tangent.data_ptr())
                 self.assertEqual(got[1].stride(), tangent.stride())
+
+    def test_triton_bitwise_sweep(self):
+        # What the contract's cases don't hold: B or L of 1 (which
+        # inductor_triton doesn't take, so they can't be CASES), D and F that
+        # end in a partial column block or aren't multiples of 8 (masked,
+        # unvectorized columns), a transposed attention output, a contiguous
+        # MLP input, and output gradients with a column stride of 2.
+        for (num_images, seq_len, model_dim, hidden_dim), layout in [
+            ((1, 1, 1, 1), "block"),
+            ((1, 300, 1536, 6144), "block"),
+            ((3, 1, 3072, 12288), "block"),
+            ((2, 9, 1030, 17), "block"),
+            ((3, 5, 48, 1100), "transposed attn"),
+            ((2, 7, 3072, 6144), "contiguous mlp"),
+            ((2, 5, 40, 24), "strided tangent"),
+        ]:
+            (attn_BLD, mlp_BLF), (tangent_BLC,) = self.make_inputs(
+                (num_images, seq_len, model_dim, hidden_dim)
+            )
+            if layout == "transposed attn":
+                attn_BLD = attn_BLD.transpose(0, 1).contiguous().transpose(0, 1)
+            if layout == "contiguous mlp":
+                mlp_BLF = mlp_BLF.contiguous()
+            if layout == "strided tangent":
+                tangent_BLC = torch.repeat_interleave(tangent_BLC, 2, dim=2)[..., ::2]
+            primals = [attn_BLD.detach().requires_grad_(True), mlp_BLF]
+            with self.subTest(shape=attn_BLD.shape[:2], D=model_dim, layout=layout):
+                self.assert_bitwise(
+                    forward_backward(
+                        self._op, primals, [tangent_BLC], backend="triton"
+                    ),
+                    forward_backward(self.NATIVE, primals, [tangent_BLC]),
+                )
 
     def test_int64_indexing(self):
         # Shapes only: meta tensors. flux-dev at 1M tokens is 2^31 elements
@@ -169,25 +221,22 @@ class TestFluxCatAttnGelu(OpContract, unittest.TestCase):
 
     @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
     def test_override_kernels_routes_to_kernel(self):
-        # torchtitan's _cat_attn_and_gelu runs the kernel inside
-        # override_kernels and its own body outside it. Both give the same
-        # bits, so count the region's calls.
+        # torchtitan's _cat_attn_and_gelu runs the default backend (triton)
+        # inside override_kernels and its own body outside it, with the same
+        # bits.
         if self.torchtitan_reference() is None:
             self.skipTest("no torchtitan reference")
         from torchtitan.distributed.kernel_override import override_kernels
         from torchtitan.models.flux.layers import _cat_attn_and_gelu
 
         primals, tangents = self.make_inputs((4, 64, 48, 192))
-        with mock.patch.object(
-            REGION, "specialization", wraps=REGION.specialization
-        ) as specialization:
+        triton = op._triton_flux_cat_attn_gelu
+        with mock.patch.object(op, "_triton_flux_cat_attn_gelu", wraps=triton) as spy:
             with override_kernels({"flux_cat_attn_gelu": KERNEL}):
                 got = forward_backward(_cat_attn_and_gelu, primals, tangents)
-            forward_backward(_cat_attn_and_gelu, primals, tangents)
-        specialization.assert_called_once()
-        self.assert_bitwise(
-            got, forward_backward(op.flux_cat_attn_gelu, primals, tangents)
-        )
+            want = forward_backward(_cat_attn_and_gelu, primals, tangents)
+        spy.assert_called_once()
+        self.assert_bitwise(got, want)
 
 
 if __name__ == "__main__":
