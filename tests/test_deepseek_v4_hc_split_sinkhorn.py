@@ -64,7 +64,38 @@ class TestDeepSeekV4HcSplitSinkhorn(OpContract, unittest.TestCase):
             [mixes_TC.double(), hc_scale_3, hc_base_C],
             [mixes_TC, hc_scale_3.bfloat16(), hc_base_C],
             [mixes_TC.t().contiguous().t(), hc_scale_3, hc_base_C],
+            [mixes_TC.cpu(), hc_scale_3.cpu(), hc_base_C.cpu()],
         ]
+
+    def test_triton_bitwise_with_strided_tangents(self):
+        # Native's sums follow the tangents' layout; the backward runs
+        # native's ops when a tangent isn't contiguous.
+        for t in (16, 300):
+            case = (t, {"M": 4})
+            primals, (pre, post, comb) = self.make_inputs(case)
+            layouts = {
+                "comb transposed": [pre, post, torch.randn_like(comb).transpose(1, 2)],
+                "pre and post T last": [
+                    torch.randn(4, t, device="cuda").t(),
+                    torch.randn(4, t, device="cuda").t(),
+                    comb,
+                ],
+                "comb T last": [
+                    pre,
+                    post,
+                    torch.randn(4, 4, t, device="cuda").permute(2, 0, 1),
+                ],
+                "expanded": [pre[:1].expand(t, 4), post, comb[:1].expand(t, 4, 4)],
+            }
+            for name, tangents in layouts.items():
+                with self.subTest(t=t, layout=name):
+                    kw = self.scalars(case)
+                    self.assert_bitwise(
+                        forward_backward(
+                            self.OP, primals, tangents, backend="triton", **kw
+                        ),
+                        forward_backward(self.NATIVE, primals, tangents, **kw),
+                    )
 
     @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
     def test_override_kernels_routes_to_kernel(self):

@@ -568,16 +568,19 @@ def _full_combine_kernel(PART, OUT, ctas, THREADS: tl.constexpr):
 
 
 def covers(mixes_TC, hc_scale_3, hc_base_C, *, hc_mult, sinkhorn_iters, eps) -> bool:
-    """Whether these kernels take the inputs: contiguous fp32 ``mixes_TC``
-    [T, 24], ``hc_scale_3`` [3] and ``hc_base_C`` [24], with ``hc_mult`` 4,
-    ``sinkhorn_iters`` >= 1 and 1 <= T <= ``MAX_T``."""
+    """Whether these kernels take the inputs: contiguous CUDA fp32
+    ``mixes_TC`` [T, 24], ``hc_scale_3`` [3] and ``hc_base_C`` [24], with
+    ``hc_mult`` 4, ``sinkhorn_iters`` >= 1 and 1 <= T <= ``MAX_T``."""
     tensors = (mixes_TC, hc_scale_3, hc_base_C)
     return (
         hc_mult == M
         and isinstance(sinkhorn_iters, int)
         and sinkhorn_iters >= 1
         and isinstance(eps, float)
-        and all(x.dtype == torch.float32 and x.is_contiguous() for x in tensors)
+        and all(
+            x.is_cuda and x.dtype == torch.float32 and x.is_contiguous()
+            for x in tensors
+        )
         and mixes_TC.dim() == 2
         and mixes_TC.shape[1] == C
         and 1 <= mixes_TC.shape[0] <= MAX_T
