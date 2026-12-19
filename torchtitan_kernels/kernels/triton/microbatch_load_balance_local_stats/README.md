@@ -17,8 +17,11 @@ one pass over the tokens each way, plus a small final sum forward:
   tokens' scores and routing map once, computes each token's norm (stored
   for the backward) and normalized scores, and accumulates both sums. A
   second kernel adds the programs' results.
-- Backward: a program takes a few tokens. It recomputes each score's
-  quotient by the stored norm and writes the gradient.
+- Backward: a persistent grid, each program taking a few tokens at a time
+  and issuing the next tokens' loads before this block's math. It recomputes
+  each score's quotient by the stored norm and writes the gradient. At E =
+  160 a row is five 32-column chunks over 8 threads, not a 256-wide padded
+  tile.
 
 Every sum adds in the order of the ATen reduction native runs:
 - Each token's sum over its experts (the norm forward, the norm's gradient
@@ -33,13 +36,16 @@ Every sum adds in the order of the ATen reduction native runs:
   accumulators over the rows, set by T, E and the SM count, and its row
   pieces above 2^31 bytes. The counts sum 0s and 1s, exact in any order below
   2^24 tokens, but they take the same order.
-- Divisions are IEEE with subnormals kept (`tl.math.div_rn`; libdevice's
-  `div_rn` flushes them under Triton). `clamp_min` keeps NaN, and the mask
+- Divisions are IEEE `div.rn.f32` with subnormals kept (libdevice's
+  `div_rn` flushes them under Triton). Each divides by a token's clamped
+  norm, so the kernels run `div.rn`'s own fast path with its reciprocal step
+  once per token, and `div.rn` itself, four elements at a time, where an
+  operand leaves the range in which that path is exact (the comment above
+  `_FAST_D_MIN` in `kernels.py`). `clamp_min` keeps NaN, and the mask
   multiplies by 1.0 or 0.0, as the bool tensor's promotion does. Zero
-  numerators take the IEEE division's slow path, so padding columns read 1.0
-  (masked out of every result), and the backward divides the tangent before
-  the mask's product: `(g / d) * keep` is native's `(g * keep) / d` bit for
-  bit.
+  numerators take the slow path, so padding columns read 1.0 (masked out of
+  every result), and the backward divides the tangent before the mask's
+  product: `(g / d) * keep` is native's `(g * keep) / d` bit for bit.
 - Every sum starts from +0, as ATen's accumulators do.
 
 Kernels launch with fp fusion off, so nothing is contracted that native
@@ -88,15 +94,17 @@ microseconds at 16k tokens, with padding:
 
 | Models | E | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| DeepSeek-V3 16B | 64 | 62.5 / 46.1 | 21.6 / 9.3 | 17.5 / 11.4 |
-| DeepSeek-V3 236B | 160 | 128.1 / 72.8 | 27.8 / 11.9 | 20.9 / 15.4 |
-| DeepSeek-V3 671B | 256 | 113.1 / 99.9 | 29.8 / 13.4 | 21.7 / 17.4 |
+| DeepSeek-V3 16B | 64 | 59.4 / 42.4 | 19.2 / 8.9 | 16.2 / 12.3 |
+| DeepSeek-V3 236B | 160 | 131.5 / 71.7 | 19.3 / 13.1 | 18.9 / 15.0 |
+| DeepSeek-V3 671B | 256 | 113.6 / 96.2 | 23.3 / 13.0 | 19.2 / 15.0 |
 
 At 4k to 256k tokens:
-- forward: 3.0x to 8.5x native's speed (geomean 5.34x), and 0.89x
-  `torch.compile`'s time (geomean, up to 1.28x);
-- backward: 3.4x to 12.0x native's speed (geomean 5.91x), and 1.34x
-  `torch.compile`'s time (geomean, up to 1.71x).
+- forward: 3.0x to 11.8x native's speed (geomean 6.25x), and 0.85x
+  `torch.compile`'s time (geomean, up to 0.98x);
+- backward: 3.3x to 15.8x native's speed (geomean 6.96x), and 1.12x
+  `torch.compile`'s time (geomean, up to 1.38x). About 2 us of each
+  backward is autograd zero-filling the counts' tangent before the kernel
+  (a memset), which `torch.compile`'s graph doesn't do.
 
 `torch.compile` doesn't match native's bits: it adds each token's norm and
 the sums over tokens in its own order.
