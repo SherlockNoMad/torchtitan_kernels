@@ -48,9 +48,9 @@ not dense (the models hand over the query half of `[T, H, 2D]` and the query
 columns of the indexer's projection): native's fp32 copy of such an `x` is
 contiguous. At least 16 rows (T, or T * H), and D a multiple of 4 from 128 to
 16384 (every model's D is one): the rows `row_sum_order` models. A
-contiguous bf16 or fp32 `weight_D` `[D]`; any `eps`. `kernels.covers` checks these; the interface runs
-native on other inputs: native is bitwise with itself. Below 16 rows ATen
-gives each row more lanes, in another order.
+contiguous bf16 or fp32 `weight_D` `[D]`; any `eps`. `kernels.covers` checks
+these; other inputs raise `ValueError`. Below 16 rows ATen gives each row more
+lanes, in another order.
 
 ## Numerics
 
@@ -58,7 +58,7 @@ gives each row more lanes, in another order.
 |---|---|---|
 | Deterministic | yes | fixed launch shapes, no atomics |
 | Bitwise with native | on the target below | native's rounding op by op, and ATen's row-sum and column-sum orders |
-| Batch invariant | no | as native: the weight's gradient sums over rows in an order that changes with the row count, and so do native's row sums below 16 rows (run native) |
+| Batch invariant | no | as native: the weight's gradient sums over rows in an order that changes with the row count, and so do native's row sums below 16 rows (which the kernels don't take) |
 
 Target: GB300 (sm_103, 152 SMs) with torch 2.17.0.dev20261215+cu132 and
 Triton 3.9.0. The sums' orders belong to ATen's reduction (the column sum's
@@ -73,14 +73,15 @@ input gradient and weight gradient, through the interface:
   {6, 8, 16, 24, 32, 64}; the indexer's query columns, H = 4 at D = 128), at
   T in {1, 2, 3, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 127, 128, 129,
   255, 256, 257, 1000, 1023, 1024, 1025, 4096, 8191, 16384, 32771}, 2 seeds
-  each (T and T * H below 16 run native);
+  each (the kernels don't take T or T * H below 16);
 - on the same layouts at T in {65536, 100003, 131075, 262144}, where ATen
   splits the weight's sum over rows for 32-bit indexing;
 - at D in {64, 128, 132, 256, 512, 1000, 1024, 2048, 2052, 2560, 3072, 4096,
   4100, 5120, 8160, 8192, 8196, 12288, 16384, 16388} and T in {16, 17, 129,
   1000, 4096, 20001, 70001}, flat, as `[T, 3, D + 4][..., :D]` and as
   unevenly spaced heads (`[T, 4 D + 64][:, :3 D]`), each also with zero rows,
-  -0 output gradients and negative weights (D = 64 and 16388 run native).
+  -0 output gradients and negative weights (the kernels don't take D = 64
+  and 16388).
 
 `tests/test_offset_rmsnorm.py` checks each claim at the test cases.
 

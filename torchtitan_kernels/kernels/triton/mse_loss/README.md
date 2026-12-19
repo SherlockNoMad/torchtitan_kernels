@@ -33,9 +33,9 @@ launch shapes don't change the bits.
 ## Inputs
 
 Contiguous bf16 `pred_BLC` and `labels_BLC` of one shape whose N elements are
-a multiple of 4 from 2048 to 2^29. `kernels.covers` checks these; the
-interface runs native on other inputs: native is bitwise with itself. Below
-2048 values ATen's CTA has fewer threads, another order.
+a multiple of 4 from 2048 to 2^29. `kernels.covers` checks these; other
+inputs raise `ValueError`. Below 2048 values ATen's CTA has fewer threads,
+another order.
 
 ## Numerics
 

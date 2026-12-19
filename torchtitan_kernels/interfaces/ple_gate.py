@@ -35,8 +35,8 @@ Backends:
       (sm_103) with torch 2.17.0.dev20261215+cu132, nvidia-cutlass-dsl 4.8.1
       and Triton 3.9.0; other builds or GPUs can change native's order.
       Nothing checks the target at run time. Inputs the kernels don't take
-      (more than 4 streams, other D, dtypes or layouts, no tokens) run
-      native.
+      (more than 4 streams, other D, dtypes or layouts, no tokens) raise
+      ``ValueError``.
 """
 
 import enum
@@ -44,10 +44,7 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
-from torchtitan_kernels.kernels.triton.ple_gate import (
-    covers as _triton_covers,
-    ple_gate as _triton_ple_gate,
-)
+from torchtitan_kernels.kernels.triton.ple_gate import ple_gate as _triton_ple_gate
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -160,18 +157,6 @@ def ple_gate(
             eps=eps,
         )
     _NUMERICS[backend].check()
-    primals = (
-        key_TC,
-        x_TC,
-        value_TD,
-        norm_key_weight_C,
-        norm_query_weight_C,
-        norm_conv_weight_C,
-    )
-    if not _triton_covers(*primals):
-        # Inputs the kernels don't take (no model's): native, which is
-        # bitwise with itself.
-        return native_ple_gate(*primals, eps=eps)
     return _triton_ple_gate(
         key_TC,
         x_TC,

@@ -203,10 +203,13 @@ def _backward_kernel(
 
 
 def covers(output_TNH: torch.Tensor, output_gate_TO: torch.Tensor | None) -> bool:
-    """Whether these kernels take the inputs: bf16 output_TNH [T, N, H] with
-    T, N >= 1 and each head contiguous, H a multiple of 8 up to
-    _MAX_HEAD_DIM, 16-byte aligned if contiguous (native's RMSNorm takes
-    another path otherwise), and a contiguous bf16 gate [T, N * H] or None."""
+    """A bf16 ``output_TNH`` [T, N, H] with T, N >= 1, unit stride over H, H a
+    multiple of 8 up to 16384 and, if contiguous, a storage offset a multiple of 8
+    elements (16 bytes), and a contiguous bf16 ``output_gate_TO`` [T, N * H] or
+    None.
+
+    Native's RMSNorm takes another path for a contiguous ``output_TNH`` that isn't
+    16-byte aligned."""
     if output_TNH.dtype != torch.bfloat16 or output_TNH.dim() != 3:
         return False
     t, n, h = output_TNH.shape

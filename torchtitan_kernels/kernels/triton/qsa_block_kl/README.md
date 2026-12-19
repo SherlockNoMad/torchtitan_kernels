@@ -59,8 +59,8 @@ sum, and so every log-prob, NaN, whatever the max.
 Contiguous fp32 `scores_QB` and `teacher_QB`, both `[Q, B]`, any Q >= 1, B in
 {256, 512, 1024} (every model's B is 512; native's kernels add in other
 orders at other B; `kernels.covers`). The teacher takes no gradient, as in
-native. The interface runs native on other inputs, such as the smaller B of a
-microbatch of fewer than `token_budget` tokens: native is bitwise with itself.
+native. Other inputs raise `ValueError`, such as the smaller B of a
+microbatch of fewer than `token_budget` tokens.
 
 ## Numerics
 

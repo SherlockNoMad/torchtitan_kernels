@@ -13,7 +13,7 @@ import torch
 
 from torchtitan_kernels.kernels.triton.inkling2_block_mix import kernels
 from torchtitan_kernels.kernels.triton.inkling2_block_mix.kernels import covers
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 
 
 def _forward(primals: list[torch.Tensor], eps: float) -> list[torch.Tensor]:
@@ -78,12 +78,6 @@ def inkling2_block_mix(
 ) -> torch.Tensor:
     """``sum_B softmax_B(s_TBD . q_QD / sqrt(D)) * s_TBD``; raises
     ``ValueError`` for inputs the kernels don't take (``covers``)."""
-    if not covers(query, partial_TD, *blocks_TD):
-        raise ValueError(
-            "triton inkling2_block_mix takes an fp32 query [D] or [Q, D] (Q in "
-            f"{kernels.QUERIES}), an fp32 or bf16 partial block [T, D] and 1 to "
-            f"{kernels.MAX_BLOCKS} fp32 blocks [T, D], contiguous, with D a "
-            "multiple of 4 (see kernels.covers)"
-        )
+    require_covered("inkling2_block_mix", covers, query, partial_TD, *blocks_TD)
     (out_TQD,) = _OPS[len(blocks_TD)](query, partial_TD, *blocks_TD, eps=eps)
     return out_TQD

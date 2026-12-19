@@ -35,7 +35,7 @@ T x K >= 128; fp32 `attn_lse_TH` (any strides, as the model's transposed
 `[H, N]` slice); contiguous bool `valid_TK`; 1 <= `num_heads` < 2^24; and no
 input that requires grad (the kernel has no backward). ATen's layout depends on K % 4 (4 outputs per
 thread) and T x K (32 threads along the outputs). `kernels.covers` checks
-these; the interface runs native for other inputs.
+these; other inputs raise `ValueError`.
 
 ## Numerics
 
@@ -54,7 +54,7 @@ Verified on that target, every bit of the output compared (NaN payloads
 and signed zeros included), against native:
 - every flavor (H = 64, 128, 96 with its softmax scale) at T in
   {1, 2, 3, 17, 37, 64, 128} and K in {8, 40, 64, 300, 302, 512, 1024,
-  2048}, 8 seeds each (K = 302 and T x K < 128 check the fallback);
+  2048}, 8 seeds each (the kernel doesn't take K = 302 or T x K < 128);
 - tensor-parallel head counts (H = heads / 2, / 4, / 8 with `num_heads` all
   heads) and H in {1, 3, 4, 5, 16, 60, 63, 65, 67, 100, 192, 255, 256},
   around ATen's 4-warp split at H = 64;
@@ -65,11 +65,10 @@ and signed zeros included), against native:
 
 All 275 groups (2200 runs, 1864 through the kernel) were bitwise. So were
 every flavor at its K with T in {1, 15, 16, 17, 4096}, and deepseek_v4_flash
-at T = 65535 (`logits_THK.numel()` just under 2^31, the kernel's limit) and
-T = 65536 (native).
+at T = 65535 (`logits_THK.numel()` just under 2^31, the kernel's limit).
 
 `tests/test_sparse_indexer_teacher.py` checks each claim at the test cases
-and every model's chunk, and that uncovered inputs run native.
+and every model's chunk, and that uncovered inputs raise.
 
 ## Performance
 

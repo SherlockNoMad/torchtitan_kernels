@@ -8,7 +8,6 @@
 
 import inspect
 import unittest
-from unittest import mock
 
 import torch
 
@@ -85,39 +84,23 @@ class TestMuseSparkResidual(OpContract, unittest.TestCase):
 
         return reference
 
-    def test_triton_falls_back_to_native(self):
-        # The model shapes run the kernels; inputs they don't take (a bf16
-        # stream, a column-major stream, D not a multiple of 4) run native,
-        # through the triton backend too.
-        native = op.native_muse_spark_residual
-        (stream_TD, branch_TD, gate_D), (grad_TD,) = self.make_inputs(CASES[0])
-        odd_dim = (129, {"D": 8190})
+    def unsupported_inputs(self, backend):
+        (stream_TD, branch_TD, gate_D), _ = self.make_inputs((64, {"D": 128}))
+        # A bf16 stream, a column-major stream, and D % 4 != 0.
+        return [
+            [stream_TD.bfloat16(), branch_TD, gate_D],
+            [stream_TD.t().contiguous().t(), branch_TD, gate_D],
+            self.make_inputs((129, {"D": 8190}))[0],
+        ]
+
+    def test_triton_edge_inputs(self):
+        # One token.
+        primals, tangents = self.make_inputs((1, CASES[0][1]))
         kw = self.scalars(CASES[0])
-        for name, (primals, tangents), uses_native in [
-            ("model case", self.make_inputs(CASES[0]), False),
-            ("one token", self.make_inputs((1, CASES[0][1])), False),
-            (
-                "bf16 stream",
-                ([stream_TD.bfloat16(), branch_TD, gate_D], [grad_TD.bfloat16()]),
-                True,
-            ),
-            (
-                "column-major stream",
-                ([stream_TD.t().contiguous().t(), branch_TD, gate_D], [grad_TD]),
-                True,
-            ),
-            ("D % 4 != 0", self.make_inputs(odd_dim), True),
-        ]:
-            with self.subTest(name), mock.patch.object(
-                op, "native_muse_spark_residual", wraps=native
-            ) as spy:
-                got = forward_backward(
-                    self._op, primals, tangents, backend="triton", **kw
-                )
-                self.assertEqual(spy.called, uses_native)
-                self.assert_bitwise(
-                    got, forward_backward(native, primals, tangents, **kw)
-                )
+        self.assert_bitwise(
+            forward_backward(self._op, primals, tangents, backend="triton", **kw),
+            forward_backward(op.native_muse_spark_residual, primals, tangents, **kw),
+        )
 
     def test_triton_clamp_bound(self):
         # ATen's clamp backward passes no gradient where alpha ** 2 equals

@@ -31,8 +31,8 @@ Backends:
       generic reduction and sum the loss in the order of native's sum, for B
       in 256, 512 and 1024. Bitwise with native on GB300 (sm_103) with torch
       2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
-      change native's order. Nothing checks the target at run time. Inputs
-      the kernels don't take (a microbatch's smaller B) run native.
+      change native's order. Nothing checks the target at run time. Inputs the
+      kernels don't take (a microbatch's smaller B) raise ``ValueError``.
 """
 
 import enum
@@ -41,7 +41,6 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.triton.qsa_block_kl import (
-    covers as _triton_covers,
     qsa_block_kl as _triton_qsa_block_kl,
 )
 
@@ -116,8 +115,4 @@ def qsa_block_kl(
     if backend == Backend.NATIVE.value:
         return native_qsa_block_kl(scores_QB, teacher_QB)
     _NUMERICS[backend].check()
-    if not _triton_covers(scores_QB, teacher_QB):
-        # Inputs the kernels don't take, such as a microbatch's smaller B:
-        # native, which is bitwise with itself.
-        return native_qsa_block_kl(scores_QB, teacher_QB)
     return _triton_qsa_block_kl(scores_QB, teacher_QB)

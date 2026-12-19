@@ -497,9 +497,8 @@ def _backward_unaligned_kernel(
 
 
 def covers(pred_TV, labels_T) -> bool:
-    """Whether these kernels take the inputs: contiguous bf16 or fp32 pred
-    [T, V] with T >= 1 and MIN_VOCAB <= V <= MAX_VOCAB, and contiguous int64
-    labels [T]."""
+    """Contiguous bf16 or fp32 ``pred_TV`` [T, V] with T >= 1 and 16384 <= V <=
+    262144, and contiguous int64 ``labels_T`` [T]."""
     return (
         pred_TV.dtype in (torch.bfloat16, torch.float32)
         and pred_TV.dim() == 2

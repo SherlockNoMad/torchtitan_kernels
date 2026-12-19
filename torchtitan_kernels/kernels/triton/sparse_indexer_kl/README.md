@@ -49,9 +49,9 @@ gradients are all masked to 0.
 Contiguous fp32 `p_TK`, `t_TK`, `logits_TK` and bool `slot_valid_TK`, all
 `[T, K]`, any T >= 1, K in {512, 1024, 2048} (every model's `index_topk`;
 native's softmax kernels add in other orders at other K). `p_TK` and `t_TK`
-take no gradient (`kernels.covers`). The interface runs native on other
-inputs, such as the smaller K of a microbatch whose longest document is
-shorter than `index_topk * compress_ratio`: native is bitwise with itself.
+take no gradient (`kernels.covers`). Other inputs raise `ValueError`, such as
+the smaller K of a microbatch whose longest document is shorter than
+`index_topk * compress_ratio`.
 
 ## Numerics
 

@@ -11,7 +11,7 @@ See README.md for the kernels, their numerics and the target they hold on.
 
 import torch
 
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 from torchtitan_kernels.kernels.triton.shared_expert_gate import kernels
 from torchtitan_kernels.kernels.triton.shared_expert_gate.kernels import covers
 
@@ -66,10 +66,6 @@ _OP = TritonOp(
 def shared_expert_gate(gate_T1: torch.Tensor, out_TD: torch.Tensor) -> torch.Tensor:
     """``sigmoid(gate_T1) * out_TD``; raises ``ValueError`` for inputs the
     kernels don't take (``covers``)."""
-    if not covers(gate_T1, out_TD):
-        raise ValueError(
-            "triton shared_expert_gate takes contiguous bf16 gate [T, 1] and out "
-            "[T, D] with T >= 1 and D a multiple of 8 from 128 to 65536"
-        )
+    require_covered("shared_expert_gate", covers, gate_T1, out_TD)
     (y_TD,) = _OP(gate_T1, out_TD)
     return y_TD

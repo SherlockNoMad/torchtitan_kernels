@@ -7,11 +7,13 @@
 """Cross-entropy loss: ``sum_t (logsumexp(pred_TV[t]) - pred_TV[t, labels_T[t]])``.
 
 Copies torchtitan's ``loss`` local_compile region
-(``torchtitan.components.loss.cross_entropy_loss``) at TP 1, with its default
-``reduction="sum"``: the cross-entropy of the fp32-upcast logits, summed over
-the tokens whose label isn't ``IGNORE_INDEX``. Every language model's
-``CrossEntropyLoss`` runs it on the LM head's logits (per chunk under
-``ChunkedLossWrapper``).
+(``torchtitan.components.loss.cross_entropy_loss``) at TP 1: the cross-entropy
+of the fp32-upcast logits over the tokens whose label isn't ``IGNORE_INDEX``,
+summed (``reduction="sum"``, the default, which every language model's
+``CrossEntropyLoss`` runs on the LM head's logits, per chunk under
+``ChunkedLossWrapper``) or per token (``reduction="none"``, native only). At
+TP > 1 torchtitan computes it vocab-parallel over each rank's vocab shard
+instead; a shard raises here, on every backend.
 
 Dims: T tokens (dynamic), V vocabulary size. ``MODEL_DIMS`` lists one flavor
 per distinct production vocabulary size.
@@ -23,17 +25,17 @@ Backends:
       and sum the loss with native's nll_loss. Bitwise with native on GB300
       (sm_103) with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other
       builds or GPUs can change native's order. Nothing checks the target at
-      run time. Inputs the kernels don't take (V < 16384, fp16 logits) run
-      native.
+      run time. Inputs the kernels don't take (V < 16384, fp16 logits) raise
+      ``ValueError``.
 """
 
 import enum
+from typing import Literal
 
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.triton.cross_entropy_loss import (
-    covers as _triton_covers,
     cross_entropy_loss as _triton_cross_entropy_loss,
 )
 
@@ -89,11 +91,14 @@ def get_numerics(backend: str) -> Numerics:
 
 
 def native_cross_entropy_loss(
-    pred_TV: torch.Tensor, labels_T: torch.Tensor
+    pred_TV: torch.Tensor,
+    labels_T: torch.Tensor,
+    *,
+    reduction: Literal["sum", "none"] = "sum",
 ) -> torch.Tensor:
-    """Reference implementation: the same ops as torchtitan's region."""
+    """Reference implementation: the same ops as torchtitan's region at TP 1."""
     return torch.nn.functional.cross_entropy(
-        pred_TV.float(), labels_T, reduction="sum", ignore_index=IGNORE_INDEX
+        pred_TV.float(), labels_T, reduction=reduction, ignore_index=IGNORE_INDEX
     )
 
 
@@ -101,31 +106,48 @@ def cross_entropy_loss(
     pred_TV: torch.Tensor,
     labels_T: torch.Tensor,
     *,
+    global_vocab_size: int | None = None,
+    reduction: Literal["sum", "none"] = "sum",
     backend: str = _DEFAULT_BACKEND,
 ) -> torch.Tensor:
-    """Cross-entropy of the fp32-upcast logits, summed over the labeled tokens.
+    """Cross-entropy of the fp32-upcast logits over the labeled tokens.
 
     Args:
         pred_TV: The logits, ``[T, V]`` (bf16, or fp32 for models whose LM head
-            returns fp32).
+            returns fp32), over the whole vocabulary.
         labels_T: The target ids, ``[T]`` int64; ``IGNORE_INDEX`` skips a token.
+        global_vocab_size: The vocabulary size torchtitan passes, V or None.
+            Another value means ``pred_TV`` is a TP rank's vocab shard, which
+            no backend supports.
+        reduction: ``"sum"`` over the labeled tokens, or ``"none"`` for each
+            token's loss (native only).
         backend: ``"native"`` or ``"triton"``.
 
     Returns:
-        The summed cross-entropy, a fp32 scalar, forward and backward, with the
-        numerics ``get_numerics(backend)`` declares.
+        The summed cross-entropy, a fp32 scalar, or with ``reduction="none"``
+        each token's, ``[T]`` fp32 (0 for a skipped token); forward and
+        backward, with the numerics ``get_numerics(backend)`` declares.
 
     Raises:
         ValueError: An unknown backend, a mode the backend doesn't support
-            (deterministic, batch invariant), or inputs it doesn't support.
+            (deterministic, batch invariant), inputs it doesn't support, a
+            vocab shard, or a reduction the backend doesn't support.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
+    if reduction not in ("sum", "none"):
+        raise ValueError(f"Unsupported cross-entropy reduction: {reduction!r}")
+    if global_vocab_size not in (None, pred_TV.shape[-1]):
+        raise ValueError(
+            "vocab-parallel cross-entropy isn't supported: pred_TV's V = "
+            f"{pred_TV.shape[-1]} is not global_vocab_size = {global_vocab_size} "
+            "(a TP > 1 vocab shard)"
+        )
     if backend == Backend.NATIVE.value:
-        return native_cross_entropy_loss(pred_TV, labels_T)
+        return native_cross_entropy_loss(pred_TV, labels_T, reduction=reduction)
     _NUMERICS[backend].check()
-    if not _triton_covers(pred_TV, labels_T):
-        # Inputs the kernels don't take (no model's): native, which is
-        # bitwise with itself.
-        return native_cross_entropy_loss(pred_TV, labels_T)
+    if reduction != "sum":
+        raise ValueError(
+            f'triton cross_entropy_loss takes reduction="sum" only, got {reduction!r}'
+        )
     return _triton_cross_entropy_loss(pred_TV, labels_T, ignore_index=IGNORE_INDEX)

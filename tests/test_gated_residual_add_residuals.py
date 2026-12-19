@@ -8,7 +8,6 @@
 
 import inspect
 import unittest
-from unittest import mock
 
 import torch
 
@@ -40,40 +39,35 @@ class TestGatedResidualAddResiduals(OpContract, unittest.TestCase):
         tangent_TC = torch.randn(num_tokens, num_streams * dim, **kw)
         return [update_TD, residual_TC, write_TS], [tangent_TC]
 
-    def test_triton_falls_back_to_native(self):
-        # The model shapes run the kernels, as do fewer than 4 tokens (ATen
-        # gives fewer than 16 rows of D more lanes each) and other D within
-        # the kernels' range; other inputs run native, through the triton
-        # backend too.
-        native = op.native_gated_residual_add_residuals
-        (update_TD, residual_TC, write_TS), (tangent_TC,) = self.make_inputs(CASES[0])
+    def unsupported_inputs(self, backend):
+        # D past 4096, two streams, an fp32 update, a column-major residual.
+        (update_TD, residual_TC, write_TS), _ = self.make_inputs(CASES[0])
+        return [
+            self.make_inputs((33, {"S": 4, "D": 4104}))[0],
+            self.make_inputs((129, {"S": 2, "D": CASES[0][1]["D"]}))[0],
+            [update_TD.float(), residual_TC, write_TS],
+            [update_TD, residual_TC.t().contiguous().t(), write_TS],
+        ]
+
+    def test_triton_edge_inputs(self):
+        # Inputs the kernels take that no model's case covers: fewer than 4
+        # tokens (ATen gives fewer than 16 rows of D more lanes each) and
+        # other D within the kernels' range.
         dims = CASES[0][1]
-        two_streams = {"S": 2, "D": dims["D"]}
-        for name, (primals, tangents), uses_native in [
-            ("model case", self.make_inputs(CASES[0]), False),
-            ("one token", self.make_inputs((1, dims)), False),
-            ("three tokens", self.make_inputs((3, dims)), False),
-            ("D = 264", self.make_inputs((129, {"S": 4, "D": 264})), False),
-            ("D = 4096", self.make_inputs((33, {"S": 4, "D": 4096})), False),
-            ("D = 4104", self.make_inputs((33, {"S": 4, "D": 4104})), True),
-            ("two streams", self.make_inputs((129, two_streams)), True),
-            (
-                "fp32 update",
-                ([update_TD.float(), residual_TC, write_TS], [tangent_TC]),
-                True,
-            ),
-            (
-                "column-major residual",
-                ([update_TD, residual_TC.t().contiguous().t(), write_TS], [tangent_TC]),
-                True,
-            ),
+        for case in [
+            (1, dims),
+            (3, dims),
+            (129, {"S": 4, "D": 264}),
+            (33, {"S": 4, "D": 4096}),
         ]:
-            with self.subTest(name), mock.patch.object(
-                op, "native_gated_residual_add_residuals", wraps=native
-            ) as spy:
-                got = forward_backward(self._op, primals, tangents, backend="triton")
-                self.assertEqual(spy.called, uses_native)
-                self.assert_bitwise(got, forward_backward(native, primals, tangents))
+            primals, tangents = self.make_inputs(case)
+            with self.subTest(case=case):
+                self.assert_bitwise(
+                    forward_backward(self._op, primals, tangents, backend="triton"),
+                    forward_backward(
+                        op.native_gated_residual_add_residuals, primals, tangents
+                    ),
+                )
 
     def test_triton_negative_zero_tangent(self):
         # ATen's sum over the streams starts from +0, so four -0 products give

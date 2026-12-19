@@ -8,7 +8,6 @@
 
 import inspect
 import unittest
-from unittest import mock
 
 import torch
 
@@ -65,27 +64,9 @@ class TestSparseIndexerKl(OpContract, unittest.TestCase):
         grad_loss = torch.rand((), device="cuda") / num_tokens
         return [p_TK, t_TK, logits_TK, slot_valid_TK], [grad_loss]
 
-    def test_triton_falls_back_to_native(self):
-        # The model shapes run the kernels; inputs they don't take (a
-        # microbatch's smaller K) run native, through the triton backend too.
-        native = op.native_sparse_indexer_kl
-        for case, uses_native in [
-            (CASES[0], False),
-            ((129, {"K": 256}, False), True),
-            ((129, {"K": 1536}, True), True),
-        ]:
-            primals, tangents = self.make_inputs(case)
-            kw = self.scalars(case)
-            with self.subTest(case=case), mock.patch.object(
-                op, "native_sparse_indexer_kl", wraps=native
-            ) as spy:
-                got = forward_backward(
-                    self._op, primals, tangents, backend="triton", **kw
-                )
-                self.assertEqual(spy.called, uses_native)
-                self.assert_bitwise(
-                    got, forward_backward(native, primals, tangents, **kw)
-                )
+    def unsupported_inputs(self, backend):
+        # K the triton kernels don't take, such as a microbatch's smaller K.
+        return [self.make_inputs((129, {"K": k}, False))[0] for k in (256, 1536)]
 
     def test_nonfinite_rows(self):
         # Rows with +inf, -inf or NaN logits in valid slots (one each, then

@@ -11,7 +11,7 @@ See README.md for the kernels, their numerics and the target they hold on.
 
 import torch
 
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 from torchtitan_kernels.kernels.triton.sparse_indexer_scores import kernels
 from torchtitan_kernels.kernels.triton.sparse_indexer_scores.kernels import covers
 
@@ -59,11 +59,6 @@ def sparse_indexer_scores(
 ) -> torch.Tensor:
     """The scores; raises ``ValueError`` for inputs the kernels don't take
     (``covers``)."""
-    if not covers(logits_THK, idx_w_TH, valid_TK):
-        raise ValueError(
-            "triton sparse_indexer_scores takes contiguous bf16 logits [T, H, K] "
-            "and weights [T, H] and a bool mask [T, K], with T >= 1 and (H, K) "
-            f"in {kernels.HEADS_SLOTS}"
-        )
+    require_covered("sparse_indexer_scores", covers, logits_THK, idx_w_TH, valid_TK)
     (scores_TK,) = _OP(logits_THK, idx_w_TH, valid_TK)
     return scores_TK

@@ -304,11 +304,10 @@ def covers(
     heads_per_kv: int,
     head_dim: int,
 ) -> bool:
-    """Whether these kernels take the inputs: bf16 qkv_TC [T, C] with T >= 1,
-    contiguous rows and C a multiple of (heads_per_kv + 2) * head_dim,
-    head_dim a multiple of 8 up to _MAX_HEAD_DIM, contiguous int64
-    positions_T [T] or None, and a contiguous complex64 cache_PF [P, H / 2]
-    without a gradient, or None."""
+    """A bf16 ``qkv_TC`` [T, C] with T >= 1, unit stride over C and C a multiple of
+    (``heads_per_kv`` + 2) * ``head_dim``, ``head_dim`` a multiple of 8 up to 256,
+    a contiguous int64 ``positions_T`` [T] or None, and a contiguous complex64
+    ``cache_PF`` [P, head_dim / 2] without a gradient, or None."""
     if qkv_TC.dtype != torch.bfloat16 or qkv_TC.dim() != 2 or qkv_TC.stride(1) != 1:
         return False
     if head_dim % _VEC or not 0 < head_dim <= _MAX_HEAD_DIM:

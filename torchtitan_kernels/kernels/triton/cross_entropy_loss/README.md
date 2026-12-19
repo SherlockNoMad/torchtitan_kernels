@@ -41,8 +41,7 @@ with a device-side assert instead of reading another row.
 Contiguous bf16 or fp32 `pred_TV` `[T, V]` (any T >= 1, V >= 16384: native's
 log_softmax takes other kernels for shorter rows) and int64 `labels_T` `[T]`.
 fp32 logits may start anywhere (a chunk view of a larger tensor).
-`kernels.covers` checks these; the interface runs native on other inputs (no
-model's): native is bitwise with itself.
+`kernels.covers` checks these; other inputs (no model's) raise `ValueError`.
 
 ## Numerics
 

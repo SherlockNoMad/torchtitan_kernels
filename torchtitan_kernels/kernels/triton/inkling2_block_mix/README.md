@@ -62,7 +62,7 @@ An fp32 query `[D]` or `[Q, D]` with Q in {1, 3}, an fp32 or bf16 partial
 block `[T, D]` and 1 to 8 fp32 block snapshots `[T, D]`, all contiguous, any
 T >= 1, and D a multiple of 4 (up to the width at which ATen splits a row
 across warps). `eps` is a runtime argument. `kernels.covers` checks these;
-the interface runs native on other inputs, which is bitwise with itself.
+other inputs raise `ValueError`.
 
 ## Numerics
 

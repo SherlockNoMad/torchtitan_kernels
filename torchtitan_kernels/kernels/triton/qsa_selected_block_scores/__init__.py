@@ -13,7 +13,7 @@ import torch
 
 from torchtitan_kernels.kernels.triton.qsa_selected_block_scores import kernels
 from torchtitan_kernels.kernels.triton.qsa_selected_block_scores.kernels import covers
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 
 
 def _forward(primals: list[torch.Tensor], scale: float) -> list[torch.Tensor]:
@@ -82,12 +82,9 @@ def qsa_selected_block_scores(
 ) -> torch.Tensor:
     """The selected blocks' scores, with autograd through native's einsum;
     raises ``ValueError`` for inputs the kernels don't take (``covers``)."""
-    if not covers(query_QHK, key_GK, blocks_QB, scale=scale):
-        raise ValueError(
-            "triton qsa_selected_block_scores takes contiguous fp32 [Q, H, K] "
-            "query and [G, K] key and int64 [Q, B] blocks with Q, B >= 1, "
-            f"G >= 2 and H <= {kernels.MAX_HEADS}, and a scale in (0, fp32 max]"
-        )
+    require_covered(
+        "qsa_selected_block_scores", covers, query_QHK, key_GK, blocks_QB, scale=scale
+    )
     # Native's GEMM, the same call: the same cuBLAS kernel and bits, and its
     # backward is native's.
     scores_QHG = torch.einsum("qhk,gk->qhg", query_QHK, key_GK)

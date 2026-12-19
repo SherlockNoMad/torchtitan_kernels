@@ -633,11 +633,12 @@ def _layout(x):
 
 
 def covers(x_TD, weight_D) -> bool:
-    """Whether these kernels take the inputs: bf16 ``x_TD`` ``[T, D]`` or
-    ``[T, H, D]`` with unit stride over D, contiguous or not dense (so that
-    native's fp32 copy is contiguous), with rows (T, or T * H) and D that
-    ``row_sum_order`` models (at least 16 rows, D a multiple of 4 from 128 to
-    16384), and a contiguous bf16 or fp32 ``weight_D`` ``[D]``."""
+    """A bf16 ``x_TD`` [T, D] or [T, H, D] with unit stride over D, contiguous or not
+    dense, at least 16 rows (T, or T * H) and D a multiple of 4 from 128 to 16384,
+    and a contiguous bf16 or fp32 ``weight_D`` [D].
+
+    Native's fp32 copy of a dense x keeps its strides, so a dense x must be
+    contiguous; ``row_sum_order`` models ATen's row order for these rows and D."""
     if not (
         x_TD.dtype == torch.bfloat16
         and x_TD.dim() in (2, 3)

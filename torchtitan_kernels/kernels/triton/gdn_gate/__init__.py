@@ -13,7 +13,7 @@ import torch
 
 from torchtitan_kernels.kernels.triton.gdn_gate import kernels
 from torchtitan_kernels.kernels.triton.gdn_gate.kernels import covers
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 
 
 def _forward(primals: list[torch.Tensor]) -> list[torch.Tensor]:
@@ -66,10 +66,6 @@ def gdn_gate(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """``(-exp(A_log_H) * softplus(a_TH + dt_bias_H), sigmoid(b_TH))``; raises
     ``ValueError`` for inputs the kernels don't take (``covers``)."""
-    if not covers(a_TH, b_TH, A_log_H, dt_bias_H):
-        raise ValueError(
-            "triton gdn_gate takes contiguous bf16 a and b [T, H] with T >= 1 and "
-            "H >= 2, and fp32 or bf16 A_log and dt_bias [H]"
-        )
+    require_covered("gdn_gate", covers, a_TH, b_TH, A_log_H, dt_bias_H)
     g_TH, beta_TH = _OP(a_TH, b_TH, A_log_H, dt_bias_H)
     return g_TH, beta_TH

@@ -8,7 +8,6 @@
 
 import inspect
 import unittest
-from unittest import mock
 
 import torch
 
@@ -78,68 +77,32 @@ class TestInkling2BlockMix(OpContract, unittest.TestCase):
         return [query, partial_TD, *blocks_TD], [tangent_TQD]
 
     def unsupported_inputs(self, backend):
-        return []  # the triton backend runs native on inputs its kernels don't take
-
-    def test_triton_falls_back_to_native(self):
-        # The call sites' shapes run the kernels; inputs they don't take run
-        # native, through the triton backend too.
+        # Inputs the triton kernels don't take.
         dims = CASES[0][-1]
-        (query, partial_TD, *blocks_TD), (grad_TQD,) = self.make_inputs(CASES[0])
-        (query_QD, partial_bf16_TD, *_), (grad_T3D,) = self.make_inputs(
-            (256, "full_attention", 2, dims)
-        )
-        native = op.native_inkling2_block_mix
-        kw = self.scalars(CASES[0])
-        narrow = [x[..., :-2].contiguous() for x in (query, partial_TD, *blocks_TD)]
-        # The kernels read 16-byte aligned blocks as vectors, others without.
+        (query, partial_TD, *blocks_TD), _ = self.make_inputs(CASES[0])
+        (query_QD, *_), _ = self.make_inputs((256, "full_attention", 2, dims))
+        return [
+            [query, partial_TD, *blocks_TD, blocks_TD[0]],  # 9 blocks
+            [query, partial_TD.half(), *blocks_TD],
+            [query, partial_TD, *[b.bfloat16() for b in blocks_TD]],
+            # D % 4 != 0
+            [x[..., :-2].contiguous() for x in (query, partial_TD, *blocks_TD)],
+            [query, partial_TD.t().contiguous().t(), *blocks_TD],  # [D, T] in memory
+            [query_QD[:2], partial_TD, *blocks_TD],  # Q = 2
+        ]
+
+    def test_triton_edge_inputs(self):
+        # A block that isn't 16-byte aligned: the kernels read it without
+        # vectors.
+        (query, partial_TD, *blocks_TD), tangents = self.make_inputs(CASES[0])
         misaligned_TD = blocks_TD[0].new_empty(blocks_TD[0].numel() + 1)[1:]
         misaligned_TD = misaligned_TD.view_as(blocks_TD[0]).copy_(blocks_TD[0])
-        for name, primals, grad, uses_native in [
-            (
-                "mlp: fp32 partial, Q = 1",
-                [query, partial_TD, *blocks_TD],
-                grad_TQD,
-                False,
-            ),
-            (
-                "full attention: bf16 partial, Q = 3",
-                [query_QD, partial_bf16_TD, *blocks_TD[:2]],
-                grad_T3D,
-                False,
-            ),
-            ("9 blocks", [query, partial_TD, *blocks_TD, blocks_TD[0]], grad_TQD, True),
-            ("fp16 partial", [query, partial_TD.half(), *blocks_TD], grad_TQD, True),
-            (
-                "bf16 blocks",
-                [query, partial_TD, *[b.bfloat16() for b in blocks_TD]],
-                grad_TQD,
-                True,
-            ),
-            ("D % 4 != 0", narrow, grad_TQD[..., :-2], True),
-            (
-                "partial [D, T] in memory",
-                [query, partial_TD.t().contiguous().t(), *blocks_TD],
-                grad_TQD,
-                True,
-            ),
-            ("Q = 2", [query_QD[:2], partial_TD, *blocks_TD], grad_T3D[:, :2], True),
-            (
-                "a block not 16-byte aligned",
-                [query, partial_TD, misaligned_TD, *blocks_TD[1:]],
-                grad_TQD,
-                False,
-            ),
-        ]:
-            with self.subTest(name), mock.patch.object(
-                op, "native_inkling2_block_mix", wraps=native
-            ) as spy:
-                got = forward_backward(
-                    self._op, primals, [grad], backend="triton", **kw
-                )
-                self.assertEqual(spy.called, uses_native)
-                self.assert_bitwise(
-                    got, forward_backward(native, primals, [grad], **kw)
-                )
+        primals = [query, partial_TD, misaligned_TD, *blocks_TD[1:]]
+        kw = self.scalars(CASES[0])
+        self.assert_bitwise(
+            forward_backward(self._op, primals, tangents, backend="triton", **kw),
+            forward_backward(op.native_inkling2_block_mix, primals, tangents, **kw),
+        )
 
     def torchtitan_reference(self):
         from torchtitan.models.inkling2.model import _mix_blocks

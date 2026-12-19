@@ -9,7 +9,6 @@
 import inspect
 import types
 import unittest
-from unittest import mock
 
 import torch
 
@@ -41,44 +40,30 @@ class TestMuseSparkInputScaledRMSNorm(OpContract, unittest.TestCase):
     def scalars(self, case):
         return {"gain_center": 1.0, "eps": 1e-8}  # both uses in Muse Spark 816B-A42B
 
-    def test_triton_falls_back_to_native(self):
-        # The model shapes run the kernels; inputs they don't take run native,
-        # through the triton backend too.
-        (x_TD, weight_D), (grad_TD,) = self.make_inputs(CASES[0])
+    def unsupported_inputs(self, backend):
+        x_TD, weight_D = self.make_inputs(CASES[0])[0]
+        # fp32, column-major, D % 8 != 0, and an x_TD 8 bytes past alignment.
         num_tokens, dim = x_TD.shape
         unaligned_TD = x_TD.flatten()[4 : 4 + (num_tokens - 1) * dim]
-        native = op.native_muse_spark_input_scaled_rmsnorm
+        return [
+            [x_TD.float(), weight_D.float()],
+            [x_TD.t().contiguous().t(), weight_D],
+            [x_TD[:, :-4].contiguous(), weight_D[:-4]],
+            [unaligned_TD.view(num_tokens - 1, dim), weight_D],
+        ]
+
+    def test_triton_edge_inputs(self):
+        # The rank's routed experts got no tokens: empty outputs and a +0
+        # weight gradient.
+        (x_TD, weight_D), (grad_TD,) = self.make_inputs(CASES[0])
+        primals, tangents = [x_TD[:0], weight_D], [grad_TD[:0]]
         kw = self.scalars(CASES[0])
-        for name, primals, tangents, uses_native in [
-            ("model case", [x_TD, weight_D], [grad_TD], False),
-            # The rank's routed experts got no tokens: empty outputs and a +0
-            # weight gradient.
-            ("zero rows", [x_TD[:0], weight_D], [grad_TD[:0]], False),
-            ("fp32", [x_TD.float(), weight_D.float()], [grad_TD.float()], True),
-            ("column-major", [x_TD.t().contiguous().t(), weight_D], [grad_TD], True),
-            (
-                "D % 8 != 0",
-                [x_TD[:, :-4].contiguous(), weight_D[:-4]],
-                [grad_TD[:, :-4]],
-                True,
+        self.assert_bitwise(
+            forward_backward(self._op, primals, tangents, backend="triton", **kw),
+            forward_backward(
+                op.native_muse_spark_input_scaled_rmsnorm, primals, tangents, **kw
             ),
-            (
-                "8-byte offset",
-                [unaligned_TD.view(num_tokens - 1, dim), weight_D],
-                [grad_TD[1:]],
-                True,
-            ),
-        ]:
-            with self.subTest(name), mock.patch.object(
-                op, "native_muse_spark_input_scaled_rmsnorm", wraps=native
-            ) as spy:
-                got = forward_backward(
-                    self._op, primals, tangents, backend="triton", **kw
-                )
-                self.assertEqual(spy.called, uses_native)
-                self.assert_bitwise(
-                    got, forward_backward(native, primals, tangents, **kw)
-                )
+        )
 
     def torchtitan_reference(self):
         from torchtitan.models.muse_spark.model import MuseSparkRMSNormWithInputScale

@@ -43,8 +43,8 @@ with G = 1 it sums contiguous rows, both in other orders), and a scale in
 (0, fp32 max], so that `+0 * scale` is +0 (`kernels.covers`). Every model's
 input fits: H = 4, K = 128, B <= 512, scale `1 / sqrt(128)`. The blocks must
 be distinct per query, as the interface requires: native's scatter-add of a
-repeated block would add in an order atomics pick. The interface runs native
-on other inputs.
+repeated block would add in an order atomics pick. Other inputs raise
+`ValueError`.
 
 ## Numerics
 
@@ -74,8 +74,8 @@ byte for byte):
 - deterministic mode (where native's scatter-add takes another path).
 
 `tests/test_qsa_selected_block_scores.py` checks each claim at the test
-cases and every model's case at 4096 tokens, the non-finite inputs and the
-fallback to native.
+cases and every model's case at 4096 tokens, the non-finite inputs, and that
+uncovered inputs raise.
 
 ## Performance
 
