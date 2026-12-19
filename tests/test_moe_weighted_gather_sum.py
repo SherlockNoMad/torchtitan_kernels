@@ -109,6 +109,15 @@ class TestMoEWeightedGatherSum(OpContract, unittest.TestCase):
             forward_backward(type(self).NATIVE, primals, [grad_TD], **kw),
         )
 
+    def test_triton_saves_no_output(self):
+        # The backward reads only the inputs: the [T, D] output must not stay
+        # alive for it.
+        case = self.CASES[0]
+        primals, _ = self.make_inputs(case)
+        out_TD = self._op(*primals, backend="triton", **self.scalars(case))
+        saved = out_TD.grad_fn.saved_tensors
+        self.assertEqual([t.data_ptr() for t in saved], [p.data_ptr() for p in primals])
+
     def test_override_kernels_routes_to_kernel(self):
         # torchtitan's _weighted_gather_sum runs the default backend (triton)
         # inside override_kernels, with the arguments it passes.

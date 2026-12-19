@@ -50,9 +50,9 @@ permutation of `range(N)` (the contract; not checked). The output gradient
 can have any layout: native's bits don't depend on it, and the backward reads
 a contiguous copy.
 
-Autograd saves the inputs and the output (`TritonOp` saves every result,
-though the backward doesn't read the output): T * D values more than native,
-which saves its gathered copy of the rows in place of the rows themselves.
+Autograd saves the inputs alone (`TritonOp`'s `saved_results=()`: the
+backward doesn't read the output), as much as native, which saves its
+gathered copy of the rows in place of the rows themselves.
 
 ## Numerics
 

@@ -55,6 +55,8 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(0, 1, None),  # row_of_route_N takes no gradient
+    # The backward reads the primals alone: out_TD doesn't stay alive for it.
+    saved_results=(),
 )
 
 
