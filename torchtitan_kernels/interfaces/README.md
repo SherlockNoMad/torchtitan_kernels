@@ -63,6 +63,7 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`gdn_gate`](gdn_gate.py) | `gdn_gate` | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`gdn_split_in_proj`](gdn_split_in_proj.py) | `gdn_split_in_proj` | Qwen3.5, Qwen3.6, Qwen3.8 | yes | yes |
 | [`gdn_split_projections`](gdn_split_projections.py) | `gdn_split_in_proj` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`gpt_oss_expand_grouped_bias`](gpt_oss_expand_grouped_bias.py) | `gpt_oss_expand_grouped_bias` (kernel override) | gpt-oss | no: the backward's `index_add` adds with atomics, in row order only under deterministic algorithms | yes |
 | [`qsa_block_kl`](qsa_block_kl.py) | `indexer_loss` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | no: sums over tokens |
 | [`sparse_indexer_kl`](sparse_indexer_kl.py) | `indexer_loss` | DeepSeek V4, Kimi K3.1 | yes | no: sums over tokens |
 | [`qsa_selected_block_scores`](qsa_selected_block_scores.py) | `indexer_scores` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | no: eager's fp32 GEMMs pick a kernel by the query count |
