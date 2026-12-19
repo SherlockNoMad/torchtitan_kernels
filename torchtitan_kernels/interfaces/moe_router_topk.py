@@ -26,6 +26,13 @@ the load-balancing bias.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - TRITON: a hand-written Triton kernel (``kernels/triton/moe_router_topk``):
+      the bias add and the selection in one pass over the scores, ordering
+      values as ATen's CUDA topk does. Bitwise with native on GB300 (sm_103)
+      with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or
+      GPUs can change native's order. Nothing checks the target at run time.
+      Inputs the kernel doesn't take raise ``ValueError``.
 """
 
 import enum
@@ -33,6 +40,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.moe_router_topk import (
+    moe_router_topk as _triton_moe_router_topk,
+)
 
 # Fixed dims per model flavor. The router scores in float32. A multimodal
 # flavor's MoE layers have its text flavor's dims.
@@ -77,12 +87,17 @@ EXPERT_BIAS_MODELS: frozenset[str] = frozenset(
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -119,7 +134,7 @@ def moe_router_topk(
         scores_TE: The router's scores, ``[T, E]`` float32.
         expert_bias_E: The load-balancing bias, ``[E]`` float32, or None.
         top_k: K, the experts per token.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         The expert ids, ``[T, K]`` int64, in ``torch.topk(sorted=False)``'s
@@ -132,4 +147,7 @@ def moe_router_topk(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_moe_router_topk(scores_TE, expert_bias_E, top_k=top_k)
+    if backend == Backend.NATIVE.value:
+        return native_moe_router_topk(scores_TE, expert_bias_E, top_k=top_k)
+    _NUMERICS[backend].check()
+    return _triton_moe_router_topk(scores_TE, expert_bias_E, top_k=top_k)
