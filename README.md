@@ -19,7 +19,7 @@ asked for.
 | Op | Replaces (`@kernel_override` name) | Backends (default first) |
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/attn_output_gate.py) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
-| [`deepseek_v3_group_limited_topk`](torchtitan_kernels/interfaces/deepseek_v3_group_limited_topk.py) | `deepseek_v3_group_limited_topk` (`_group_limited_topk`) | `native`, `triton` |
+| [`deepseek_v3_group_limited_topk`](torchtitan_kernels/interfaces/deepseek_v3_group_limited_topk.py) | `deepseek_v3_group_limited_topk` (`_group_limited_topk`) | `triton`, `native` |
 
 ## Use
 

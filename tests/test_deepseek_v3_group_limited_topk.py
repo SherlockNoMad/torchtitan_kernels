@@ -8,11 +8,14 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
 from contract import OpContract
 from torchtitan_kernels.interfaces import deepseek_v3_group_limited_topk as op
+
+KERNEL = "torchtitan_kernels.interfaces.deepseek_v3_group_limited_topk.deepseek_v3_group_limited_topk"
 
 # (num_tokens, dims, with bias, scores): every model's dims at a few token
 # counts, with and without the bias; then scores on a coarse grid ("tied"), so
@@ -127,6 +130,29 @@ class TestDeepSeekV3GroupLimitedTopk(OpContract, unittest.TestCase):
                 )
                 want_TK = _expected_ids(scores_TE, expert_bias_E, case[1])
                 self.assertTrue(torch.equal(got_TK, want_TK))
+
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's _group_limited_topk runs the default backend (triton)
+        # inside override_kernels, with the arguments it passes.
+        try:
+            from torchtitan.models.deepseek_v3.moe import _group_limited_topk
+        except ImportError:  # torchtitan without SherlockNoMad/torchtitan#6
+            self.skipTest("no torchtitan override point")
+        from torchtitan.distributed.kernel_override import override_kernels
+
+        case = (256, op.MODEL_DIMS["DeepSeek V3 671B"], True, "random")
+        (scores_TE, expert_bias_E), _ = self.make_inputs(case)
+        kw = self.scalars(case)
+        triton = op._triton_deepseek_v3_group_limited_topk
+        with mock.patch.object(
+            op, "_triton_deepseek_v3_group_limited_topk", wraps=triton
+        ) as spy:
+            with override_kernels({"deepseek_v3_group_limited_topk": KERNEL}):
+                got = _group_limited_topk(scores_TE, expert_bias_E, **kw)
+        spy.assert_called_once()
+        self.assert_bitwise(
+            [got], [inspect.unwrap(_group_limited_topk)(scores_TE, expert_bias_E, **kw)]
+        )
 
 
 if __name__ == "__main__":

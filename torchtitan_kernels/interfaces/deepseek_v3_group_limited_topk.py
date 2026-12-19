@@ -27,14 +27,14 @@ op; DeepSeek V3 16B sets no groups and doesn't.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
     - TRITON: a hand-written Triton kernel
       (``kernels/triton/deepseek_v3_group_limited_topk``): the whole selection
       in one pass over the scores, ordering values as ATen's CUDA topk does.
       Bitwise with native on GB300 (sm_103) with torch
       2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
       change native's order. Nothing checks the target at run time. Inputs
-      the kernel doesn't take raise ``ValueError``.
+      the kernel doesn't take raise ``ValueError``. Default: torchtitan's
+      kernel override passes no ``backend``.
 """
 
 import enum
@@ -59,7 +59,7 @@ class Backend(enum.Enum):
     TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
@@ -129,7 +129,7 @@ def deepseek_v3_group_limited_topk(
             per group.
         num_limited_groups: L, the groups kept per token.
         top_k: K, the experts per token.
-        backend: ``"native"`` or ``"triton"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         The expert ids, ``[T, K]`` int64, in ``torch.topk(sorted=False)``'s
