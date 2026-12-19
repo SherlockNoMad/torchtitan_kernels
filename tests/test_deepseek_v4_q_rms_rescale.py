@@ -11,7 +11,7 @@ import unittest
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import deepseek_v4_q_rms_rescale as op
 
 # (num_tokens, dims): every model's dims at a few token counts.
@@ -41,6 +41,47 @@ class TestDeepSeekV4QRmsRescale(OpContract, unittest.TestCase):
 
     def scalars(self, case):
         return {"eps": EPS}
+
+    def unsupported_inputs(self, backend):
+        (q_THD,), _ = self.make_inputs(CASES[0])
+        return [
+            [q_THD.float()],  # fp32
+            [q_THD.transpose(0, 1)],  # not contiguous
+            [q_THD[..., :64].contiguous()],  # D below ATen's vectorized sum
+            [q_THD[..., :500].contiguous()],  # D not a multiple of 8
+            [torch.cat([q_THD] * 5, dim=-1)],  # D past what a program holds
+        ]
+
+    def test_triton_bitwise_at_16k_tokens(self):
+        # Every model's dims at 16k tokens, and fewer than 16 rows (one
+        # token, one head), where ATen's sum takes another layout.
+        cases = [(2**14, dims) for dims in op.MODEL_DIMS.values()]
+        cases.append((1, {"H": 1, "D": 512}))
+        for case in cases:
+            with self.subTest(case=case):
+                primals, tangents = self.make_inputs(case)
+                self.assert_bitwise(
+                    forward_backward(
+                        self._op, primals, tangents, backend="triton", eps=EPS
+                    ),
+                    forward_backward(
+                        op.native_deepseek_v4_q_rms_rescale, primals, tangents, eps=EPS
+                    ),
+                )
+
+    def test_triton_non_contiguous_tangent(self):
+        # A gradient that isn't contiguous runs native's backward ops.
+        (q_THD,), (tangent_THD,) = self.make_inputs(CASES[0])
+        tangent_THD = tangent_THD.transpose(0, 1).contiguous().transpose(0, 1)
+        self.assertFalse(tangent_THD.is_contiguous())
+        self.assert_bitwise(
+            forward_backward(
+                self._op, [q_THD], [tangent_THD], backend="triton", eps=EPS
+            ),
+            forward_backward(
+                op.native_deepseek_v4_q_rms_rescale, [q_THD], [tangent_THD], eps=EPS
+            ),
+        )
 
     def torchtitan_reference(self):
         from torchtitan.models.deepseek_v4 import attention
