@@ -276,13 +276,14 @@ def _post_grad_kernel(G, X, GPOST, D: tl.constexpr, LANES: tl.constexpr):
 
 
 def covers(x_TD, residual_TMD, post_TM, comb_TMM) -> bool:
-    """Whether these kernels take the inputs: contiguous bf16 ``x_TD`` [T, D]
-    and ``residual_TMD`` [T, 4, D], fp32 ``post_TM`` [T, 4] and ``comb_TMM``
-    [T, 4, 4], with T >= 1 and D a multiple of 4 from 128 to 8064. There
-    ATen's fp32 sums over D load 4-element vectors and give each row 32 to
-    128 lanes of one warp-unsplit block."""
+    """Whether these kernels take the inputs: contiguous CUDA bf16 ``x_TD``
+    [T, D] and ``residual_TMD`` [T, 4, D], fp32 ``post_TM`` [T, 4] and
+    ``comb_TMM`` [T, 4, 4], with T >= 1 and D a multiple of 4 from 128 to 8064.
+    There ATen's fp32 sums over D load 4-element vectors and give each row 32
+    to 128 lanes of one warp-unsplit block."""
     if not (
-        x_TD.dim() == 2
+        all(t.is_cuda for t in (x_TD, residual_TMD, post_TM, comb_TMM))
+        and x_TD.dim() == 2
         and x_TD.dtype == torch.bfloat16
         and residual_TMD.dtype == torch.bfloat16
         and post_TM.dtype == torch.float32

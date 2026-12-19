@@ -55,9 +55,31 @@ class TestDeepSeekV4HcPost(OpContract, unittest.TestCase):
             [x_TD.float(), residual_TMD.float(), post_TM, comb_TMM],
             [x_TD, residual_TMD, post_TM.bfloat16(), comb_TMM],
             [x_TD, strided_residual, post_TM, comb_TMM],
+            [x_TD.cpu(), residual_TMD.cpu(), post_TM.cpu(), comb_TMM.cpu()],
             # a D whose sums over D split rows across warps
             [x_TD.new_zeros(t, 8192), x_TD.new_zeros(t, 4, 8192), post_TM, comb_TMM],
         ]
+
+    def test_triton_bitwise_with_strided_tangents(self):
+        # Native's sums follow the tangent's layout; the backward runs
+        # native's ops for a tangent that isn't contiguous.
+        for t, d in [(16, 512), (300, 4096)]:
+            primals, _ = self.make_inputs((t, {"M": 4, "D": d}))
+            bf16 = dict(device="cuda", dtype=torch.bfloat16)
+            layouts = {
+                "D and M swapped": torch.randn(t, d, 4, **bf16).transpose(1, 2),
+                "T last": torch.randn(4, d, t, **bf16).permute(2, 0, 1),
+                "T and M swapped": torch.randn(4, t, d, **bf16).transpose(0, 1),
+                "expanded": torch.randn(1, 4, d, **bf16).expand(t, 4, d),
+            }
+            for name, tangent_TMD in layouts.items():
+                with self.subTest(t=t, d=d, layout=name):
+                    self.assert_bitwise(
+                        forward_backward(
+                            self.OP, primals, [tangent_TMD], backend="triton"
+                        ),
+                        forward_backward(self.NATIVE, primals, [tangent_TMD]),
+                    )
 
     @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
     def test_override_kernels_routes_to_kernel(self):
