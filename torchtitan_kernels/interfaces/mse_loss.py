@@ -28,8 +28,8 @@ Backends:
       sum the squared errors in the order of ATen's full reduction. Bitwise
       with native on GB300 (sm_103) with torch 2.17.0.dev20261215+cu132 and
       Triton 3.9.0; other builds or GPUs can change native's order. Nothing
-      checks the target at run time. Inputs the kernels don't take (fewer
-      than 2048 elements, other dtypes or layouts) run native.
+      checks the target at run time. Inputs the kernels don't take (fewer than
+      2048 elements, other dtypes or layouts) raise ``ValueError``.
 """
 
 import enum
@@ -40,10 +40,7 @@ from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.mse_loss import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
-from torchtitan_kernels.kernels.triton.mse_loss import (
-    covers as _triton_covers,
-    mse_loss as _triton_mse_loss,
-)
+from torchtitan_kernels.kernels.triton.mse_loss import mse_loss as _triton_mse_loss
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -113,10 +110,6 @@ def mse_loss(
         return native_mse_loss(pred_BLC, labels_BLC)
     _NUMERICS[backend].check()
     if backend == Backend.TRITON.value:
-        if not _triton_covers(pred_BLC, labels_BLC):
-            # Inputs the kernels don't take (no model's at 32 tokens or more):
-            # native, which is bitwise with itself.
-            return native_mse_loss(pred_BLC, labels_BLC)
         return _triton_mse_loss(pred_BLC, labels_BLC)
     (loss,) = _INDUCTOR_TRITON_REGION(pred_BLC, labels_BLC)
     return loss

@@ -44,8 +44,7 @@ division only when an element is outside the fast path's exact range
 bf16 `x_THV` and `gate_THV` of one shape `[T, H, 128]` (T, H >= 1), with
 `x_THV` contiguous, and a bf16 or fp32 `weight_V` `[128]`. `eps` is a runtime
 argument; a non-contiguous gate is copied to contiguous. `kernels.covers`
-checks these; the interface runs native on other inputs, which is bitwise with
-itself.
+checks these; other inputs raise `ValueError`.
 
 ## Numerics
 

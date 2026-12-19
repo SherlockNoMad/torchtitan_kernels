@@ -8,7 +8,6 @@
 
 import inspect
 import unittest
-from unittest import mock
 
 import torch
 
@@ -88,33 +87,15 @@ class TestQsaSelectedBlockScores(OpContract, unittest.TestCase):
         *_, dims = case
         return dict(scale=dims["K"] ** -0.5)
 
-    def test_triton_falls_back_to_native(self):
-        # The model shapes run the kernels; inputs they don't take (64 heads,
-        # whose sum ATen splits across warps, or a strided key) run native,
-        # through the triton backend too.
-        native = op.native_qsa_selected_block_scores
+    def unsupported_inputs(self, backend):
+        # 64 heads, whose sum ATen splits across warps, and a strided key: the
+        # triton kernels don't take them.
         many_heads = dict(DIMS[0], H=64)
-        for case, uses_native, transpose_key in [
-            (CASES[0], False, False),
-            ((129, NUM_CANDIDATE_BLOCKS, many_heads), True, False),
-            ((129, NUM_CANDIDATE_BLOCKS, DIMS[0]), True, True),
-        ]:
-            primals, tangents = self.make_inputs(case)
-            if transpose_key:
-                primals[1] = primals[1].detach().t().contiguous().t().requires_grad_()
-            kw = self.scalars(case)
-            with self.subTest(
-                case=case, transpose_key=transpose_key
-            ), mock.patch.object(
-                op, "native_qsa_selected_block_scores", wraps=native
-            ) as spy:
-                got = forward_backward(
-                    self._op, primals, tangents, backend="triton", **kw
-                )
-                self.assertEqual(spy.called, uses_native)
-                self.assert_bitwise(
-                    got, forward_backward(native, primals, tangents, **kw)
-                )
+        primals, _ = self.make_inputs((129, NUM_CANDIDATE_BLOCKS, many_heads))
+        query_QHK, key_GK, blocks_QB = self.make_inputs(
+            (129, NUM_CANDIDATE_BLOCKS, DIMS[0])
+        )[0]
+        return [primals, [query_QHK, key_GK.t().contiguous().t(), blocks_QB]]
 
     def test_nonfinite_scores(self):
         # Scores that are +-inf, NaN, exact zeros (the ReLU's edge) or

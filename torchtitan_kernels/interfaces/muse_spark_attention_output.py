@@ -28,8 +28,8 @@ Backends:
       and round the gate as native's elementwise kernels do. Bitwise with
       native on GB300 (sm_103) with torch 2.17.0.dev20261215+cu132,
       nvidia-cutlass-dsl 4.8.1 and Triton 3.9.0; other builds or GPUs can
-      change native's order. Nothing checks the target at run time. Inputs
-      the kernels don't take run native.
+      change native's order. Nothing checks the target at run time. Inputs the
+      kernels don't take raise ``ValueError``.
 """
 
 import enum
@@ -38,7 +38,6 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.triton.muse_spark_attention_output import (
-    covers as _triton_covers,
     muse_spark_attention_output as _triton_muse_spark_attention_output,
 )
 
@@ -122,12 +121,6 @@ def muse_spark_attention_output(
             output_TNH, output_gate_TO, norm_eps=norm_eps
         )
     _NUMERICS[backend].check()
-    if not _triton_covers(output_TNH, output_gate_TO):
-        # Inputs the kernels don't take: native, which is bitwise with
-        # itself.
-        return native_muse_spark_attention_output(
-            output_TNH, output_gate_TO, norm_eps=norm_eps
-        )
     return _triton_muse_spark_attention_output(
         output_TNH, output_gate_TO, norm_eps=norm_eps
     )

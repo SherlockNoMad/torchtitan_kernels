@@ -35,9 +35,9 @@ Both sums add in the order of native's ATen reduction (`Reduce.cuh`), which
 Contiguous bf16 `logits_THK` and `idx_w_TH` and a contiguous bool
 `valid_TK`, any T >= 1, with (H, K) a model's: (64, 512), (64, 1024) or
 (32, 2048) (`kernels.covers`). ATen's order over the heads depends on H and
-on K % 4, over the slots on K. The interface runs native on other inputs,
-such as the smaller K of a microbatch whose longest document is shorter than
-`index_topk * compress_ratio`: native is bitwise with itself.
+on K % 4, over the slots on K. Other inputs raise `ValueError`, such as the
+smaller K of a microbatch whose longest document is shorter than
+`index_topk * compress_ratio`.
 
 ## Numerics
 
@@ -63,8 +63,8 @@ byte for byte):
 - (64, 512) at 65539 tokens, with the logits past 2^31 elements.
 
 `tests/test_sparse_indexer_scores.py` checks each claim at the test cases
-and every model at 4096 tokens, the non-finite inputs and the fallback to
-native.
+and every model at 4096 tokens, the non-finite inputs, and that uncovered
+inputs raise.
 
 ## Performance
 

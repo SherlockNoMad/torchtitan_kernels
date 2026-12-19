@@ -21,7 +21,7 @@ Backends:
       gradient, the order of ATen's sum over D. Bitwise with native on GB300
       (sm_103) with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other
       builds can change native's order. Nothing checks the target at run time.
-      Inputs the kernels don't take run native.
+      Inputs the kernels don't take raise ``ValueError``.
 """
 
 import enum
@@ -30,7 +30,6 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.triton.shared_expert_gate import (
-    covers as _triton_covers,
     shared_expert_gate as _triton_shared_expert_gate,
 )
 
@@ -102,8 +101,4 @@ def shared_expert_gate(
     if backend == Backend.NATIVE.value:
         return native_shared_expert_gate(gate_T1, out_TD)
     _NUMERICS[backend].check()
-    if not _triton_covers(gate_T1, out_TD):
-        # Inputs the kernels don't take (no model's): native, which is
-        # bitwise with itself.
-        return native_shared_expert_gate(gate_T1, out_TD)
     return _triton_shared_expert_gate(gate_T1, out_TD)

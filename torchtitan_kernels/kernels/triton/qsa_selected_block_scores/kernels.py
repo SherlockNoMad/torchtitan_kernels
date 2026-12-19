@@ -56,12 +56,13 @@ _PAIR_BLOCK = 2048
 
 
 def covers(query_QHK, key_GK, blocks_QB, *, scale: float) -> bool:
-    """Whether these kernels take the inputs: contiguous fp32 ``[Q, H, K]``
-    query and ``[G, K]`` key and int64 ``[Q, B]`` blocks, with Q, B >= 1,
-    G >= 2 (ATen sums a ``[Q, H, 1]`` as contiguous rows, in another order),
-    H <= MAX_HEADS, a query's ``H * G`` and ``H * B`` in int32 (the kernels'
-    offsets within a row), and ``scale`` in (0, fp32 max] (so ``+0 * scale``
-    is +0)."""
+    """Contiguous fp32 ``query_QHK`` [Q, H, K] and ``key_GK`` [G, K] and int64
+    ``blocks_QB`` [Q, B], with Q, B >= 1, G >= 2, 1 <= H <= 63, H * G and H * B
+    below 2^31, and ``scale`` in (0, fp32 max].
+
+    With G = 1 ATen sums a [Q, H, 1] as contiguous rows, in another order. H * G
+    and H * B bound the kernels' int32 offsets within a row. A positive, finite
+    ``scale`` keeps +0 * ``scale`` at +0."""
     if (query_QHK.dim(), key_GK.dim(), blocks_QB.dim()) != (3, 2, 2):
         return False
     num_queries, num_heads, head_dim = query_QHK.shape

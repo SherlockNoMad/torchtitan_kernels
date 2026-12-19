@@ -8,7 +8,6 @@
 
 import inspect
 import unittest
-from unittest import mock
 
 import torch
 
@@ -38,44 +37,26 @@ class TestSharedExpertGate(OpContract, unittest.TestCase):
         return [gate_T1, out_TD], [torch.randn(num_tokens, dims["D"], **kw)]
 
     def unsupported_inputs(self, backend):
-        return []  # the triton backend runs native on inputs its kernels don't take
+        # An fp32 gate or out, a column-major out, D = 100 and no tokens: the
+        # triton kernels don't take them.
+        (gate_T1, out_TD), _ = self.make_inputs(CASES[0])
+        return [
+            [gate_T1.float(), out_TD],
+            [gate_T1, out_TD.float()],
+            [gate_T1, out_TD.t().contiguous().t()],
+            [gate_T1, out_TD[:, :100].contiguous()],
+            [gate_T1[:0], out_TD[:0]],
+        ]
 
-    def test_triton_falls_back_to_native(self):
-        # The model shapes run the kernels; inputs they don't take run native,
-        # through the triton backend too. A gradient in another layout runs
-        # native's backward ops inside the triton backend.
-        (gate_T1, out_TD), (grad_TD,) = self.make_inputs(CASES[0])
-        native = op.native_shared_expert_gate
-        for name, primals, tangents, uses_native in [
-            ("model case", [gate_T1, out_TD], [grad_TD], False),
-            (
-                "column-major gradient",
-                [gate_T1, out_TD],
-                [grad_TD.t().contiguous().t()],
-                False,
-            ),
-            ("fp32 gate", [gate_T1.float(), out_TD], [grad_TD.float()], True),
-            ("fp32 out", [gate_T1, out_TD.float()], [grad_TD.float()], True),
-            (
-                "column-major out",
-                [gate_T1, out_TD.t().contiguous().t()],
-                [grad_TD],
-                True,
-            ),
-            (
-                "D = 100",
-                [gate_T1, out_TD[:, :100].contiguous()],
-                [grad_TD[:, :100].contiguous()],
-                True,
-            ),
-            ("no tokens", [gate_T1[:0], out_TD[:0]], [grad_TD[:0]], True),
-        ]:
-            with self.subTest(name), mock.patch.object(
-                op, "native_shared_expert_gate", wraps=native
-            ) as spy:
-                got = forward_backward(self._op, primals, tangents, backend="triton")
-                self.assertEqual(spy.called, uses_native)
-                self.assert_bitwise(got, forward_backward(native, primals, tangents))
+    def test_triton_edge_inputs(self):
+        # A gradient in another layout runs native's backward ops inside the
+        # triton backend.
+        primals, (grad_TD,) = self.make_inputs(CASES[0])
+        tangents = [grad_TD.t().contiguous().t()]
+        self.assert_bitwise(
+            forward_backward(self._op, primals, tangents, backend="triton"),
+            forward_backward(op.native_shared_expert_gate, primals, tangents),
+        )
 
     def torchtitan_reference(self):
         from torchtitan.models.qwen3_5.moe import sigmoid_gate

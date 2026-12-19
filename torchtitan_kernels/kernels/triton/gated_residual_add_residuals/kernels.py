@@ -181,10 +181,11 @@ def _backward_kernel(
 
 
 def covers(update_TD, residual_TC, write_TS) -> bool:
-    """Whether these kernels take the inputs: contiguous bf16 ``update_TD``
-    [T, D], ``residual_TC`` [T, 4 * D] and ``write_TS`` [T, 4], with T >= 1
-    and D a multiple of 8 from 256 to 4096. There ATen's sum over D loads
-    8-element vectors, and gives each row 32 to 128 lanes of one block."""
+    """Contiguous bf16 ``update_TD`` [T, D], ``residual_TC`` [T, 4 * D] and
+    ``write_TS`` [T, 4], with T >= 1 and D a multiple of 8 from 256 to 4096.
+
+    There ATen's sum over D loads 8-element vectors, and gives each row 32 to 128
+    lanes of one block."""
     return (
         update_TD.dtype == torch.bfloat16
         and residual_TC.dtype == torch.bfloat16

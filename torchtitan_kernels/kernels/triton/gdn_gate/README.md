@@ -43,10 +43,9 @@ The launch shapes never change the bits.
 ## Inputs
 
 Contiguous bf16 `a_TH` and `b_TH` `[T, H]` (any T >= 1, H >= 2), and fp32 or
-bf16 `A_log_H` and `dt_bias_H` `[H]`. `kernels.covers` checks these; the
-interface runs native on other inputs (no model's): native is bitwise with
-itself. With one head ATen sums the gradients as a contiguous vector, in
-another order.
+bf16 `A_log_H` and `dt_bias_H` `[H]`. `kernels.covers` checks these; other
+inputs (no model's) raise `ValueError`. With one head ATen sums the gradients
+as a contiguous vector, in another order.
 
 ## Numerics
 

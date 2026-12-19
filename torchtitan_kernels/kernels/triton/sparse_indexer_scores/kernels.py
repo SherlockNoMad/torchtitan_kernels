@@ -187,9 +187,9 @@ def _backward_kernel(
 
 
 def covers(logits_THK, idx_w_TH, valid_TK) -> bool:
-    """Whether these kernels take the inputs: contiguous bf16 logits
-    ``[T, H, K]`` and weights ``[T, H]``, a contiguous bool mask ``[T, K]``,
-    T >= 1 and (H, K) in HEADS_SLOTS."""
+    """Contiguous bf16 ``logits_THK`` [T, H, K] and ``idx_w_TH`` [T, H] and a
+    contiguous bool ``valid_TK`` [T, K], with T >= 1 and (H, K) one of (64, 512),
+    (64, 1024) and (32, 2048)."""
     if logits_THK.dim() != 3:
         return False
     num_tokens, num_heads, num_slots = logits_THK.shape

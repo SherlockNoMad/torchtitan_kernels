@@ -33,8 +33,8 @@ Both sums follow ATen's order:
 Contiguous bf16 `update_TD` `[T, D]`, `residual_TC` `[T, 4 * D]` and
 `write_TS` `[T, 4]`, with T >= 1 and D a multiple of 8 from 256 to 4096
 (there ATen loads 8-element vectors and gives a row 32 to 128 lanes of one
-block). `kernels.covers` checks these. The interface runs native on other
-inputs (no model's), which is what the kernels match.
+block). `kernels.covers` checks these; other inputs (no model's) raise
+`ValueError`.
 
 ## Numerics
 

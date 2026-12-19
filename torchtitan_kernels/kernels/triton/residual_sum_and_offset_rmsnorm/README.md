@@ -43,9 +43,8 @@ shapes never change the bits.
 
 Contiguous bf16 `residual_TD` and `delta_TD` `[T, D]` with T >= 16, and a
 bf16 `weight_D` `[D]`, with D a multiple of 4 from 128 to 16384. `eps` is a
-runtime argument. `kernels.covers` checks these; the interface runs native
-on other inputs: native is bitwise with itself. Below 16 rows ATen gives each
-row more lanes, another order.
+runtime argument. `kernels.covers` checks these; other inputs raise
+`ValueError`. Below 16 rows ATen gives each row more lanes, another order.
 
 ## Numerics
 
@@ -53,7 +52,7 @@ row more lanes, another order.
 |---|---|---|
 | Deterministic | yes | fixed launch shapes, no atomics |
 | Bitwise with native | on the target below | native's rounding op by op, ATen's row order for the reductions over D, and ATen's column order for the weight gradient |
-| Batch invariant | no | native isn't: ATen's row order changes below 16 rows, where the interface runs native |
+| Batch invariant | no | native isn't: ATen's row order changes below 16 rows, which the kernels don't take |
 
 Target: GB300 (sm_103, 152 SMs) with torch 2.17.0.dev20261215+cu132 and
 Triton 3.9.0. Both orders belong to ATen's reduction, and the column sum's to

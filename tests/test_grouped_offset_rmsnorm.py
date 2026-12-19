@@ -9,11 +9,10 @@
 import inspect
 import types
 import unittest
-from unittest import mock
 
 import torch
 
-from contract import forward_backward, OpContract
+from contract import OpContract
 from torchtitan_kernels.interfaces import grouped_offset_rmsnorm as op
 
 # (num_tokens, dims): every model's dims at a few token counts.
@@ -41,30 +40,18 @@ class TestGroupedOffsetRMSNorm(OpContract, unittest.TestCase):
         weight_C = (0.1 * torch.randn(num_channels, **kw)).requires_grad_(True)
         return [x_TC, weight_C], [torch.randn(x_TC.shape, **kw)]
 
-    def test_triton_falls_back_to_native(self):
-        # The model shapes run the kernels; inputs they don't take (fp32, a
-        # column-major x, a group size not a multiple of 4) run native,
-        # through the triton backend too.
-        native = op.native_grouped_offset_rmsnorm
-        (x_TC, weight_C), (grad_TC,) = self.make_inputs(CASES[0])
-        odd_group = (129, {"S": 4, "D": 1022})
-        cases = [(case, self.make_inputs(case), False) for case in CASES[::3]] + [
-            (CASES[0], ([x_TC.float(), weight_C.float()], [grad_TC.float()]), True),
-            (CASES[0], ([x_TC.t().contiguous().t(), weight_C], [grad_TC]), True),
-            (odd_group, self.make_inputs(odd_group), True),
-        ]
-        for i, (case, (primals, tangents), uses_native) in enumerate(cases):
-            kw = self.scalars(case)
-            with self.subTest(case=i), mock.patch.object(
-                op, "native_grouped_offset_rmsnorm", wraps=native
-            ) as spy:
-                got = forward_backward(
-                    self._op, primals, tangents, backend="triton", **kw
-                )
-                self.assertEqual(spy.called, uses_native)
-                self.assert_bitwise(
-                    got, forward_backward(native, primals, tangents, **kw)
-                )
+    def unsupported_inputs(self, backend):
+        # fp32, a column-major x: the triton kernels don't take them.
+        (x_TC, weight_C), _ = self.make_inputs(CASES[0])
+        return [[x_TC.float(), weight_C.float()], [x_TC.t().contiguous().t(), weight_C]]
+
+    def test_triton_raises_on_odd_group_size(self):
+        # A group size that isn't a multiple of 4 (a scalar, which
+        # unsupported_inputs can't vary).
+        case = (129, {"S": 4, "D": 1022})
+        primals, _ = self.make_inputs(case)
+        with self.assertRaisesRegex(ValueError, "doesn't cover"):
+            self._op(*primals, backend="triton", **self.scalars(case))
 
     def scalars(self, case):
         # eps: every GroupedOffsetRMSNorm in torchtitan's flavors.

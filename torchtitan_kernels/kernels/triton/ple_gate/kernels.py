@@ -575,9 +575,9 @@ def _weight_grads(args, t: int, c: int, d: int, *, score: bool) -> torch.Tensor:
 
 
 def covers(key_TC, x_TC, value_TD, *weights_C) -> bool:
-    """Whether these kernels take the inputs: contiguous bf16 key and x
-    [T, C] with T >= 1, value [T, D] and weights [C], where C = S * D with
-    S <= 4 and D a multiple of 8 from 128 below 12288."""
+    """Contiguous bf16 ``key_TC`` and ``x_TC`` [T, C] with T >= 1, ``value_TD``
+    [T, D] and ``weights_C`` [C], where C = S * D with S <= 4 and D a multiple of
+    8 from 128 below 12288."""
     tensors = (key_TC, x_TC, value_TD, *weights_C)
     if not all(t.dtype == torch.bfloat16 and t.is_contiguous() for t in tensors):
         return False

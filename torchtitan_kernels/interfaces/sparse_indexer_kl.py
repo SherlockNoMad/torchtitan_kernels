@@ -33,8 +33,8 @@ Backends:
       kernels and the loss in the order of native's sum, for K in 512, 1024
       and 2048. Bitwise with native on GB300 (sm_103) with torch
       2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
-      change native's order. Nothing checks the target at run time. Inputs
-      the kernels don't take (a microbatch's smaller K) run native.
+      change native's order. Nothing checks the target at run time. Inputs the
+      kernels don't take (a microbatch's smaller K) raise ``ValueError``.
 """
 
 import enum
@@ -43,7 +43,6 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.triton.sparse_indexer_kl import (
-    covers as _triton_covers,
     sparse_indexer_kl as _triton_sparse_indexer_kl,
 )
 
@@ -135,12 +134,6 @@ def sparse_indexer_kl(
             p_TK, t_TK, logits_TK, slot_valid_TK, mass_weighted=mass_weighted
         )
     _NUMERICS[backend].check()
-    if not _triton_covers(p_TK, t_TK, logits_TK, slot_valid_TK):
-        # Inputs the kernels don't take, such as a microbatch's smaller K:
-        # native, which is bitwise with itself.
-        return native_sparse_indexer_kl(
-            p_TK, t_TK, logits_TK, slot_valid_TK, mass_weighted=mass_weighted
-        )
     return _triton_sparse_indexer_kl(
         p_TK, t_TK, logits_TK, slot_valid_TK, mass_weighted=mass_weighted
     )

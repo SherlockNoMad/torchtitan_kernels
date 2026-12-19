@@ -277,9 +277,12 @@ def _weight_grad(prod_TD, weight_D):
 
 
 def covers(x_TD, weight_D) -> bool:
-    """Whether these kernels take the inputs: contiguous bf16 x [T, D] (any
-    T, zero included), 16-byte aligned (native's RMSNorm takes another path
-    otherwise), and weight [D], with D a multiple of 8 up to 16384."""
+    """Contiguous bf16 ``x_TD`` [T, D] (any T, zero included) with a storage offset a
+    multiple of 8 elements (16 bytes), and a contiguous bf16 ``weight_D`` [D],
+    with D a multiple of 8 up to 16384.
+
+    Native's RMSNorm takes another path for an ``x_TD`` that isn't 16-byte
+    aligned."""
     return (
         x_TD.dtype == torch.bfloat16
         and weight_D.dtype == torch.bfloat16

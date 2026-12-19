@@ -13,7 +13,7 @@ import torch
 
 from torchtitan_kernels.kernels.triton.offset_rmsnorm import kernels
 from torchtitan_kernels.kernels.triton.offset_rmsnorm.kernels import covers
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 
 
 def _forward(primals: list[torch.Tensor], eps: float) -> list[torch.Tensor]:
@@ -72,12 +72,6 @@ def offset_rmsnorm(
 ) -> torch.Tensor:
     """``(1 + weight_D) * x_TD * rsqrt(mean(x_TD^2, -1) + eps)``; raises
     ``ValueError`` for inputs the kernels don't take (``covers``)."""
-    if not covers(x_TD, weight_D):
-        raise ValueError(
-            "triton offset_rmsnorm takes a bf16 x [T, D] or [T, H, D] with unit "
-            "stride over D, contiguous or not dense, at least 16 rows, D a "
-            "multiple of 4 from 128 to 16384, and a contiguous bf16 or fp32 "
-            "weight [D]"
-        )
+    require_covered("offset_rmsnorm", covers, x_TD, weight_D)
     (out_TD,) = _OP(x_TD, weight_D, eps=eps)
     return out_TD

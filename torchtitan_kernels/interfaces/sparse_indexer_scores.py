@@ -29,8 +29,8 @@ Backends:
       gradient) in the order of native's ATen reductions, for the models'
       (H, K). Bitwise with native on GB300 (sm_103) with torch
       2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
-      change native's order. Nothing checks the target at run time. Inputs
-      the kernels don't take (a microbatch's smaller K) run native.
+      change native's order. Nothing checks the target at run time. Inputs the
+      kernels don't take (a microbatch's smaller K) raise ``ValueError``.
 """
 
 import enum
@@ -39,7 +39,6 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.triton.sparse_indexer_scores import (
-    covers as _triton_covers,
     sparse_indexer_scores as _triton_sparse_indexer_scores,
 )
 
@@ -112,8 +111,4 @@ def sparse_indexer_scores(
     if backend == Backend.NATIVE.value:
         return native_sparse_indexer_scores(logits_THK, idx_w_TH, valid_TK)
     _NUMERICS[backend].check()
-    if not _triton_covers(logits_THK, idx_w_TH, valid_TK):
-        # Inputs the kernels don't take, such as a microbatch's smaller K:
-        # native, which is bitwise with itself.
-        return native_sparse_indexer_scores(logits_THK, idx_w_TH, valid_TK)
     return _triton_sparse_indexer_scores(logits_THK, idx_w_TH, valid_TK)

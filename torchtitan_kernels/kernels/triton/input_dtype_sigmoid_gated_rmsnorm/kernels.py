@@ -324,8 +324,9 @@ _SUM_U = 16
 
 
 def covers(x_THV, gate_THV, weight_V) -> bool:
-    """Whether these kernels take the inputs: bf16 x and gate of one shape
-    [T, H, 128] with at least one row, x contiguous, and a bf16 weight [128].
+    """A contiguous bf16 ``x_THV`` and a bf16 ``gate_THV`` of one shape [T, H, 128]
+    with at least one row, and a bf16 ``weight_V`` [128].
+
     Native's bits for other x layouts aren't checked."""
     return (
         x_THV.dtype == torch.bfloat16

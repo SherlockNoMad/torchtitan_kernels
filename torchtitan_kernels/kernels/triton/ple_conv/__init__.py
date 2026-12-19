@@ -12,7 +12,8 @@ See README.md for the kernels, their numerics and the target they hold on.
 import torch
 
 from torchtitan_kernels.kernels.triton.ple_conv import kernels
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.ple_conv.kernels import covers
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 
 
 def _forward(primals: list[torch.Tensor], dilation: int) -> list[torch.Tensor]:
@@ -78,8 +79,17 @@ def ple_conv(
     *,
     dilation: int,
 ) -> torch.Tensor:
-    """``gated_TC + silu(causal_depthwise_conv(normed_TC))``, for inputs
-    ``kernels.covers`` takes."""
+    """``gated_TC + silu(causal_depthwise_conv(normed_TC))``; raises
+    ``ValueError`` for inputs the kernels don't take (``covers``)."""
+    require_covered(
+        "ple_conv",
+        covers,
+        gated_TC,
+        normed_TC,
+        document_positions_T,
+        conv_weight_C1W,
+        dilation,
+    )
     (out_TC,) = _OP(
         gated_TC, normed_TC, document_positions_T, conv_weight_C1W, dilation=dilation
     )

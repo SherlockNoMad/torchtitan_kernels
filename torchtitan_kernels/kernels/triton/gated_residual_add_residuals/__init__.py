@@ -15,7 +15,7 @@ from torchtitan_kernels.kernels.triton.gated_residual_add_residuals import kerne
 from torchtitan_kernels.kernels.triton.gated_residual_add_residuals.kernels import (
     covers,
 )
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 
 
 def _forward(primals: list[torch.Tensor]) -> list[torch.Tensor]:
@@ -61,11 +61,8 @@ def gated_residual_add_residuals(
 ) -> torch.Tensor:
     """``residual_TC + update_TD * write_TS`` per stream, as native's; raises
     ``ValueError`` for inputs the kernels don't take (``covers``)."""
-    if not covers(update_TD, residual_TC, write_TS):
-        raise ValueError(
-            "triton gated_residual_add_residuals takes contiguous bf16 update "
-            "[T, D], residual [T, 4 * D] and write gates [T, 4] with T >= 1 "
-            "and D a multiple of 8 from 256 to 4096"
-        )
+    require_covered(
+        "gated_residual_add_residuals", covers, update_TD, residual_TC, write_TS
+    )
     (out_TC,) = _OP(update_TD, residual_TC, write_TS)
     return out_TC

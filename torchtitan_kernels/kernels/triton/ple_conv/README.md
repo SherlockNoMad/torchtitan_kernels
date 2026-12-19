@@ -58,8 +58,8 @@ The launch shapes and register caps never change the bits.
 Contiguous bf16 `gated_TC` and `normed_TC` `[T, C]` (T >= 1, C a multiple
 of 4), contiguous int64 `document_positions_T` `[T]`, and a contiguous bf16
 `conv_weight_C1W` `[C, 1, W]` with 1 <= W <= 8, `dilation` >= 1 and
-`(W - 1) * dilation` <= 64. `kernels.covers` checks them; the interface runs
-native for other inputs.
+`(W - 1) * dilation` <= 64. `kernels.covers` checks them; other inputs raise
+`ValueError`.
 
 ## Numerics
 
@@ -95,7 +95,7 @@ gradients of gated, normed and each tap's weight), every bit compared
 All 214 groups (812 runs) were bitwise.
 
 `tests/test_ple_conv.py` checks each claim at the test cases and every model
-at 4096 tokens, and that uncovered inputs run native.
+at 4096 tokens, and that uncovered inputs raise.
 
 ## Performance
 

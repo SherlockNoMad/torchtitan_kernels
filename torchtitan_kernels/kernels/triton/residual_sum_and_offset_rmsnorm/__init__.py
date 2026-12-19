@@ -16,7 +16,7 @@ from torchtitan_kernels.kernels.triton.residual_sum_and_offset_rmsnorm import ke
 from torchtitan_kernels.kernels.triton.residual_sum_and_offset_rmsnorm.kernels import (
     covers,
 )
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 
 
 def _forward(primals: list[torch.Tensor], eps: float) -> list[torch.Tensor]:
@@ -73,11 +73,8 @@ def residual_sum_and_offset_rmsnorm(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """``(h_TD, out_TD)`` as native's; raises ``ValueError`` for inputs the
     kernels don't take (``covers``)."""
-    if not covers(residual_TD, delta_TD, weight_D):
-        raise ValueError(
-            "triton residual_sum_and_offset_rmsnorm takes contiguous bf16 residual "
-            "and delta [T, D] with T >= 16 and a bf16 weight [D], with D a "
-            "multiple of 4 from 128 to 16384"
-        )
+    require_covered(
+        "residual_sum_and_offset_rmsnorm", covers, residual_TD, delta_TD, weight_D
+    )
     h_TD, out_TD = _OP(residual_TD, delta_TD, weight_D, eps=eps)
     return h_TD, out_TD

@@ -33,8 +33,8 @@ which depends on T and the SM count.
 
 Contiguous fp32 `stream_TD` and bf16 `branch_TD` `[T, D]` (any T >= 1) and a
 bf16 `gate_D` `[D]`, with D a multiple of 4. `temperature` and `eps` are
-runtime arguments. `kernels.covers` checks these; the interface runs native on
-other inputs (no model's): native is bitwise with itself.
+runtime arguments. `kernels.covers` checks these; other inputs (no model's)
+raise `ValueError`.
 
 ## Numerics
 

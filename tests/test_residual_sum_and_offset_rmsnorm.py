@@ -9,7 +9,6 @@
 import inspect
 import types
 import unittest
-from unittest import mock
 
 import torch
 
@@ -43,43 +42,27 @@ class TestResidualSumAndOffsetRMSNorm(OpContract, unittest.TestCase):
     def scalars(self, case):
         return {"eps": 1e-6}  # every Qwen3.5 ffn_norm
 
-    def test_triton_falls_back_to_native(self):
-        # The model shapes at 16 tokens or more run the kernels; inputs they
-        # don't take (fewer tokens, where ATen sums a row in another order,
-        # fp32, a column-major residual, D not a multiple of 4) run native,
-        # through the triton backend too.
-        native = op.native_residual_sum_and_offset_rmsnorm
-        (residual_TD, delta_TD, weight_D), tangents = self.make_inputs(CASES[0])
+    def unsupported_inputs(self, backend):
+        residual_TD, delta_TD, weight_D = self.make_inputs((64, {"D": 2048}))[0]
+        # fp32, column-major, fewer than 16 tokens (where ATen sums a row in
+        # another order), and D % 4 != 0.
+        return [
+            [residual_TD.float(), delta_TD.float(), weight_D.float()],
+            [residual_TD.t().contiguous().t(), delta_TD, weight_D],
+            self.make_inputs((15, CASES[0][1]))[0],
+            self.make_inputs((129, {"D": 2050}))[0],
+        ]
+
+    def test_triton_edge_inputs(self):
+        # The fewest tokens the kernels take (16).
+        primals, tangents = self.make_inputs((16, CASES[0][1]))
         kw = self.scalars(CASES[0])
-        for name, (primals, case_tangents), uses_native in [
-            ("model case", self.make_inputs(CASES[0]), False),
-            ("16 tokens", self.make_inputs((16, CASES[0][1])), False),
-            ("15 tokens", self.make_inputs((15, CASES[0][1])), True),
-            (
-                "fp32",
-                (
-                    [residual_TD.float(), delta_TD.float(), weight_D.float()],
-                    [t.float() for t in tangents],
-                ),
-                True,
+        self.assert_bitwise(
+            forward_backward(self._op, primals, tangents, backend="triton", **kw),
+            forward_backward(
+                op.native_residual_sum_and_offset_rmsnorm, primals, tangents, **kw
             ),
-            (
-                "column-major residual",
-                ([residual_TD.t().contiguous().t(), delta_TD, weight_D], tangents),
-                True,
-            ),
-            ("D % 4 != 0", self.make_inputs((129, {"D": 2050})), True),
-        ]:
-            with self.subTest(name), mock.patch.object(
-                op, "native_residual_sum_and_offset_rmsnorm", wraps=native
-            ) as spy:
-                got = forward_backward(
-                    self._op, primals, case_tangents, backend="triton", **kw
-                )
-                self.assertEqual(spy.called, uses_native)
-                self.assert_bitwise(
-                    got, forward_backward(native, primals, case_tangents, **kw)
-                )
+        )
 
     def test_triton_two_pass_backward(self):
         # Just past the token count where ATen's weight-gradient sum splits

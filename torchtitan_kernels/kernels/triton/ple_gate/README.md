@@ -51,8 +51,8 @@ The launch shape (rows per program, warps) never changes the bits.
 Contiguous bf16 `key_TC` and `x_TC` `[T, C]` (any T >= 1), `value_TD`
 `[T, D]` and the three weights `[C]`, where `C = S * D`. S must be at most 4,
 and D a multiple of 8 from 128 up to (not including) 12288. `eps` is a
-runtime argument. `kernels.covers` checks these; the interface runs native on
-other inputs (no model's): native is bitwise with itself.
+runtime argument. `kernels.covers` checks these; other inputs (no model's)
+raise `ValueError`.
 
 ## Numerics
 

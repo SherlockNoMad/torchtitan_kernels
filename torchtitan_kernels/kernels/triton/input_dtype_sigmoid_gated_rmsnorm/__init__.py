@@ -15,7 +15,7 @@ from torchtitan_kernels.kernels.triton.input_dtype_sigmoid_gated_rmsnorm import 
 from torchtitan_kernels.kernels.triton.input_dtype_sigmoid_gated_rmsnorm.kernels import (
     covers,
 )
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 
 
 def _forward(primals: list[torch.Tensor], eps: float) -> list[torch.Tensor]:
@@ -74,10 +74,8 @@ def input_dtype_sigmoid_gated_rmsnorm(
 ) -> torch.Tensor:
     """``(rms_norm(x_THV).to(x.dtype) * weight_V) * sigmoid(gate_THV)``;
     raises ``ValueError`` for inputs the kernels don't take (``covers``)."""
-    if not covers(x_THV, gate_THV, weight_V):
-        raise ValueError(
-            "triton input_dtype_sigmoid_gated_rmsnorm takes bf16 x and gate [T, H, 128] with T, H >= 1, "
-            "x contiguous, and a bf16 weight [128]"
-        )
+    require_covered(
+        "input_dtype_sigmoid_gated_rmsnorm", covers, x_THV, gate_THV, weight_V
+    )
     (out_THV,) = _OP(x_THV, gate_THV, weight_V, eps=eps)
     return out_THV

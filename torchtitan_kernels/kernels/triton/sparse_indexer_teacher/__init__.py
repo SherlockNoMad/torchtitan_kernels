@@ -11,8 +11,9 @@ See README.md for the kernel, its numerics and the target it holds on.
 
 import torch
 
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 from torchtitan_kernels.kernels.triton.sparse_indexer_teacher import kernels
+from torchtitan_kernels.kernels.triton.sparse_indexer_teacher.kernels import covers
 
 
 def _forward(
@@ -29,8 +30,8 @@ def _forward_fake(
     return [logits_THK.new_empty(t, k)]
 
 
-# No gradient: covers() sends inputs that require one to native, so the
-# backward never runs.
+# No gradient: covers() rejects inputs that require one, so the backward
+# never runs.
 def _backward(
     primals: list[torch.Tensor],
     results: list[torch.Tensor],
@@ -60,8 +61,16 @@ def sparse_indexer_teacher(
     softmax_scale: float,
     num_heads: int,
 ) -> torch.Tensor:
-    """The head-averaged probabilities ``[T, K]``, for inputs ``covers``
-    takes."""
+    """The head-averaged probabilities ``[T, K]``; raises ``ValueError`` for
+    inputs the kernel doesn't take (``covers``)."""
+    require_covered(
+        "sparse_indexer_teacher",
+        covers,
+        logits_THK,
+        attn_lse_TH,
+        valid_TK,
+        num_heads=num_heads,
+    )
     (p_TK,) = _OP(
         logits_THK,
         attn_lse_TH,

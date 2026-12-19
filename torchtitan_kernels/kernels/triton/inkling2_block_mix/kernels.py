@@ -685,11 +685,10 @@ COLUMN_SUM_BLOCK = (128, 4)
 
 
 def covers(query, partial_TD, *blocks_TD) -> bool:
-    """Whether these kernels take the inputs: an fp32 query ``[D]`` or
-    ``[Q, D]`` with Q in QUERIES, an fp32 or bf16 partial block ``[T, D]``
-    with T >= 1, and 1 to MAX_BLOCKS fp32 block snapshots ``[T, D]``, all
-    contiguous on one CUDA device, with D a multiple of 4 small enough that
-    ATen keeps a row in one warp."""
+    """An fp32 ``query`` [D] or [Q, D] with Q 1 or 3, an fp32 or bf16 ``partial_TD``
+    [T, D] with T >= 1, and 1 to 8 fp32 block snapshots ``blocks_TD`` [T, D], all
+    contiguous on one CUDA device, with D a multiple of 4 small enough that ATen
+    keeps a row in one warp."""
     if not 1 <= len(blocks_TD) <= MAX_BLOCKS:
         return False
     if partial_TD.dim() != 2 or partial_TD.dtype not in (torch.float32, torch.bfloat16):

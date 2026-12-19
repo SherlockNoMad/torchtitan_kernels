@@ -31,9 +31,9 @@ Backends:
       reduction and round everything else where native's kernels do.
       Bitwise with native on GB300 (sm_103) with torch
       2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
-      change native's order. Nothing checks the target at run time. Inputs
-      the kernels don't take (not contiguous bf16, C not a multiple of 4,
-      more than 8 taps, a reach past 64 tokens) run native.
+      change native's order. Nothing checks the target at run time. Inputs the
+      kernels don't take (not contiguous bf16, C not a multiple of 4, more than
+      8 taps, a reach past 64 tokens) raise ``ValueError``.
 """
 
 import enum
@@ -42,7 +42,6 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.triton.ple_conv import ple_conv as _triton_ple_conv
-from torchtitan_kernels.kernels.triton.ple_conv.kernels import covers as _triton_covers
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -142,8 +141,4 @@ def ple_conv(
     if backend == Backend.NATIVE.value:
         return native_ple_conv(*args, dilation=dilation)
     _NUMERICS[backend].check()
-    if not _triton_covers(*args, dilation):
-        # Inputs the kernels don't take (no model's): native, which is
-        # bitwise with itself.
-        return native_ple_conv(*args, dilation=dilation)
     return _triton_ple_conv(*args, dilation=dilation)

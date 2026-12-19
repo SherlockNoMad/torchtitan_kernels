@@ -13,7 +13,7 @@ import torch
 
 from torchtitan_kernels.kernels.triton.mse_loss import kernels
 from torchtitan_kernels.kernels.triton.mse_loss.kernels import covers
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 
 
 def _forward(primals: list[torch.Tensor]) -> list[torch.Tensor]:
@@ -57,10 +57,6 @@ _OP = TritonOp(
 def mse_loss(pred_BLC: torch.Tensor, labels_BLC: torch.Tensor) -> torch.Tensor:
     """The summed squared error as native's; raises ``ValueError`` for inputs
     the kernels don't take (``covers``)."""
-    if not covers(pred_BLC, labels_BLC):
-        raise ValueError(
-            "triton mse_loss takes contiguous bf16 pred and labels of one shape "
-            "with a multiple of 4 elements from 2048 to 2^29"
-        )
+    require_covered("mse_loss", covers, pred_BLC, labels_BLC)
     (loss,) = _OP(pred_BLC, labels_BLC.detach())
     return loss

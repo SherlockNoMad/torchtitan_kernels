@@ -307,9 +307,9 @@ def _backward_2048_kernel(LOGITS, VALID, W, MAX, LOG_SUM, GRAD, GRAD_LOGITS):
 
 
 def covers(p_TK, t_TK, logits_TK, slot_valid_TK) -> bool:
-    """Whether these kernels take the inputs: contiguous fp32 p, t and logits
-    and a bool slot_valid, all [T, K] with T >= 1 and K in NUM_SLOTS, and no
-    gradient for p and t."""
+    """Contiguous fp32 ``p_TK``, ``t_TK`` and ``logits_TK`` and a contiguous bool
+    ``slot_valid_TK``, all [T, K] with T >= 1 and K 512, 1024 or 2048, and no
+    gradient for ``p_TK`` and ``t_TK``."""
     return (
         logits_TK.dim() == 2
         and all(x.shape == logits_TK.shape for x in (p_TK, t_TK, slot_valid_TK))

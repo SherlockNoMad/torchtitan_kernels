@@ -15,7 +15,7 @@ from torchtitan_kernels.kernels.triton.muse_spark_input_scaled_rmsnorm import ke
 from torchtitan_kernels.kernels.triton.muse_spark_input_scaled_rmsnorm.kernels import (
     covers,
 )
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 
 
 def _forward(
@@ -79,10 +79,6 @@ def muse_spark_input_scaled_rmsnorm(
 ) -> torch.Tensor:
     """``rms_norm((weight_D + gain_center) * x_TD)``; raises ``ValueError`` for
     inputs the kernels don't take (``covers``)."""
-    if not covers(x_TD, weight_D):
-        raise ValueError(
-            "triton muse_spark_input_scaled_rmsnorm takes contiguous bf16 x [T, D], "
-            "16-byte aligned, and weight [D], with D a multiple of 8 up to 16384"
-        )
+    require_covered("muse_spark_input_scaled_rmsnorm", covers, x_TD, weight_D)
     (out_TD,) = _OP(x_TD, weight_D, gain_center=gain_center, eps=eps)
     return out_TD

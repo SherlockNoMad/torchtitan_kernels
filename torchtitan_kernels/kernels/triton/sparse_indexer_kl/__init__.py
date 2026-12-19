@@ -11,7 +11,7 @@ See README.md for the kernels, their numerics and the target they hold on.
 
 import torch
 
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 from torchtitan_kernels.kernels.triton.sparse_indexer_kl import kernels
 from torchtitan_kernels.kernels.triton.sparse_indexer_kl.kernels import covers
 
@@ -78,10 +78,6 @@ def sparse_indexer_kl(
 ) -> torch.Tensor:
     """The summed KL; raises ``ValueError`` for inputs the kernels don't
     take (``covers``)."""
-    if not covers(p_TK, t_TK, logits_TK, slot_valid_TK):
-        raise ValueError(
-            "triton sparse_indexer_kl takes contiguous fp32 [T, K] inputs with "
-            f"T >= 1 and K in {kernels.NUM_SLOTS}, and no gradient for p and t"
-        )
+    require_covered("sparse_indexer_kl", covers, p_TK, t_TK, logits_TK, slot_valid_TK)
     (loss,) = _OP(p_TK, t_TK, logits_TK, slot_valid_TK, mass_weighted=mass_weighted)
     return loss

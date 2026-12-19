@@ -13,7 +13,7 @@ import torch
 
 from torchtitan_kernels.kernels.triton.qsa_block_kl import kernels
 from torchtitan_kernels.kernels.triton.qsa_block_kl.kernels import covers
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 
 
 def _forward(primals: list[torch.Tensor]) -> list[torch.Tensor]:
@@ -58,11 +58,7 @@ _OP = TritonOp(
 def qsa_block_kl(scores_QB: torch.Tensor, teacher_QB: torch.Tensor) -> torch.Tensor:
     """The summed KL (the teacher takes no gradient); raises ``ValueError``
     for inputs the kernels don't take (``covers``)."""
-    if not covers(scores_QB, teacher_QB):
-        raise ValueError(
-            "triton qsa_block_kl takes contiguous fp32 [Q, B] scores and teacher "
-            f"with Q >= 1 and B in {kernels.NUM_BLOCKS}"
-        )
+    require_covered("qsa_block_kl", covers, scores_QB, teacher_QB)
     # Native detaches the teacher.
     (loss,) = _OP(scores_QB, teacher_QB.detach())
     return loss

@@ -13,7 +13,7 @@ import torch
 
 from torchtitan_kernels.kernels.triton.muse_spark_residual import kernels
 from torchtitan_kernels.kernels.triton.muse_spark_residual.kernels import covers
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 
 
 def _forward(
@@ -72,10 +72,6 @@ def muse_spark_residual(
 ) -> torch.Tensor:
     """``alpha_1D * stream_TD + beta_1D * branch_TD`` as native's; raises
     ``ValueError`` for inputs the kernels don't take (``covers``)."""
-    if not covers(stream_TD, branch_TD, gate_D):
-        raise ValueError(
-            "triton muse_spark_residual takes contiguous fp32 stream and bf16 "
-            "branch [T, D] with T >= 1, and a bf16 gate [D], D a multiple of 4"
-        )
+    require_covered("muse_spark_residual", covers, stream_TD, branch_TD, gate_D)
     (output_TD,) = _OP(stream_TD, branch_TD, gate_D, temperature=temperature, eps=eps)
     return output_TD

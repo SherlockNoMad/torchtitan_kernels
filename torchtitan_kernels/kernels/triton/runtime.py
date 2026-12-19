@@ -27,8 +27,15 @@ The kernels' numerics are their own: they can be bitwise with the op's native
 on the GPU, PyTorch and library versions they were written against (a native
 that is itself a fused kernel), which their README names, and nothing checks
 the target at run time.
+
+Each package's entry takes the op's arguments and checks them with
+``require_covered(op_name, covers, ...)`` before it calls its ``TritonOp``.
+``covers(...) -> bool`` is the package's test of the inputs its kernels take,
+and the first paragraph of its docstring names them. The backend doesn't fall
+back to native: other inputs raise ``ValueError``.
 """
 
+import inspect
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -174,3 +181,44 @@ class TritonOp:
         if plain_eager(primals):
             return self._forward_impl(primals, **scalars)
         return self.forward_op(primals, **scalars)
+
+
+def _describe(value: Any) -> str:
+    if not isinstance(value, torch.Tensor):
+        return repr(value)
+    dtype = str(value.dtype).removeprefix("torch.")
+    stride = ", ".join(str(s) for s in value.stride())
+    text = f"{dtype}{list(value.shape)} stride ({stride})"
+    if value.storage_offset():
+        text += f" offset {value.storage_offset()}"
+    return text + (" requires grad" if value.requires_grad else "")
+
+
+def require_covered(
+    op_name: str, covers: Callable[..., bool], *args: Any, **kwargs: Any
+) -> None:
+    """Raise unless ``covers(*args, **kwargs)``: the kernels take the inputs.
+
+    Raises:
+        ValueError: Inputs ``covers`` rejects. The message lists them, named
+            by ``covers``' parameters, and what the kernels take: the first
+            paragraph of ``covers``' docstring.
+    """
+    if covers(*args, **kwargs):
+        return
+    bound = inspect.signature(covers).bind(*args, **kwargs)
+    passed = []
+    for name, value in bound.arguments.items():
+        if bound.signature.parameters[name].kind is inspect.Parameter.VAR_POSITIONAL:
+            passed += [f"{name}[{i}] {_describe(v)}" for i, v in enumerate(value)]
+        else:
+            passed.append(f"{name} {_describe(value)}")
+    # The docstring's first paragraph, as plain text that follows "It covers:".
+    covered = " ".join(inspect.getdoc(covers).split("\n\n")[0].split())
+    covered = covered.replace("``", "")
+    covered = covered[:1].lower() + covered[1:]
+    raise ValueError(
+        f"triton {op_name} doesn't cover these inputs: {'; '.join(passed)}. It "
+        f"covers: {covered} The triton backend doesn't fall back to native; use "
+        'backend="native" for these inputs.'
+    )

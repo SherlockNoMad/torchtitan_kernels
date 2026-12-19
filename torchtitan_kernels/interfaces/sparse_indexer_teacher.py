@@ -32,9 +32,9 @@ Backends:
       everything else where native's kernels do. Bitwise with native on
       GB300 (sm_103) with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0;
       other builds or GPUs can change native's order. Nothing checks the
-      target at run time. Inputs the kernel doesn't take (K % 4 != 0,
-      T x K < 128, more than 256 heads, other dtypes or layouts, inputs that
-      require grad) run native.
+      target at run time. Inputs the kernel doesn't take (K % 4 != 0, T x K <
+      128, more than 256 heads, other dtypes or layouts, inputs that require
+      grad) raise ``ValueError``.
 """
 
 import enum
@@ -44,9 +44,6 @@ import torch
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.triton.sparse_indexer_teacher import (
     sparse_indexer_teacher as _triton_sparse_indexer_teacher,
-)
-from torchtitan_kernels.kernels.triton.sparse_indexer_teacher.kernels import (
-    covers as _triton_covers,
 )
 
 # Fixed dims per model flavor, unsharded (TP 1).
@@ -130,8 +127,4 @@ def sparse_indexer_teacher(
     if backend == Backend.NATIVE.value:
         return native_sparse_indexer_teacher(*args, **scalars)
     _NUMERICS[backend].check()
-    if not _triton_covers(*args, num_heads=num_heads):
-        # Inputs the kernel doesn't take: native, which is bitwise with
-        # itself.
-        return native_sparse_indexer_teacher(*args, **scalars)
     return _triton_sparse_indexer_teacher(*args, **scalars)

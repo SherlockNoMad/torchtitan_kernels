@@ -13,7 +13,7 @@ import torch
 
 from torchtitan_kernels.kernels.triton.cross_entropy_and_logsumexp import kernels
 from torchtitan_kernels.kernels.triton.cross_entropy_and_logsumexp.kernels import covers
-from torchtitan_kernels.kernels.triton.runtime import TritonOp
+from torchtitan_kernels.kernels.triton.runtime import require_covered, TritonOp
 
 
 def _forward(primals: list[torch.Tensor], ignore_index: int) -> list[torch.Tensor]:
@@ -80,11 +80,6 @@ def cross_entropy_and_logsumexp(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """``(ce, lse_T)``; raises ``ValueError`` for inputs the kernels don't
     take (``covers``)."""
-    if not covers(pred_TV, labels_T):
-        raise ValueError(
-            "triton cross_entropy_and_logsumexp takes contiguous bf16 or fp32 "
-            f"[T, V] logits with T >= 1 and {kernels.MIN_VOCAB} <= V <= "
-            f"{kernels.MAX_VOCAB}, and int64 labels [T]"
-        )
+    require_covered("cross_entropy_and_logsumexp", covers, pred_TV, labels_T)
     ce, lse_T = _OP(pred_TV, labels_T, ignore_index=ignore_index)
     return ce, lse_T

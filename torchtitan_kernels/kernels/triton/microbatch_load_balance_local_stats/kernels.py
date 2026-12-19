@@ -248,7 +248,7 @@ def row_order(num_experts: int, num_rows: int) -> tuple[int, int]:
     ``[num_rows, num_experts]`` (``setReduceConfig``): elements per vector
     load, and the threads that split a row. ``row_sum_order.config`` (32
     lanes of 4-value vectors at E >= 128 from 16 rows) plus the cases it
-    leaves to native: E = 64, read one element at a time, and fewer than 16
+    doesn't model: E = 64, read one element at a time, and fewer than 16
     rows, where E = 256 takes 64 lanes."""
     vec = 4 if num_experts >= 128 else 1
     dim0 = num_experts // vec
@@ -264,11 +264,12 @@ def row_order(num_experts: int, num_rows: int) -> tuple[int, int]:
 
 
 def covers(scores_TE, routing_map_TE, padding_mask_T) -> bool:
-    """Whether these kernels take the inputs: contiguous fp32 scores ``[T,
-    E]`` with T >= 1 and E one of the models' (64, 160, 256), starting 16
-    bytes into their storage times k (native's vector loads shift at other
-    offsets; storages start aligned), a contiguous bool routing map of the
-    same shape, and a contiguous bool padding mask ``[T]`` or None."""
+    """Contiguous fp32 ``scores_TE`` [T, E] with T >= 1, E one of the models' (64,
+    160 or 256) and a storage offset a multiple of 4 elements (16 bytes), a
+    contiguous bool ``routing_map_TE`` of the same shape, and a contiguous bool
+    ``padding_mask_T`` [T] or None.
+
+    Native's vector loads shift at other offsets; storages start aligned."""
     return (
         scores_TE.dtype == torch.float32
         and scores_TE.dim() == 2

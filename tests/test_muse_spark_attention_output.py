@@ -8,7 +8,6 @@
 
 import inspect
 import unittest
-from unittest import mock
 
 import torch
 
@@ -64,53 +63,20 @@ class TestMuseSparkAttentionOutput(OpContract, unittest.TestCase):
     def scalars(self, case):
         return {"norm_eps": NORM_EPS}
 
-    def test_triton_falls_back_to_native(self):
-        # The model shapes run the kernels; inputs they don't take run native,
-        # through the triton backend too.
-        (output_TNH, output_gate_TO), (tangent_TO,) = self.make_inputs(CASES[0])
-        # A contiguous output_TNH 8 bytes past alignment.
+    def unsupported_inputs(self, backend):
+        output_TNH, output_gate_TO = self.make_inputs(CASES[0])[0]
+        # fp32, a strided head dim, another head dim with a strided gate, and
+        # a contiguous output_TNH 8 bytes past alignment.
         num_tokens, num_heads, head_dim = output_TNH.shape
         numel = (num_tokens - 1) * num_heads * head_dim
         unaligned_TNH = output_TNH.flatten()[4 : 4 + numel]
-        native = op.native_muse_spark_attention_output
-        kw = self.scalars(CASES[0])
-        for name, primals, tangents, uses_native in [
-            ("model case", [output_TNH, output_gate_TO], [tangent_TO], False),
-            (
-                "fp32",
-                [output_TNH.float(), output_gate_TO.float()],
-                [tangent_TO.float()],
-                True,
-            ),
-            (
-                "strided head dim",
-                [output_TNH.transpose(1, 2), output_gate_TO],
-                [tangent_TO],
-                True,
-            ),
-            (
-                "strided gate",
-                [output_TNH[..., : head_dim // 2], output_gate_TO[:, ::2]],
-                [tangent_TO[:, ::2]],
-                True,
-            ),
-            (
-                "8-byte offset",
-                [unaligned_TNH.view(-1, num_heads, head_dim), output_gate_TO[1:]],
-                [tangent_TO[1:]],
-                True,
-            ),
-        ]:
-            with self.subTest(name), mock.patch.object(
-                op, "native_muse_spark_attention_output", wraps=native
-            ) as spy:
-                got = forward_backward(
-                    self._op, primals, tangents, backend="triton", **kw
-                )
-                self.assertEqual(spy.called, uses_native)
-                self.assert_bitwise(
-                    got, forward_backward(native, primals, tangents, **kw)
-                )
+        unaligned_TNH = unaligned_TNH.view(-1, num_heads, head_dim)
+        return [
+            [output_TNH.float(), output_gate_TO.float()],
+            [output_TNH.transpose(1, 2), output_gate_TO],
+            [output_TNH[..., :32], output_gate_TO[:, ::2]],
+            [unaligned_TNH, output_gate_TO[1:]],
+        ]
 
     def test_triton_every_bf16_gate(self):
         # The triton kernels compute the sigmoid with Triton's fast exp and

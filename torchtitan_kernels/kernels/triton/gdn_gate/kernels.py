@@ -419,10 +419,11 @@ def _column_final_kernel(
 
 
 def covers(a_TH, b_TH, A_log_H, dt_bias_H) -> bool:
-    """Whether these kernels take the inputs: contiguous bf16 ``a_TH`` and
-    ``b_TH`` [T, H] with T >= 1 and H >= 2, and fp32 or bf16 ``A_log_H`` and
-    ``dt_bias_H`` [H]. With one head ATen sums the parameters' gradients as a
-    contiguous vector, in another order."""
+    """Contiguous bf16 ``a_TH`` and ``b_TH`` [T, H] with T >= 1 and H >= 2, and
+    contiguous fp32 or bf16 ``A_log_H`` and ``dt_bias_H`` [H].
+
+    With one head ATen sums the parameters' gradients as a contiguous vector, in
+    another order."""
     if a_TH.dtype != torch.bfloat16 or b_TH.dtype != torch.bfloat16:
         return False
     params = (A_log_H, dt_bias_H)
