@@ -65,6 +65,7 @@ class TestMoeSortRoutesByExpert(OpContract, unittest.TestCase):
             [x_TD, ids_TK.int()],
             [x_TD, ids_TK.t().contiguous().t()],
             [x_TD.t().contiguous().t(), ids_TK],
+            [x_TD[:, :1], ids_TK],  # D = 1: ATen's stride-1 index_put
         ]
 
     def _first_tokens(self, primals, tangents, k):

@@ -59,13 +59,16 @@ def covers(
     expert_ids_sort_dtype: torch.dtype,
 ) -> bool:
     """Whether the kernels take these inputs: CUDA ``x_TD`` ``[T, D]`` in
-    bf16, fp16 or fp32 with contiguous rows, int64 contiguous ids ``[T, K]``
-    (1 <= K <= 64) on the same device, and an integer sort dtype."""
+    bf16, fp16 or fp32 with D >= 2 and contiguous rows, int64 contiguous ids
+    ``[T, K]`` (1 <= K <= 64) on the same device, and an integer sort dtype.
+    At D = 1 ATen's gradient takes its stride-1 ``index_put`` kernel, which
+    sums 32 or more repeats of a row across a warp."""
     return (
         x_TD.is_cuda
         and x_TD.dim() == 2
         and x_TD.dtype in DTYPES
-        and (x_TD.shape[1] <= 1 or x_TD.stride(1) == 1)
+        and x_TD.shape[1] >= 2
+        and x_TD.stride(1) == 1
         and topk_expert_ids_TK.device == x_TD.device
         and topk_expert_ids_TK.dim() == 2
         and topk_expert_ids_TK.dtype == torch.int64

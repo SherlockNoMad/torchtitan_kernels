@@ -80,7 +80,7 @@ def moe_sort_routes_by_expert(
     if not covers(x_TD, topk_expert_ids_TK, expert_ids_sort_dtype):
         raise ValueError(
             "triton moe_sort_routes_by_expert takes CUDA bf16, fp16 or fp32 x "
-            "[T, D] with contiguous rows, contiguous int64 ids [T, K] with "
+            "[T, D] with D >= 2 and contiguous rows, contiguous int64 ids [T, K] with "
             f"1 <= K <= {kernels.MAX_TOP_K} on the same device, and an integer "
             f"sort dtype in {kernels.SORT_DTYPES}"
         )

@@ -30,10 +30,12 @@ token's rows. These kernels keep the sort and replace the rest:
 
 ## Inputs
 
-CUDA `x_TD` `[T, D]` in bf16, fp16 or fp32 with contiguous rows (any row
-stride); int64 contiguous `topk_expert_ids_TK` `[T, K]` with 1 <= K <= 64 on
-the same device; an integer `expert_ids_sort_dtype`. Repeated ids in a row
-are fine. `kernels.covers` checks these; other inputs raise `ValueError`.
+CUDA `x_TD` `[T, D]` in bf16, fp16 or fp32 with D >= 2 and contiguous rows
+(any row stride); int64 contiguous `topk_expert_ids_TK` `[T, K]` with
+1 <= K <= 64 on the same device; an integer `expert_ids_sort_dtype`. Repeated
+ids in a row are fine. `kernels.covers` checks these; other inputs raise
+`ValueError`. At D = 1 ATen's gradient takes its stride-1 `index_put` kernel,
+which sums 32 or more repeats of a row across a warp's lanes.
 
 ## Numerics
 
