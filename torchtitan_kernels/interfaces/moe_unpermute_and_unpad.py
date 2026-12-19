@@ -27,14 +27,14 @@ grouped GEMM's group multiple. Only R, P and D reach the op (the layout is in
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
     - TRITON: hand-written Triton kernels (``moe_permute_and_pad``'s, in
       ``kernels/triton/moe_permute_and_pad``): one pass that copies each real
       padded row to its output row, and a backward that gathers the output
       gradient's rows, zero rows for padding. Bitwise with native on GB300
       (sm_103) with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0.
       Nothing checks the target at run time. Inputs the kernels don't take
-      raise ``ValueError``.
+      raise ``ValueError``. Default: a kernel override calls the op without
+      ``backend``.
 """
 
 import enum
@@ -62,7 +62,7 @@ class Backend(enum.Enum):
     TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
@@ -107,7 +107,7 @@ def moe_unpermute_and_unpad(
         permuted_indices: The int32 ``[P]`` row of each padded row in the
             output: every row in ``[0, R)`` once, -1 for padding rows.
         input_shape: ``(R, D)``.
-        backend: ``"native"`` or ``"triton"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         The rows ``[R, D]`` in ``routed_output_RD``'s dtype. The numerics

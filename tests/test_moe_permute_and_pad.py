@@ -9,11 +9,14 @@
 import importlib.util
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
 from contract import OpContract, forward_backward
 from torchtitan_kernels.interfaces import moe_permute_and_pad as op
+
+KERNEL = "torchtitan_kernels.interfaces.moe_permute_and_pad.moe_permute_and_pad"
 
 # (received rows R, dims, counts): every layout at a few row counts, with
 # random segment sizes or with half the experts empty; then the docstring's
@@ -141,6 +144,30 @@ class TestMoePermuteAndPad(OpContract, unittest.TestCase):
         from torchtitan.models.common.moe.token_dispatcher import _permute_and_pad
 
         return inspect.unwrap(_permute_and_pad)
+
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's _permute_and_pad runs the default backend (triton)
+        # inside override_kernels, with the arguments it passes.
+        try:
+            from torchtitan.models.common.moe.token_dispatcher import (
+                _permute_and_pad,
+            )
+        except ImportError:
+            self.skipTest("no torchtitan override point")
+        from torchtitan.distributed.kernel_override import override_kernels
+
+        case = self.CASES[0]
+        primals, tangents = self.make_inputs(case)
+        kw = self.scalars(case)
+        triton = op._triton_moe_permute_and_pad
+        with mock.patch.object(op, "_triton_moe_permute_and_pad", wraps=triton) as spy:
+            with override_kernels({"moe_permute_and_pad": KERNEL}):
+                got = forward_backward(_permute_and_pad, primals, tangents, **kw)
+        spy.assert_called_once()
+        self.assert_bitwise(
+            got,
+            forward_backward(inspect.unwrap(_permute_and_pad), primals, tangents, **kw),
+        )
 
     def test_layout(self):
         # The documented indices, group sizes, zero padding rows, and the

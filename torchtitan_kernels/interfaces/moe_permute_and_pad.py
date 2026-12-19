@@ -36,7 +36,7 @@ of them shards further. ``MODEL_DIMS`` lists the layouts the dispatcher runs.
 
 Backends:
     - NATIVE: eager PyTorch and torchao, the reference. Reproduces
-      torchtitan's function (needs torchao). Default.
+      torchtitan's function (needs torchao).
     - TRITON: hand-written Triton kernels
       (``kernels/triton/moe_permute_and_pad``, shared with
       ``moe_unpermute_and_unpad``): the layout from the counts in one small
@@ -45,6 +45,7 @@ Backends:
       +0.0 as native's. Bitwise with native on GB300 (sm_103) with torch
       2.17.0.dev20261215+cu132 and Triton 3.9.0. Nothing checks the target
       at run time. Inputs the kernels don't take raise ``ValueError``.
+      Default: a kernel override calls the op without ``backend``.
 """
 
 import enum
@@ -72,7 +73,7 @@ class Backend(enum.Enum):
     TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
@@ -133,7 +134,7 @@ def moe_permute_and_pad(
             of each (rank, local expert) segment, rank-major; sums to R.
         ep_size: EP, the expert-parallel degree (1 without EP).
         pad_multiple: Each expert's group is a multiple of it, at least one.
-        backend: ``"native"`` or ``"triton"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         ``(padded_PD, permuted_indices_P, group_sizes_e)``: the padded rows
