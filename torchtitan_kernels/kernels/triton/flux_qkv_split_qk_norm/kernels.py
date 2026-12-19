@@ -11,9 +11,9 @@ Native (eager) copies the query and key heads out of the fused qkv, runs
 torch's native CuTe-DSL RMSNorm with a weight (torch._native) on each (rows of
 K = 128 bf16) and returns the value as a view. Its backward runs that norm's
 input and weight gradients for the query and the key, and stacks the three
-gradients into the contiguous qkv gradient. These kernels do the forward in
-one launch and the backward in one pass plus the weight gradients' final
-sums, rounding where native rounds:
+gradients into the contiguous qkv gradient. These kernels do the query's and
+the key's forward in one launch and the backward in one pass plus the weight
+gradients' final sums, rounding where native rounds:
 
 - RMSNorm in the fused kernel's order (``kernels/triton/rmsnorm_order.py``):
   a row of 128 bf16 is 16 lanes of one 16-byte vector each; each lane adds an
@@ -31,8 +31,8 @@ sums, rounding where native rounds:
   sums the partials per column, and each weight's gradient is that, rounded
   once to bf16. One program here runs two of native's programs, each of
   both norms.
-- The value is a copy forward, and its gradient a copy into the qkv
-  gradient.
+- The value is native's view of the qkv (``__init__.py`` builds it, not
+  these kernels), and its gradient a copy into the qkv gradient.
 
 Validated environment: torch 2.17.0.dev20261215+cu132, nvidia-cutlass-dsl
 4.8.1, NVIDIA GB300 (sm_103, 152 SMs), Triton 3.9.0. The norm's order is a
@@ -104,7 +104,6 @@ def _forward_kernel(
     WK,
     Q,
     KEY,
-    V,
     num_rows,
     seq_len,
     stride_b,
@@ -115,7 +114,7 @@ def _forward_kernel(
     L: tl.constexpr,
     BM: tl.constexpr,
 ):
-    # Programs: the query's row blocks, then the key's, then the value's.
+    # Programs: the query's row blocks, then the key's.
     D: tl.constexpr = 8 * L
     num_blocks = tl.cdiv(num_rows, BM)
     part = tl.program_id(0) // num_blocks
@@ -125,18 +124,15 @@ def _forward_kernel(
     mask = (rows < num_rows)[:, None, None]
     src = QKV + (b * stride_b + l * stride_l + (part * H + h) * D)[:, None, None] + col
     dst = (rows * D)[:, None, None] + col
-    if part == 2:
-        tl.store(V + dst, tl.load(src, mask=mask), mask=mask)
+    x = tl.load(src, mask=mask, other=0.0).to(tl.float32)
+    if part == 0:
+        w = tl.load(WQ + col).to(tl.float32)
+        y = (x * _rstd(x, eps_q, BM, L)) * w
+        tl.store(Q + dst, y.to(tl.bfloat16), mask=mask)
     else:
-        x = tl.load(src, mask=mask, other=0.0).to(tl.float32)
-        if part == 0:
-            w = tl.load(WQ + col).to(tl.float32)
-            y = (x * _rstd(x, eps_q, BM, L)) * w
-            tl.store(Q + dst, y.to(tl.bfloat16), mask=mask)
-        else:
-            w = tl.load(WK + col).to(tl.float32)
-            y = (x * _rstd(x, eps_k, BM, L)) * w
-            tl.store(KEY + dst, y.to(tl.bfloat16), mask=mask)
+        w = tl.load(WK + col).to(tl.float32)
+        y = (x * _rstd(x, eps_k, BM, L)) * w
+        tl.store(KEY + dst, y.to(tl.bfloat16), mask=mask)
 
 
 @triton.jit
@@ -277,19 +273,18 @@ def _eps(eps: float | None) -> float:
 
 
 def forward(qkv, query_weight_K, key_weight_K, *, num_heads, query_eps, key_eps):
-    """``(q_BLHK, k_BLHK, v_BLHV)``, contiguous."""
+    """``(q_BLHK, k_BLHK)``, contiguous."""
     num_images, seq_len, _ = qkv.shape
     shape = (num_images, seq_len, num_heads, _HEAD_DIM)
-    q_BLHK, k_BLHK, v_BLHV = (qkv.new_empty(shape) for _ in range(3))
+    q_BLHK, k_BLHK = (qkv.new_empty(shape) for _ in range(2))
     num_rows = num_images * seq_len * num_heads
-    grid = (3 * triton.cdiv(num_rows, _FORWARD_ROWS),)
+    grid = (2 * triton.cdiv(num_rows, _FORWARD_ROWS),)
     _forward_kernel[grid](
         qkv,
         query_weight_K,
         key_weight_K,
         q_BLHK,
         k_BLHK,
-        v_BLHV,
         num_rows,
         seq_len,
         qkv.stride(0),
@@ -302,7 +297,7 @@ def forward(qkv, query_weight_K, key_weight_K, *, num_heads, query_eps, key_eps)
         num_warps=_FORWARD_WARPS,
         **_OPTIONS,
     )
-    return q_BLHK, k_BLHK, v_BLHV
+    return q_BLHK, k_BLHK
 
 
 def backward(

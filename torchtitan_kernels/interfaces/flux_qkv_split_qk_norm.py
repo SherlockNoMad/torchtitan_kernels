@@ -47,9 +47,10 @@ Backends:
       (``kernels/triton/flux_qkv_split_qk_norm``), one launch forward and one
       pass backward (plus the weight gradients' final sums), that add in the
       order of native's fused RMSNorm, its weight gradient's blocking
-      included. The value is a copy. Bitwise with native on GB300 (sm_103,
-      152 SMs) with torch 2.17.0.dev20261215+cu132, nvidia-cutlass-dsl 4.8.1
-      and Triton 3.9.0; other builds or GPUs can change native's order.
+      included. The value is native's view of ``qkv``, not a copy. Bitwise
+      with native on GB300 (sm_103, 152 SMs) with torch
+      2.17.0.dev20261215+cu132, nvidia-cutlass-dsl 4.8.1 and Triton 3.9.0;
+      other builds or GPUs can change native's order.
       Nothing checks the target at run time. Inputs the kernels don't take
       raise ``ValueError``. Default: a kernel override calls the op without
       ``backend``.
@@ -207,9 +208,9 @@ def flux_qkv_split_qk_norm(
 
     Returns:
         ``q_BLHK`` and ``k_BLHK``, ``[B, L, H, K]`` contiguous, and
-        ``v_BLHV``, ``[B, L, H, K]`` (a view of ``qkv`` on native, a
-        contiguous copy on triton), all in ``qkv``'s dtype, forward and
-        backward, with the numerics ``get_numerics(backend)`` declares.
+        ``v_BLHV``, ``[B, L, H, K]``, a view of ``qkv``, all in ``qkv``'s
+        dtype, forward and backward, with the numerics
+        ``get_numerics(backend)`` declares.
 
     Raises:
         ValueError: An unknown backend, a mode the backend doesn't support

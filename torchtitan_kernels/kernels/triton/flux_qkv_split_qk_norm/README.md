@@ -4,7 +4,8 @@ The `triton` backend of
 [`interfaces.flux_qkv_split_qk_norm`](../../../interfaces/flux_qkv_split_qk_norm.py):
 hand-written Triton kernels (`kernels.py`) that split Flux's fused qkv into
 the query, key and value heads and RMS-normalize the query and key with their
-weights, run as custom ops by a `TritonOp` (`__init__.py`).
+weights, run as custom ops by a `TritonOp` (`__init__.py`), which returns the
+value as native's view of the qkv (a `view_outputs` entry).
 
 Native runs these kernels:
 - forward: a copy of the query heads and one of the key heads out of the qkv
@@ -18,13 +19,13 @@ Native runs these kernels:
 
 These kernels do it in one launch forward and one pass backward, plus the
 weight gradients' final sums:
-- Forward: each program takes a block of heads of one output (the query, the
-  key or the value) and reads them in place from the qkv. Per head, the norm
-  in the CuTe-DSL kernel's order, from
+- Forward: each program takes a block of heads of the query or the key and
+  reads them in place from the qkv. Per head, the norm in the CuTe-DSL
+  kernel's order, from
   [`rmsnorm_order.py`](../rmsnorm_order.py) (16 lanes of one 16-byte vector
   each, a per-lane fma chain, a halving tree,
   `rsqrt.approx.ftz(div.rn(sum, K) + eps)`), then `(x * rstd) * w` rounded
-  to bf16. The value is a copy.
+  to bf16. The value is native's view of the qkv, not a copy.
 - Backward: native's persistent grid of `min(M, 16 * SMs)` programs over the
   M = B * L * H rows, two of them per program here. Each step takes a tile of
   8 rows per native program, recomputes `rstd` in the forward's order, and
@@ -89,27 +90,27 @@ GB300, microseconds at 16k tokens:
 
 | Call sites | Dims | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| flux-dev double block image, flux-schnell double block image and text | L=256 H=24, contiguous | 135.9 / 369.7 | 70.4 / 504.1 | 93.9 / 148.6 |
-| flux-dev double block text | L=512 H=24, contiguous | 135.9 / 369.1 | 69.3 / 508.1 | 93.8 / 148.2 |
-| flux-dev single block | L=768 H=24, linear1 view | 134.0 / 362.3 | 68.2 / 493.3 | 93.6 / 146.8 |
-| flux-schnell single block | L=512 H=24, linear1 view | 135.9 / 369.8 | 69.5 / 503.3 | 95.0 / 148.3 |
-| flux-debug double block image and text | L=256 H=12, contiguous | 72.2 / 196.3 | 39.6 / 272.7 | 52.0 / 90.9 |
-| flux-debug single block | L=512 H=12, linear1 view | 71.5 / 194.8 | 40.2 / 271.7 | 51.9 / 90.8 |
-| flux-debug CP2 double block image and text | L=128 H=12, contiguous | 72.4 / 195.3 | 39.9 / 272.3 | 51.9 / 90.8 |
-| flux-debug CP2 single block | L=256 H=12, linear1 view | 71.8 / 195.4 | 40.4 / 273.5 | 51.9 / 90.6 |
+| flux-dev double block image, flux-schnell double block image and text | L=256 H=24, contiguous | 135.9 / 369.6 | 70.1 / 505.1 | 65.6 / 148.7 |
+| flux-dev double block text | L=512 H=24, contiguous | 135.9 / 369.2 | 70.4 / 507.9 | 65.8 / 148.1 |
+| flux-dev single block | L=768 H=24, linear1 view | 133.9 / 362.6 | 69.6 / 492.8 | 65.7 / 146.7 |
+| flux-schnell single block | L=512 H=24, linear1 view | 135.9 / 370.1 | 69.8 / 503.9 | 66.2 / 148.2 |
+| flux-debug double block image and text | L=256 H=12, contiguous | 72.1 / 195.7 | 41.2 / 272.7 | 37.6 / 90.9 |
+| flux-debug single block | L=512 H=12, linear1 view | 71.3 / 195.0 | 40.6 / 272.7 | 37.6 / 90.8 |
+| flux-debug CP2 double block image and text | L=128 H=12, contiguous | 72.4 / 195.6 | 39.6 / 272.2 | 37.6 / 90.7 |
+| flux-debug CP2 single block | L=256 H=12, linear1 view | 71.5 / 195.3 | 40.5 / 273.8 | 37.6 / 90.5 |
 
 Over every call site at 4k to 256k tokens:
-- forward: 1.36x to 1.54x native's speed (geomean 1.41x), and 1.34x
-  `torch.compile`'s time (geomean, 1.02x to 1.51x);
-- backward: 1.53x to 3.76x native's speed (geomean 2.41x), and 0.31x
+- forward: 1.80x to 2.11x native's speed (geomean 2.00x), and 0.95x
+  `torch.compile`'s time (geomean, 0.88x to 1.01x);
+- backward: 1.54x to 3.75x native's speed (geomean 2.41x), and 0.31x
   `torch.compile`'s time (geomean, 0.25x to 0.44x);
-- forward and backward together: geomean 2.02x native's speed and 0.44x
-  `torch.compile`'s time (0.38x to 0.54x).
+- forward and backward together: geomean 2.28x native's speed and 0.39x
+  `torch.compile`'s time (0.33x to 0.51x).
 
-The forward is slower than `torch.compile`'s because it copies the value:
-a custom op can't return a view of its input, while compiled native returns
-the value as a view of the qkv and moves two thirds of the bytes. At 64k
-tokens and more the forward moves its bytes (the qkv in, q, k and v out) at
-86% to 89% of the DRAM roofline, and the backward at 76% to 86% (the
-benchmark's 86% to 97% also counts the qkv's value channels, which the
-backward doesn't read).
+At 64k tokens and more the forward moves its bytes (the qkv's query and key
+channels in, q and k out) at 81% to 89% of the DRAM roofline, as
+`torch.compile`'s does (80% to 87%; the benchmark's 121% to 133% also counts
+the value, a view), and the backward at 76% to 86% (the benchmark's 86% to
+96% also counts the qkv's value channels, which the backward doesn't read).
+The forward's worst case, 1.01x `torch.compile`'s time, is flux-debug's
+double blocks at 256k tokens, where both are at the DRAM roofline.

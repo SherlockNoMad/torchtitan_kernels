@@ -22,7 +22,7 @@ def _forward(
     query_eps: float | None,
     key_eps: float | None,
 ) -> list[torch.Tensor]:
-    """``q_BLHK``, ``k_BLHK``, ``v_BLHV``."""
+    """``q_BLHK``, ``k_BLHK``."""
     return list(
         kernels.forward(
             *primals, num_heads=num_heads, query_eps=query_eps, key_eps=key_eps
@@ -39,7 +39,17 @@ def _forward_fake(
     qkv = primals[0]
     num_images, seq_len, channels = qkv.shape
     shape = (num_images, seq_len, num_heads, channels // (3 * num_heads))
-    return [qkv.new_empty(shape) for _ in range(3)]
+    return [qkv.new_empty(shape) for _ in range(2)]
+
+
+def _value(
+    primals: list[torch.Tensor],
+    num_heads: int,
+    query_eps: float | None,
+    key_eps: float | None,
+) -> torch.Tensor:
+    """``v_BLHV``: native's view of the qkv."""
+    return primals[0].unflatten(-1, (3, num_heads, -1))[:, :, 2]
 
 
 def _backward(
@@ -86,8 +96,9 @@ _OP = TritonOp(
     forward_fake=_forward_fake,
     backward=_backward,
     backward_fake=_backward_fake,
-    num_outputs=3,
+    num_outputs=2,
     grads=(0, 1, 2),
+    view_outputs=(_value,),
 )
 
 
@@ -100,8 +111,9 @@ def flux_qkv_split_qk_norm(
     query_eps: float | None,
     key_eps: float | None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    """The q, k and v heads, q and k normed as native does; raises
-    ``ValueError`` for inputs the kernels don't take (``covers``)."""
+    """The q, k and v heads, q and k normed as native does and v a view of
+    ``qkv``; raises ``ValueError`` for inputs the kernels don't take
+    (``covers``)."""
     if not covers(qkv, query_weight_K, key_weight_K, num_heads=num_heads):
         raise ValueError(
             "triton flux_qkv_split_qk_norm takes bf16 qkv [B, L, 3 * H * 128] "
