@@ -38,9 +38,11 @@ import triton.language as tl
 # The forward's expert search compares each row with every expert's row end.
 MAX_EXPERTS = 1024
 
-# Launch shapes (the best of a sweep at 16k tokens on the models' dims); the
-# arithmetic order doesn't depend on them.
-_FORWARD = dict(BLOCK_R=4, BLOCK_O=512, num_warps=4)
+# Launch shapes (the best of sweeps on the models' dims); the arithmetic
+# order doesn't depend on them.
+# Forward: 16 KB of bf16 per program. Programs of 4 KB or less run slower at
+# 4k and 16k tokens: the GPU starts programs at a limited rate.
+_FORWARD = dict(BLOCK_R=8, BLOCK_O=1024, num_warps=8)
 # One warp per (64-column strip, expert); each thread loads UNROLL rows of
 # its 2 columns, 512 bytes, before adding them.
 _BACKWARD = {
@@ -61,19 +63,41 @@ def _forward_kernel(
     BLOCK_R: tl.constexpr,
     BLOCK_O: tl.constexpr,
 ):
-    rows_R = tl.program_id(0).to(tl.int64) * BLOCK_R + tl.arange(0, BLOCK_R)
+    # Consecutive programs take consecutive column strips of a row block, so
+    # the programs in flight write one contiguous span of the output.
+    num_strips: tl.constexpr = (O + BLOCK_O - 1) // BLOCK_O
+    row0 = (tl.program_id(0) // num_strips).to(tl.int64) * BLOCK_R
+    rows_R = row0 + tl.arange(0, BLOCK_R)
+    cols = (tl.program_id(0) % num_strips) * BLOCK_O + tl.arange(0, BLOCK_O)
     experts = tl.arange(0, E_POW2)
     ends_E = tl.load(offsets_ptr + experts, mask=experts < E, other=2**31 - 1)
-    # The expert that owns each row; E for a tail row.
-    expert_R = tl.sum((ends_E[None, :] <= rows_R[:, None]).to(tl.int32), axis=1)
-    src = bias_ptr + expert_R.to(tl.int64)[:, None] * O
-    dst = out_ptr + rows_R[:, None] * O
-    owned = (expert_R < E)[:, None]
-    in_rows = (rows_R < num_rows)[:, None]
-    for col0 in range(0, O, BLOCK_O):
-        cols = col0 + tl.arange(0, BLOCK_O)[None, :]
-        bias = tl.load(src + cols, mask=owned & (cols < O), other=0.0)
-        tl.store(dst + cols, bias, mask=in_rows & (cols < O))
+    # The expert that owns a row is the number of experts whose row end is
+    # <= the row; E for a tail row. One reduction counts for the block's
+    # first row (low 16 bits; E <= MAX_EXPERTS < 2**16) and last row (high
+    # 16 bits).
+    last = tl.minimum(row0 + BLOCK_R, num_rows) - 1
+    counts = tl.sum(
+        (ends_E <= row0).to(tl.int32) + ((ends_E <= last).to(tl.int32) << 16), axis=0
+    )
+    first_expert = counts & 0xFFFF
+    dst = out_ptr + rows_R[:, None] * O + cols[None, :]
+    mask = (rows_R < num_rows)[:, None] & (cols < O)[None, :]
+    if first_expert == counts >> 16:
+        # One expert owns every row of the block: load its bias strip once.
+        bias = tl.load(
+            bias_ptr + first_expert.to(tl.int64) * O + cols,
+            mask=(cols < O) & (first_expert < E),
+            other=0.0,
+        )
+        tl.store(dst, tl.broadcast_to(bias[None, :], [BLOCK_R, BLOCK_O]), mask=mask)
+    else:
+        expert_R = tl.sum((ends_E[None, :] <= rows_R[:, None]).to(tl.int32), axis=1)
+        bias_RO = tl.load(
+            bias_ptr + expert_R.to(tl.int64)[:, None] * O + cols[None, :],
+            mask=(expert_R < E)[:, None] & (cols < O)[None, :],
+            other=0.0,
+        )
+        tl.store(dst, bias_RO, mask=mask)
 
 
 @triton.jit
@@ -141,7 +165,9 @@ def forward(
     num_experts, num_features = bias_EO.shape
     out = bias_EO.new_empty(output_rows, num_features)
     if output_rows:
-        _forward_kernel[(triton.cdiv(output_rows, _FORWARD["BLOCK_R"]),)](
+        num_strips = triton.cdiv(num_features, _FORWARD["BLOCK_O"])
+        num_blocks = triton.cdiv(output_rows, _FORWARD["BLOCK_R"])
+        _forward_kernel[(num_blocks * num_strips,)](
             bias_EO,
             offsets_E,
             out,
