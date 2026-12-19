@@ -25,14 +25,14 @@ of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
     - TRITON: hand-written Triton kernels (``kernels/triton/deepseek_v4_hc_post``)
       that sum over the branches and over D in the order of ATen's reductions.
       Bitwise with native on GB300 (sm_103) with torch
       2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
       change native's order. Nothing checks the target at run time. It raises
       ``ValueError`` for inputs it doesn't take (``covers``: other dtypes or
-      layouts, D outside 128-8064 or not a multiple of 4).
+      layouts, D outside 128-8064 or not a multiple of 4). Default: a kernel
+      override calls the op without ``backend``.
 """
 
 import enum
@@ -57,7 +57,7 @@ class Backend(enum.Enum):
     TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
@@ -105,7 +105,7 @@ def deepseek_v4_hc_post(
         post_TM: Each branch's weight for ``x_TD``, ``[T, M]`` float32.
         comb_TMM: The branch mixing weights, ``[T, M, M]`` float32:
             ``comb_TMM[t, i, j]`` weighs branch ``i`` in output branch ``j``.
-        backend: ``"native"`` or ``"triton"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         ``post * x + sum_i comb[:, i] * residual[:, i]``, ``[T, M, D]`` in

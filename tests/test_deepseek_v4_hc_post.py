@@ -8,11 +8,14 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, HAS_TORCHTITAN, OpContract
 from torchtitan_kernels.interfaces import deepseek_v4_hc_post as op
+
+KERNEL = "torchtitan_kernels.interfaces.deepseek_v4_hc_post.deepseek_v4_hc_post"
 
 # (num_tokens, dims): every model's dims at a few token counts.
 CASES = [(t, dims) for dims in op.MODEL_DIMS.values() for t in (256, 129, 2)]
@@ -55,6 +58,25 @@ class TestDeepSeekV4HcPost(OpContract, unittest.TestCase):
             # a D whose sums over D split rows across warps
             [x_TD.new_zeros(t, 8192), x_TD.new_zeros(t, 4, 8192), post_TM, comb_TMM],
         ]
+
+    @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's _hc_post runs the default backend (triton) inside
+        # override_kernels, with the arguments it passes.
+        if self.torchtitan_reference() is None:
+            self.skipTest("no torchtitan override point")
+        from torchtitan.distributed.kernel_override import override_kernels
+        from torchtitan.models.deepseek_v4.mhc import _hc_post
+
+        primals, tangents = self.make_inputs(CASES[0])
+        triton = op._triton_deepseek_v4_hc_post
+        with mock.patch.object(op, "_triton_deepseek_v4_hc_post", wraps=triton) as spy:
+            with override_kernels({"deepseek_v4_hc_post": KERNEL}):
+                got = forward_backward(_hc_post, primals, tangents)
+        spy.assert_called_once()
+        self.assert_bitwise(
+            got, forward_backward(inspect.unwrap(_hc_post), primals, tangents)
+        )
 
     def torchtitan_reference(self):
         from torchtitan.models.deepseek_v4 import mhc
