@@ -20,13 +20,12 @@ them to `recipe.py` to support them.
 
 ## Specializations
 
-Each is compiled with every dim symbolic, so it runs any token count and
-hidden dim:
+Each is compiled with every dim symbolic and int64 indexing, so it runs any
+token count and hidden dim:
 
 | Name | `gate_up_T2F` | Used by |
 |---|---|---|
-| `bf16` | contiguous `[T, 2, F]` (w13's output), under 2^31 elements | gpt-oss experts |
-| `bf16_int64_indexing` | the same, 2^31 elements or more (int64 indexing) | gpt-oss experts at 372,828+ rows |
+| `bf16` | contiguous `[T, 2, F]` (w13's output) | gpt-oss experts |
 
 Other dtypes or layouts, and `T < 2` or `F < 2` (Inductor compiles a symbolic
 size as at least 2), raise `ValueError`.
@@ -53,10 +52,10 @@ equality with native at every shape in `recipe.py`'s `VERIFY_CASES`.
 
 `python benchmarks/bench.py clamped_swiglu` measures `native`,
 `torch.compile` and this kernel at every model's case. On GB300, from 4k to
-256k rows (F = 2880), the kernel runs 4.4-6.6x faster than native forward and
-8.5-12.4x backward, and at 0.76-0.88x (forward) and 0.89-0.93x (backward)
-the speed of a static `torch.compile` of native, which is not bitwise with
-native. At 256k rows forward: a static compile 631 us, the same with
-`strict_pointwise` (bitwise) 769 us, this kernel 832 us. So matching eager
-costs about 22%, and the symbolic hidden dim (2D tiles over F = 2880) about
-8% more.
+256k rows (F = 2880), the kernel runs 4.6-6.3x faster than native forward and
+8.4-12.0x backward; against the benchmark's `torch.compile` of native, which
+is not bitwise with native, it runs at 0.83-0.93x its speed forward and
+1.6-1.9x backward. At 256k rows forward: a static compile 631 us, the same
+with `strict_pointwise` (bitwise) 769 us, this kernel 869 us (832 us with
+int32 indexing). So matching eager costs about 22%, and the symbolic hidden
+dim (2D tiles over F = 2880) with int64 indexing about 13% more.
