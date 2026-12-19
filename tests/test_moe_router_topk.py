@@ -82,9 +82,11 @@ class TestMoeRouterTopk(OpContract, unittest.TestCase):
         return [scores_TE, expert_bias_E], [None]
 
     def torchtitan_reference(self):
-        from torchtitan.models.common.moe.moe import _topk_experts
+        from torchtitan.models.common.moe import moe
 
-        return inspect.unwrap(_topk_experts)
+        if not hasattr(moe, "_topk_experts"):
+            return None  # torchtitan without the kernel override point
+        return inspect.unwrap(moe._topk_experts)
 
     def test_column_order(self):
         # torch.topk(sorted=False) on CUDA: ties at the k-th value toward the
