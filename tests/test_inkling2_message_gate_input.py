@@ -1,0 +1,82 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Tests for ``torchtitan_kernels.interfaces.inkling2_message_gate_input``."""
+
+import inspect
+import unittest
+
+import torch
+
+from contract import OpContract
+from torchtitan_kernels.interfaces import inkling2_message_gate_input as op
+
+# Inkling 2's message gate eps.
+EPS = 1e-6
+
+# Call site -> (queries of the mix x_TD slices, its query): the MLP's and a
+# sliding-window layer's x_TD is a contiguous [T, D]; a full-attention
+# layer's key is the middle of its [T, 3, D] query, key and value mix.
+SITES = {"contiguous": (1, 0), "full_attention_key": (3, 1)}
+
+# (num_tokens, call site, message slot, dtype, dims): every model's dims at a
+# few token counts, both down projection dtypes.
+CASES = [
+    (t, site, slot, dtype, dims)
+    for dims in op.MODEL_DIMS.values()
+    for t, site, slot, dtype in (
+        (256, "contiguous", 3, torch.bfloat16),
+        (256, "full_attention_key", 1, torch.bfloat16),
+        (256, "contiguous", 0, torch.float32),
+        (129, "full_attention_key", 1, torch.float32),
+        (129, "contiguous", 2, torch.bfloat16),
+        (2, "contiguous", 3, torch.bfloat16),
+    )
+]
+
+
+class TestInkling2MessageGateInput(OpContract, unittest.TestCase):
+    OP = staticmethod(op.inkling2_message_gate_input)
+    NATIVE = staticmethod(op.native_inkling2_message_gate_input)
+    BACKEND = op.Backend
+    get_numerics = staticmethod(op.get_numerics)
+    CASES = CASES
+
+    def scalars(self, case):
+        return {"eps": EPS, "dtype": case[3]}
+
+    def model_case(self, model, dims, num_tokens):
+        # Most gates: an MLP or sliding-window input under FSDP.
+        return (num_tokens, "contiguous", 3, torch.bfloat16, dims)
+
+    def make_inputs(self, case, seed=0):
+        num_tokens, site, slot, dtype, dims = case
+        num_queries, query = SITES[site]
+        dim = dims["D"]
+        torch.manual_seed(seed)
+        kw = dict(device="cuda", dtype=torch.float32)
+        # Both inputs are fp32 block mixes: slices of [T, Q, D] mix outputs.
+        x_TQD = 2 * torch.randn(num_tokens, num_queries, dim, **kw)
+        message_T4D = torch.randn(num_tokens, 4, dim, **kw)
+        primals = [
+            x_TQD[:, query].requires_grad_(True),
+            message_T4D[:, slot].requires_grad_(True),
+        ]
+        tangent_TG = torch.randn(num_tokens, 2 * dim, **kw).to(dtype)
+        return primals, [tangent_TG]
+
+    def torchtitan_reference(self):
+        # SherlockNoMad/torchtitan#18 declares the override point; torchtitan
+        # without it has no reference.
+        try:
+            from torchtitan.models.inkling2.model import _message_gate_input
+        except ImportError:
+            return None
+        return inspect.unwrap(_message_gate_input)
+
+
+if __name__ == "__main__":
+    unittest.main()
