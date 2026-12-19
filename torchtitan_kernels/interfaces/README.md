@@ -41,7 +41,9 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`attn_output_gate`](attn_output_gate.py) | `qwen3_5_attn_output_gate` (kernel override) | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`attn_output_gate_flat`](attn_output_gate_flat.py) | `attn_output_gate` | Kimi K3, Kimi K3.1 | yes | yes |
 | [`deepseek_v4_hc_post`](deepseek_v4_hc_post.py) | `deepseek_v4_hc_post` (kernel override) | DeepSeek V4 | yes | no: eager's fp32 sums over D (`post`'s and `comb`'s gradients) change order with the token count |
+| [`deepseek_v4_q_rms_rescale`](deepseek_v4_q_rms_rescale.py) | `deepseek_v4_q_rms_rescale` (kernel override) | DeepSeek V4 | yes | yes |
 | [`mask_padded_routes`](mask_padded_routes.py) | `dist_moe_padded_route_mask` | DeepSeek V3, Inkling 2, Kimi K2.7, Kimi K3, Kimi K3.1, Muse Spark, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`moe_sort_routes_by_expert`](moe_sort_routes_by_expert.py) | `moe_sort_routes_by_expert` (kernel override) | DeepSeek V3, DeepSeek V4, gpt-oss, Inkling 2, Kimi K2.7, Kimi K3, Kimi K3.1, Muse Spark, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`fp32_to_bf16_split`](fp32_to_bf16_split.py) | `fp32_to_bf16_split` | DeepSeek V3, DeepSeek V4, gpt-oss, Kimi K2.7, Kimi K3, Kimi K3.1, Muse Spark, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`clamped_swiglu`](clamped_swiglu.py) | `fused_binary_activation` | gpt-oss | yes | yes |
 | [`limited_swiglu`](limited_swiglu.py) | `fused_binary_activation` | DeepSeek V4 | yes | yes |
@@ -62,6 +64,8 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`qsa_selected_block_scores`](qsa_selected_block_scores.py) | `indexer_scores` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | no: eager's fp32 GEMMs pick a kernel by the query count |
 | [`sparse_indexer_teacher`](sparse_indexer_teacher.py) | `indexer_teacher` | DeepSeek V4, Kimi K3.1 | yes | yes |
 | [`inkling2_block_mix`](inkling2_block_mix.py) | `inkling2_block_mix` | Inkling 2 | yes | no: eager's fp32 sums over D change order with the token count |
+| [`inkling2_dynamic_convolution`](inkling2_dynamic_convolution.py) | `inkling2_dynamic_convolution` (kernel override) | Inkling 2 | yes | yes |
+| [`inkling2_short_convolution`](inkling2_short_convolution.py) | `inkling2_short_convolution` (kernel override) | Inkling 2 | yes | yes |
 | [`cross_entropy_and_logsumexp`](cross_entropy_and_logsumexp.py) | `loss` | every language model, with z-loss on | yes | no: the loss sums over tokens |
 | [`cross_entropy_loss`](cross_entropy_loss.py) | `loss` | every language model | yes | no: sums over tokens |
 | [`mse_loss`](mse_loss.py) | `loss` | Flux | yes | no: sums over images |
