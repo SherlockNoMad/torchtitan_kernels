@@ -61,6 +61,7 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`qsa_selected_block_scores`](qsa_selected_block_scores.py) | `indexer_scores` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | no: eager's fp32 GEMMs pick a kernel by the query count |
 | [`sparse_indexer_teacher`](sparse_indexer_teacher.py) | `indexer_teacher` | DeepSeek V4, Kimi K3.1 | yes | yes |
 | [`inkling2_block_mix`](inkling2_block_mix.py) | `inkling2_block_mix` | Inkling 2 | yes | no: eager's fp32 sums over D change order with the token count |
+| [`inkling2_short_convolution`](inkling2_short_convolution.py) | `inkling2_short_convolution` (kernel override) | Inkling 2 | yes | yes |
 | [`cross_entropy_and_logsumexp`](cross_entropy_and_logsumexp.py) | `loss` | every language model, with z-loss on | yes | no: the loss sums over tokens |
 | [`cross_entropy_loss`](cross_entropy_loss.py) | `loss` | every language model | yes | no: sums over tokens |
 | [`mse_loss`](mse_loss.py) | `loss` | Flux | yes | no: sums over images |
