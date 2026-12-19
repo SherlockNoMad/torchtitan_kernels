@@ -112,9 +112,11 @@ class TestDeepSeekV3GroupLimitedTopk(OpContract, unittest.TestCase):
         ]
 
     def torchtitan_reference(self):
-        from torchtitan.models.deepseek_v3.moe import _group_limited_topk
+        from torchtitan.models.deepseek_v3 import moe
 
-        return inspect.unwrap(_group_limited_topk)
+        if not hasattr(moe, "_group_limited_topk"):
+            return None  # torchtitan without the kernel override point
+        return inspect.unwrap(moe._group_limited_topk)
 
     def test_column_order(self):
         # torch.topk(sorted=False) on CUDA: ties at the k-th value toward the
