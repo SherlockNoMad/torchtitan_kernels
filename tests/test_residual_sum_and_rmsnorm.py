@@ -11,7 +11,7 @@ import unittest
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import residual_sum_and_rmsnorm as op
 
 # (num_tokens, model): every model's dims at a few token counts.
@@ -52,6 +52,56 @@ class TestResidualSumAndRMSNorm(OpContract, unittest.TestCase):
 
     def scalars(self, case):
         return {"eps": _EPS[case[1].rsplit(" ", 1)[0]]}
+
+    def unsupported_inputs(self, backend):
+        (residual_TD, delta_TD, weight_D), _ = self.make_inputs(CASES[0])
+        return [
+            [residual_TD.float(), delta_TD.float(), weight_D.float()],
+            # An fp32 weight with bf16 activations: native's fused RMSNorm
+            # takes only a weight of the input's dtype.
+            [residual_TD, delta_TD, weight_D.float()],
+            [residual_TD.t().contiguous().t(), delta_TD, weight_D],
+            [residual_TD, delta_TD, weight_D.repeat(2)[::2]],
+            # D not a multiple of 8, and past the widest model.
+            [t[..., :2044].contiguous() for t in (residual_TD, delta_TD, weight_D)],
+            [t.repeat(1, 9)[:, :16392].contiguous() for t in (residual_TD, delta_TD)]
+            + [weight_D.repeat(9)[:16392].contiguous()],
+            [residual_TD[None], delta_TD[None], weight_D],
+            [residual_TD[:0], delta_TD[:0], weight_D],
+        ]
+
+    def _assert_triton_bitwise(self, primals, tangents, eps):
+        self.assert_bitwise(
+            forward_backward(self._op, primals, tangents, backend="triton", eps=eps),
+            forward_backward(
+                op.native_residual_sum_and_rmsnorm, primals, tangents, eps=eps
+            ),
+        )
+
+    def test_triton_extreme_rows(self):
+        # Rows whose sum of squares overflows (rstd 0), underflows below eps,
+        # or is 0, next to normal rows, at a width whose input gradient folds
+        # xh * mean into the subtraction (2048) and one where it doesn't
+        # (8192).
+        for model in ("Qwen3 1.7B", "Llama 3 70B"):
+            with self.subTest(model=model):
+                primals, tangents = self.make_inputs((256, model))
+                with torch.no_grad():
+                    for p in primals[:2]:
+                        p[:64].mul_(1e30)
+                        p[64:128].mul_(1e-30)
+                        p[128:136].zero_()
+                self._assert_triton_bitwise(primals, tangents, 1e-6)
+
+    def test_triton_frozen_weight(self):
+        # Without the weight's gradient native's fused backward compiles
+        # without the weight-gradient partials; the input gradient keeps its
+        # bits.
+        for model in ("Qwen3 1.7B", "Llama 3 70B"):
+            with self.subTest(model=model):
+                primals, tangents = self.make_inputs((4096, model))
+                primals[2] = primals[2].detach()
+                self._assert_triton_bitwise(primals, tangents, 1e-5)
 
     def torchtitan_reference(self):
         from torchtitan.models.common.nn_modules import RMSNorm
