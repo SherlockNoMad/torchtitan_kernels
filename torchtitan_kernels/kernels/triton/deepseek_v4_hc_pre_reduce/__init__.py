@@ -67,7 +67,7 @@ def deepseek_v4_hc_pre_reduce(
     if not covers(x_TMD, pre_TM, out_dtype=out_dtype):
         raise ValueError(
             "triton deepseek_v4_hc_pre_reduce doesn't cover these inputs: it "
-            "takes contiguous fp32 x [T, 4, D] and pre [T, 4] with a bf16 "
+            "takes contiguous CUDA fp32 x [T, 4, D] and pre [T, 4] with a bf16 "
             "out_dtype, T >= 1 and D a multiple of 4 from 128 to "
             f"{kernels.MAX_D}"
         )

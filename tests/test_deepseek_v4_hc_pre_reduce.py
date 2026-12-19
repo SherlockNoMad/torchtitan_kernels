@@ -55,6 +55,7 @@ class TestDeepSeekV4HcPreReduce(OpContract, unittest.TestCase):
             [x_TMD.bfloat16(), pre_TM],
             [x_TMD, pre_TM.bfloat16()],
             [x_TMD.transpose(0, 1).contiguous().transpose(0, 1), pre_TM],
+            [x_TMD.cpu(), pre_TM.cpu()],
             # a D whose sum over D splits rows across warps
             [x_TMD.new_zeros(x_TMD.shape[:-1] + (8192,)), pre_TM],
         ]

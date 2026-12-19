@@ -163,13 +163,15 @@ def _backward_kernel(
 
 
 def covers(x_TMD, pre_TM, *, out_dtype) -> bool:
-    """Whether these kernels take the inputs: contiguous fp32 ``x_TMD``
+    """Whether these kernels take the inputs: contiguous CUDA fp32 ``x_TMD``
     [T, 4, D] and ``pre_TM`` [T, 4], ``out_dtype`` bf16, with T >= 1 and D a
     multiple of 4 from 128 to 8064. There ATen's fp32 sum over D loads
     4-element vectors and gives each row 32 to 128 lanes of one warp-unsplit
     block."""
     if not (
-        x_TMD.dim() == 3
+        x_TMD.is_cuda
+        and pre_TM.is_cuda
+        and x_TMD.dim() == 3
         and x_TMD.dtype == torch.float32
         and pre_TM.dtype == torch.float32
         and out_dtype == torch.bfloat16
