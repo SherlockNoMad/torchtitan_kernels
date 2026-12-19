@@ -55,6 +55,14 @@ class TestDeepSeekV4HcSplitSinkhorn(OpContract, unittest.TestCase):
             "eps": op.EPS,
         }
 
+    def unsupported_inputs(self, backend):
+        mixes_TC, hc_scale_3, hc_base_C = self.make_inputs(CASES[0])[0]
+        return [
+            [mixes_TC.double(), hc_scale_3, hc_base_C],
+            [mixes_TC, hc_scale_3.bfloat16(), hc_base_C],
+            [mixes_TC.t().contiguous().t(), hc_scale_3, hc_base_C],
+        ]
+
     def torchtitan_reference(self):
         from torchtitan.models.deepseek_v4 import mhc
 
