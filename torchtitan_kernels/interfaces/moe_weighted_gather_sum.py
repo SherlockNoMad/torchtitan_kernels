@@ -26,7 +26,12 @@ runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/moe_weighted_gather_sum``) with the K-sum and the
+      scores' gradient's sum over D in ATen's orders. Bitwise with native on
+      GB300 (sm_103) with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0;
+      other builds or GPUs can change native's order. Nothing checks the
+      target at run time. Default.
 """
 
 import enum
@@ -34,6 +39,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.moe_weighted_gather_sum import (
+    moe_weighted_gather_sum as _triton_moe_weighted_gather_sum,
+)
 
 # Fixed dims per model flavor. EP and TP leave D and K whole: with TP the
 # routed branch shards tokens (T), and the combine all-to-all brings each
@@ -68,14 +76,20 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 # The router's gradient sums over D in ATen's row order, which changes with
 # fewer than 16 rows (T * K < 16).
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Bitwise on the target above, so batch invariant only where native is;
+    # it raises below 16 rows, where native's order changes.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
@@ -138,7 +152,7 @@ def moe_weighted_gather_sum(
         row_of_route_N: The row of ``routed_output_ND`` for route ``t * K +
             k``, ``[N]`` int64, a permutation of ``range(N)``.
         output_dtype: The output's dtype.
-        backend: ``"native"``.
+        backend: ``"triton"`` or ``"native"``.
 
     Returns:
         ``[T, D]`` in ``output_dtype``: the score-weighted sum of each token's
@@ -151,7 +165,15 @@ def moe_weighted_gather_sum(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_moe_weighted_gather_sum(
+    if backend == Backend.NATIVE.value:
+        return native_moe_weighted_gather_sum(
+            routed_output_ND,
+            topk_scores_TK=topk_scores_TK,
+            row_of_route_N=row_of_route_N,
+            output_dtype=output_dtype,
+        )
+    _NUMERICS[backend].check()
+    return _triton_moe_weighted_gather_sum(
         routed_output_ND,
         topk_scores_TK=topk_scores_TK,
         row_of_route_N=row_of_route_N,
