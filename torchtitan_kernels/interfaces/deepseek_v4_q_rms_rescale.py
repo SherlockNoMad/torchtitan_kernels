@@ -20,14 +20,14 @@ the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
     - TRITON: hand-written Triton kernels
       (``kernels/triton/deepseek_v4_q_rms_rescale``), one pass each way, that
       sum over D in the order of ATen's reduction and round every step to
       bf16 where native's ops do. Bitwise with native on GB300 (sm_103) with
       torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs
       can change native's order. Nothing checks the target at run time.
-      Inputs the kernels don't take raise ``ValueError``.
+      Inputs the kernels don't take raise ``ValueError``. Default: a kernel
+      override calls the op without ``backend``.
 """
 
 import enum
@@ -53,7 +53,7 @@ class Backend(enum.Enum):
     TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     # Batch invariant: ATen's row sum picks its order from the row count only
@@ -92,7 +92,7 @@ def deepseek_v4_q_rms_rescale(
         q_THD: The queries, ``[T, H, D]`` (rank-local heads), bf16 in
             mixed-precision training.
         eps: Added to the mean square; DeepSeek-V4's ``norm_eps``.
-        backend: ``"native"`` or ``"triton"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         ``q * rsqrt(mean(q * q, -1) + eps)``, ``[T, H, D]`` in ``q_THD``'s

@@ -8,11 +8,16 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import forward_backward, OpContract
+from contract import forward_backward, HAS_TORCHTITAN, OpContract
 from torchtitan_kernels.interfaces import deepseek_v4_q_rms_rescale as op
+
+KERNEL = (
+    "torchtitan_kernels.interfaces.deepseek_v4_q_rms_rescale.deepseek_v4_q_rms_rescale"
+)
 
 # (num_tokens, dims): every model's dims at a few token counts.
 CASES = [(t, dims) for dims in op.MODEL_DIMS.values() for t in (256, 129, 2)]
@@ -80,6 +85,30 @@ class TestDeepSeekV4QRmsRescale(OpContract, unittest.TestCase):
             ),
             forward_backward(
                 op.native_deepseek_v4_q_rms_rescale, [q_THD], [tangent_THD], eps=EPS
+            ),
+        )
+
+    @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's _q_rms_rescale runs the default backend (triton)
+        # inside override_kernels, with the arguments it passes.
+        if self.torchtitan_reference() is None:
+            self.skipTest("no torchtitan override point")
+        from torchtitan.distributed.kernel_override import override_kernels
+        from torchtitan.models.deepseek_v4.attention import _q_rms_rescale
+
+        primals, tangents = self.make_inputs(CASES[0])
+        triton = op._triton_deepseek_v4_q_rms_rescale
+        with mock.patch.object(
+            op, "_triton_deepseek_v4_q_rms_rescale", wraps=triton
+        ) as spy:
+            with override_kernels({"deepseek_v4_q_rms_rescale": KERNEL}):
+                got = forward_backward(_q_rms_rescale, primals, tangents, eps=EPS)
+        spy.assert_called_once()
+        self.assert_bitwise(
+            got,
+            forward_backward(
+                inspect.unwrap(_q_rms_rescale), primals, tangents, eps=EPS
             ),
         )
 
