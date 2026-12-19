@@ -19,6 +19,7 @@ asked for.
 | Op | Replaces (`@kernel_override` name) | Backends (default first) |
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/attn_output_gate.py) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
+| [`gpt_oss_expand_grouped_bias`](torchtitan_kernels/interfaces/gpt_oss_expand_grouped_bias.py) | `gpt_oss_expand_grouped_bias` (`GptOssGroupedLinear._expand_grouped_bias`, SherlockNoMad/torchtitan#23) | `native` |
 
 ## Use
 
