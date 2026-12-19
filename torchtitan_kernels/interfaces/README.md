@@ -45,6 +45,7 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`deepseek_v4_hc_post`](deepseek_v4_hc_post.py) | `deepseek_v4_hc_post` (kernel override) | DeepSeek V4 | yes | no: eager's fp32 sums over D (`post`'s and `comb`'s gradients) change order with the token count |
 | [`deepseek_v4_q_rms_rescale`](deepseek_v4_q_rms_rescale.py) | `deepseek_v4_q_rms_rescale` (kernel override) | DeepSeek V4 | yes | yes |
 | [`mask_padded_routes`](mask_padded_routes.py) | `dist_moe_padded_route_mask` | DeepSeek V3, Inkling 2, Kimi K2.7, Kimi K3, Kimi K3.1, Muse Spark, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
+| [`flux_cat_attn_gelu`](flux_cat_attn_gelu.py) | `flux_cat_attn_gelu` (kernel override) | Flux | yes | yes |
 | [`moe_weighted_gather_sum`](moe_weighted_gather_sum.py) | `moe_weighted_gather_sum` (kernel override) | DeepSeek V3, DeepSeek V4, gpt-oss, Inkling 2, Kimi K2.7, Kimi K3, Kimi K3.1, Muse Spark, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | no: the router gradient's fp32 sum over D changes order below 16 rows (T * K < 16) |
 | [`flux_apply_rope`](flux_apply_rope.py) | `flux_apply_rope` (kernel override) | Flux | yes | yes |
 | [`moe_sort_routes_by_expert`](moe_sort_routes_by_expert.py) | `moe_sort_routes_by_expert` (kernel override) | DeepSeek V3, DeepSeek V4, gpt-oss, Inkling 2, Kimi K2.7, Kimi K3, Kimi K3.1, Muse Spark, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
