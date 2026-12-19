@@ -74,6 +74,7 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`muse_spark_logit_postprocess`](muse_spark_logit_postprocess.py) | `muse_spark_logit_postprocess` | Muse Spark | yes | yes |
 | [`muse_spark_residual`](muse_spark_residual.py) | `muse_spark_residual` | Muse Spark | yes | yes |
 | [`muse_spark_rmsnorm`](muse_spark_rmsnorm.py) | `muse_spark_rmsnorm` | Muse Spark | yes | yes |
+| [`mxfp8_linear_quantize_1x32`](mxfp8_linear_quantize_1x32.py) | `mxfp8_linear_quantize_1x32` (kernel override) | DeepSeek V3, Flux, Kimi K3 | yes | no: a colwise block spans 32 tokens |
 | [`grouped_offset_rmsnorm`](grouped_offset_rmsnorm.py) | `offset_rmsnorm` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`offset_rmsnorm`](offset_rmsnorm.py) | `offset_rmsnorm` | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | no: eager's `pow().mean()` changes order with the token count |
 | [`partial_rope`](partial_rope.py) | `partial_rope` | Qwen3.5, Qwen3.6, Qwen3.8 | yes | yes |
