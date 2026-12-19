@@ -23,7 +23,6 @@ op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
     - TRITON: hand-written Triton kernels
       (``kernels/triton/moe_sort_routes_by_expert``): native's stable sort,
       then a token-major copy that reads each token once, and a token-major
@@ -31,7 +30,8 @@ Backends:
       without native's second sort. Bitwise with native on GB300 (sm_103) with
       torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs
       can change native's order. Nothing checks the target at run time.
-      Inputs the kernels don't take raise ``ValueError``.
+      Inputs the kernels don't take raise ``ValueError``. Default: a kernel
+      override calls the op without ``backend``.
 """
 
 import enum
@@ -89,7 +89,7 @@ class Backend(enum.Enum):
     TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     # Batch invariant: a token's rows are copies, and its gradient adds its own
@@ -148,7 +148,7 @@ def moe_sort_routes_by_expert(
         expert_ids_sort_dtype: An integer dtype that holds every expert id:
             the sort keys' width, not the order (``expert_ids_sort_dtype(E)``
             is torchtitan's choice).
-        backend: ``"native"`` or ``"triton"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         ``(routed_input_ND, row_of_route_N)``: ``routed_input_ND[n] =
