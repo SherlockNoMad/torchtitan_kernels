@@ -29,7 +29,6 @@ flavor runs ``sinkhorn_iters = 20`` and ``eps = 1e-6``.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
     - TRITON: hand-written Triton kernels
       (``kernels/triton/deepseek_v4_hc_split_sinkhorn``) that replay native's
       ops with its rounding and ATen's summation orders, the sums over T of
@@ -37,7 +36,8 @@ Backends:
       (sm_103) with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other
       builds or GPUs can change native's order. Nothing checks the target at
       run time. It raises ``ValueError`` for inputs it doesn't take
-      (``covers``: other dtypes or layouts, M other than 4).
+      (``covers``: other dtypes or layouts, M other than 4). Default: a
+      kernel override calls the op without ``backend``.
 """
 
 import enum
@@ -65,7 +65,7 @@ class Backend(enum.Enum):
     TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
@@ -140,7 +140,7 @@ def deepseek_v4_hc_split_sinkhorn(
             softmax, then ``sinkhorn_iters - 1`` row-then-column rounds.
         eps: Added after the sigmoid of ``pre``, after the softmax, and to
             every normalizing sum.
-        backend: ``"native"`` or ``"triton"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         ``(pre [T, M], post [T, M], comb [T, M, M])`` float32, forward and
