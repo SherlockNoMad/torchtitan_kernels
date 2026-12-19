@@ -9,11 +9,14 @@
 import inspect
 import random
 import unittest
+from unittest import mock
 
 import torch
 
 from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import scatter_vision_embeds as op
+
+KERNEL = "torchtitan_kernels.interfaces.scatter_vision_embeds.scatter_vision_embeds"
 
 # (num_tokens, dims, vision_embeds dtype): every model's dims at a few token
 # counts, packed as packed_runs lays them out (16384 tokens hold 36
@@ -195,6 +198,53 @@ class TestScatterVisionEmbeds(OpContract, unittest.TestCase):
         runs = packed_runs(CASES[-1][0])
         with self.assertRaisesRegex(ValueError, "consume"):
             self._op(*primals, vision_positions=runs[:-1])
+
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's scatter_vision_embeds runs the default backend (triton)
+        # inside override_kernels, with the arguments it passes.
+        scatter = self.torchtitan_override_point()
+        if scatter is None:
+            self.skipTest("no torchtitan override point")
+        from torchtitan.distributed.kernel_override import override_kernels
+
+        primals, tangents = self.make_inputs(CASES[1])
+        runs = packed_runs(CASES[1][0])
+
+        def as_torchtitan_calls(fn):
+            def call(inputs_embeds, vision_embeds):
+                return fn(
+                    inputs_embeds, vision_embeds=vision_embeds, vision_positions=runs
+                )
+
+            return call
+
+        triton = op._triton_scatter_vision_embeds
+        with mock.patch.object(
+            op, "_triton_scatter_vision_embeds", wraps=triton
+        ) as spy:
+            with override_kernels({"scatter_vision_embeds": KERNEL}):
+                got = forward_backward(as_torchtitan_calls(scatter), primals, tangents)
+        spy.assert_called_once()
+        self.assert_bitwise(
+            got,
+            forward_backward(
+                as_torchtitan_calls(inspect.unwrap(scatter)), primals, tangents
+            ),
+        )
+
+    def torchtitan_override_point(self):
+        # SherlockNoMad/torchtitan#32 declares torchtitan's scatter_vision_embeds
+        # an override point; None for torchtitan without it.
+        try:
+            from torchtitan.distributed.kernel_override import resolve_kernels
+            from torchtitan.models.common import multimodal
+        except ImportError:
+            return None
+        try:
+            resolve_kernels({"scatter_vision_embeds": op.scatter_vision_embeds})
+        except ValueError:  # the name isn't declared
+            return None
+        return multimodal.scatter_vision_embeds
 
 
 if __name__ == "__main__":

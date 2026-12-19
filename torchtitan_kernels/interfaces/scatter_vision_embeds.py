@@ -29,13 +29,13 @@ same function.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
     - TRITON: hand-written Triton kernels
       (``kernels/triton/scatter_vision_embeds``), one pass over the tokens
       each way, every row finding its run in a table of the runs. Pure data
       movement and casts, which keep the -0.0 rule above: bitwise with native.
       Inputs the kernels don't take, and runs that leave the sequence or
-      overlap, raise ``ValueError``.
+      overlap, raise ``ValueError``. Default: torchtitan's kernel override
+      passes no ``backend``.
 """
 
 import enum
@@ -60,7 +60,7 @@ class Backend(enum.Enum):
     TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     # Not batch invariant: whether the vision gradient keeps a -0.0 depends on
@@ -120,7 +120,7 @@ def scatter_vision_embeds(
         vision_positions: ``(_, s_i, n_i)`` per run, from torchtitan's
             ``get_vision_positions``: run ``i`` writes ``n_i`` vision rows at
             token ``s_i``.
-        backend: ``"native"`` or ``"triton"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         ``[T, D]`` in ``inputs_embeds``' dtype, forward and backward, with the
