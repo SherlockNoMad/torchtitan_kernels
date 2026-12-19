@@ -141,9 +141,11 @@ class TestMoePermuteAndPad(OpContract, unittest.TestCase):
         ]
 
     def torchtitan_reference(self):
-        from torchtitan.models.common.moe.token_dispatcher import _permute_and_pad
+        from torchtitan.models.common.moe import token_dispatcher
 
-        return inspect.unwrap(_permute_and_pad)
+        if not hasattr(token_dispatcher, "_permute_and_pad"):
+            return None  # torchtitan without the kernel override point
+        return inspect.unwrap(token_dispatcher._permute_and_pad)
 
     def test_override_kernels_routes_to_kernel(self):
         # torchtitan's _permute_and_pad runs the default backend (triton)
