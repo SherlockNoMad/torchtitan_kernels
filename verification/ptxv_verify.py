@@ -35,7 +35,9 @@ import ptxv  # noqa: I001 -- ptxv's capture must load before the first CUDA work
 import argparse
 import importlib
 import json
+import subprocess
 import sys
+import tempfile
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -45,6 +47,8 @@ from torch.utils._python_dispatch import TorchDispatchMode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from contract import as_tuple, OpContract  # noqa: E402
+
+import records  # noqa: E402  (verification/, next to this script)
 
 # Names capture_call gives the outputs of the captured function (out, out0, ...).
 # Listed as write-only so each starts as zeros: the caching allocator's stale
@@ -68,6 +72,7 @@ class KernelResult:
     states: int | None
     findings: list[str]
     seconds: float
+    gb300_findings: list[str] | None = None
 
 
 @dataclass
@@ -189,15 +194,24 @@ def _check_all(kernels, max_states: int) -> list[KernelResult]:
     workers (each check is one single-threaded deterministic run, mostly). A
     kernel ptxv can't take (e.g. a launch that leaves every buffer unchanged
     has no output to check) gets an ``error`` row instead."""
+    return _collect(_submit(kernels, max_states))
+
+
+def _submit(kernels, max_states: int) -> list:
+    """Start ``ptxv check`` of each kernel; ``_collect`` waits for them."""
     t0 = time.time()
     jobs = []
     for k in kernels:
         try:
-            jobs.append(k.check(max_states=max_states, wait=False))
+            jobs.append((k, k.check(max_states=max_states, wait=False), t0))
         except Exception as e:
-            jobs.append(e)
+            jobs.append((k, e, t0))
+    return jobs
+
+
+def _collect(jobs) -> list[KernelResult]:
     results = []
-    for k, job in zip(kernels, jobs):
+    for k, job, t0 in jobs:
         try:
             if isinstance(job, Exception):
                 raise job
@@ -250,7 +264,17 @@ def _result(kernel, v, t0: float) -> KernelResult:
         states=v.states,
         findings=findings,
         seconds=time.time() - t0,
+        gb300_findings=_gb300_findings(v),
     )
+
+
+def _gb300_findings(v) -> list[str] | None:
+    """The GB300 profile's findings (with ``_gb300_classes``), notes dropped."""
+    rows = v.json.get("rows") or [{}]
+    found = (rows[0].get("two_level") or {}).get("sass_findings")
+    if found is None:
+        return None
+    return [f"{f['kind']}: {f['msg']}" for f in found if f.get("kind") != "note"]
 
 
 class _OneOutput:
@@ -526,6 +550,165 @@ def _verify_case(op_name, op_module, test, case, label, args) -> list[PassResult
     return results
 
 
+# -- records: --record, --stale --------------------------------------------
+
+
+def _ladder(op_name: str, backend: str, model: str) -> list[dict]:
+    """The backend's launches over a ladder of token counts, from a subprocess
+    (the profiler it reads them from and ptxv's capture both use CUPTI)."""
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d) / "ladder.json"
+        script = Path(__file__).with_name("launch_ladder.py")
+        subprocess.run(
+            [sys.executable, str(script), op_name, backend, model, str(out)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        return json.loads(out.read_text())
+
+
+def _matches(kernel, wanted) -> bool:
+    """Whether a captured kernel is one of the planned ``(name, grid, block)``
+    launches. The profiler names PyTorch's kernels demangled and ptxv
+    mangled, so those match on their grid and block."""
+    for name, grid, block in wanted:
+        if list(kernel.grid) != list(grid) or list(kernel.block) != list(block):
+            continue
+        if kernel.name == name or not (
+            records.is_ours(name) or records.is_ours(kernel.name)
+        ):
+            return True
+    return False
+
+
+def _compact(r: PassResult, tokens: int) -> dict:
+    keep = ("name", "grid", "block", "classes", "gb300_classes", "certified")
+    keep += ("complete", "sim_equals_gpu", "states")
+    kernels = []
+    for k in r.kernels:
+        d = {f: getattr(k, f) for f in keep}
+        d["findings"] = [_short(f, 300) for f in k.findings[:3]]
+        if k.gb300_findings is not None:
+            d["gb300_findings"] = [_short(f, 300) for f in k.gb300_findings[:3]]
+        kernels.append(d)
+    return {
+        "case": r.case,
+        "pass": r.pass_,
+        "tokens": tokens,
+        "error": r.error,
+        "kernels": kernels,
+    }
+
+
+def _toolchain() -> dict:
+    import triton
+
+    rev = subprocess.run(
+        [ptxv._binary.find(), "--version"], capture_output=True, text=True
+    ).stdout.strip()
+    return {
+        "torch": torch.__version__,
+        "triton": triton.__version__,
+        "gpu": torch.cuda.get_device_name(),
+        "ptxv": rev,
+    }
+
+
+def record_op(op_name: str, backend: str, args) -> dict:
+    """Check the shapes ``records.plan`` picks from the backend's launch
+    ladder, for each MODEL_DIMS model, and write the op's record entry."""
+    op_module = importlib.import_module(f"torchtitan_kernels.interfaces.{op_name}")
+    test = _contract(op_name)
+    dims = op_module.MODEL_DIMS
+    models, seen = [], set()
+    for model in dims:  # models whose cases are equal check the same launches
+        key = repr(test.model_case(model, dims[model], records.BASE_TOKENS[-1]))
+        if key not in seen:
+            seen.add(key)
+            models.append(model)
+    pending, uncovered = [], []
+    for model in models:
+        ladder = _ladder(op_name, backend, model)
+        plans = {}
+        for pass_ in ("forward", "backward"):
+            checks, missed = records.plan(ladder, pass_)
+            plans[pass_] = checks
+            uncovered += [dict(u, case=model) for u in missed]
+        for tokens in sorted({t for c in plans.values() for t in c}):
+            case = test.model_case(model, dims[model], tokens)
+            primals, tangents = test.make_inputs(case)
+            scalars = test.scalars(case)
+            for pass_ in ("forward", "backward"):
+                if tokens not in plans[pass_]:
+                    continue
+                wanted = plans[pass_][tokens]
+                res = PassResult(
+                    op=op_name,
+                    backend=backend,
+                    pass_=pass_,
+                    case=f"{model} @ {tokens} tokens",
+                    native_kernels=[],
+                )
+                try:
+                    if pass_ == "forward":
+                        cand = _capture_forward(test, primals, scalars, backend)
+                    else:
+                        cand = _capture_backward(
+                            test, primals, tangents, scalars, backend
+                        )
+                    kernels = [
+                        k
+                        for k in cand.capture.kernels
+                        if wanted is None or _matches(k, wanted)
+                    ]
+                    pending.append(
+                        (res, tokens, cand, _submit(kernels, args.max_states))
+                    )
+                except Exception as e:
+                    res.error = f"{type(e).__name__}: {e}"
+                    pending.append((res, tokens, None, []))
+            del primals, tangents
+    done = []
+    for res, tokens, cand, jobs in pending:
+        res.kernels = _collect(jobs)
+        if cand is not None and any(
+            "no output" in f
+            for k in res.kernels
+            if k.classes == ["error"]
+            for f in k.findings
+        ):
+            res.kernels += _check_all([_Region(cand)], args.max_states)
+        _print(res)
+        done.append(_compact(res, tokens))
+    claims, reasons = records.safety(done, uncovered)
+    digest, sources = records.fingerprint(op_name, backend)
+    entry = {
+        "fingerprint": digest,
+        "sources": sources,
+        "toolchain": _toolchain(),
+        "checks": done,
+        "uncovered": uncovered,
+        "safety": claims,
+        "reasons": reasons,
+    }
+    records.save(op_name, backend, entry)
+    print(
+        f"\n== {op_name} / {backend}: recorded {records.path(op_name).name}: {claims}"
+    )
+    return entry
+
+
+def _kernel_backends(op_name: str) -> list[str]:
+    module = importlib.import_module(f"torchtitan_kernels.interfaces.{op_name}")
+    return [b.value for b in module.Backend if b.value != "native"]
+
+
+def _all_ops() -> list[str]:
+    root = Path(__file__).resolve().parents[1] / "torchtitan_kernels" / "interfaces"
+    skip = {"__init__", "numerics", "safety"}
+    return sorted(p.stem for p in root.glob("*.py") if p.stem not in skip)
+
+
 def _yes(b: bool) -> str:
     return "yes" if b else "NO"
 
@@ -558,7 +741,7 @@ def _print(r: PassResult) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    p.add_argument("ops", nargs="+", help="interface names, e.g. shared_expert_gate")
+    p.add_argument("ops", nargs="*", help="interface names, e.g. shared_expert_gate")
     p.add_argument("--backend", help="one backend (default: every non-native one)")
     p.add_argument(
         "--tokens", type=int, nargs="+", default=[16], help="token counts (default 16)"
@@ -574,7 +757,34 @@ def main() -> None:
     )
     p.add_argument("--workers", type=int, default=4, help="ptxv jobs at a time")
     p.add_argument("--json", type=Path, help="write every result here")
+    p.add_argument(
+        "--record",
+        action="store_true",
+        help="check the shapes records.plan picks and write verification/records/OP.json",
+    )
+    p.add_argument(
+        "--stale",
+        action="store_true",
+        help="--record every backend whose record is missing or stale",
+    )
     args = p.parse_args()
+
+    if args.record or args.stale:
+        todo = [
+            (op, b)
+            for op in (args.ops or _all_ops())
+            for b in _kernel_backends(op)
+            if (args.backend in (None, b))
+            and (not args.stale or records.stale(op, b) is not None)
+        ]
+        print(f"recording {len(todo)} backends: {todo}")
+        with ptxv.Session(mem_cap=None, workers=args.workers):
+            for op_name, backend in todo:
+                try:
+                    record_op(op_name, backend, args)
+                except Exception as e:  # report and go on to the next one
+                    print(f"\n== {op_name} / {backend}: FAILED {type(e).__name__}: {e}")
+        return
 
     rows = []
     # mem_cap=None: run ptxv directly, without its systemd-run memory scope.
