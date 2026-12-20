@@ -34,6 +34,8 @@ from torchtitan_kernels.kernels.inductor_triton.muse_spark_logit_postprocess imp
     REGION as _INDUCTOR_TRITON_REGION,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, including observed TP cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Muse Spark 816B-A42B": {"V": 202048},

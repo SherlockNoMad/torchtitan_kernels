@@ -50,10 +50,9 @@ def _backward_fn(has_partial: bool):
         tangents: list[torch.Tensor],
         eps: float,
     ) -> list[torch.Tensor]:
-        """Each primal's gradient, in order."""
-        grads = kernels.backward(
-            tangents[0], *_split(primals, has_partial), *results[1:]
-        )
+        """Each primal's gradient, in order. ``results``: ``rstd_R``,
+        ``probs_R`` and ``sw_D`` (``saved_results``)."""
+        grads = kernels.backward(tangents[0], *_split(primals, has_partial), *results)
         return list(grads if has_partial else grads[1:])
 
     def backward_fake(
@@ -78,6 +77,7 @@ def _op(name: str, has_partial: bool) -> TritonOp:
         backward_fake=backward_fake,
         num_outputs=1,
         grads=tuple(range(4 if has_partial else 3)),
+        saved_results=(1, 2, 3),  # not out_TD
     )
 
 

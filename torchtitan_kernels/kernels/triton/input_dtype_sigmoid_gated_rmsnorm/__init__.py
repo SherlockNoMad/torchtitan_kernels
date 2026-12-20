@@ -41,7 +41,7 @@ def _backward(
 ) -> list[torch.Tensor]:
     """``x_THV``'s, ``gate_THV``'s and ``weight_V``'s gradients."""
     x_THV, gate_THV, weight_V = primals
-    return list(kernels.backward(tangents[0], x_THV, gate_THV, weight_V, results[1]))
+    return list(kernels.backward(tangents[0], x_THV, gate_THV, weight_V, results[0]))
 
 
 def _backward_fake(
@@ -66,6 +66,7 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(0, 1, 2),
+    saved_results=(1,),  # not out_THV
 )
 
 

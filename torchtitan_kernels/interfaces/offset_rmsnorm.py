@@ -39,6 +39,8 @@ from torchtitan_kernels.kernels.triton.offset_rmsnorm import (
     offset_rmsnorm as _triton_offset_rmsnorm,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor and use, including observed TP cases. attention_norm,
 # ffn_norm and the final norm normalize the residual stream; q_norm and k_norm
 # each query and key head. Qwen3.6 27B and 35B-A3B, and Qwen3.8 27B, reuse

@@ -32,10 +32,10 @@ def _backward(
     tangents: list[torch.Tensor],
 ) -> list[torch.Tensor]:
     """The gradients of ``a_TH``, ``b_TH``, ``A_log_H`` and ``dt_bias_H``."""
-    a_TH, _, A_log_H, dt_bias_H = primals
+    a_TH, A_log_H, dt_bias_H = primals
     grad_g_TH, grad_beta_TH = (t.contiguous() for t in tangents)
     return list(
-        kernels.backward(grad_g_TH, grad_beta_TH, a_TH, results[1], A_log_H, dt_bias_H)
+        kernels.backward(grad_g_TH, grad_beta_TH, a_TH, results[0], A_log_H, dt_bias_H)
     )
 
 
@@ -44,7 +44,9 @@ def _backward_fake(
     results: list[torch.Tensor],
     tangents: list[torch.Tensor],
 ) -> list[torch.Tensor]:
-    return [torch.empty_like(p) for p in primals]
+    # b's gradient is laid out as beta (kernels.backward).
+    a_TH, A_log_H, dt_bias_H = primals
+    return [torch.empty_like(t) for t in (a_TH, results[0], A_log_H, dt_bias_H)]
 
 
 _OP = TritonOp(
@@ -55,6 +57,9 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=2,
     grads=(0, 1, 2, 3),
+    # Not b_TH or g_TH.
+    saved_primals=(0, 2, 3),
+    saved_results=(1,),
 )
 
 

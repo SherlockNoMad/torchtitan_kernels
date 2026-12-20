@@ -30,6 +30,8 @@ from torchtitan_kernels.kernels.inductor_triton.attn_output_gate_flat import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Kimi K3 Kimi-K3": {"H": 96, "V": 128},
