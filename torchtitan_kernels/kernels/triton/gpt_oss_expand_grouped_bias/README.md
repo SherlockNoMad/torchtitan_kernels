@@ -39,11 +39,10 @@ about twice the mean. With them, the backward reaches 22-54% of the DRAM
 roofline with 16 local experts (gpt-oss 20b at EP2, 120b at EP8), and
 41-78% with 128.
 
-The forward and backward run as custom ops, as `TritonOp` runs them. The
-autograd function is the package's own, because `TritonOp` saves every
-output for the backward. This op's `[R, O]` output would then stay alive
-until the backward, though the backward reads only `offsets_E`; native saves
-only its row index.
+A `TritonOp` (`__init__.py`) runs the forward and backward as custom ops.
+It saves only `offsets_E` for the backward (`saved_primals`,
+`saved_results`), the one tensor the backward reads, so the `[R, O]` output
+doesn't stay alive until the backward; native saves only its row index.
 
 ## Inputs
 

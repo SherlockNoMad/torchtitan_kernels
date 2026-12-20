@@ -7,69 +7,60 @@
 """Triton backend of ``torchtitan_kernels.interfaces.gpt_oss_expand_grouped_bias``.
 
 See README.md for the kernels, their numerics and the target they hold on.
-
-The forward and backward are custom ops, as ``TritonOp`` runs them, but with
-an autograd function of their own: ``TritonOp`` saves every output for the
-backward, and this op's ``[R, O]`` output, which the backward doesn't read,
-would stay alive until the backward (native saves only its row index).
 """
-
-from typing import Any
 
 import torch
 
-from torchtitan_kernels.kernels.custom_ops import define_op, plain_eager
 from torchtitan_kernels.kernels.triton.gpt_oss_expand_grouped_bias import kernels
+from torchtitan_kernels.kernels.triton.runtime import TritonOp
 
 
-def _forward_fake(
-    bias_EO: torch.Tensor, offsets_E: torch.Tensor, output_rows: int
-) -> torch.Tensor:
-    return bias_EO.new_empty(output_rows, bias_EO.shape[1])
+def _forward(primals: list[torch.Tensor], output_rows: int) -> list[torch.Tensor]:
+    return [kernels.forward(*primals, output_rows)]
+
+
+def _forward_fake(primals: list[torch.Tensor], output_rows: int) -> list[torch.Tensor]:
+    bias_EO = primals[0]
+    return [bias_EO.new_empty(output_rows, bias_EO.shape[1])]
+
+
+def _backward(
+    primals: list[torch.Tensor],
+    results: list[torch.Tensor],
+    tangents: list[torch.Tensor],
+    output_rows: int,
+) -> list[torch.Tensor]:
+    """The gradient of ``bias_EO``; ``primals`` is ``[offsets_E]`` alone (the
+    op saves only it)."""
+    (offsets_E,) = primals
+    (grad_RO,) = tangents
+    return [kernels.backward(grad_RO.contiguous(), offsets_E, offsets_E.shape[0])]
 
 
 def _backward_fake(
-    grad_RO: torch.Tensor, offsets_E: torch.Tensor, num_experts: int
-) -> torch.Tensor:
-    return grad_RO.new_empty(num_experts, grad_RO.shape[1])
+    primals: list[torch.Tensor],
+    results: list[torch.Tensor],
+    tangents: list[torch.Tensor],
+    output_rows: int,
+) -> list[torch.Tensor]:
+    (offsets_E,) = primals
+    (grad_RO,) = tangents
+    return [grad_RO.new_empty(offsets_E.shape[0], grad_RO.shape[1])]
 
 
-_FORWARD_OP = define_op(
-    "torchtitan_kernels_triton",
-    "gpt_oss_expand_grouped_bias_forward",
-    kernels.forward,
-    _forward_fake,
+_OP = TritonOp(
+    "gpt_oss_expand_grouped_bias",
+    forward=_forward,
+    forward_fake=_forward_fake,
+    backward=_backward,
+    backward_fake=_backward_fake,
+    num_outputs=1,
+    grads=(0, None),  # offsets_E takes no gradient
+    # The backward reads only offsets_E: the [R, O] output doesn't stay alive
+    # for it (native saves only its row index).
+    saved_primals=(1,),
+    saved_results=(),
 )
-_BACKWARD_OP = define_op(
-    "torchtitan_kernels_triton",
-    "gpt_oss_expand_grouped_bias_backward",
-    kernels.backward,
-    _backward_fake,
-)
-
-
-def _forward(
-    bias_EO: torch.Tensor, offsets_E: torch.Tensor, output_rows: int
-) -> torch.Tensor:
-    op = kernels.forward if plain_eager((bias_EO, offsets_E)) else _FORWARD_OP
-    return op(bias_EO, offsets_E, output_rows)
-
-
-class _ExpandGroupedBias(torch.autograd.Function):
-    @staticmethod
-    def forward(  # pyrefly: ignore [bad-override]
-        ctx: Any, bias_EO: torch.Tensor, offsets_E: torch.Tensor, output_rows: int
-    ) -> torch.Tensor:
-        ctx.save_for_backward(offsets_E)
-        ctx.num_experts = bias_EO.shape[0]
-        return _forward(bias_EO, offsets_E, output_rows)
-
-    @staticmethod
-    def backward(ctx: Any, grad_RO: torch.Tensor) -> tuple[torch.Tensor, None, None]:
-        (offsets_E,) = ctx.saved_tensors
-        grad_RO = grad_RO.contiguous()
-        op = kernels.backward if plain_eager((grad_RO, offsets_E)) else _BACKWARD_OP
-        return op(grad_RO, offsets_E, ctx.num_experts), None, None
 
 
 def gpt_oss_expand_grouped_bias(
@@ -87,6 +78,5 @@ def gpt_oss_expand_grouped_bias(
             f"offsets_E {offsets_E.dtype} {tuple(offsets_E.shape)}, "
             f"output_rows {output_rows}."
         )
-    if torch.is_grad_enabled() and bias_EO.requires_grad:
-        return _ExpandGroupedBias.apply(bias_EO, offsets_E, output_rows)
-    return _forward(bias_EO, offsets_E, output_rows)
+    (out_RO,) = _OP(bias_EO, offsets_E, output_rows=output_rows)
+    return out_RO
