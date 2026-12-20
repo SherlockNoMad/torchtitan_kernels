@@ -511,6 +511,12 @@ function e2eCallsKnown(c) {
 // "no_override_called" (else: no override in the calls), and only when the
 // calls were counted: a kernel run that failed before its first step says
 // nothing.
+// A timing whose GPU ran another job's process in most timed steps (collect.py:
+// shared_gpu); steps that shared it are otherwise left out of the median.
+function sharedTag(t) {
+  if (!t || !t.shared_gpu) return null;
+  return el("span", { class: "bad", title: `Another job's process was on this GPU in ${t.shared_steps} of the timed steps: this time may be skewed` }, " \u26a0");
+}
 // A case's name: the model, and what sets the config apart from its others.
 function caseLabel(c) { return c.model + (c.note ? " \u00b7 " + c.note : ""); }
 function e2eNoOverride(c) {
@@ -1494,8 +1500,8 @@ function e2eCasesCard() {
       c.seq_len != null ? el("div", { class: "small muted" }, `seq ${fmtInt(c.seq_len)}`) : null], "num", "Tokens this rank trains per step; below, the sequence length"],
     ["Graphs", graphsSummary, c => [el("span", { title: recipeGraphs(c) ? `the recipe's setting: ${recipeGraphs(c)}` : null }, graphsSummary(c)), graphsTag(c)], "",
       "Accelerator (CUDA) graphs; \"retried\": on after failing without a documents bound, \"fell back\": off after failing with them"],
-    ["Native ms", c => c.native.step_ms, c => fmtMs(c.native.step_ms), "num", "Median step time, native eager"],
-    ["Overrides ms", c => c.kernels.step_ms, c => fmtMs(c.kernels.step_ms), "num", "Median step time, every kernel override"],
+    ["Native ms", c => c.native.step_ms, c => [fmtMs(c.native.step_ms), sharedTag(c.native)], "num", "Median step time, native eager"],
+    ["Overrides ms", c => c.kernels.step_ms, c => [fmtMs(c.kernels.step_ms), sharedTag(c.kernels)], "num", "Median step time, every kernel override"],
     ["Speedup", speedupOf, c => fmtX(c.speedup), "num", "Native step time over the kernel overrides'"],
     ["Gain", gainOf, c => [gainText(fmtGain(c.gain_pct), c.gain_pct), " ", c.gain_pct != null ? gainBar(c.gain_pct, maxGain) : null],
       "num", "Share of the native step the kernel overrides save"],

@@ -40,10 +40,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
+from collect import _timing  # noqa: E402
 from e2e_cases import BY_ID, CASES  # noqa: E402
 
 #: The documents bound tried when a recipe's varlen attention needs one for graphs.
 MAX_DOCS = int(os.environ.get("E2E_MAX_DOCS_BOUND", "256"))
+SHARED_RETRIES = int(os.environ.get("E2E_SHARED_RETRIES", "2"))
 
 
 def _git(path: Path) -> str | None:
@@ -174,6 +176,19 @@ def main() -> None:
             log(f"{lane} start {case_id} {run}")
             mode = None if run == "native" else mode_of.get(case_id)
             res = run_one(case_id, run, args.out, args.steps, lane, mode=mode)
+            # A timing run that shared its GPU with another job in most timed
+            # steps is set aside ("<run>.shared<k>") and run again.
+            for _ in range(SHARED_RETRIES):
+                t = _timing(res)
+                if run.endswith("-det") or res.get("error") or not t.get("shared_gpu"):
+                    break
+                out = args.out / case_id / run.replace(":", "_")
+                k = 1
+                while out.with_name(f"{out.name}.shared{k}").exists():
+                    k += 1
+                out.rename(out.with_name(f"{out.name}.shared{k}"))
+                log(f"{lane} retry {case_id} {run}: GPU shared in {t['shared_steps']} timed steps")
+                res = run_one(case_id, run, args.out, args.steps, lane, mode=mode)
             log(f"{lane} done  {case_id} {run} graphs={res.get('graphs')} docs={res.get('max_docs')} "
                 f"err={(res.get('error') or '')[:200] or None}")
             if run == "native":

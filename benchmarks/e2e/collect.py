@@ -39,7 +39,12 @@ def _timing(res: dict | None) -> dict:
     if res is None:
         return {"error": "not run"}
     steps = res.get("steps", [])
-    timed = [s["ms"] for s in steps[WARMUP:]] or [s["ms"] for s in steps]
+    # Steps with another job's process on the GPU are left out while 3 timed
+    # steps remain; with fewer, the timing is marked shared_gpu.
+    after_warmup = steps[WARMUP:] or steps
+    clean = [s for s in after_warmup if not s.get("gpu_neighbors")]
+    shared_gpu = len(clean) < min(3, len(after_warmup))
+    timed = [s["ms"] for s in (after_warmup if shared_gpu else clean)]
     out = {
         "error": res.get("error"),
         "graphs": res.get("graphs"),
@@ -47,6 +52,8 @@ def _timing(res: dict | None) -> dict:
         "step_ms": statistics.median(timed) if timed else None,
         "step_ms_min": min(timed) if timed else None,
         "step_ms_max": max(timed) if timed else None,
+        "shared_steps": len(after_warmup) - len(clean),
+        "shared_gpu": shared_gpu,
         "timed_steps": len(timed),
         "step_ms_all": [round(s["ms"], 2) for s in steps],
         "max_allocated_gib": max((s["max_allocated_gib"] for s in steps), default=None),
@@ -194,6 +201,8 @@ def summarize(case_dir: Path) -> dict:
         out["gain_pct"] = 100 * (nt["step_ms"] - kt["step_ms"]) / nt["step_ms"]
     attribution = []
     for d in sorted(case_dir.glob("only_*")):
+        if "." in d.name:  # a set-aside attempt (run.py: "<run>.shared<k>")
+            continue
         name = d.name.removeprefix("only_")
         t = _timing(_load(d))
         row = {"name": name, "op": _OPS.get(name), "step_ms": t.get("step_ms"), "error": t.get("error")}

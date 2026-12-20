@@ -17,6 +17,7 @@ import collections
 import dataclasses
 import json
 import os
+import subprocess
 import time
 import traceback
 from typing import Any
@@ -40,6 +41,42 @@ class _CountingTable(dict):
     def get(self, key: Any, default: Any = None) -> Any:
         self.calls[key] += 1
         return super().get(key, default)
+
+
+def _gpu_uuid() -> str | None:
+    try:
+        u = str(torch.cuda.get_device_properties(torch.cuda.current_device()).uuid)
+    except Exception:
+        return None
+    return u if u.startswith("GPU-") else "GPU-" + u
+
+
+def _gpu_neighbors(uuid: str | None) -> tuple[int, float] | None:
+    """Processes of other sessions on this GPU (count, GiB they use), or None when
+    nvidia-smi can't tell: another job's kernels skew a step's time."""
+    if uuid is None:
+        return None
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-compute-apps=pid,gpu_uuid,used_memory", "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=10, check=True,
+        ).stdout
+    except Exception:
+        return None
+    me = os.getsid(0)
+    n, mib = 0, 0.0
+    for line in out.splitlines():
+        parts = [x.strip() for x in line.split(",")]
+        if len(parts) != 3 or parts[1] != uuid:
+            continue
+        try:
+            ours = os.getsid(int(parts[0])) == me
+        except (OSError, ValueError):
+            ours = False  # not visible from here: not ours
+        if not ours:
+            n += 1
+            mib += float(parts[2]) if parts[2].replace(".", "", 1).isdigit() else 0.0
+    return n, mib / 1024
 
 
 def _exact(x: Any) -> tuple[float | None, str | None]:
@@ -90,10 +127,15 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
         torch.cuda.reset_peak_memory_stats()
         calls_before = collections.Counter(self._e2e_table.calls)
         tokens_before = self.engine.ntokens_seen
+        if not hasattr(self, "_e2e_uuid"):
+            self._e2e_uuid = _gpu_uuid()
+        before = _gpu_neighbors(self._e2e_uuid)
         start = time.perf_counter()
         owner.train_step(self, data_iterator)
         torch.cuda.synchronize()
         ms = (time.perf_counter() - start) * 1e3
+        after = _gpu_neighbors(self._e2e_uuid)
+        seen = [x for x in (before, after) if x is not None]
         loss, loss_hex = _exact(self._e2e_last.get("loss"))
         grad_norm, grad_norm_hex = _exact(self._e2e_last.get("grad_norm"))
         calls = self._e2e_table.calls - calls_before
@@ -109,6 +151,9 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
                 "max_allocated_gib": torch.cuda.max_memory_allocated() / _GIB,
                 "max_reserved_gib": torch.cuda.max_memory_reserved() / _GIB,
                 "calls": dict(sorted(calls.items())),
+                # other jobs' processes on this GPU at the step's start or end
+                "gpu_neighbors": max(x[0] for x in seen) if seen else None,
+                "gpu_neighbors_gib": max(x[1] for x in seen) if seen else None,
             }
         )
         _dump(self)
