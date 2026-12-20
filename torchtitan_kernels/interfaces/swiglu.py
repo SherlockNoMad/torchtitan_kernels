@@ -32,6 +32,8 @@ from torchtitan_kernels.kernels.inductor_triton.swiglu import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor and observed tensor parallelism.
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Llama 3 1B": {"F": 8192},

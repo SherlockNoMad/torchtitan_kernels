@@ -57,6 +57,10 @@ from torchtitan_kernels.kernels.triton.moe_permute_and_pad import (
     moe_permute_and_pad as _triton_moe_permute_and_pad,
 )
 
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#36,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
 # Layouts per model and recipe: the model dim, top-k (the received rows are
 # about T * K), the EP degree, the local experts and the group multiple. No
 # shipped recipe uses this dispatcher; DeepSeek V3 671B's NVFP4 recipe uses

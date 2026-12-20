@@ -1364,7 +1364,7 @@ def _generate_specialization(
             grad_outputs, "backward", [*primals, *forward_outputs, *tangents]
         )
     want = list(outputs) + grads
-    if not all(torch.equal(f, w) for f, w in zip(frozen, want, strict=True)):
+    if not all(_same_bits(f, w) for f, w in zip(frozen, want, strict=True)):
         raise SystemExit(
             f"{spec}: generated module differs from the compiled reference"
         )
@@ -1896,7 +1896,7 @@ def _verify(
         got = _forward_backward(kernel.REGION, args, kwargs)
         torch.manual_seed(1)
         want = _forward_backward(recipe.REFERENCE, args, kwargs)
-        bitwise = all(torch.equal(g, w) for g, w in zip(got, want, strict=True))
+        bitwise = all(_same_bits(g, w) for g, w in zip(got, want, strict=True))
         print(f"  {case} -> {spec}: {'bitwise' if bitwise else 'DIFFERS'} with native")
         if not bitwise and kernel.REGION.numerics(spec).is_bitwise:
             mismatches.append((case, spec))
