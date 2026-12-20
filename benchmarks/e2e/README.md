@@ -1,0 +1,56 @@
+# End-to-end benchmark: native eager vs kernel overrides
+
+For one production distributed config per model variant, `run.py` trains a few
+steps of rank 0 of the config's full world on one GPU, under torchtitan's fake
+process group, and compares:
+
+- **native**: torchtitan's eager code, no `local_compile` region, no kernel;
+- **all**: every torchtitan `@kernel_override` point this repo has an op for
+  ([`e2e_kernels.py`](e2e_kernels.py)), each on its interface's default backend;
+- **only:<name>**: one override at a time, for each one the model calls, which
+  attributes the gain to the kernels.
+
+It records per step the wall time (device synchronized), peak allocated and
+reserved memory, and the loss and grad norm as exact floats. A deterministic
+run of native and of all (4 steps each) checks that loss and grad norm are
+bitwise identical. Accelerator (CUDA) graphs are on wherever the recipe allows
+them; a case whose run fails with graphs reruns without and says so.
+
+Under the fake process group collectives do nothing, so a step is the rank's
+compute and host time: the gains here are upper bounds for a real run, where
+communication also takes time.
+
+## Cases
+
+[`e2e_cases.py`](e2e_cases.py) lists them, with their layouts.
+[`e2e_recipes/`](e2e_recipes) holds each case's recipe: torchtitan's verified
+recipe with the changes one GPU needs (test tokenizer and dataset, one
+microbatch per step, Dist-MoE scratch sized for the fake EP peers). With
+pipeline parallelism a case runs the last stage, which computes the loss.
+
+## Requirements
+
+- torchtitan: [SherlockNoMad/torchtitan](https://github.com/SherlockNoMad/torchtitan)
+  branch `kernel-override-all` (the kernel-override mechanism and every fork
+  PR that declares a point).
+- PyTorch nightly and Triton as in this repo's manifests, plus `torchao`,
+  `torchvision`, `transformers`, `tokenizers` (< 1.0, as torchtitan pins),
+  [`dist_moe`](https://github.com/meta-pytorch/dist_moe), `attn_gym` and
+  `spmd_types`.
+
+## Running
+
+```bash
+export E2E_TORCHTITAN=/path/to/torchtitan          # kernel-override-all checkout
+export E2E_PYTHON=/path/to/python                  # default: the current one
+export E2E_PYTHONPATH=/path/to/overlay             # optional extra packages
+# optional: a command that picks a free GPU and sets CUDA_VISIBLE_DEVICES
+export E2E_GPU_RUN=/path/to/gpu_run.sh
+python benchmarks/e2e/run.py OUT --cases llama3_8b,flux_flux_dev --gpus 0,1,2,3
+python benchmarks/e2e/collect.py e2e.json OUT [OUT2 ...]
+python benchmarks/dashboard/render.py RUN.json --e2e e2e.json -o dashboard.html
+```
+
+`run.py` resumes: a run whose `OUT/<case>/<run>/e2e.json` finished without an
+error is not repeated. Several machines can each run a subset of `--cases` into
+their own `OUT`; `collect.py` merges the directories.

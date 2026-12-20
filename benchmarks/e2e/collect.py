@@ -1,0 +1,142 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Summarize run.py results (one or more OUT dirs) into the dashboard's e2e JSON.
+
+    python benchmarks/e2e/collect.py e2e.json OUT [OUT ...]
+
+Step time: the median over the timed steps after the first two (warm-up and
+accelerator-graph capture). Memory: the peak over all steps. Bitwise: the
+deterministic native and all-kernels runs give the same loss and grad norm,
+bit for bit, at every step. Attribution: native step time minus the step time
+with that one override, over native.
+"""
+
+import json
+import statistics
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+from e2e_cases import BY_ID  # noqa: E402
+from e2e_kernels import _OPS, NO_KERNEL  # noqa: E402
+
+WARMUP = 2
+
+
+def _load(d: Path) -> dict | None:
+    p = d / "e2e.json"
+    return json.loads(p.read_text()) if p.exists() else None
+
+
+def _timing(res: dict | None) -> dict:
+    if res is None:
+        return {"error": "not run"}
+    steps = res.get("steps", [])
+    timed = [s["ms"] for s in steps[WARMUP:]] or [s["ms"] for s in steps]
+    out = {
+        "error": res.get("error"),
+        "graphs": res.get("graphs"),
+        "steps": len(steps),
+        "step_ms": statistics.median(timed) if timed else None,
+        "step_ms_min": min(timed) if timed else None,
+        "step_ms_all": [round(s["ms"], 2) for s in steps],
+        "max_allocated_gib": max((s["max_allocated_gib"] for s in steps), default=None),
+        "max_reserved_gib": max((s["max_reserved_gib"] for s in steps), default=None),
+        "tokens_per_step": steps[-1]["tokens"] if steps else None,
+    }
+    out["max_docs"] = res.get("max_docs")
+    if res.get("graphs_fallback"):
+        out["graphs_fallback"] = res["graphs_fallback"]
+    return out
+
+
+def _bitwise(a: dict | None, b: dict | None) -> dict:
+    if a is None or b is None:
+        return {"checked": False, "reason": "not run"}
+    if a.get("error") or b.get("error"):
+        return {"checked": False, "reason": a.get("error") or b.get("error")}
+    sa, sb = a["steps"], b["steps"]
+    n = min(len(sa), len(sb))
+    out = {"checked": n > 0, "steps": n, "loss": True, "grad_norm": True}
+    for i in range(n):
+        for k in ("loss", "grad_norm"):
+            if sa[i][f"{k}_hex"] != sb[i][f"{k}_hex"]:
+                if out[k]:
+                    out[f"{k}_first_mismatch"] = {
+                        "step": sa[i]["step"], "native": sa[i][k], "kernels": sb[i][k]}
+                out[k] = False
+    out["loss_available"] = all(s["loss_hex"] is not None for s in sa[:n])
+    return out
+
+
+def summarize(case_dir: Path) -> dict:
+    case = BY_ID[case_dir.name]
+    native, kern = _load(case_dir / "native"), _load(case_dir / "all")
+    first = native or kern or {}
+    calls: dict[str, int] = {}
+    for s in (kern or {}).get("steps", [])[:1]:
+        calls = {n: c for n, c in s["calls"].items() if c}
+    nt, kt = _timing(native), _timing(kern)
+    out = {
+        "case": case.id, "model": case.model, "layout": case.layout, "world": case.world,
+        "fake_pp_rank": case.fake_pp_rank,
+        "host": first.get("host"),
+        "trainer": first.get("trainer"), "model_config": first.get("model_config"),
+        "parallelism": first.get("parallelism"), "training": first.get("training"),
+        "recipe_local_compile_regions": first.get("recipe_local_compile_regions"),
+        "torchtitan_commit": first.get("torchtitan_commit"),
+        "torchtitan_kernels_commit": first.get("torchtitan_kernels_commit"),
+        "native": nt, "kernels": kt,
+        "overrides_called": {n: c for n, c in calls.items() if n in _OPS},
+        "declared_without_kernel_called": sorted(n for n in calls if n in NO_KERNEL),
+        "bitwise": _bitwise(_load(case_dir / "native-det"), _load(case_dir / "all-det")),
+    }
+    if nt.get("step_ms") and kt.get("step_ms"):
+        out["speedup"] = nt["step_ms"] / kt["step_ms"]
+        out["gain_pct"] = 100 * (nt["step_ms"] - kt["step_ms"]) / nt["step_ms"]
+    attribution = []
+    for d in sorted(case_dir.glob("only_*")):
+        name = d.name.removeprefix("only_")
+        t = _timing(_load(d))
+        row = {"name": name, "op": _OPS.get(name), "step_ms": t.get("step_ms"), "error": t.get("error")}
+        if t.get("step_ms") and nt.get("step_ms"):
+            row["gain_ms"] = nt["step_ms"] - t["step_ms"]
+            row["gain_pct"] = 100 * row["gain_ms"] / nt["step_ms"]
+        attribution.append(row)
+    out["attribution"] = sorted(attribution, key=lambda r: -(r.get("gain_ms") or 0))
+    return out
+
+
+def main() -> None:
+    dst = Path(sys.argv[1])
+    cases = {}
+    for root in map(Path, sys.argv[2:]):
+        for d in sorted(p for p in root.iterdir() if p.is_dir() and p.name in BY_ID):
+            s = summarize(d)
+            prev = cases.get(d.name)
+            # several roots: keep the one with more completed runs
+            if prev is None or (s["kernels"].get("step_ms") and not prev["kernels"].get("step_ms")):
+                cases[d.name] = s
+    meta = next((c for c in cases.values() if c.get("torchtitan_commit")), {})
+    data = {
+        "schema": "e2e/1",
+        "generated": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "description": "rank 0 of each config's full world on one GPU, fake process group; "
+                       "native eager vs every torchtitan_kernels kernel override",
+        "torchtitan_commit": meta.get("torchtitan_commit"),
+        "torchtitan_kernels_commit": meta.get("torchtitan_kernels_commit"),
+        "kernels": dict(_OPS), "no_kernel": list(NO_KERNEL),
+        "cases": [cases[c.id] for c in BY_ID.values() if c.id in cases],
+    }
+    dst.write_text(json.dumps(data, indent=1) + "\n")
+    print(f"{len(data['cases'])} cases -> {dst}")
+
+
+if __name__ == "__main__":
+    main()
