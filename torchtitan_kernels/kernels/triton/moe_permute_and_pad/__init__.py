@@ -17,7 +17,7 @@ from torchtitan_kernels.kernels.triton.runtime import TritonOp
 
 
 def _forward(
-    primals: list[torch.Tensor], ep_size: int, pad_multiple: int
+    primals: list[torch.Tensor], ep_size: int, pad_multiple: int, num_rows: int
 ) -> list[torch.Tensor]:
     """The padded rows, the permuted indices (also the backward's) and the
     group sizes."""
@@ -25,7 +25,7 @@ def _forward(
 
 
 def _forward_fake(
-    primals: list[torch.Tensor], ep_size: int, pad_multiple: int
+    primals: list[torch.Tensor], ep_size: int, pad_multiple: int, num_rows: int
 ) -> list[torch.Tensor]:
     routed_input_RD, counts_E = primals
     e = counts_E.shape[0] // ep_size
@@ -43,10 +43,11 @@ def _backward(
     tangents: list[torch.Tensor],
     ep_size: int,
     pad_multiple: int,
+    num_rows: int,
 ) -> list[torch.Tensor]:
     """The input's gradient, ``0.0 + grad_output[p]`` for each input row."""
-    num_rows = primals[0].shape[0]
-    return [kernels.scatter(tangents[0], results[1], num_rows, add_zero=True)]
+    (perm_P,) = results
+    return [kernels.scatter(tangents[0], perm_P, num_rows, add_zero=True)]
 
 
 def _backward_fake(
@@ -55,8 +56,10 @@ def _backward_fake(
     tangents: list[torch.Tensor],
     ep_size: int,
     pad_multiple: int,
+    num_rows: int,
 ) -> list[torch.Tensor]:
-    return [primals[0].new_empty(primals[0].shape)]
+    grad_PD = tangents[0]
+    return [grad_PD.new_empty(num_rows, grad_PD.shape[1])]
 
 
 _OP = TritonOp(
@@ -68,6 +71,10 @@ _OP = TritonOp(
     num_outputs=3,
     grads=(0, None),
     tangents=(0,),  # the indices and group sizes take no gradient
+    # The permuted indices only: the backward takes the input's row count
+    # as num_rows rather than keeping routed_input_RD alive for it.
+    saved_primals=(),
+    saved_results=(1,),
 )
 
 
@@ -93,6 +100,10 @@ def moe_permute_and_pad(
             f"ep_size={ep_size}, pad_multiple={pad_multiple}"
         )
     padded_PD, perm_P, sizes_e = _OP(
-        routed_input_RD, counts_E, ep_size=ep_size, pad_multiple=pad_multiple
+        routed_input_RD,
+        counts_E,
+        ep_size=ep_size,
+        pad_multiple=pad_multiple,
+        num_rows=routed_input_RD.shape[0],
     )
     return padded_PD, perm_P, sizes_e
