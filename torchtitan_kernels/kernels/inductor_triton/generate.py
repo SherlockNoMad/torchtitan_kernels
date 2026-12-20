@@ -52,7 +52,11 @@ compiles knowing those dims are at least this large, and runs only such
 inputs; default none), ``SPECIALIZATION_MULTIPLE_OF`` (the same, for dims
 that are multiples of a size, e.g. 16 so that Triton vectorizes the loads
 along a symbolic row; a key ``(input index, "stride", dim)`` makes it a
-stride, e.g. a view's row stride; default none) and
+stride, e.g. a view's row stride; default none),
+``SPECIALIZATION_INDUCTOR_CONFIG`` (specialization name -> Inductor options
+that replace ``INDUCTOR_CONFIG``'s for that specialization alone, e.g.
+``{"triton.prefer_nd_tiling": False}`` where 1D kernels are faster; default
+none) and
 ``DECOMPOSITIONS`` (aten op ->
 decomposition, on top of Inductor's and ``_SCALAR_DECOMPOSITIONS``, e.g. to
 round as an eager kernel does; default none). A case is ``make_primals``
@@ -74,6 +78,7 @@ op's batch-invariance test checks given a case above the boundary.
 import argparse
 import ast
 import builtins
+import functools
 import gc
 import hashlib
 import importlib
@@ -2137,6 +2142,7 @@ def main() -> None:
         "SPECIALIZATION_STATIC_DIMS",
         "SPECIALIZATION_MIN_SIZES",
         "SPECIALIZATION_MULTIPLE_OF",
+        "SPECIALIZATION_INDUCTOR_CONFIG",
     ):
         unknown = set(getattr(recipe, field, {})) - set(recipe.SPECIALIZATIONS)
         if unknown:
@@ -2205,8 +2211,13 @@ def main() -> None:
         **recipe_decompositions,
     }
     shape_envs: list[ShapeEnv] = []
+    spec_inductor_configs = getattr(recipe, "SPECIALIZATION_INDUCTOR_CONFIG", {})
 
-    def backend(gm: torch.fx.GraphModule, example_inputs: list[Any]) -> Any:
+    def backend(
+        gm: torch.fx.GraphModule,
+        example_inputs: list[Any],
+        inductor_config: dict[str, Any],
+    ) -> Any:
         # The shape env collects the guards Dynamo and Inductor (forward and
         # backward) add; generated modules check them at run time.
         shape_envs.append(TracingContext.get().fake_mode.shape_env)
@@ -2214,7 +2225,7 @@ def main() -> None:
             gm,
             example_inputs,
             config_patches={
-                **recipe.INDUCTOR_CONFIG,
+                **inductor_config,
                 "joint_custom_pre_pass": _cancel_complex_views,
                 # One launch config per pointwise kernel: _tune times its own
                 # candidates, so Inductor's autotuning here only costs compile
@@ -2237,8 +2248,14 @@ def main() -> None:
     results = {}
     for spec, kwargs in recipe.SPECIALIZATIONS.items():
         print(f"generating {spec}")
+        inductor_config = {
+            **recipe.INDUCTOR_CONFIG,
+            **spec_inductor_configs.get(spec, {}),
+        }
         compiled = torch.compile(
-            _with_size_facts(recipe, spec), fullgraph=True, backend=backend
+            _with_size_facts(recipe, spec),
+            fullgraph=True,
+            backend=functools.partial(backend, inductor_config=inductor_config),
         )
         results[spec] = _generate_specialization(
             recipe, compiled, shape_envs, spec, kwargs, out_dir
@@ -2251,6 +2268,11 @@ def main() -> None:
         "target": target,
         "specializations": {
             spec: {"file": r["file"], "sha256": r["sha256"]}
+            | (
+                {"inductor_config": spec_inductor_configs[spec]}
+                if spec in spec_inductor_configs
+                else {}
+            )
             for spec, r in results.items()
         },
     }
