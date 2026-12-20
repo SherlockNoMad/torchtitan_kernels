@@ -38,6 +38,8 @@ from torchtitan_kernels.kernels.triton.residual_sum_and_rmsnorm import (
     residual_sum_and_rmsnorm as _triton_residual_sum_and_rmsnorm,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1). DeepSeek-V3's MTP blocks, when
 # enabled, copy their flavor's ffn_norm.
 MODEL_DIMS: dict[str, dict[str, int]] = {

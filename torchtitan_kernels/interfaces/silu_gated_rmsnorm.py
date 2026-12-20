@@ -39,6 +39,8 @@ from torchtitan_kernels.kernels.triton.silu_gated_rmsnorm import (
     silu_gated_rmsnorm as _triton_silu_gated_rmsnorm,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, including observed TP cases: GatedDeltaNet's norm. Qwen3.6
 # 27B and 35B-A3B, and Qwen3.8 27B, reuse Qwen3.5's 27B and 35B-A3B configs.
 MODEL_DIMS: dict[str, dict[str, int]] = {

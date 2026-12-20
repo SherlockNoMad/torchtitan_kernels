@@ -40,7 +40,7 @@ def _backward(
     """``x_TD``'s and ``weight_D``'s gradients."""
     x_TD, weight_D = primals
     grad_TD = tangents[0].contiguous()
-    return list(kernels.backward(grad_TD, x_TD, weight_D, results[1]))
+    return list(kernels.backward(grad_TD, x_TD, weight_D, results[0]))
 
 
 def _backward_fake(
@@ -64,6 +64,7 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(0, 1),
+    saved_results=(1,),  # not out_TD
 )
 
 

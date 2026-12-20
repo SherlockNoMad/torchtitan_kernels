@@ -33,7 +33,7 @@ def _backward(
 ) -> list[torch.Tensor]:
     """The gradients of the update and the write gates; the residual's is the
     tangent itself (``grads``)."""
-    update_TD, _, write_TS = primals
+    update_TD, write_TS = primals
     return list(kernels.backward(tangents[0].contiguous(), update_TD, write_TS))
 
 
@@ -42,7 +42,7 @@ def _backward_fake(
     results: list[torch.Tensor],
     tangents: list[torch.Tensor],
 ) -> list[torch.Tensor]:
-    return [torch.empty_like(primals[0]), torch.empty_like(primals[2])]
+    return [torch.empty_like(p) for p in primals]
 
 
 _OP = TritonOp(
@@ -53,6 +53,10 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(0, ("tangent", 0), 1),
+    # The backward reads the update and the write gates, not the residual or
+    # the output.
+    saved_primals=(0, 2),
+    saved_results=(),
 )
 
 

@@ -41,7 +41,7 @@ def _backward(
 ) -> list[torch.Tensor]:
     """``x_TC``'s and ``weight_C``'s gradients."""
     x_TC, weight_C = primals
-    rstd = results[1]
+    (rstd,) = results
     grad_TC = tangents[0].contiguous()
     return list(kernels.backward(grad_TC, x_TC, weight_C, rstd, group_size=group_size))
 
@@ -64,6 +64,7 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(0, 1),
+    saved_results=(1,),  # not out_TC
 )
 
 
