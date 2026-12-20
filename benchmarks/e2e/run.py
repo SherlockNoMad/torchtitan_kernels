@@ -148,6 +148,9 @@ def main() -> None:
     ap.add_argument("--gpus", default="0,1,2,3", help="lanes when E2E_GPU_RUN is unset")
     ap.add_argument("--steps", type=int, default=8)
     ap.add_argument("--no-attribution", action="store_true")
+    ap.add_argument("--run", action="append", default=[], metavar="RUN",
+                    help="another run per case once native succeeds, e.g. except:moe_router_topk "
+                         "(every kernel but that one; repeatable)")
     ap.add_argument("--timing-only", action="store_true",
                     help="a repeat pass: the timing runs only, no deterministic runs "
                          "(collect.py takes each timing run's fastest repeat across OUT dirs)")
@@ -198,6 +201,8 @@ def main() -> None:
                 if res.get("error") is None:
                     mode_of[case_id] = (res["graphs"], res.get("max_docs"))
                     for r in ("all",) if args.timing_only else ("all", "native-det", "all-det"):
+                        submit(case_id, r)
+                    for r in args.run:
                         submit(case_id, r)
             if run == "all" and not args.no_attribution and res.get("error") is None:
                 called = sorted({n for st in res["steps"] for n, c in st["calls"].items()

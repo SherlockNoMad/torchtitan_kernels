@@ -107,7 +107,9 @@ def declare_all() -> list[str]:
 
 
 def kernels_for(variant: str) -> dict[str, str]:
-    """``native``: none. ``all``: every kernel. ``only:<name>``: that one."""
+    """``native``: none. ``all``: every kernel. ``only:<name>``: that one.
+    ``except:<name>[,<name>...]``: every kernel but those (to find overrides
+    that interact)."""
     if variant == "native":
         return {}
     if variant == "all":
@@ -115,4 +117,10 @@ def kernels_for(variant: str) -> dict[str, str]:
     if variant.startswith("only:"):
         name = variant.removeprefix("only:")
         return {name: KERNELS[name]}
+    if variant.startswith("except:"):
+        drop = set(variant.removeprefix("except:").split(","))
+        unknown = drop - KERNELS.keys()
+        if unknown:
+            raise ValueError(f"unknown kernels {sorted(unknown)}")
+        return {n: k for n, k in KERNELS.items() if n not in drop}
     raise ValueError(f"unknown variant {variant!r}")
