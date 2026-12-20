@@ -74,7 +74,8 @@ def run_one(case_id: str, run: str, out_root: Path, steps: int, gpu: str | None,
     path = [str(HERE), str(REPO), str(tt)] + [p for p in os.environ.get("E2E_PYTHONPATH", "").split(":") if p]
     meta = {
         "case": case_id, "model": case.model, "layout": case.layout, "world": case.world,
-        "fake_pp_rank": case.fake_pp_rank, "run": run, "variant": variant,
+        "fake_pp_rank": case.fake_pp_rank, "note": case.note, "tier": case.tier,
+        "run": run, "variant": variant,
         "torchtitan_commit": _git(tt), "torchtitan_kernels_commit": _git(REPO),
         "host": os.uname().nodename.split(".")[0],
     }

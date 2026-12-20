@@ -511,6 +511,8 @@ function e2eCallsKnown(c) {
 // "no_override_called" (else: no override in the calls), and only when the
 // calls were counted: a kernel run that failed before its first step says
 // nothing.
+// A case's name: the model, and what sets the config apart from its others.
+function caseLabel(c) { return c.model + (c.note ? " \u00b7 " + c.note : ""); }
 function e2eNoOverride(c) {
   if (!e2eCallsKnown(c)) return false;
   return c.no_override_called != null ? !!c.no_override_called : !Object.keys(c.overrides_called || {}).length;
@@ -1447,7 +1449,10 @@ function e2eHeader() {
 function e2eKpis() {
   const cases = E.cases, timed = cases.filter(c => c.speedup != null);
   const noOv = timed.filter(e2eNoOverride).length;
-  const sp = timed.filter(c => !e2eNoOverride(c)).map(c => c.speedup).sort((a, b) => a - b);
+  // The geomean weighs each model variant once: tier 1 (one config per variant);
+  // the other configs get their own figure in the note.
+  const spOf = cs => cs.filter(c => !e2eNoOverride(c)).map(c => c.speedup).sort((a, b) => a - b);
+  const sp = spOf(timed.filter(c => (c.tier || 1) === 1)), spAll = spOf(timed);
   const bw = cases.map(c => e2eBitwise(c.bitwise).kind);
   const same = bw.filter(k => k === "identical").length, diff = bw.filter(k => k === "differs" || k === "diverged").length;
   const used = new Set(cases.flatMap(c => Object.keys(c.overrides_called || {})));
@@ -1458,7 +1463,9 @@ function e2eKpis() {
     tile("Cases", String(cases.length), `${timed.length} with both step times`),
     tile("Geomean end-to-end speedup", sp.length ? fmtX(geomean(sp)) : "–",
       joined([!sp.length ? "no case calls an override and has both step times"
-        : `kernel overrides vs native eager, ${sp.length} case${sp.length > 1 ? "s" : ""}` + (sp.length > 1 ? ` · ${fmtX(sp[0])}–${fmtX(sp[sp.length - 1])}` : ""),
+        : `kernel overrides vs native eager, ${sp.length} case${sp.length > 1 ? "s" : ""}` + (spAll.length > sp.length ? " (tier 1)" : "")
+          + (sp.length > 1 ? ` · ${fmtX(sp[0])}–${fmtX(sp[sp.length - 1])}` : ""),
+      spAll.length > sp.length ? `all ${spAll.length} configs: ${fmtX(geomean(spAll))}` : null,
       noOv ? `${noOv} calling no override left out` : null], " · ").join("")),
     tile("Bitwise with eager", `${same} of ${cases.length}`,
       joined([diff ? `${diff} differ${diff > 1 ? "" : "s"}` : null, `${cases.length - same - diff} not checked`], " · ").join(""), diff ? "bad" : null),
@@ -1470,7 +1477,9 @@ function e2eCasesCard() {
   const cases = E.cases;
   const card = el("section", { class: "card" },
     el("div", { class: "card-head" }, el("h2", {}, "Cases"),
-      el("span", { class: "muted small" }, "one production config per model variant · click a case for its config, every step, the bitwise check and the attribution")));
+      el("span", { class: "muted small" }, `${new Set(cases.map(c => c.model)).size} model variants, ${cases.length} production configs`
+        + (cases.some(c => (c.tier || 1) > 1) ? " (tier 1: one per variant; tier 2: the other configs)" : "")
+        + " · click a case for its config, every step, the bitwise check and the attribution")));
   if (!cases.length) { card.appendChild(el("div", { class: "empty-note" }, "No cases.")); return card; }
   const maxGain = Math.max(0, ...cases.filter(c => !e2eNoOverride(c)).map(c => Math.abs(c.gain_pct || 0)));
   const speedupOf = c => (e2eNoOverride(c) ? null : c.speedup), gainOf = c => (e2eNoOverride(c) ? null : c.gain_pct);
@@ -1478,7 +1487,8 @@ function e2eCasesCard() {
   const nOver = c => Object.keys(c.overrides_called || {}).length;
   // [header, sort key, cell, class, title]
   const cols = [
-    ["Model · layout", c => c.model, c => [routeLink(caseRoute(c), c.model, "opname"),
+    ["Model · layout", c => caseLabel(c), c => [routeLink(caseRoute(c), c.model, "opname"),
+      c.note ? el("div", { class: "small" }, c.note) : null,
       el("div", { class: "small muted" }, `${c.layout} · world ${c.world}`), runErrors(c)]],
     ["Tokens / step", tokensOf, c => [fmtInt(tokensOf(c)),
       c.seq_len != null ? el("div", { class: "small muted" }, `seq ${fmtInt(c.seq_len)}`) : null], "num", "Tokens this rank trains per step; below, the sequence length"],
@@ -1507,13 +1517,18 @@ function e2eCasesCard() {
       const f = cols[sortState.i][1];
       rows.sort((a, b) => { const x = f(a), y = f(b); return (x == null) - (y == null) || (x < y ? -1 : x > y ? 1 : 0) * sortState.dir; });
     }
-    tbody.replaceChildren(...rows.map(c => el("tr", { class: "clickable", onclick: () => { go(caseRoute(c)); window.scrollTo(0, 0); } },
+    const tierRow = t => el("tr", {}, el("td", { colspan: cols.length, class: "small muted", style: "font-weight:600;padding-top:14px" },
+      t === 1 ? "Tier 1: one config per model variant" : `Tier ${t}: the other production configs`));
+    const tiered = sortState.i < 0 && rows.some(c => (c.tier || 1) > 1);
+    tbody.replaceChildren(...rows.flatMap((c, i) => [
+      tiered && (i === 0 || (rows[i - 1].tier || 1) !== (c.tier || 1)) ? tierRow(c.tier || 1) : null,
+      el("tr", { class: "clickable", onclick: () => { go(caseRoute(c)); window.scrollTo(0, 0); } },
       cols.flatMap(([h, , cell, cls]) => {
         // No override called: the step times differ by noise; no speedup or gain.
         if (e2eNoOverride(c) && h === "Gain") return [];
         if (e2eNoOverride(c) && h === "Speedup") return [el("td", { class: "muted", colspan: 2, title: NO_OVERRIDE_WHY }, NO_OVERRIDE)];
         return [el("td", { class: cls || null }, cell(c))];
-      }))));
+      }))]).filter(Boolean));
   };
   const thead = el("thead", {}, el("tr", {}, cols.map(([h, , , cls, title], i) => el("th", {
     class: "sortable" + (cls ? " " + cls : ""), title: (title ? title + " · " : "") + "sort",
@@ -1526,7 +1541,7 @@ function e2eCasesCard() {
 
 // One override's use in a case: its standalone gain there.
 function useChip(u) {
-  const r = u.row, label = u.case.model;
+  const r = u.row, label = caseLabel(u.case);
   if (!r) return el("span", { class: "chip muted", title: `${label}: no one-override run` }, label, " · not measured");
   if (r.error || r.gain_ms == null) return el("span", { class: "chip bad", title: r.error || "no step time" }, label, " · ", truncate(r.error || "no step time", 40));
   return el("span", { class: "chip", title: `${label} (${u.case.layout}): native ${fmtMs(u.case.native.step_ms)} ms, with only this override ${fmtMs(r.step_ms)} ms`
@@ -1552,7 +1567,7 @@ function e2eOverridesCard() {
     el("h3", {}, `Declared points the models call with no kernel yet (${nok.length})`),
     el("table", {}, el("tbody", {}, nok.map(o => el("tr", {},
       el("td", { class: "mono", style: "width:340px" }, o.name),
-      el("td", {}, el("div", { class: "chips" }, o.uses.map(u => routeLink(caseRoute(u.case), u.case.model, "chip"))))))))));
+      el("td", {}, el("div", { class: "chips" }, o.uses.map(u => routeLink(caseRoute(u.case), caseLabel(u.case), "chip"))))))))));
   if (unused.length) card.appendChild(el("div", { class: "src" }, `Overrides no case here calls (${unused.length}): ${unused.join(", ")}.`));
   return card;
 }
@@ -1562,11 +1577,12 @@ function e2eOverridesCard() {
 function rankText(c) {
   const pp = (c.parallelism || {}).pipeline_parallel_degree;
   return `${fmtInt(c.world)} ranks; one of them runs, on one GPU`
-    + (c.fake_pp_rank != null ? `, on pipeline stage ${c.fake_pp_rank + 1}${pp ? " of " + pp : ""} (the last, which computes the loss)` : "");
+    + (c.fake_pp_rank != null ? `, on pipeline stage ${c.fake_pp_rank + 1}${pp ? " of " + pp : ""}`
+      + (c.last_stage === false ? " (not the last: it computes no loss, so the bitwise check is the grad norm)" : " (the last, which computes the loss)") : "");
 }
 function e2eCasePage(c) {
   const header = el("section", { class: "card" }, e2eBack(),
-    el("div", { class: "card-head" }, el("h2", {}, c.model), el("span", { class: "mono small muted" }, c.case),
+    el("div", { class: "card-head" }, el("h2", {}, caseLabel(c)), el("span", { class: "mono small muted" }, c.case),
       el("span", { class: "spacer" }), bitwiseTag(c.bitwise)),
     el("div", {}, `${c.layout} · ${rankText(c)}`),
     runErrors(c));
@@ -1748,7 +1764,7 @@ function e2eOverridePage(name) {
   const card = el("section", { class: "card" }, el("div", { class: "card-head" }, el("h2", {}, `Cases that call it (${o.uses.length})`),
     o.noKernel ? null : el("span", { class: "muted small" }, "its gain alone: the native step time minus the step time with only this override")));
   if (!o.uses.length) card.appendChild(el("div", { class: "empty-note" }, "No case calls it."));
-  else if (o.noKernel) card.appendChild(el("div", { class: "chips" }, o.uses.map(u => routeLink(caseRoute(u.case), u.case.model, "chip"))));
+  else if (o.noKernel) card.appendChild(el("div", { class: "chips" }, o.uses.map(u => routeLink(caseRoute(u.case), caseLabel(u.case), "chip"))));
   else {
     const maxPct = Math.max(0, ...o.uses.map(u => Math.abs((u.row && u.row.gain_pct) || 0)));
     card.appendChild(el("table", {},
@@ -1757,7 +1773,7 @@ function e2eOverridePage(name) {
       el("tbody", {}, o.uses.map(u => {
         const r = u.row;
         return el("tr", { class: "clickable", onclick: () => { go(caseRoute(u.case)); window.scrollTo(0, 0); } },
-          el("td", {}, routeLink(caseRoute(u.case), u.case.model, "opname"), el("div", { class: "small muted" }, u.case.layout)),
+          el("td", {}, routeLink(caseRoute(u.case), caseLabel(u.case), "opname"), el("div", { class: "small muted" }, u.case.layout)),
           el("td", { class: "num" }, fmtInt(u.calls)), el("td", { class: "num" }, fmtMs(u.case.native.step_ms)),
           ...(!r ? [el("td", { class: "muted", colspan: 4 }, "not measured: no one-override run")]
             : r.error || r.step_ms == null ? [el("td", { class: "bad reason", colspan: 4 }, r.error || "no step time")]

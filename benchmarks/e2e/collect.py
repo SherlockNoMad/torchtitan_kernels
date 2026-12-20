@@ -59,7 +59,10 @@ def _timing(res: dict | None) -> dict:
     return out
 
 
-def _bitwise(a: dict | None, b: dict | None) -> dict:
+def _bitwise(a: dict | None, b: dict | None, loss_recorded: bool = True) -> dict:
+    """Compare two runs' loss and grad norm bits step by step. A pipeline stage
+    other than the last records a sentinel loss (-1), not a loss: loss_recorded
+    False leaves the loss out."""
     if a is None or b is None:
         return {"checked": False, "reason": "not run"}
     sa, sb = a["steps"], b["steps"]
@@ -75,7 +78,7 @@ def _bitwise(a: dict | None, b: dict | None) -> dict:
                        for i in range(n))
             if same:
                 return {"checked": True, "steps": n + 1, "loss": False, "grad_norm": False,
-                        "loss_available": True, "grad_norm_available": True,
+                        "loss_available": loss_recorded, "grad_norm_available": True,
                         "diverged": {"step": n + 1, "run": who, "error": failed["error"][:300]}}
         else:
             return {"checked": False, "reason": failed["error"]}
@@ -95,7 +98,7 @@ def _bitwise(a: dict | None, b: dict | None) -> dict:
                     out[f"{k}_first_mismatch"] = {
                         "step": sa[i]["step"], "native": sa[i][k], "kernels": sb[i][k]}
                 out[k] = False
-    out["loss_available"] = all(s["loss_hex"] is not None for s in sa[:n])
+    out["loss_available"] = loss_recorded and all(s["loss_hex"] is not None for s in sa[:n])
     out["grad_norm_available"] = all(s["grad_norm_hex"] is not None for s in sa[:n])
     for k in ("loss", "grad_norm"):
         if not out[f"{k}_available"]:
@@ -147,7 +150,8 @@ def summarize(case_dir: Path) -> dict:
     nt, kt = _timing(native), _timing(kern)
     out = {
         "case": case.id, "model": case.model, "layout": case.layout, "world": case.world,
-        "fake_pp_rank": case.fake_pp_rank,
+        "fake_pp_rank": case.fake_pp_rank, "last_stage": case.last_stage,
+        "note": case.note, "tier": case.tier,
         "trainer": first.get("trainer"), "model_config": first.get("model_config"),
         "parallelism": first.get("parallelism"), "training": first.get("training"),
         "recipe_local_compile_regions": first.get("recipe_local_compile_regions"),
@@ -158,8 +162,8 @@ def summarize(case_dir: Path) -> dict:
         "declared_without_kernel_called": None if calls is None else sorted(n for n in calls if n in NO_KERNEL),
         "seq_len": first.get("seq_len"),
         "bitwise": _verdict(
-            _bitwise(_load(case_dir / "native-det"), _load(case_dir / "all-det")),
-            _bitwise(native, kern),
+            _bitwise(_load(case_dir / "native-det"), _load(case_dir / "all-det"), case.last_stage),
+            _bitwise(native, kern, case.last_stage),
             _det_unreliable(_load(case_dir / "native-det"), native),
         ),
     }
