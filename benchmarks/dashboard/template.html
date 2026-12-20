@@ -435,8 +435,9 @@ const E2E_PROPS = ["loss", "grad_norm"];
 function e2eBitwisePair(b) {
   if (!b || !b.checked) return { kind: "unchecked", reason: (b && b.reason) || "no steps to compare" };
   if (b.diverged) return { kind: "diverged", diverged: b.diverged, steps: b.steps };
+  // A bitwise claim covers both the loss and the grad norm: missing either, the pair is unchecked.
   const missing = E2E_PROPS.filter(k => b[k] == null || b[k + "_available"] === false);
-  if (missing.length === E2E_PROPS.length) return { kind: "unchecked", reason: "this rank records neither loss nor grad norm" };
+  if (missing.length) return { kind: "unchecked", reason: `this rank records no ${missing.map(k => k.replace("_", " ")).join(" or ")}; a bitwise check needs both` };
   const bad = E2E_PROPS.filter(k => b[k] === false && !missing.includes(k));
   return { kind: bad.length ? "differs" : "identical", bad, missing, steps: b.steps };
 }
@@ -1373,12 +1374,10 @@ function bitwiseTag(b) {
   const s = e2eBitwise(b), byDefault = s.mode === "default";
   let tag;
   if (s.kind === "identical") {
-    const only = E2E_PROPS.filter(k => !s.missing.includes(k)).map(k => PROP_NAME[k]);
     tag = el("span", { class: "prop met",
-      title: `${cap(only.join(" and "))} bitwise identical to native eager at each of ${s.steps} ${byDefault ? "default-mode" : "deterministic"} steps`
-        + (s.missing.length ? `; this rank records no ${s.missing.map(k => PROP_NAME[k]).join(" or ")}, so it isn't compared` : "")
+      title: `Loss and grad norm bitwise identical to native eager at each of ${s.steps} ${byDefault ? "default-mode" : "deterministic"} steps`
         + (byDefault ? `; the deterministic runs couldn't decide${s.detReason ? " (" + truncate(s.detReason, 160) + ")" : ""}` : "") },
-      "\u2713 bitwise" + (s.missing.length ? ` (${only.join(", ")})` : "") + (byDefault ? " (default mode)" : ""));
+      "\u2713 bitwise" + (byDefault ? " (default mode)" : ""));
   } else if (s.kind === "diverged") {
     tag = el("span", { class: "prop no", title: divergedText(s.diverged) }, `\u2717 diverged at step ${s.diverged.step}`);
   } else if (s.kind === "differs") {
