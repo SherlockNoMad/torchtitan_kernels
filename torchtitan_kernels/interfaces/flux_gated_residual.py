@@ -36,7 +36,14 @@ with 512 text tokens (flux-dev) or 256 (flux-schnell, flux-debug).
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/flux_gated_residual``): one pass forward, one pass
+      backward that writes ``y``'s gradient and adds the gate's sums in ATen's
+      order. Bitwise with native on GB300 (sm_103, 152 SMs) with torch
+      2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
+      change ATen's order. Nothing checks the target at run time. Inputs the
+      kernels don't take raise ``ValueError``. Default: a kernel override
+      calls the op without ``backend``.
 """
 
 import enum
@@ -44,6 +51,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.flux_gated_residual import (
+    flux_gated_residual as _triton_flux_gated_residual,
+)
 
 # Its @kernel_override point is declared by SherlockNoMad/torchtitan#29,
 # not yet in upstream torchtitan (see README.md).
@@ -69,9 +79,10 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 # The output and the input gradients are elementwise. The gate's gradient
 # sums over L in an order fixed by L below 1021 tokens per image (every Flux
@@ -79,6 +90,10 @@ _DEFAULT_BACKEND: str = Backend.NATIVE.value
 # depends on B.
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Bitwise on the target above, so batch invariant as native is.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -111,15 +126,19 @@ def flux_gated_residual(
         x_BLD: The residual stream, ``[B, L, D]``.
         y_BLD: The branch output, ``[B, L, D]``.
         gate_B1D: The branch's adaLN gate, ``[B, 1, D]``.
-        backend: ``"native"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         ``x_BLD + gate_B1D * y_BLD``, ``[B, L, D]``, forward and backward,
         with the numerics ``get_numerics(backend)`` declares.
 
     Raises:
-        ValueError: An unknown backend.
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_flux_gated_residual(x_BLD, y_BLD, gate_B1D=gate_B1D)
+    if backend == Backend.NATIVE.value:
+        return native_flux_gated_residual(x_BLD, y_BLD, gate_B1D=gate_B1D)
+    _NUMERICS[backend].check()
+    return _triton_flux_gated_residual(x_BLD, y_BLD, gate_B1D=gate_B1D)

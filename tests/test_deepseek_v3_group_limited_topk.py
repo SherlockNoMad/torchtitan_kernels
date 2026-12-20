@@ -8,31 +8,37 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
 from contract import OpContract
 from torchtitan_kernels.interfaces import deepseek_v3_group_limited_topk as op
 
-# (num_tokens, dims, with bias, tied scores): every model's dims at a few token
-# counts, with and without the bias; then scores on a coarse grid, so groups
-# and experts tie, and dims no model uses.
+KERNEL = "torchtitan_kernels.interfaces.deepseek_v3_group_limited_topk.deepseek_v3_group_limited_topk"
+
+# (num_tokens, dims, with bias, scores): every model's dims at a few token
+# counts, with and without the bias; then scores on a coarse grid ("tied"), so
+# groups and experts tie; scores of signed zeros, infinities, NaN and
+# denormals ("special"); and dims no model uses.
 CASES = (
     [
-        (t, dims, bias, False)
+        (t, dims, bias, "random")
         for dims in op.MODEL_DIMS.values()
         for t in (256, 129, 2)
         for bias in (True, False)
     ]
     + [
-        (t, dims, bias, True)
+        (t, dims, bias, kind)
         for dims in op.MODEL_DIMS.values()
         for t in (256, 7)
         for bias in (True, False)
+        for kind in ("tied", "special")
     ]
     + [
-        (300, {"E": 64, "G": 4, "L": 2, "K": 6}, True, False),
-        (300, {"E": 16, "G": 8, "L": 8, "K": 16}, False, True),
+        (300, {"E": 64, "G": 4, "L": 2, "K": 6}, True, "random"),
+        (300, {"E": 16, "G": 8, "L": 8, "K": 16}, False, "tied"),
+        (4096, {"E": 6, "G": 3, "L": 1, "K": 1}, False, "special"),
     ]
 )
 
@@ -66,7 +72,7 @@ class TestDeepSeekV3GroupLimitedTopk(OpContract, unittest.TestCase):
     NON_TOKEN_PRIMALS = (1,)
 
     def model_case(self, model, dims, num_tokens):
-        return (num_tokens, dims, True, False)
+        return (num_tokens, dims, True, "random")
 
     def scalars(self, case):
         dims = case[1]
@@ -77,18 +83,48 @@ class TestDeepSeekV3GroupLimitedTopk(OpContract, unittest.TestCase):
         }
 
     def make_inputs(self, case, seed=0):
-        num_tokens, dims, bias, tied = case
+        num_tokens, dims, bias, kind = case
         torch.manual_seed(seed)
-        if tied:
-            scores_TE = torch.randint(0, 8, (num_tokens, dims["E"]), device="cuda") / 8
+        shape = (num_tokens, dims["E"])
+        if kind == "tied":
+            scores_TE = torch.randint(0, 8, shape, device="cuda") / 8
+        elif kind == "special":
+            values = torch.tensor(
+                [0.0, -0.0, float("inf"), -float("inf"), float("nan"), 1.0, 1e-45],
+                device="cuda",
+            )
+            scores_TE = values[torch.randint(0, len(values), shape, device="cuda")]
         else:
-            scores_TE = torch.randn(num_tokens, dims["E"], device="cuda").sigmoid()
+            scores_TE = torch.randn(shape, device="cuda").sigmoid()
         expert_bias_E = None
         if bias:
             expert_bias_E = 1e-2 * torch.randn(dims["E"], device="cuda")
-            if tied:
+            if kind != "random":
                 expert_bias_E = expert_bias_E.round(decimals=1)
         return [scores_TE, expert_bias_E], [None]
+
+    def unsupported_inputs(self, backend):
+        (scores_TE, expert_bias_E), _ = self.make_inputs(self.CASES[0])
+        return [
+            [scores_TE.bfloat16(), expert_bias_E],
+            [scores_TE.t().contiguous().t(), expert_bias_E],
+            [scores_TE, expert_bias_E.double()],
+        ]
+
+    def test_triton_rejects_more_than_64_limited_groups(self):
+        # The kernel unrolls its loop over the L picked groups.
+        (scores_TE, expert_bias_E), _ = self.make_inputs(
+            (8, {"E": 256}, True, "random")
+        )
+        with self.assertRaises(ValueError):
+            self.OP(
+                scores_TE,
+                expert_bias_E,
+                num_expert_groups=128,
+                num_limited_groups=65,
+                top_k=6,
+                backend="triton",
+            )
 
     def torchtitan_reference(self):
         from torchtitan.models.deepseek_v3 import moe
@@ -100,7 +136,10 @@ class TestDeepSeekV3GroupLimitedTopk(OpContract, unittest.TestCase):
     def test_column_order(self):
         # torch.topk(sorted=False) on CUDA: ties at the k-th value toward the
         # smaller index; ids above it in ascending order, then the ties.
+        # torch.sort ranks -0.0 with +0.0, topk below it: no special scores.
         for case in self.CASES:
+            if case[3] == "special":
+                continue
             with self.subTest(case=case):
                 (scores_TE, expert_bias_E), _ = self.make_inputs(case)
                 got_TK = op.native_deepseek_v3_group_limited_topk(
@@ -108,6 +147,29 @@ class TestDeepSeekV3GroupLimitedTopk(OpContract, unittest.TestCase):
                 )
                 want_TK = _expected_ids(scores_TE, expert_bias_E, case[1])
                 self.assertTrue(torch.equal(got_TK, want_TK))
+
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's _group_limited_topk runs the default backend (triton)
+        # inside override_kernels, with the arguments it passes.
+        try:
+            from torchtitan.models.deepseek_v3.moe import _group_limited_topk
+        except ImportError:  # torchtitan without SherlockNoMad/torchtitan#6
+            self.skipTest("no torchtitan override point")
+        from torchtitan.distributed.kernel_override import override_kernels
+
+        case = (256, op.MODEL_DIMS["DeepSeek V3 671B"], True, "random")
+        (scores_TE, expert_bias_E), _ = self.make_inputs(case)
+        kw = self.scalars(case)
+        triton = op._triton_deepseek_v3_group_limited_topk
+        with mock.patch.object(
+            op, "_triton_deepseek_v3_group_limited_topk", wraps=triton
+        ) as spy:
+            with override_kernels({"deepseek_v3_group_limited_topk": KERNEL}):
+                got = _group_limited_topk(scores_TE, expert_bias_E, **kw)
+        spy.assert_called_once()
+        self.assert_bitwise(
+            [got], [inspect.unwrap(_group_limited_topk)(scores_TE, expert_bias_E, **kw)]
+        )
 
 
 if __name__ == "__main__":

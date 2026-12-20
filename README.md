@@ -33,6 +33,16 @@ asked for.
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/attn_output_gate.py) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
 | [`moe_weighted_gather_sum`](torchtitan_kernels/interfaces/moe_weighted_gather_sum.py) | `moe_weighted_gather_sum` (`token_dispatcher._weighted_gather_sum`) | `triton`, `native` |
+| [`deepseek_v3_group_limited_topk`](torchtitan_kernels/interfaces/deepseek_v3_group_limited_topk.py) | `deepseek_v3_group_limited_topk` (`_group_limited_topk`) | `triton`, `native` |
+| [`scatter_vision_embeds`](torchtitan_kernels/interfaces/scatter_vision_embeds.py) | `scatter_vision_embeds` (`multimodal.scatter_vision_embeds`) | `triton`, `native` |
+| [`deepseek_v4_hc_split_sinkhorn`](torchtitan_kernels/interfaces/deepseek_v4_hc_split_sinkhorn.py) | `deepseek_v4_hc_split_sinkhorn` (`deepseek_v4.mhc._hc_split_sinkhorn`) | `triton`, `native` |
+| [`deepseek_v4_hc_pre_reduce`](torchtitan_kernels/interfaces/deepseek_v4_hc_pre_reduce.py) | `deepseek_v4_hc_pre_reduce` (`deepseek_v4.mhc._hc_pre_reduce`) | `triton`, `native` |
+| [`moe_sort_routes_by_expert`](torchtitan_kernels/interfaces/moe_sort_routes_by_expert.py) | `moe_sort_routes_by_expert` (`_sort_routes_by_expert`) | `triton`, `native` |
+| [`deepseek_v4_hc_post`](torchtitan_kernels/interfaces/deepseek_v4_hc_post.py) | `deepseek_v4_hc_post` (`deepseek_v4.mhc._hc_post`) | `triton`, `native` |
+| [`deepseek_v4_q_rms_rescale`](torchtitan_kernels/interfaces/deepseek_v4_q_rms_rescale.py) | `deepseek_v4_q_rms_rescale` (`deepseek_v4.attention._q_rms_rescale`) | `triton`, `native` |
+| [`inkling2_l2_clip`](torchtitan_kernels/interfaces/inkling2_l2_clip.py) | `inkling2_l2_clip` (`inkling2.attention._clip`, SherlockNoMad/torchtitan#11) | `triton`, `native` |
+| [`flux_gated_residual`](torchtitan_kernels/interfaces/flux_gated_residual.py) | `flux_gated_residual` (Flux's `_gated_residual`, SherlockNoMad/torchtitan#29) | `triton`, `native` |
+| [`layer_norm`](torchtitan_kernels/interfaces/layer_norm.py) | `layer_norm` (`models.common.nn_modules._layer_norm`, SherlockNoMad/torchtitan#33) | `triton`, `native` |
 | [`flux_adaln_modulate`](torchtitan_kernels/interfaces/flux_adaln_modulate.py) | `flux_adaln_modulate` (`flux.layers._adaln_modulate`, SherlockNoMad/torchtitan#27) | `triton`, `native` |
 | [`inkling2_message_gate_input`](torchtitan_kernels/interfaces/inkling2_message_gate_input.py) | `inkling2_message_gate_input` (`inkling2.model._message_gate_input`, SherlockNoMad/torchtitan#18) | `triton`, `native` |
 | [`gpt_oss_expand_grouped_bias`](torchtitan_kernels/interfaces/gpt_oss_expand_grouped_bias.py) | `gpt_oss_expand_grouped_bias` (`GptOssGroupedLinear._expand_grouped_bias`, SherlockNoMad/torchtitan#23) | `triton`, `native` |
