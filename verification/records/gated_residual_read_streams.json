@@ -1,0 +1,27 @@
+{
+ "op": "gated_residual_read_streams",
+ "backends": {
+  "inductor_triton": {
+   "fingerprint": "9ffaabb9243d9e1c0abaf69b3da88229486f65c786787d9972d912c897e8ac5b",
+   "sources": ["torchtitan_kernels/kernels/inductor_triton/gated_residual_read_streams/__init__.py", "torchtitan_kernels/kernels/inductor_triton/gated_residual_read_streams/generated/__init__.py", "torchtitan_kernels/kernels/inductor_triton/gated_residual_read_streams/generated/bf16_2048.py", "torchtitan_kernels/kernels/inductor_triton/gated_residual_read_streams/generated/bf16_2560.py", "torchtitan_kernels/kernels/inductor_triton/gated_residual_read_streams/manifest.json", "torchtitan_kernels/kernels/inductor_triton/gated_residual_read_streams/recipe.py", "torchtitan_kernels/kernels/inductor_triton/runtime.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
+   "checks": [
+    {"case": "Qwen3.8 Flash Next 125B-A6B-text @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_mean_mul_sigmoid_view_0", "grid": [323, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 57254, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B-text @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_div_expand_mul_sigmoid_sigmoid_backward_unsqueeze_view_0", "grid": [2580, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 46440, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_mean_mul_sigmoid_view_0", "grid": [1032, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 45658, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_div_expand_mul_sigmoid_sigmoid_backward_unsqueeze_view_0", "grid": [2064, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 37152, "findings": []}
+    ]}
+   ],
+   "uncovered": [],
+   "safety": {"memory_safe": true, "race_free": true, "terminates": true, "initialized": true, "schedule_deterministic": true},
+   "reasons": {}
+  }
+ }
+}

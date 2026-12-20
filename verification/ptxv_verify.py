@@ -549,6 +549,20 @@ def verify_op(op_name, args) -> list[PassResult]:
     return results
 
 
+def _check_together(cand, kernels) -> bool:
+    """Whether to also check the backend's launches together, as one case.
+
+    A kernel checked alone starts its outputs as zeros. That fails when it
+    has no output of its own (it rewrites bytes a later kernel finishes), or
+    when other launches write the rest of its output buffer (each slice of a
+    ``cat``): its simulation then can't match the GPU's final bytes."""
+    return len(cand.capture.kernels) > 1 and any(
+        k.sim_equals_gpu is False
+        or (k.classes == ["error"] and any("no output" in f for f in k.findings))
+        for k in kernels
+    )
+
+
 def _verify_case(op_name, op_module, test, case, label, args) -> list[PassResult]:
     scalars = test.scalars(case)
     _release_cached_memory()
@@ -584,15 +598,7 @@ def _verify_case(op_name, op_module, test, case, label, args) -> list[PassResult
             try:
                 cand = capture(test, primals, *extra, scalars, backend)
                 res.kernels = _check_all(cand.capture.kernels, args.max_states)
-                if any(
-                    "no output" in f
-                    for k in res.kernels
-                    if k.classes == ["error"]
-                    for f in k.findings
-                ):
-                    # A kernel alone may have no output of its own (it rewrites
-                    # bytes a later kernel of the region finishes); check the
-                    # backend's launches together as one case instead.
+                if _check_together(cand, res.kernels):
                     res.kernels += _check_all([_Region(cand)], args.max_states)
                 if not args.no_compare and ref is None:
                     res.outputs = [OutputResult("-", "error", False, ref_error, [], 0)]
@@ -734,12 +740,7 @@ def record_op(op_name: str, backend: str, args) -> dict:
     done = []
     for res, tokens, cand, jobs in pending:
         res.kernels = _collect(jobs)
-        if cand is not None and any(
-            "no output" in f
-            for k in res.kernels
-            if k.classes == ["error"]
-            for f in k.findings
-        ):
+        if cand is not None and _check_together(cand, res.kernels):
             res.kernels += _collect(
                 _submit([_Region(cand)], args.max_states, args.check_timeout)
             )

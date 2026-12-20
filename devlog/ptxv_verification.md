@@ -36,10 +36,10 @@ bugs and on every merged Triton kernel, and which properties we could adopt.
   kernels whose control flow depends on the data, and `exp`, `sigmoid` and
   division all branch on their input. No merged op got a proof (section 6).
 - **Declared per backend** (section 7). Each kernel backend now declares the
-  five claims, backed by a ptxv record that a cheap test keeps current. 28 of
-  the 49 triton backends earn all five. The other 21 earn none because ptxv
-  couldn't check one of their kernels (17 of them hit the `.NP` gap), not
-  because it found a bug.
+  five claims, backed by a ptxv record that a cheap test keeps current. 51 of
+  the 76 kernel backends earn all five: 28 of 49 triton, 23 of 27
+  inductor_triton. The other 25 earn none because ptxv couldn't check one of
+  their kernels (18 of them hit the `.NP` gap), not because it found a bug.
 - **Proposal** (section 7): adopt five execution properties now, measured per
   kernel at a model shape and reported, not gated. Make it a gate once the
   scoreboard findings are triaged. Track equivalence and NaN/Inf as opt-in.
@@ -312,8 +312,10 @@ rejects by design.
 - **The forwards of `mla_qk`, `partial_rope` and
   `qwen3_8_flash_next_partial_rope` can't be checked one kernel at a time.**
   A `cat` kernel there rewrites bytes another kernel of the region writes, so
-  alone it has no output of its own (`CaseError: no output`). The verifier now
-  checks the region's launches together when that happens:
+  alone it has no output of its own (`CaseError: no output`). Once outputs
+  start as zeros (section 3), the same kernels fail "simulator = GPU"
+  instead: the other launches write the rest of the output. The verifier now
+  checks the region's launches together in both cases:
   - both partial ropes: clean, certified, and the simulator matches the GPU;
   - `mla_qk`: certified with the simulator matching the GPU, but one
     scoreboard WAR, which the GB300 profile clears.
@@ -478,7 +480,9 @@ property at a shape we didn't capture.
 
 ### What the records say
 
-Triton backends (49), recorded on main at 76e3f3e:
+Every kernel backend has a record on main at 76e3f3e.
+
+Triton backends (49):
 - **28 earn all five claims.**
 - **21 earn none**, each because ptxv couldn't verify a kernel, never because
   it found a fault, race, deadlock or nondeterminism in ours:
@@ -490,7 +494,15 @@ Triton backends (49), recorded on main at 76e3f3e:
 | simulation ≠ GPU (`I2F.U16` latency) | 1 |
 | `bad f32 operand` lift gap | 1 |
 | a fault in PyTorch's `reduce_kernel`, plus a kernel over the thread cap | 1 |
-| a check timeout and an inconclusive check, plus a kernel over the thread cap | 1 |
+| a check that couldn't explore every schedule (1M states), plus a kernel over the thread cap | 1 |
+
+inductor_triton backends (27):
+- **23 earn all five claims.**
+- **4 earn none**, again with no finding:
+  - `fp32_to_bf16_split` and `qwen3_8_flash_next_rope`: launches that first
+    run at 32k tokens or more, over the thread cap;
+  - `mla_kv`: the `.NP` gap, in its backward;
+  - `ple_hash_ids`: a check that couldn't explore every schedule.
 
 No backend earns some claims but not others: every blocker so far is a check
 that couldn't be completed, and those make all five false.

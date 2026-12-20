@@ -1,0 +1,27 @@
+{
+ "op": "limited_swiglu",
+ "backends": {
+  "inductor_triton": {
+   "fingerprint": "ca1f9d1b5db4e5962e46fa68109b1dd6bcfbda67558bc6afbebd1d8e4a31d0ce",
+   "sources": ["torchtitan_kernels/kernels/inductor_triton/limited_swiglu/__init__.py", "torchtitan_kernels/kernels/inductor_triton/limited_swiglu/generated/__init__.py", "torchtitan_kernels/kernels/inductor_triton/limited_swiglu/generated/bf16.py", "torchtitan_kernels/kernels/inductor_triton/limited_swiglu/manifest.json", "torchtitan_kernels/kernels/inductor_triton/limited_swiglu/recipe.py", "torchtitan_kernels/kernels/inductor_triton/runtime.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
+   "checks": [
+    {"case": "DeepSeek-V4 deepseek_v4_flash experts @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_clamp_mul_silu_unbind_0", "grid": [4, 65, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 9424, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_flash experts @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_clamp_gt_logical_and_lt_mul_scalar_tensor_silu_silu_backward_where_0", "grid": [4, 129, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 18576, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_pro experts @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_clamp_mul_silu_unbind_0", "grid": [6, 65, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 14136, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_pro experts @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_clamp_gt_logical_and_lt_mul_scalar_tensor_silu_silu_backward_where_0", "grid": [6, 129, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 27864, "findings": []}
+    ]}
+   ],
+   "uncovered": [],
+   "safety": {"memory_safe": true, "race_free": true, "terminates": true, "initialized": true, "schedule_deterministic": true},
+   "reasons": {}
+  }
+ }
+}

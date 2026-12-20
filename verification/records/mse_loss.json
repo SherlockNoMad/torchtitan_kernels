@@ -1,6 +1,23 @@
 {
  "op": "mse_loss",
  "backends": {
+  "inductor_triton": {
+   "fingerprint": "d6e63216266b77018e2c1eea886693a1287b26bdbdd1776c28ac20a1f0add2e3",
+   "sources": ["torchtitan_kernels/kernels/inductor_triton/mse_loss/__init__.py", "torchtitan_kernels/kernels/inductor_triton/mse_loss/generated/__init__.py", "torchtitan_kernels/kernels/inductor_triton/mse_loss/generated/bf16.py", "torchtitan_kernels/kernels/inductor_triton/mse_loss/generated/bf16_any_shape.py", "torchtitan_kernels/kernels/inductor_triton/mse_loss/manifest.json", "torchtitan_kernels/kernels/inductor_triton/mse_loss/recipe.py", "torchtitan_kernels/kernels/inductor_triton/runtime.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
+   "checks": [
+    {"case": "Flux flux-dev @ 513 tokens", "pass": "forward", "tokens": 513, "error": null, "kernels": [
+     {"name": "triton_red_fused__to_copy_mse_loss_0", "grid": [512, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 16896, "findings": []},
+     {"name": "triton_per_fused__to_copy_mse_loss_1", "grid": [1, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 4, "findings": []}
+    ]},
+    {"case": "Flux flux-dev @ 513 tokens", "pass": "backward", "tokens": 513, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mse_loss_backward_0", "grid": [8, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 128, "findings": []}
+    ]}
+   ],
+   "uncovered": [],
+   "safety": {"memory_safe": true, "race_free": true, "terminates": true, "initialized": true, "schedule_deterministic": true},
+   "reasons": {}
+  },
   "triton": {
    "fingerprint": "94b2c5e97627076092ef7377a3690f3a81858e9e18879fd5b248bc1300047019",
    "sources": ["torchtitan_kernels/kernels/triton/full_sum_order.py", "torchtitan_kernels/kernels/triton/mse_loss/__init__.py", "torchtitan_kernels/kernels/triton/mse_loss/kernels.py", "torchtitan_kernels/kernels/triton/rmsnorm_order.py", "torchtitan_kernels/kernels/triton/row_sum_order.py"],

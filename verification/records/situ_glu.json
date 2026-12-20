@@ -1,0 +1,39 @@
+{
+ "op": "situ_glu",
+ "backends": {
+  "inductor_triton": {
+   "fingerprint": "1923c8fac962bacfe6d64df41c0c94b38e19a4ba964939ff37d26e854f7b3dcb",
+   "sources": ["torchtitan_kernels/kernels/inductor_triton/runtime.py", "torchtitan_kernels/kernels/inductor_triton/situ_glu/__init__.py", "torchtitan_kernels/kernels/inductor_triton/situ_glu/generated/__init__.py", "torchtitan_kernels/kernels/inductor_triton/situ_glu/generated/bf16.py", "torchtitan_kernels/kernels/inductor_triton/situ_glu/generated/bf16_unbounded_up.py", "torchtitan_kernels/kernels/inductor_triton/situ_glu/manifest.json", "torchtitan_kernels/kernels/inductor_triton/situ_glu/recipe.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
+   "checks": [
+    {"case": "Kimi K3 Kimi-K3 dense @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_div_mul_sigmoid_tanh_unbind_0", "grid": [264, 33, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 174768, "findings": []}
+    ]},
+    {"case": "Kimi K3 Kimi-K3 dense @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_div_mul_sigmoid_sigmoid_backward_tanh_tanh_backward_0", "grid": [132, 65, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 171600, "findings": []}
+    ]},
+    {"case": "Kimi K3 Kimi-K3 routed experts @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_div_mul_sigmoid_tanh_unbind_0", "grid": [24, 33, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 15888, "findings": []}
+    ]},
+    {"case": "Kimi K3 Kimi-K3 routed experts @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_div_mul_sigmoid_sigmoid_backward_tanh_tanh_backward_0", "grid": [12, 65, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 15600, "findings": []}
+    ]},
+    {"case": "Kimi K3 Kimi-K3 shared experts @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_div_mul_sigmoid_tanh_unbind_0", "grid": [48, 33, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 31776, "findings": []}
+    ]},
+    {"case": "Kimi K3 Kimi-K3 shared experts @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_div_mul_sigmoid_sigmoid_backward_tanh_tanh_backward_0", "grid": [24, 65, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 31200, "findings": []}
+    ]},
+    {"case": "Inkling 2 2-small experts @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_div_mul_sigmoid_tanh_unbind_0", "grid": [18, 33, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 11916, "findings": []}
+    ]},
+    {"case": "Inkling 2 2-small experts @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_div_mul_sigmoid_sigmoid_backward_tanh_tanh_backward_0", "grid": [9, 65, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 11700, "findings": []}
+    ]}
+   ],
+   "uncovered": [],
+   "safety": {"memory_safe": true, "race_free": true, "terminates": true, "initialized": true, "schedule_deterministic": true},
+   "reasons": {}
+  }
+ }
+}

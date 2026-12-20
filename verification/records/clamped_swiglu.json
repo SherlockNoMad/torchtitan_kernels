@@ -1,6 +1,22 @@
 {
  "op": "clamped_swiglu",
  "backends": {
+  "inductor_triton": {
+   "fingerprint": "bbea656005e5ceb941f8e6a1f07a5d375a2ca6c6f0c2428f88decee49b8f152b",
+   "sources": ["torchtitan_kernels/kernels/inductor_triton/clamped_swiglu/__init__.py", "torchtitan_kernels/kernels/inductor_triton/clamped_swiglu/generated/__init__.py", "torchtitan_kernels/kernels/inductor_triton/clamped_swiglu/generated/bf16.py", "torchtitan_kernels/kernels/inductor_triton/clamped_swiglu/manifest.json", "torchtitan_kernels/kernels/inductor_triton/clamped_swiglu/recipe.py", "torchtitan_kernels/kernels/inductor_triton/runtime.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
+   "checks": [
+    {"case": "gpt-oss 20b experts @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_addcmul_clamp_mul_sigmoid_unbind_0", "grid": [6, 129, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 15738, "findings": []}
+    ]},
+    {"case": "gpt-oss 20b experts @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_add_clamp_gt_logical_and_lt_mul_scalar_tensor_sigmoid_sigmoid_backward_where_0", "grid": [23, 33, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 15354, "findings": []}
+    ]}
+   ],
+   "uncovered": [],
+   "safety": {"memory_safe": true, "race_free": true, "terminates": true, "initialized": true, "schedule_deterministic": true},
+   "reasons": {}
+  },
   "triton": {
    "fingerprint": "77e07de7457329cb8cb661c360eb6a7eff9bfcabcd50a8d2e51b31671572740f",
    "sources": ["torchtitan_kernels/kernels/triton/clamped_swiglu/__init__.py", "torchtitan_kernels/kernels/triton/clamped_swiglu/kernels.py"],

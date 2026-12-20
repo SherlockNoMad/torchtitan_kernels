@@ -57,6 +57,14 @@ of its allocator block, or rows an op leaves unset), so the script zeroes the
 caching allocator's free blocks after warm-up, and those bytes match on the
 GPU too.
 
+A kernel checked alone can fail for want of the other launches: it has no
+output of its own (it rewrites bytes a later kernel finishes), or the other
+launches write the rest of its output (each slice of a `cat`), so its
+simulation can't match the GPU's final bytes. The script then also checks the
+backend's launches together, as one case (`<N launches together>`). That
+check then replaces the kernels' own errors and simulation mismatches; their
+findings still count.
+
 ptxv snapshots whole CUDA allocations, up to 1G each. A small tensor carved
 out of a larger cached segment, left over from a bigger case, isn't
 snapshotted, and a kernel's write to it goes unseen ("no output"). So the

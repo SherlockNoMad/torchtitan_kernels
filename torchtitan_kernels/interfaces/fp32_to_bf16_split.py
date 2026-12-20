@@ -36,6 +36,7 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.interfaces.safety import Safety
 from torchtitan_kernels.kernels.inductor_triton.fp32_to_bf16_split import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
@@ -92,6 +93,28 @@ _NUMERICS: dict[str, Numerics] = {
 def get_numerics(backend: str) -> Numerics:
     """The numerics ``backend`` declares; its tests check each claim."""
     return _NUMERICS[backend]
+
+
+# What ptxv checked about each kernel backend's launches; tests/test_safety.py
+# keeps it equal to the op's record, verification/records/fp32_to_bf16_split.json.
+_SAFETY: dict[str, Safety] = {
+    # False claims: see the record's reasons. First:
+    # triton_poi_fused___lshift____to_copy_sub_view_0 (forward): not checked: first runs
+    # at 32769 tokens with 51955200 threads, over the 1048576 ptxv can simulate here
+    Backend.INDUCTOR_TRITON.value: Safety(
+        memory_safe=False,
+        race_free=False,
+        terminates=False,
+        initialized=False,
+        schedule_deterministic=False,
+    ),
+}
+
+
+def get_safety(backend: str) -> Safety | None:
+    """What ``backend``'s kernels guarantee about how they execute, as ptxv
+    checked them; None for native, which is PyTorch's own code."""
+    return _SAFETY.get(backend)
 
 
 def _upcast_to_fp32_by_shift(x_bf16: torch.Tensor) -> torch.Tensor:

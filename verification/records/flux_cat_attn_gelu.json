@@ -1,0 +1,87 @@
+{
+ "op": "flux_cat_attn_gelu",
+ "backends": {
+  "inductor_triton": {
+   "fingerprint": "993c9d5c0e62ba8548418cc39b6df0394fddd1e4a731193c27df9bac96488df5",
+   "sources": ["torchtitan_kernels/kernels/inductor_triton/flux_cat_attn_gelu/__init__.py", "torchtitan_kernels/kernels/inductor_triton/flux_cat_attn_gelu/generated/__init__.py", "torchtitan_kernels/kernels/inductor_triton/flux_cat_attn_gelu/generated/bf16.py", "torchtitan_kernels/kernels/inductor_triton/flux_cat_attn_gelu/manifest.json", "torchtitan_kernels/kernels/inductor_triton/flux_cat_attn_gelu/recipe.py", "torchtitan_kernels/kernels/inductor_triton/runtime.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
+   "checks": [
+    {"case": "Flux flux-dev @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "triton_poi_fused_cat_gelu_0", "grid": [30, 384, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 46080, "findings": []}
+    ]},
+    {"case": "Flux flux-dev @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "triton_poi_fused_gelu_backward_slice_0", "grid": [24, 1536, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 147456, "findings": []}
+    ]},
+    {"case": "Flux flux-dev @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_cat_gelu_0", "grid": [30, 384, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 46080, "findings": []}
+    ]},
+    {"case": "Flux flux-dev @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_gelu_backward_slice_0", "grid": [24, 1536, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 147456, "findings": []}
+    ]},
+    {"case": "Flux flux-dev @ 2049 tokens", "pass": "forward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "triton_poi_fused_cat_gelu_0", "grid": [30, 384, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 46080, "findings": []}
+    ]},
+    {"case": "Flux flux-dev @ 2049 tokens", "pass": "backward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "triton_poi_fused_gelu_backward_slice_0", "grid": [24, 1536, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 147456, "findings": []}
+    ]},
+    {"case": "Flux flux-schnell @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "triton_poi_fused_cat_gelu_0", "grid": [30, 256, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 30720, "findings": []}
+    ]},
+    {"case": "Flux flux-schnell @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "triton_poi_fused_gelu_backward_slice_0", "grid": [24, 1024, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 98304, "findings": []}
+    ]},
+    {"case": "Flux flux-schnell @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_cat_gelu_0", "grid": [30, 256, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 30720, "findings": []}
+    ]},
+    {"case": "Flux flux-schnell @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_gelu_backward_slice_0", "grid": [24, 1024, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 98304, "findings": []}
+    ]},
+    {"case": "Flux flux-schnell @ 2049 tokens", "pass": "forward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "triton_poi_fused_cat_gelu_0", "grid": [30, 512, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 61440, "findings": []}
+    ]},
+    {"case": "Flux flux-schnell @ 2049 tokens", "pass": "backward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "triton_poi_fused_gelu_backward_slice_0", "grid": [24, 2048, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 196608, "findings": []}
+    ]},
+    {"case": "Flux flux-debug @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "triton_poi_fused_cat_gelu_0", "grid": [15, 256, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 15360, "findings": []}
+    ]},
+    {"case": "Flux flux-debug @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "triton_poi_fused_gelu_backward_slice_0", "grid": [12, 1024, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 49152, "findings": []}
+    ]},
+    {"case": "Flux flux-debug @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_cat_gelu_0", "grid": [15, 256, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 15360, "findings": []}
+    ]},
+    {"case": "Flux flux-debug @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_gelu_backward_slice_0", "grid": [12, 1024, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 49152, "findings": []}
+    ]},
+    {"case": "Flux flux-debug @ 2049 tokens", "pass": "forward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "triton_poi_fused_cat_gelu_0", "grid": [15, 512, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 30720, "findings": []}
+    ]},
+    {"case": "Flux flux-debug @ 2049 tokens", "pass": "backward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "triton_poi_fused_gelu_backward_slice_0", "grid": [12, 2048, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 98304, "findings": []}
+    ]},
+    {"case": "Flux flux-debug (CP2) @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "triton_poi_fused_cat_gelu_0", "grid": [15, 128, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 7680, "findings": []}
+    ]},
+    {"case": "Flux flux-debug (CP2) @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "triton_poi_fused_gelu_backward_slice_0", "grid": [12, 512, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 24576, "findings": []}
+    ]},
+    {"case": "Flux flux-debug (CP2) @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_cat_gelu_0", "grid": [15, 128, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 7680, "findings": []}
+    ]},
+    {"case": "Flux flux-debug (CP2) @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_gelu_backward_slice_0", "grid": [12, 512, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 24576, "findings": []}
+    ]},
+    {"case": "Flux flux-debug (CP2) @ 2049 tokens", "pass": "forward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "triton_poi_fused_cat_gelu_0", "grid": [15, 512, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 30720, "findings": []}
+    ]},
+    {"case": "Flux flux-debug (CP2) @ 2049 tokens", "pass": "backward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "triton_poi_fused_gelu_backward_slice_0", "grid": [12, 2048, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 98304, "findings": []}
+    ]}
+   ],
+   "uncovered": [],
+   "safety": {"memory_safe": true, "race_free": true, "terminates": true, "initialized": true, "schedule_deterministic": true},
+   "reasons": {}
+  }
+ }
+}
