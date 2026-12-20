@@ -16,6 +16,12 @@ fixed dims of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - TRITON: a hand-written Triton kernel each way
+      (``kernels/triton/mask_padded_routes``): the forward writes both outputs
+      in one pass. Copies and fills bits as native does, so bitwise with it.
+      Inputs the kernels don't take (see ``kernels.covers``) raise
+      ``ValueError``.
 """
 
 import enum
@@ -23,6 +29,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.mask_padded_routes import (
+    mask_padded_routes as _triton_mask_padded_routes,
+)
 
 IN_UPSTREAM_TORCHTITAN = True  # see README.md
 
@@ -53,12 +62,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -95,7 +108,7 @@ def mask_padded_routes(
         topk_expert_ids_TK: Each token's top-k expert ids, ``[T, K]``.
         topk_scores_TK: Their scores, ``[T, K]``; may require grad.
         padding_mask_T: True for padding tokens, ``[T]`` bool.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         ``(ids, scores)``, masked; the scores' gradient is masked the same
@@ -107,4 +120,11 @@ def mask_padded_routes(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_mask_padded_routes(topk_expert_ids_TK, topk_scores_TK, padding_mask_T)
+    if backend == Backend.NATIVE.value:
+        return native_mask_padded_routes(
+            topk_expert_ids_TK, topk_scores_TK, padding_mask_T
+        )
+    _NUMERICS[backend].check()
+    return _triton_mask_padded_routes(
+        topk_expert_ids_TK, topk_scores_TK, padding_mask_T
+    )
