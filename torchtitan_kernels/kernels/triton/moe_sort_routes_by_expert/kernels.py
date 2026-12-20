@@ -187,12 +187,13 @@ def forward(
 
 
 def backward(
-    grad_routed_ND: torch.Tensor, row_of_route_N: torch.Tensor, x_TD: torch.Tensor
+    grad_routed_ND: torch.Tensor, row_of_route_N: torch.Tensor, num_tokens: int
 ) -> torch.Tensor:
-    """``x_TD``'s gradient (contiguous, in its dtype)."""
-    num_tokens, dim = x_TD.shape
+    """``x_TD``'s gradient, its ``num_tokens`` rows (contiguous, in the
+    tangent's dtype, which is ``x_TD``'s)."""
+    dim = grad_routed_ND.shape[1]
     top_k = row_of_route_N.numel() // max(num_tokens, 1)
-    grad_x_TD = torch.empty(num_tokens, dim, dtype=x_TD.dtype, device=x_TD.device)
+    grad_x_TD = grad_routed_ND.new_empty(num_tokens, dim)
     if num_tokens == 0 or dim == 0:
         return grad_x_TD
     grad_routed_ND = grad_routed_ND.contiguous()

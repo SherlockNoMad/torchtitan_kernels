@@ -37,7 +37,7 @@ def _backward(
 ) -> list[torch.Tensor]:
     """The gradient of ``x``, then of the weight and bias if any."""
     x, *params = primals
-    _, mean, rstd = results
+    mean, rstd = results
     weight = params[0] if params else None
     return list(kernels.backward(tangents[0].contiguous(), x, weight, mean, rstd))
 
@@ -48,7 +48,12 @@ def _backward_fake(
     tangents: list[torch.Tensor],
     eps: float,
 ) -> list[torch.Tensor]:
-    return [p.new_empty(p.shape) for p in primals]
+    x, *weight = primals
+    if not weight:
+        return [x.new_empty(x.shape)]
+    (w,) = weight
+    # The bias's gradient is allocated like the weight's (both [D]).
+    return [x.new_empty(x.shape), w.new_empty(w.shape), w.new_empty(w.shape)]
 
 
 def _op(name: str, num_primals: int) -> TritonOp:
@@ -60,6 +65,10 @@ def _op(name: str, num_primals: int) -> TritonOp:
         backward_fake=_backward_fake,
         num_outputs=1,
         grads=tuple(range(num_primals)),
+        # x and the weight, not the bias; each row's mean and rstd, not the
+        # output.
+        saved_primals=tuple(range(min(num_primals, 2))),
+        saved_results=(1, 2),
     )
 
 

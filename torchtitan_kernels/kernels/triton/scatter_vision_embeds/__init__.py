@@ -17,13 +17,12 @@ from torchtitan_kernels.kernels.triton.scatter_vision_embeds.kernels import cove
 
 
 def _runs(
-    primals: list[torch.Tensor], positions: list[int]
+    positions: list[int], num_tokens: int, vision_embeds: torch.Tensor
 ) -> torch.Tensor | tuple[int, ...]:
     """The run table, checked: on the GPU for many runs, else as arguments."""
-    inputs_embeds, vision_embeds = primals
-    table = kernels.run_table(positions, inputs_embeds.shape[0], vision_embeds.shape[0])
+    table = kernels.run_table(positions, num_tokens, vision_embeds.shape[0])
     if kernels.table_on_gpu(len(positions) // 2):
-        return kernels.upload(table, inputs_embeds.device)
+        return kernels.upload(table, vision_embeds.device)
     return kernels.arg_runs(table)
 
 
@@ -33,7 +32,7 @@ def _forward(
     """The output, then the run table on the GPU for the backward (empty if the
     runs go as arguments, which the backward computes again)."""
     inputs_embeds, vision_embeds = primals
-    runs = _runs(primals, positions)
+    runs = _runs(positions, inputs_embeds.shape[0], vision_embeds)
     out = kernels.forward(inputs_embeds, vision_embeds, runs)
     if not isinstance(runs, torch.Tensor):
         runs = inputs_embeds.new_empty(0, dtype=torch.int32)
@@ -64,10 +63,13 @@ def _backward(
     positive_zero: bool,
 ) -> list[torch.Tensor]:
     """The gradients of ``inputs_embeds`` and ``vision_embeds``."""
+    (vision_embeds,) = primals
+    (runs,) = results
     (grad,) = tangents
-    runs = results[1] if results[1].numel() else _runs(primals, positions)
+    if not runs.numel():
+        runs = _runs(positions, grad.shape[0], vision_embeds)
     grad_inputs, grad_vision = kernels.backward(
-        grad.contiguous(), primals[1], runs, positive_zero
+        grad.contiguous(), vision_embeds, runs, positive_zero
     )
     return [grad_inputs, grad_vision]
 
@@ -79,7 +81,8 @@ def _backward_fake(
     positions: list[int],
     positive_zero: bool,
 ) -> list[torch.Tensor]:
-    return [torch.empty_like(primals[0]), torch.empty_like(primals[1])]
+    (grad,) = tangents
+    return [grad.new_empty(grad.shape), torch.empty_like(primals[0])]
 
 
 _OP = TritonOp(
@@ -90,6 +93,10 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(0, 1),
+    # vision_embeds and the run table: not inputs_embeds, whose gradient's
+    # shape the tangent gives, or the output.
+    saved_primals=(1,),
+    saved_results=(1,),
 )
 
 

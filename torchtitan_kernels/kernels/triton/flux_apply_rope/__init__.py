@@ -31,7 +31,8 @@ def _backward(
 ) -> list[torch.Tensor]:
     """The gradients of ``xq`` and ``xk``; ``freqs_cis`` takes none."""
     grad_q, grad_k = (t.contiguous() for t in tangents)
-    return list(kernels.backward(grad_q, grad_k, primals[2]))
+    (freqs_cis,) = primals
+    return list(kernels.backward(grad_q, grad_k, freqs_cis))
 
 
 def _backward_fake(
@@ -39,7 +40,9 @@ def _backward_fake(
     results: list[torch.Tensor],
     tangents: list[torch.Tensor],
 ) -> list[torch.Tensor]:
-    return [torch.empty_like(primals[0]), torch.empty_like(primals[1])]
+    # Contiguous, like the tangents the backward makes contiguous (xq's and
+    # xk's shapes and dtype).
+    return [t.new_empty(t.shape) for t in tangents]
 
 
 _OP = TritonOp(
@@ -50,6 +53,9 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=2,
     grads=(0, 1, None),
+    # freqs_cis only: not xq, xk or the outputs.
+    saved_primals=(2,),
+    saved_results=(),
 )
 
 
