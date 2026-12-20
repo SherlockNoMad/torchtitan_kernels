@@ -137,10 +137,42 @@ def save(op: str, backend: str, entry: dict) -> None:
     record["backends"][backend] = entry
     record["backends"] = dict(sorted(record["backends"].items()))
     RECORDS.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(record, indent=1)
-    # short lists of numbers (grids, blocks) on one line
-    text = re.sub(r"\[\s+(-?\d+),\s+(-?\d+),\s+(-?\d+)\s+\]", r"[\1, \2, \3]", text)
-    path(op).write_text(text + "\n")
+    path(op).write_text(_dump(record) + "\n")
+
+
+def _flat(x) -> bool:
+    """Written on one line: a scalar, a list of scalars, or a dict of those
+    that isn't all lists (a kernel's row is one line; ``reasons`` isn't)."""
+    if isinstance(x, list):
+        return all(not isinstance(v, (list, dict)) for v in x)
+    if isinstance(x, dict):
+        return all(_flat(v) and not isinstance(v, dict) for v in x.values()) and not (
+            x and all(isinstance(v, list) for v in x.values())
+        )
+    return True
+
+
+def _dump(x, depth: int = 0) -> str:
+    """JSON with one line per kernel row, so a re-record's diff shows the
+    checks that changed."""
+    if _flat(x):
+        return json.dumps(x)
+    pad = " " * (depth + 1)
+    if isinstance(x, dict):
+        *head, last = x
+        if (
+            all(_flat(x[k]) for k in head)
+            and isinstance(x[last], list)
+            and not _flat(x[last])
+        ):
+            # a check: its fields on one line, then its kernels' rows
+            fields = [f"{json.dumps(k)}: {json.dumps(x[k])}" for k in head]
+            fields.append(f"{json.dumps(last)}: {_dump(x[last], depth)}")
+            return "{" + ", ".join(fields) + "}"
+        items = [f"{pad}{json.dumps(k)}: {_dump(v, depth + 1)}" for k, v in x.items()]
+        return "{\n" + ",\n".join(items) + "\n" + " " * depth + "}"
+    items = [pad + _dump(v, depth + 1) for v in x]
+    return "[\n" + ",\n".join(items) + "\n" + " " * depth + "]"
 
 
 def stale(op: str, backend: str) -> str | None:
@@ -150,10 +182,10 @@ def stale(op: str, backend: str) -> str | None:
         return "no ptxv record"
     digest, paths = fingerprint(op, backend)
     if entry.get("fingerprint") != digest:
-        changed = sorted(set(paths) ^ set(entry.get("sources", []))) or paths
-        return (
-            "kernel sources changed since the ptxv run (" + ", ".join(changed[:3]) + ")"
-        )
+        moved = sorted(set(paths) ^ set(entry.get("sources", [])))
+        what = "added or removed" if moved else "changed"
+        files = ", ".join((moved or paths)[:3])
+        return f"kernel sources {what} since the ptxv run ({files})"
     return None
 
 
