@@ -27,9 +27,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from e2e_cases import BY_ID  # noqa: E402
+from e2e_host import WARMUP_STEPS as WARMUP  # noqa: E402
 from e2e_kernels import _OPS, NO_KERNEL  # noqa: E402
-
-WARMUP = 3
 
 
 def _load(d: Path) -> dict | None:

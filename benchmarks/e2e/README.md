@@ -61,6 +61,11 @@ their own `OUT`; `collect.py` merges the directories. A repeat pass
 deterministic runs) gives each timing run another sample; `collect.py` takes
 the fastest repeat of each, and the bitwise pairs from one directory.
 
+Host-bound cases (accelerator graphs off) time how fast the main thread runs,
+so each run pins its threads to its GPU's NUMA node, and a machine-wide lock
+keeps timed steps from overlapping another run's startup and warm-up
+(`e2e_host.py`; `E2E_PIN=0`, `E2E_GATE=0` turn them off).
+
 A step that shares its GPU with another job's process (nvidia-smi, at the step's
 start and end) is left out of the step time while three timed steps remain;
 otherwise the timing is marked `shared_gpu`, and `run.py` sets the run aside

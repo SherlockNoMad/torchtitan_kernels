@@ -24,6 +24,7 @@ from typing import Any
 
 import torch
 
+from e2e_host import WARMUP_STEPS
 from torchtitan.distributed import kernel_override as _ko
 from torchtitan.trainer import Trainer
 
@@ -123,6 +124,10 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
         self._e2e_last = last
 
     def train_step(self: Trainer, data_iterator: Any) -> None:
+        gate = type(self)._e2e_gate
+        if gate is not None and len(self._e2e["steps"]) == WARMUP_STEPS:
+            # warm-up over: let other runs start up between timing phases
+            gate.release() if self.config.debug.deterministic else gate.timed()
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
         calls_before = collections.Counter(self._e2e_table.calls)
@@ -200,8 +205,11 @@ def configure_e2e(
     deterministic: bool,
     meta: dict[str, Any],
     max_num_documents: int | None = None,
+    gate: Any = None,
 ) -> Trainer.Config:
-    """Run ``config`` eagerly for ``steps`` steps with ``kernels`` active."""
+    """Run ``config`` eagerly for ``steps`` steps with ``kernels`` active.
+    ``gate`` (e2e_host.StartupGate, held exclusively since the process started)
+    turns shared for the timed steps after the warm-up."""
     owner = type(config)._owner
     assert owner is not None and issubclass(owner, Trainer), owner
     trainer_cls = _e2e_trainer(owner)
@@ -261,4 +269,5 @@ def configure_e2e(
     except ImportError:
         pass
     trainer_cls._e2e_meta = meta
+    trainer_cls._e2e_gate = gate
     return config

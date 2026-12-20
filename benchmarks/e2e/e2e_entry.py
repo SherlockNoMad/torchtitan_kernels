@@ -15,6 +15,7 @@ import json
 import os
 
 from e2e_cases import BY_ID
+from e2e_host import pin_to_gpu_numa_node, StartupGate
 from e2e_kernels import declare_all, kernels_for
 from e2e_trainer import configure_e2e
 
@@ -46,12 +47,16 @@ def _fill_fake_pp_receives() -> None:
 
 def e2e():
     case = BY_ID[os.environ["E2E_CASE"]]
+    pinned = pin_to_gpu_numa_node()
+    gate = StartupGate()
+    gate.startup()  # held through the warm-up steps (e2e_trainer)
     if case.fake_pp_rank is not None:
         _fill_fake_pp_receives()
     import_errors = declare_all()
     config = importlib.import_module(f"e2e_recipes.{case.id}").build()
     meta = json.loads(os.environ.get("E2E_META", "{}"))
     meta["declare_import_errors"] = import_errors
+    meta["cpu_pinning"] = pinned
     return configure_e2e(
         config,
         os.environ["E2E_OUT"],
@@ -61,4 +66,5 @@ def e2e():
         deterministic=os.environ["E2E_DETERMINISTIC"] == "1",
         meta=meta,
         max_num_documents=int(os.environ["E2E_MAX_DOCS"]) if os.environ.get("E2E_MAX_DOCS") else None,
+        gate=gate,
     )
