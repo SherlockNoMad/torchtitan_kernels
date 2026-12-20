@@ -37,7 +37,8 @@ def _backward(
     grad_BLC = tangents[0]
     if grad_BLC.stride(2) != 1:
         grad_BLC = grad_BLC.contiguous()
-    return [kernels.backward(grad_BLC, primals[1])]
+    (mlp_BLF,) = primals
+    return [kernels.backward(grad_BLC, mlp_BLF)]
 
 
 def _backward_fake(
@@ -45,7 +46,7 @@ def _backward_fake(
     results: list[torch.Tensor],
     tangents: list[torch.Tensor],
 ) -> list[torch.Tensor]:
-    mlp_BLF = primals[1]
+    (mlp_BLF,) = primals
     return [mlp_BLF.new_empty(mlp_BLF.shape)]
 
 
@@ -58,6 +59,9 @@ _OP = TritonOp(
     num_outputs=1,
     # attn_BLD's gradient is the output gradient's first D columns.
     grads=(("tangent", 0, 2, 0), 0),
+    # mlp_BLF only: not attn_BLD or the output.
+    saved_primals=(1,),
+    saved_results=(),
 )
 
 
