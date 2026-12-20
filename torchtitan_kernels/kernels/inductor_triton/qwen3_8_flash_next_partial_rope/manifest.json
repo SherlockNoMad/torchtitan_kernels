@@ -16,9 +16,18 @@
     "torch": "2.17.0.dev20261215+cu132"
   },
   "specializations": {
+    "bf16_text_h16_kv2": {
+      "file": "generated/bf16_text_h16_kv2.py",
+      "sha256": "7bf3a8e01fbb97e22f85afe33440f37b0cf8524beed47ada373bd0d2b2615136"
+    },
+    "bf16_text_h24_kv2": {
+      "file": "generated/bf16_text_h24_kv2.py",
+      "sha256": "e4c7e77de0753cd58c2b8c227c6e73e0255a2c3c40ee6097e80320d01a23e546"
+    },
     "bf16_text": {
       "file": "generated/bf16_text.py",
-      "sha256": "b7369fd26dfdb89a236f5f967424571e0c8090c9e9e31d45d0d8105a83ef35ec"
+      "sha256": "8e6f77c9028b1a75fc918c04684b79ac7cb067086db45611040766a7047022c4",
+      "compile_case_sha256": "12b1ebffaff7d52d4676434351b7f702fe261da75454c50c3f300f1703941eff"
     },
     "bf16_multimodal": {
       "file": "generated/bf16_multimodal.py",

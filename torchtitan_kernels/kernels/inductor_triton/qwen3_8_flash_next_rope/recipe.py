@@ -82,12 +82,20 @@ def _case(
 # and 256k tokens, so text positions (the models' training data) get both:
 # compiled at 64k tokens for 32k tokens or more (SPECIALIZATION_MIN_SIZES,
 # listed first), and at 4k tokens (_few_tokens) below.
+# The indexer query (4 heads) is small enough that below 8k tokens a forward
+# that saves only the inputs wins too: one kernel instead of two, and a
+# backward as fast (4k tokens: forward 11.0 -> 8.7 us, backward 8.9 -> 8.7
+# us); at 8k its backward would take 2 us more. So its _few_tokens starts at
+# 8k tokens, compiled there with a cache longer than the gathered rows so the
+# partitioner still saves them, and _fewest_tokens, compiled at 4k tokens with
+# a cache shorter than them, takes the rest.
 _LAYOUTS = {
     "attention": (16, 2, 256),
     "indexer_query": (4, 0, 128),
     "indexer_key": (1, 0, 128),
 }
 _MANY_TOKENS = 2**15
+_INDEXER_QUERY_FEW_TOKENS = 2**13
 
 
 def _specializations() -> dict[str, dict]:
@@ -97,14 +105,23 @@ def _specializations() -> dict[str, dict]:
         for positions in POSITIONS:
             name = f"bf16_{layout}_{positions}"
             specs[name] = _case(2**16, n, k, w, positions)
-            if positions == "text":
+            if positions == "text" and layout == "indexer_query":
+                t = _INDEXER_QUERY_FEW_TOKENS
+                specs[f"{name}_few_tokens"] = _case(
+                    t, n, k, w, positions, context_length=t
+                )
+                specs[f"{name}_fewest_tokens"] = _case(
+                    4096, n, k, w, positions, context_length=1024
+                )
+            elif positions == "text":
                 specs[f"{name}_few_tokens"] = _case(4096, n, k, w, positions)
     return specs
 
 
 SPECIALIZATIONS = _specializations()
 SPECIALIZATION_MIN_SIZES = {
-    f"bf16_{layout}_text": {(0, 0): _MANY_TOKENS} for layout in _LAYOUTS
+    **{f"bf16_{layout}_text": {(0, 0): _MANY_TOKENS} for layout in _LAYOUTS},
+    "bf16_indexer_query_text_few_tokens": {(0, 0): _INDEXER_QUERY_FEW_TOKENS},
 }
 
 

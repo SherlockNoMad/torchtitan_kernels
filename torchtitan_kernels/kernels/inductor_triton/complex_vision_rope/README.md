@@ -71,11 +71,13 @@ backward 2.36x native (at least 1.57x) and 0.44x `torch.compile` (at most
 its complex ops as ATen calls. The forward moves 49% of the DRAM roofline at
 256k patches. Host time per forward call is about 56 us.
 
-TODO: torchtitan's own compiled rotation (`ComplexRoPE.apply_rotary_emb`
-under `torch.compile`, `_RotatePairs`: each bf16 pair read and written as one
+torchtitan's own compiled rotation (`ComplexRoPE.apply_rotary_emb` under
+`torch.compile`, `_RotatePairs`: each bf16 pair read and written as one
 int32) takes 0.41x to 0.73x these kernels' time (geomean 0.57x, forward and
 backward, at 16 heads of 96 and of 72, 12 of 128, 8 and 4 of 96, 4k to 256k
 patches; 470 / 468 us at 256k patches, 16 heads of 96), but is up to 1 bf16
 ulp from eager (SherlockNoMad/torchtitan#39). These kernels load each element
-of a pair separately; a hand-written kernel that loads and stores whole
-pairs, with eager's FMAs, may reach that speed bitwise.
+of a pair separately. The `triton` backend
+([`kernels/triton/complex_vision_rope`](../../triton/complex_vision_rope/README.md))
+loads and stores whole pairs with eager's FMAs: bitwise, faster than these
+kernels at every model's dims, and the interface's default.
