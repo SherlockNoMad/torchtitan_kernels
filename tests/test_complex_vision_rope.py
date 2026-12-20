@@ -1,0 +1,122 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Tests for ``torchtitan_kernels.interfaces.complex_vision_rope``."""
+
+import inspect
+import unittest
+
+import torch
+
+from contract import forward_backward, HAS_TORCHTITAN, OpContract
+from torchtitan_kernels.interfaces import complex_vision_rope as op
+
+# (num_tokens, num_heads, head_dim, pair layout): every model's dims at a few
+# patch counts, in its pair layout, then dims no model uses.
+CASES = list(
+    dict.fromkeys(
+        (t, dims["H"], dims["D"], layout)
+        for model, dims in op.MODEL_DIMS.items()
+        for layout in ["interleaved" if model.startswith("Kimi") else "concatenated"]
+        for t in (256, 129, 2)
+    )
+) + [(7, 3, 4, "interleaved"), (33, 5, 40, "concatenated")]
+
+# Each image is a raster of patches this many rows and columns large; a
+# packed microbatch is a run of them, so (row, column) restarts at (0, 0).
+_IMAGE_ROWS, _IMAGE_COLUMNS = 23, 37
+_THETA = 10000.0
+
+
+def _rope_cache(num_tokens: int, head_dim: int, pair_layout: str) -> torch.Tensor:
+    """``rope_cache`` as ``ComplexVisionRoPE`` gathers it, complex64
+    ``[T, 1, D / 2]``: each token's column and row rotations, from the
+    ``(row, column)`` positions of packed images' patches."""
+    # ComplexVisionRoPE._precompute_cache, over the positions an image spans.
+    inv_freq = 1.0 / (
+        _THETA ** (torch.arange(0, head_dim, 4, dtype=torch.float32) / head_dim)
+    )
+    positions_P = torch.arange(max(_IMAGE_ROWS, _IMAGE_COLUMNS), dtype=torch.float32)
+    angles = torch.outer(positions_P, inv_freq)
+    table = torch.polar(torch.ones_like(angles), angles).cuda()
+    # ComplexVisionRoPE._reshape_cache.
+    patch_T = torch.arange(num_tokens, device="cuda") % (_IMAGE_ROWS * _IMAGE_COLUMNS)
+    positions_T2 = torch.stack(
+        [patch_T // _IMAGE_COLUMNS, patch_T % _IMAGE_COLUMNS], dim=-1
+    )
+    row, col = torch.view_as_real(table)[positions_T2].unbind(1)
+    if pair_layout == "interleaved":
+        rotation = torch.stack((col, row), dim=-2).flatten(-3, -2)
+    else:
+        rotation = torch.cat((col, row), dim=-2)
+    return torch.view_as_complex(rotation).unsqueeze(1)
+
+
+def _with_signed_zeros(x):
+    # Exact zeros of both signs, whose products with s = 0 (position 0) and c
+    # keep or lose their sign by the rounding order.
+    x.view(-1)[::7] = 0.0
+    x.view(-1)[3::7] = -0.0
+    return x
+
+
+class TestComplexVisionRoPE(OpContract, unittest.TestCase):
+    OP = staticmethod(op.complex_vision_rope)
+    NATIVE = staticmethod(op.native_complex_vision_rope)
+    BACKEND = op.Backend
+    get_numerics = staticmethod(op.get_numerics)
+    CASES = CASES
+
+    def model_case(self, model, dims, num_tokens):
+        layout = "interleaved" if model.startswith("Kimi") else "concatenated"
+        return (num_tokens, dims["H"], dims["D"], layout)
+
+    def make_inputs(self, case, seed=0, *, with_key=True):
+        num_tokens, num_heads, head_dim, pair_layout = case
+        torch.manual_seed(seed)
+        kw = dict(device="cuda", dtype=torch.bfloat16)
+        shape = (num_tokens, num_heads, head_dim)
+        # Contiguous: the q and k projections' outputs split into heads.
+        query, key, tangent_q, tangent_k = (
+            _with_signed_zeros(torch.randn(shape, **kw)) for _ in range(4)
+        )
+        rope_cache = _rope_cache(num_tokens, head_dim, pair_layout)
+        if not with_key:
+            return [query.requires_grad_(True), None, rope_cache], [tangent_q]
+        primals = [query.requires_grad_(True), key.requires_grad_(True), rope_cache]
+        return primals, [tangent_q, tangent_k]
+
+    def torchtitan_reference(self):
+        # SherlockNoMad/torchtitan#39 declares this the kernel override point;
+        # torchtitan's kernel-override branch has the same function,
+        # undecorated.
+        try:
+            from torchtitan.models.common.rope import ComplexVisionRoPE
+        except ImportError:
+            return None
+        return inspect.unwrap(ComplexVisionRoPE.apply_rotary_emb)
+
+    @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
+    def test_native_matches_torchtitan_query_only_and_inverse(self):
+        # The contract's other inputs, which no caller passes: no key, and
+        # the inverse rotation.
+        reference = self.torchtitan_reference()
+        if reference is None:
+            self.skipTest("no torchtitan reference")
+        for case in [(129, 16, 96, "concatenated"), (129, 12, 128, "interleaved")]:
+            for with_key, inverse in [(False, False), (False, True), (True, True)]:
+                with self.subTest(case=case, with_key=with_key, inverse=inverse):
+                    primals, tangents = self.make_inputs(case, with_key=with_key)
+                    self.assert_bitwise(
+                        forward_backward(
+                            self.NATIVE, primals, tangents, inverse=inverse
+                        ),
+                        forward_backward(reference, primals, tangents, inverse=inverse),
+                    )
+
+
+if __name__ == "__main__":
+    unittest.main()
