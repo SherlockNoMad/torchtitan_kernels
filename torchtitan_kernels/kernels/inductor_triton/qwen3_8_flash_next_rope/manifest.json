@@ -34,7 +34,13 @@
     },
     "bf16_indexer_query_text_few_tokens": {
       "file": "generated/bf16_indexer_query_text_few_tokens.py",
-      "sha256": "cb9f8b26baff461a537a52a2df6da46f6349c2217adb2bb8dc6fe5886649bd31"
+      "sha256": "12a36281dd6248bf6dc831c37e32873257e9fc4c321141eb1957099404da26e4",
+      "compile_case_sha256": "0b514231aac910c9add63deb5d4cdffb60f336ed716096200fe662425f30fa80"
+    },
+    "bf16_indexer_query_text_fewest_tokens": {
+      "file": "generated/bf16_indexer_query_text_fewest_tokens.py",
+      "sha256": "9db5640db7c437a81a669b5ef523bfad5b8e146e76fe71b9a4a435984abdc98f",
+      "compile_case_sha256": "5b925b4fffb5c860ea325975b74a3a1441812806cf6687cd3a5cdc6a736f64a6"
     },
     "bf16_indexer_query_multimodal": {
       "file": "generated/bf16_indexer_query_multimodal.py",

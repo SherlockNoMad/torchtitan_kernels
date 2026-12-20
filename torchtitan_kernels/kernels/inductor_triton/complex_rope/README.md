@@ -17,9 +17,12 @@ take a gradient: `positions_T` is int64, and the cache is a buffer.
 
 ## Specializations
 
-Each is compiled with every dim symbolic and int64 indexing
-(`avoid_32bit_indexing_guards`), so it runs any token count, head count,
-rotary width R, row width and cache length, past 2^31 elements included.
+Each is compiled with int64 indexing (`avoid_32bit_indexing_guards`), so it
+runs any token count, past 2^31 elements included, and with every dim
+symbolic, so it runs any head count, rotary width R, row width and cache
+length, except `bf16_query_rows_one_head_r64`, which has R = 64 constant
+(DeepSeek-V4's compressor: with R symbolic, its forward took 1.16x
+`torch.compile`'s time at 64k tokens).
 There is one per call-site layout:
 
 | Name | `query_TNR` | `key_TKR` | `inverse` | Used by |
@@ -29,7 +32,8 @@ There is one per call-site layout:
 | `bf16_rows` | last R columns of wider rows | last R columns of the shared key's row, K = 1 | False | MLA (DeepSeek-V3, Kimi K2.7), DeepSeek-V4 attention |
 | `bf16_query_rows` | last R columns of wider rows | None | False | DeepSeek-V4 indexer |
 | `bf16_query_rows_inverse` | last R columns of wider rows | None | True | DeepSeek-V4 attention output |
-| `bf16_query_rows_one_head` | last R columns of wider rows, N = 1 | None | False | DeepSeek-V4 compressor |
+| `bf16_query_rows_one_head_r64` | last R = 64 columns of wider rows, N = 1 | None | False | DeepSeek-V4 compressor |
+| `bf16_query_rows_one_head` | last R columns of wider rows, N = 1 | None | False | other rotary widths |
 
 `positions_T` is `[T]` int64 and the cache `[P, R / 2]` complex64, both
 contiguous. Other dtypes or layouts, calls without `positions_T`, a cache that
