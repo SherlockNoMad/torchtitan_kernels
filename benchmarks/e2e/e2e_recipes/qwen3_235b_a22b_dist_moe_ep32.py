@@ -22,9 +22,8 @@ def build():
     # No verified 235B-A22B recipe exists. Start from the qwen3 MoE recipe
     # (30B-A3B: FSDP over all ranks, full remat, varlen attention, seq 40960,
     # 2 x seq tokens per DP rank, bf16) at 235B, with the routed experts on
-    # BF16 Dist-MoE (DistMoeTransform) and a larger EP than the existing
-    # qwen3_235b_a22b capture (FSDP 64 x EP 8, all-to-all dispatcher):
-    # world 64 = dp_shard 64, EP 32 (4 experts per rank).
+    # BF16 Dist-MoE (DistMoeTransform): world 64 = dp_shard 64, EP 32 (4
+    # experts per rank).
     config = qwen3_30b_a3b()
     config.parallelism.data_parallel_shard_degree = 64
     config.parallelism.expert_parallel_degree = _EP

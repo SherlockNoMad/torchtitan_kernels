@@ -15,7 +15,7 @@ def build():
     torch.cuda.memory._set_allocator_settings("expandable_segments:True")
     FlexInnerAttention.inductor_configs["max_autotune"] = False
     FlexInnerAttention.inductor_configs["coordinate_descent_tuning"] = False
-    # Variant of qwen3_6_35b_a3b (same layout FSDP4 x TP2 x EP8, flex,
+    # The qwen36_35b_a3b recipe's layout (FSDP4 x TP2 x EP8, flex,
     # text-only, full remat) with the Dist-MoE routed-expert backend
     # (DistMoeTransform, as the Flash-Next/Qwen4 production recipes) instead
     # of the all-to-all dispatcher.
@@ -34,7 +34,7 @@ def build():
         dataset=ConcatThenSplitPackingConfig(dataset=DATASETS["c4"]),
     )
     config.hf_assets_path = "./tests/assets/tokenizer"
-    # Half of the other qwen3_6_35b_a3b captures' 1 x seq tokens: at 262144
+    # Half of the qwen36_35b_a3b recipe's 1 x seq tokens: at 262144
     # tokens Dist-MoE's mandatory saved-input buffer alone is 124 GiB (two
     # attempts OOMed next to other processes on the shared GPUs). Per-token
     # glue scales linearly, so gains in % of the step stay comparable.

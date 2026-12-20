@@ -13,7 +13,7 @@ def build():
     # Shared GPU: expandable segments avoid allocator fragmentation.
     torch.cuda.memory._set_allocator_settings("expandable_segments:True")
     # Flex max_autotune + coordinate-descent search at 262144 tokens runs for
-    # over an hour (see qwen3_5_397b_a17b); disable only the search.
+    # over an hour; disable only the search.
     FlexInnerAttention.inductor_configs["max_autotune"] = False
     FlexInnerAttention.inductor_configs["coordinate_descent_tuning"] = False
     # Test recipe at size, multimodal as shipped: Qwen3.6-27B dense decoder +
