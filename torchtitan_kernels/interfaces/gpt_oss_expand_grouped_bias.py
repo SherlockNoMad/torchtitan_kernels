@@ -30,6 +30,15 @@ Backends:
       expert's rows one at a time in row order, rounding after each add;
       otherwise it adds with atomics in no fixed order, so native is not
       deterministic.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/gpt_oss_expand_grouped_bias``). The backward adds
+      each expert's rows in row order, rounding after each add, as native
+      does under deterministic algorithms: deterministic in every mode, and
+      bitwise with native under deterministic algorithms (without them,
+      native's atomics have no fixed order, and row order is one of the
+      orders they can take). Checked on GB300 (sm_103) with torch
+      2.17.0.dev20261215+cu132 and Triton 3.9.0. Inputs the kernels don't
+      take (see ``kernels.covers``) raise ``ValueError``. Default.
 """
 
 import enum
@@ -37,6 +46,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.gpt_oss_expand_grouped_bias import (
+    gpt_oss_expand_grouped_bias as _triton_gpt_oss_expand_grouped_bias,
+)
 
 # Fixed dims per model flavor and projection: E local experts, O bias
 # features, K experts per token. TP doesn't shard the experts; EP shards E
@@ -55,15 +67,20 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     # The backward's atomics add in no fixed order, except under deterministic
     # algorithms. Rows are the tokens: each output row is a copy.
     Backend.NATIVE.value: Numerics(
         is_deterministic=False, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Bitwise with native under deterministic algorithms, on the target above.
+    Backend.TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
 
@@ -104,7 +121,7 @@ def gpt_oss_expand_grouped_bias(
         offsets_E: Each expert's exclusive cumulative row end, ``[E]`` int32,
             non-decreasing (an expert may own no rows).
         output_rows: R, the number of routed rows, ``>= offsets_E[E - 1]``.
-        backend: ``"native"``.
+        backend: ``"triton"`` or ``"native"``.
 
     Returns:
         ``[R, O]`` in ``bias_EO``'s dtype, forward and backward (the gradient
@@ -116,4 +133,7 @@ def gpt_oss_expand_grouped_bias(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_gpt_oss_expand_grouped_bias(bias_EO, offsets_E, output_rows)
+    if backend == Backend.NATIVE.value:
+        return native_gpt_oss_expand_grouped_bias(bias_EO, offsets_E, output_rows)
+    _NUMERICS[backend].check()
+    return _triton_gpt_oss_expand_grouped_bias(bias_EO, offsets_E, output_rows)
