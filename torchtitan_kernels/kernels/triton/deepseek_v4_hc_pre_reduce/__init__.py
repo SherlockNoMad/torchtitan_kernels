@@ -12,9 +12,7 @@ See README.md for the kernels, their numerics and the target they hold on.
 import torch
 
 from torchtitan_kernels.kernels.triton.deepseek_v4_hc_pre_reduce import kernels
-from torchtitan_kernels.kernels.triton.deepseek_v4_hc_pre_reduce.kernels import (
-    covers,
-)
+from torchtitan_kernels.kernels.triton.deepseek_v4_hc_pre_reduce.kernels import covers
 from torchtitan_kernels.kernels.triton.runtime import TritonOp
 
 
@@ -56,6 +54,8 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(0, 1),
+    # The backward reads x and pre, not the output.
+    saved_results=(),
 )
 
 

@@ -50,6 +50,8 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(0, 1, None),
+    # The backward reads every input, not the output.
+    saved_results=(),
 )
 
 

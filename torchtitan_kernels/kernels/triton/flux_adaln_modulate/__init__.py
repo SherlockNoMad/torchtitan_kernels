@@ -34,8 +34,8 @@ def _backward(
     tangents: list[torch.Tensor],
 ) -> list[torch.Tensor]:
     """The gradients of ``x_BLD``, ``scale_B1D`` and ``shift_B1D``."""
-    x_BLD, scale_B1D, _ = primals
-    _, mean, rstd = results
+    x_BLD, scale_B1D = primals
+    mean, rstd = results
     return list(
         kernels.backward(tangents[0].contiguous(), x_BLD, scale_B1D, mean, rstd)
     )
@@ -63,6 +63,9 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(0, 1, 2),
+    # x, the scale and each row's mean and rstd, not the shift or the output.
+    saved_primals=(0, 1),
+    saved_results=(1, 2),
 )
 
 

@@ -34,7 +34,7 @@ def _backward(
 ) -> list[torch.Tensor]:
     """``q_THD``'s gradient."""
     (q_THD,) = primals
-    r_TH = results[1]
+    (r_TH,) = results
     (grad_THD,) = tangents
     if not grad_THD.is_contiguous():
         # Native's product g * q takes a layout from g's strides, which can
@@ -65,6 +65,8 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(0,),
+    # q and r_TH, not the output.
+    saved_results=(1,),
 )
 
 

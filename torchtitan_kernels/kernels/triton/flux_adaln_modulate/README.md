@@ -14,7 +14,7 @@ reduction, as its sum over dim 0 of an `[L, B * D]`. Three kernels:
 - Forward: one row per program. ATen's Welford mean and variance in its
   order (`kernels/triton/layernorm_order.py`), then the output, rounded as
   native's ops are. Writes each row's mean and rstd, which the custom op
-  saves with the inputs.
+  saves with `x` and the scale.
 - Input gradient: two rows per program, ATen's two row sums
   (`layernorm_order`), then `dx`.
 - Modulation gradients: per image and 256 columns, the rows in ATen's column
