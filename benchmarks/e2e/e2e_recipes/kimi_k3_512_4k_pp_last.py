@@ -34,29 +34,3 @@ def build():
         dataset=source if seq_len == 4096 else FixedLengthDocumentsConfig(dataset=source)
     )
     return config
-
-
-# Fake PP: a receive buffer is torch.empty_strided and the fake recv never writes
-# it, so the stage sees stale allocator memory as its input activations (later
-# stages) or output gradients (earlier stages), which can make the loss / grad
-# norm non-finite. Fill each receive buffer with N(0, 0.02) (integer buffers
-# with zeros) outside the capture's dispatch mode: the fill stands in for the
-# recv's write, so it is not a graph node; its kernel counts in outside_graph_ms.
-import torch  # noqa: E402
-from torch.distributed.pipelining import _recv_buffers  # noqa: E402
-from torch.utils._python_dispatch import _disable_current_modes  # noqa: E402
-
-_make_recv_buffer = _recv_buffers._make_tensor_from_meta
-
-
-def _make_filled_recv_buffer(meta, device):
-    buffer = _make_recv_buffer(meta, device)
-    with _disable_current_modes(), torch.no_grad():
-        if buffer.is_floating_point():
-            buffer.normal_(0.0, 0.02)
-        else:
-            buffer.zero_()
-    return buffer
-
-
-_recv_buffers._make_tensor_from_meta = _make_filled_recv_buffer

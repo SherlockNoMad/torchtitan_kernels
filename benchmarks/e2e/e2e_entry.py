@@ -19,8 +19,35 @@ from e2e_kernels import declare_all, kernels_for
 from e2e_trainer import configure_e2e
 
 
+def _fill_fake_pp_receives() -> None:
+    """Under the fake process group a pipeline receive never writes its buffer
+    (``torch.empty_strided``), so a later stage would read stale memory as its
+    input activations and can produce a non-finite loss. Fill each receive
+    buffer as the receive would: N(0, 0.02) for floats, zeros otherwise. The
+    fill draws from the seeded generator in the same order in every run of a
+    case, so native and kernel runs see the same inputs."""
+    import torch
+    from torch.distributed.pipelining import _recv_buffers
+    from torch.utils._python_dispatch import _disable_current_modes
+
+    make = _recv_buffers._make_tensor_from_meta
+
+    def make_filled(meta, device):
+        buffer = make(meta, device)
+        with _disable_current_modes(), torch.no_grad():
+            if buffer.is_floating_point():
+                buffer.normal_(0.0, 0.02)
+            else:
+                buffer.zero_()
+        return buffer
+
+    _recv_buffers._make_tensor_from_meta = make_filled
+
+
 def e2e():
     case = BY_ID[os.environ["E2E_CASE"]]
+    if case.fake_pp_rank is not None:
+        _fill_fake_pp_receives()
     import_errors = declare_all()
     config = importlib.import_module(f"e2e_recipes.{case.id}").build()
     meta = json.loads(os.environ.get("E2E_META", "{}"))
