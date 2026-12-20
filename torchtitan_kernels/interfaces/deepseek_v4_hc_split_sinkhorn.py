@@ -49,6 +49,10 @@ from torchtitan_kernels.kernels.triton.deepseek_v4_hc_split_sinkhorn import (
     deepseek_v4_hc_split_sinkhorn as _triton_deepseek_v4_hc_split_sinkhorn,
 )
 
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#8,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
 # Fixed dims per model flavor (the mixing is replicated across TP ranks).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "DeepSeek-V4 deepseek_v4_flash": {"M": 4},

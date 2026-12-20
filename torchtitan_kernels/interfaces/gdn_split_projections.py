@@ -41,6 +41,8 @@ from torchtitan_kernels.kernels.inductor_triton.gdn_split_projections import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Qwen3.8-Flash-Next 125B-A6B-text": {"G": 16, "H": 48, "K": 128, "V": 128},

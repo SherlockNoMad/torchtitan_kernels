@@ -7,6 +7,7 @@
 """benchmarks/dashboard: model families of MODEL_DIMS keys, and rendering
 bench.py's JSON. CPU only; nothing is benchmarked."""
 
+import ast
 import json
 import sys
 import unittest
@@ -95,6 +96,20 @@ class TestModels(unittest.TestCase):
             self.assertIn("native", info["numerics"], op)
             for backend, claims in info["numerics"].items():
                 self.assertEqual(set(claims), set(meta.NUMERICS), f"{op} {backend}")
+
+    def test_in_upstream_torchtitan(self):
+        # The interface's IN_UPSTREAM_TORCHTITAN, a bool literal; None for an
+        # interface that doesn't set it (the dashboard shows no tag then).
+        for src, want in (
+            ("IN_UPSTREAM_TORCHTITAN = True", True),
+            ("IN_UPSTREAM_TORCHTITAN: bool = False", False),
+            ("IN_UPSTREAM_TORCHTITAN = 1", None),
+            ("OTHER = True", None),
+        ):
+            got = meta._module_bool(ast.parse(src), "IN_UPSTREAM_TORCHTITAN")
+            self.assertIs(got, want, src)
+        for op, info in meta.interface_ops().items():
+            self.assertIn(info["in_upstream"], (True, False, None), op)
 
 
 class TestRenderBenchJson(unittest.TestCase):

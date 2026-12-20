@@ -40,6 +40,8 @@ from torchtitan_kernels.kernels.inductor_triton.fp32_to_bf16_split import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, including observed TP cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Muse Spark 816B-A42B LM head": {"O": 202048, "P": 2},
