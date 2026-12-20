@@ -32,6 +32,7 @@ asked for.
 | Op | Replaces (`@kernel_override` name) | Backends (default first) |
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/attn_output_gate.py) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
+| [`moe_router_topk`](torchtitan_kernels/interfaces/moe_router_topk.py) | `moe_router_topk` (`_topk_experts`) | `triton`, `native` |
 | [`moe_permute_and_pad`](torchtitan_kernels/interfaces/moe_permute_and_pad.py) | `moe_permute_and_pad` (`_permute_and_pad`) | `triton`, `native` |
 | [`moe_unpermute_and_unpad`](torchtitan_kernels/interfaces/moe_unpermute_and_unpad.py) | `moe_unpermute_and_unpad` (`_unpermute_and_unpad`) | `triton`, `native` |
 | [`flux_apply_rope`](torchtitan_kernels/interfaces/flux_apply_rope.py) | `flux_apply_rope` (Flux's `apply_rope`, SherlockNoMad/torchtitan#25) | `triton`, `inductor_triton`, `native` |
