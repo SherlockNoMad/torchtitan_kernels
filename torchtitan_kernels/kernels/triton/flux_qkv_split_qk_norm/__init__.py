@@ -88,6 +88,9 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=3,
     grads=(0, 1, 2),
+    # The backward reads every input (it recomputes the norms), not q, k
+    # or v.
+    saved_results=(),
 )
 
 
