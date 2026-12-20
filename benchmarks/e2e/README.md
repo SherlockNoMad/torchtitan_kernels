@@ -56,4 +56,12 @@ python benchmarks/dashboard/render.py RUN.json --e2e e2e.json -o dashboard.html
 
 `run.py` resumes: a run whose `OUT/<case>/<run>/e2e.json` finished without an
 error is not repeated. Several machines can each run a subset of `--cases` into
-their own `OUT`; `collect.py` merges the directories.
+their own `OUT`; `collect.py` merges the directories. A repeat pass
+(`run.py OUT2 --timing-only`: native, all and the one-override runs, no
+deterministic runs) gives each timing run another sample; `collect.py` takes
+the fastest repeat of each, and the bitwise pairs from one directory.
+
+A step that shares its GPU with another job's process (nvidia-smi, at the step's
+start and end) is left out of the step time while three timed steps remain;
+otherwise the timing is marked `shared_gpu`, and `run.py` sets the run aside
+(`<run>.shared<k>`) and runs it again, up to `E2E_SHARED_RETRIES` (2) times.

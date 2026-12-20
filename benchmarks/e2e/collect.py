@@ -9,7 +9,9 @@
     python benchmarks/e2e/collect.py e2e.json OUT [OUT ...]
 
 Step time: the median over the timed steps after the first three (warm-up and
-accelerator-graph capture). Memory: the peak over all steps. Bitwise: the
+accelerator-graph capture), leaving out steps that shared the GPU with another
+job; with several OUT dirs holding the same run (repeat passes), the fastest
+repeat. Memory: the peak over all steps. Bitwise: the
 deterministic native and all-kernels runs give the same loss and grad norm,
 bit for bit, at every step. Attribution: native step time minus the step time
 with that one override, over native.
@@ -52,6 +54,7 @@ def _timing(res: dict | None) -> dict:
         "step_ms": statistics.median(timed) if timed else None,
         "step_ms_min": min(timed) if timed else None,
         "step_ms_max": max(timed) if timed else None,
+        "repeats": res.get("repeats", 1),
         "shared_steps": len(after_warmup) - len(clean),
         "shared_gpu": shared_gpu,
         "timed_steps": len(timed),
@@ -172,9 +175,37 @@ def _verdict(det: dict, default: dict, unreliable: str | None = None) -> dict:
     return out
 
 
-def summarize(case_dir: Path) -> dict:
-    case = BY_ID[case_dir.name]
-    native, kern = _load(case_dir / "native"), _load(case_dir / "all")
+def _fastest(dirs: list[Path], name: str) -> dict | None:
+    """Of a timing run's repeats (one per root), the completed one with the
+    lowest median step, unshared GPUs first; it records how many there were."""
+    runs = [r for r in (_load(d / name) for d in dirs) if r is not None]
+    if not runs:
+        return None
+    def key(r):
+        t = _timing(r)
+        return (r.get("error") is not None, bool(t.get("shared_gpu")), t.get("step_ms") or float("inf"))
+    return dict(min(runs, key=key), repeats=sum(r.get("error") is None for r in runs))
+
+
+def _pair(dirs: list[Path], a: str, b: str) -> tuple[dict | None, dict | None]:
+    """Two runs to compare bit for bit, from one root: the first root where both
+    completed, else the one where they got furthest."""
+    pairs = [(_load(d / a), _load(d / b)) for d in dirs]
+    pairs = [p for p in pairs if p[0] is not None or p[1] is not None] or [(None, None)]
+    done = lambda r: r is not None and r.get("error") is None
+    for p in pairs:
+        if done(p[0]) and done(p[1]):
+            return p
+    return max(pairs, key=lambda p: sum(len((r or {}).get("steps", [])) for r in p))
+
+
+def summarize(case_dirs: list[Path]) -> dict:
+    """One case from its directories under one or more roots: a timing run is
+    the fastest of its repeats, a bitwise pair comes from one root."""
+    case = BY_ID[case_dirs[0].name]
+    native, kern = _fastest(case_dirs, "native"), _fastest(case_dirs, "all")
+    det_n, det_k = _pair(case_dirs, "native-det", "all-det")
+    def_n, def_k = _pair(case_dirs, "native", "all")
     first = native or kern or {}
     calls: dict[str, int] | None = None  # unknown until the kernels run has a step
     for s in (kern or {}).get("steps", [])[:1]:
@@ -194,9 +225,9 @@ def summarize(case_dir: Path) -> dict:
         "declared_without_kernel_called": None if calls is None else sorted(n for n in calls if n in NO_KERNEL),
         "seq_len": first.get("seq_len"),
         "bitwise": _verdict(
-            _bitwise(_load(case_dir / "native-det"), _load(case_dir / "all-det"), case.last_stage),
-            _bitwise(native, kern, case.last_stage),
-            _det_unreliable(_load(case_dir / "native-det"), native),
+            _bitwise(det_n, det_k, case.last_stage),
+            _bitwise(def_n, def_k, case.last_stage),
+            _det_unreliable(det_n, def_n),
         ),
     }
     # With no override called, both runs execute the same code: their difference
@@ -206,11 +237,11 @@ def summarize(case_dir: Path) -> dict:
         out["speedup"] = nt["step_ms"] / kt["step_ms"]
         out["gain_pct"] = 100 * (nt["step_ms"] - kt["step_ms"]) / nt["step_ms"]
     attribution = []
-    for d in sorted(case_dir.glob("only_*")):
-        if "." in d.name:  # a set-aside attempt (run.py: "<run>.shared<k>")
-            continue
-        name = d.name.removeprefix("only_")
-        t = _timing(_load(d))
+    names = sorted({d.name for cd in case_dirs for d in cd.glob("only_*")
+                    if "." not in d.name})  # not a set-aside attempt ("<run>.shared<k>")
+    for dname in names:
+        name = dname.removeprefix("only_")
+        t = _timing(_fastest(case_dirs, dname))
         row = {"name": name, "op": _OPS.get(name), "step_ms": t.get("step_ms"), "error": t.get("error")}
         if t.get("step_ms") and nt.get("step_ms"):
             row["gain_ms"] = nt["step_ms"] - t["step_ms"]
@@ -226,14 +257,11 @@ def summarize(case_dir: Path) -> dict:
 
 def main() -> None:
     dst = Path(sys.argv[1])
-    cases = {}
+    dirs: dict[str, list[Path]] = {}
     for root in map(Path, sys.argv[2:]):
         for d in sorted(p for p in root.iterdir() if p.is_dir() and p.name in BY_ID):
-            s = summarize(d)
-            prev = cases.get(d.name)
-            # several roots: keep the one with more completed runs
-            if prev is None or (s["kernels"].get("step_ms") and not prev["kernels"].get("step_ms")):
-                cases[d.name] = s
+            dirs.setdefault(d.name, []).append(d)
+    cases = {name: summarize(ds) for name, ds in dirs.items()}
     meta = next((c for c in cases.values() if c.get("torchtitan_commit")), {})
     env = {}
     for root in map(Path, sys.argv[2:]):
