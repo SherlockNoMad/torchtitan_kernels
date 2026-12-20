@@ -181,9 +181,14 @@ the target GPU:
   only inputs past 2^31 elements reach, got a config from Inductor up to 15x
   slower than the tuned one.
 - For each kernel launch, just before it runs, it times a grid of tile sizes
-  and `num_warps` on copies of its arguments (the trimmed mean of CUDA-graph
-  replays with L2 flushed), keeping only configs whose output is bitwise
-  identical to Inductor's config's.
+  and `num_warps` on copies of its arguments, keeping only configs whose
+  output is bitwise identical to Inductor's config's. A config's time is the
+  trimmed mean of CUDA-graph replays, each launching it once on every copy
+  in turn (enough copies to span 512 MiB, more than L2, but at most 100),
+  so every launch reads its inputs from DRAM and a replay is long enough to
+  time. Timing one launch per replay couldn't tell a short kernel's configs
+  apart: CUDA event times move in steps of about 2 us, and the replay added
+  about 5 us.
 - The kernel gets the config whose worst slowdown against the fastest at any
   tuned shape is smallest. For `attn_output_gate`'s kernels that's 0-3.6%
   from 4k to 256k tokens, so per-size configs wouldn't pay for themselves.

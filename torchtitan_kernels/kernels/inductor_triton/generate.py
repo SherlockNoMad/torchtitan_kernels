@@ -1504,37 +1504,44 @@ def _candidates(kernel: dict[str, Any]) -> list[dict[str, int]]:
     return found
 
 
-# Zeroed before each timed launch, so every launch reads its inputs from DRAM;
-# bigger than any current GPU's L2.
-_L2_FLUSH_BYTES = 512 * 2**20
-_TIMED_LAUNCHES = 50
-# Fraction of the fastest and of the slowest launches left out of the mean.
+# A candidate is timed on copies of a launch's arguments spanning this many
+# bytes (more than any current GPU's L2), launched in turn, so every launch
+# reads its inputs from DRAM.
+_TIMED_BYTES = 512 * 2**20
+# At most this many copies: a launch on a few KiB would otherwise get
+# thousands. 100 launches of the shortest kernel (about 2 us back to back)
+# still make a replay long enough to time.
+_MAX_COPIES = 100
+_TIMED_REPLAYS = 50
+# Fraction of the fastest and of the slowest replays left out of the mean.
 _TRIM = 0.1
 
 
-def _gpu_ms(fn: Any, flush: torch.Tensor) -> float:
-    """Mean GPU milliseconds of ``fn`` (compiled already) over CUDA-graph
-    replays with L2 flushed before each, the fastest and slowest ``_TRIM``
-    left out. Replaying a graph leaves out the host's launch overhead, whose
-    jitter would swamp kernels of ~10 us. Not the median: a launch after a
-    flush takes one of a few times about 2 us apart, and the median jumps
-    between them as their mix shifts from run to run, by 20% of a 10 us
-    kernel."""
+def _gpu_ms(launches: list[Any]) -> float:
+    """Mean GPU milliseconds per launch of ``launches`` (each a function that
+    launches a kernel compiled already), over replays of a CUDA graph of them
+    all, the fastest and slowest ``_TRIM`` of replays left out. Replaying a
+    graph leaves out the host's launch overhead. Each replay is timed whole:
+    CUDA event times move in steps of about 2 us, and a replay of one launch
+    after an L2 flush took about 5 us longer than the launch, so it couldn't
+    tell a short kernel's configs apart. swiglu's forward configs at F = 256
+    and 4k tokens that take 2.6 to 2.8 us launched back to back timed 7.7 to
+    8.2 us that way, a different one fastest in each of three timings."""
     stream = torch.cuda.Stream()
     stream.wait_stream(torch.cuda.current_stream())
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph, stream=stream):
-        fn()
+        for launch in launches:
+            launch()
     times = []
-    for _ in range(_TIMED_LAUNCHES):
-        flush.zero_()
+    for _ in range(_TIMED_REPLAYS):
         start = torch.cuda.Event(enable_timing=True)
         end = torch.cuda.Event(enable_timing=True)
         start.record()
         graph.replay()
         end.record()
         end.synchronize()
-        times.append(start.elapsed_time(end))
+        times.append(start.elapsed_time(end) / len(launches))
     times.sort()
     trim = int(_TRIM * len(times))
     return statistics.fmean(times[trim : len(times) - trim])
@@ -1633,7 +1640,8 @@ def _time_configs(
         if name.startswith(("out_ptr", "in_out_ptr", "ws_ptr"))
     }
     times = {}
-    flush = torch.empty(_L2_FLUSH_BYTES, dtype=torch.uint8, device="cuda")
+    nbytes = sum(a.nbytes for a in args if isinstance(a, torch.Tensor))
+    copies = min(_MAX_COPIES, -(-_TIMED_BYTES // nbytes))
     launch = kernel["launch"]
     for config in candidates:
         trial_launch = dict(launch)
@@ -1656,9 +1664,14 @@ def _time_configs(
             # pipelined loads at a larger XBLOCK.
             continue
         if all(_same_bits(trial_args[i], out) for i, out in expected.items()):
+            timed = [trial_args] + [
+                [_exact_copy(a) if isinstance(a, torch.Tensor) else a for a in args]
+                for _ in range(copies - 1)
+            ]
             times[tuple(config.items())] = _gpu_ms(
-                lambda args=trial_args: trial.run(*args), flush
+                [lambda copy=copy: trial.run(*copy) for copy in timed]
             )
+            del timed
         # Free this config's copies before the next config makes its own.
         del trial_args
     return times
