@@ -22,6 +22,14 @@ wrapper code:
   the distinct gradient tensors. A forward-only op (no output requires grad)
   has none.
 
+A specialization whose ``forward`` also writes tensors for ``backward`` (not
+just the outputs) can have a no-grad forward too, which calls that need no
+gradient run: a forward-only module (in its own file), compiled with grad
+disabled as torch.compile's inference graph is, which writes only the
+outputs. Its ``INPUTS`` and ``SCALARS`` are the specialization's and its
+``GUARDS`` among the specialization's, so it runs every input the
+specialization does.
+
 Sizes Inductor compiled as symbolic (a dynamic token count, a stride) are
 recomputed inside these functions from their inputs, so one specialization
 covers every value of them, as a hand-written kernel that takes them as
@@ -642,8 +650,9 @@ class FrozenRegion:
 
     Registers ``torchtitan_kernels_inductor_triton::{name}_forward`` and
     ``..._backward``, and loads every specialization listed in the kernel's
-    ``manifest.json``, checking each generated file against its recorded
-    sha256. With no manifest (while ``generate`` rebuilds it), it loads none.
+    ``manifest.json``, and its no-grad forward if it has one, checking each
+    generated file against its recorded sha256. With no manifest (while
+    ``generate`` rebuilds it), it loads none.
     Inputs that fit no specialization (tensor layouts, or the non-tensor
     arguments it was compiled with) raise ``ValueError``, as does running on
     a GPU or Triton version other than the manifest's target: the kernel's
@@ -666,16 +675,18 @@ class FrozenRegion:
         self.package = package
         self.load()
 
+        # ``specialization`` names a generated module: a specialization, or
+        # the no-grad forward of one (``no_grad_forwards``).
         def forward(
             specialization: str, primals: list[torch.Tensor]
         ) -> list[torch.Tensor]:
             self._check_target()
-            return self.specializations[specialization].forward(primals)
+            return self.modules[specialization].forward(primals)
 
         def forward_fake(
             specialization: str, primals: list[torch.Tensor]
         ) -> list[torch.Tensor]:
-            return self.specializations[specialization].forward(primals)
+            return self.modules[specialization].forward(primals)
 
         def backward(
             specialization: str,
@@ -714,25 +725,37 @@ class FrozenRegion:
         self.manifest = (
             json.loads(manifest_path.read_text()) if manifest_path.exists() else None
         )
+        # Every generated module, by name: the specializations, and their
+        # no-grad forwards.
+        self.modules: dict[str, ModuleType] = {}
         self.specializations: dict[str, ModuleType] = {}
+        # Specialization -> the name of its no-grad forward, if it has one.
+        self.no_grad_forwards: dict[str, str] = {}
         for spec, info in (self.manifest or {"specializations": {}})[
             "specializations"
         ].items():
-            path = package_dir / info["file"]
-            sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
-            if sha256 != info["sha256"]:
-                raise ValueError(
-                    f"{path} does not match its manifest sha256; regenerate it with "
-                    f"{_GENERATE} instead of editing it."
+            for entry in (info, info.get("no_grad")):
+                if entry is None:
+                    continue
+                path = package_dir / entry["file"]
+                sha256 = hashlib.sha256(path.read_bytes()).hexdigest()
+                if sha256 != entry["sha256"]:
+                    raise ValueError(
+                        f"{path} does not match its manifest sha256; regenerate it "
+                        f"with {_GENERATE} instead of editing it."
+                    )
+                self.modules[path.stem] = importlib.import_module(
+                    f"{self.package}.generated.{path.stem}"
                 )
-            module = importlib.import_module(f"{self.package}.generated.{spec}")
-            self.specializations[spec] = module
+            self.specializations[spec] = self.modules[spec]
+            if "no_grad" in info:
+                self.no_grad_forwards[spec] = Path(info["no_grad"]["file"]).stem
         self._patterns = {
             spec: _compile_inputs(module.INPUTS)
             for spec, module in self.specializations.items()
         }
         self._views = {
-            spec: compile_views(module) for spec, module in self.specializations.items()
+            name: compile_views(module) for name, module in self.modules.items()
         }
         self._guards = {
             spec: [
@@ -869,7 +892,7 @@ class FrozenRegion:
         specialization was generated without a gradient for (any input of a
         forward-only op) raises ``ValueError``: its gradient would be lost. A
         forward-only op, or a call that needs no gradient, runs without
-        autograd.
+        autograd, on the specialization's no-grad forward if it has one.
         """
         spec = self.specialization(args, **kwargs)
         primals = [a for a in args if isinstance(a, torch.Tensor)]
@@ -883,8 +906,13 @@ class FrozenRegion:
                         f"without a gradient for input {i}, which requires grad."
                     )
         if not (needs_grad and module.TANGENTS):
-            outputs = self._forward(spec, primals)
-            return tuple(function_outputs(module, self._views[spec], primals, outputs))
+            name = self.no_grad_forwards.get(spec, spec)
+            outputs = self._forward(name, primals)
+            return tuple(
+                function_outputs(
+                    self.modules[name], self._views[name], primals, outputs
+                )
+            )
         return _FrozenRegionFunction.apply(self, spec, *primals)
 
     def _forward(self, spec: str, primals: list[torch.Tensor]) -> list[torch.Tensor]:
