@@ -43,6 +43,8 @@ from torchtitan_kernels.kernels.triton.muse_spark_residual import (
     muse_spark_residual as _triton_muse_spark_residual,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Muse Spark 816B-A42B": {"D": 8192},

@@ -1,0 +1,91 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Tests for ``torchtitan_kernels.interfaces.moe_weighted_gather_sum``."""
+
+import functools
+import inspect
+import unittest
+
+import torch
+
+from contract import OpContract
+from torchtitan_kernels.interfaces import moe_weighted_gather_sum as op
+
+# (num_tokens, D, K, dtype of the expert outputs and the output): every
+# model's dims at a few token counts, then fp32 activations (training without
+# bf16 mixed precision) and dims no model uses.
+CASES = [
+    (t, d, k, torch.bfloat16)
+    for d, k in dict.fromkeys((dims["D"], dims["K"]) for dims in op.MODEL_DIMS.values())
+    for t in (256, 129, 2)
+] + [(129, 2048, 8, torch.float32), (64, 136, 3, torch.bfloat16)]
+
+
+def _positional(fn):
+    """``fn`` with the tensors it takes by keyword as positional primals, as
+    the contract passes them; the wrapper keeps ``fn``'s module and name."""
+
+    @functools.wraps(fn)
+    def call(routed_output_ND, topk_scores_TK, row_of_route_N, **kwargs):
+        return fn(
+            routed_output_ND,
+            topk_scores_TK=topk_scores_TK,
+            row_of_route_N=row_of_route_N,
+            **kwargs,
+        )
+
+    return call
+
+
+class TestMoEWeightedGatherSum(OpContract, unittest.TestCase):
+    OP = staticmethod(_positional(op.moe_weighted_gather_sum))
+    NATIVE = staticmethod(_positional(op.native_moe_weighted_gather_sum))
+    BACKEND = op.Backend
+    get_numerics = staticmethod(op.get_numerics)
+    CASES = CASES
+
+    def model_case(self, model, dims, num_tokens):
+        return (num_tokens, dims["D"], dims["K"], torch.bfloat16)
+
+    def make_inputs(self, case, seed=0):
+        num_tokens, dim, top_k, dtype = case
+        torch.manual_seed(seed)
+        # Routes sorted by expert, as the dispatcher sorts them: row_of_route_N
+        # inverts a stable argsort of each token's K distinct expert ids.
+        num_experts = 128
+        expert_ids_TK = torch.rand(num_tokens, num_experts, device="cuda").topk(top_k)
+        sorted_N = torch.argsort(expert_ids_TK.indices.view(-1), stable=True)
+        row_of_route_N = torch.empty_like(sorted_N).scatter_(
+            0, sorted_N, torch.arange(sorted_N.shape[0], device="cuda")
+        )
+        routed_output_ND = torch.randn(num_tokens * top_k, dim, device="cuda")
+        topk_scores_TK = torch.rand(num_tokens, top_k, device="cuda")  # fp32
+        primals = [
+            routed_output_ND.to(dtype).requires_grad_(True),
+            topk_scores_TK.requires_grad_(True),
+            row_of_route_N,
+        ]
+        tangent = torch.randn(num_tokens, dim, device="cuda").to(dtype)
+        return primals, [tangent]
+
+    def scalars(self, case):
+        return {"output_dtype": case[3]}
+
+    def torchtitan_reference(self):
+        try:
+            from torchtitan.models.common.moe.token_dispatcher import (
+                _weighted_gather_sum,
+            )
+        except ImportError:
+            # Declared by SherlockNoMad/torchtitan#2, not yet on torchtitan's
+            # kernel-override branch.
+            return None
+        return _positional(inspect.unwrap(_weighted_gather_sum))
+
+
+if __name__ == "__main__":
+    unittest.main()

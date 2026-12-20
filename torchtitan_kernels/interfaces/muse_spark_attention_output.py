@@ -42,6 +42,8 @@ from torchtitan_kernels.kernels.triton.muse_spark_attention_output import (
     muse_spark_attention_output as _triton_muse_spark_attention_output,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, including observed tensor-parallel cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Muse Spark 816B-A42B": {"N": 128, "H": 64},

@@ -41,6 +41,8 @@ from torchtitan_kernels.kernels.triton.input_dtype_sigmoid_gated_rmsnorm import 
     input_dtype_sigmoid_gated_rmsnorm as _triton_input_dtype_sigmoid_gated_rmsnorm,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1): GatedDeltaNet's norm. The
 # flavors are those of the text decoder, which the multimodal flavors share.
 MODEL_DIMS: dict[str, dict[str, int]] = {

@@ -46,6 +46,10 @@ from torchtitan_kernels.kernels.triton.deepseek_v3_group_limited_topk import (
     deepseek_v3_group_limited_topk as _triton_deepseek_v3_group_limited_topk,
 )
 
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#6,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
 # Fixed dims per model flavor. The router scores in float32 (sigmoid), and the
 # load-balancing expert bias, float32 ``[E]``, is always set.
 MODEL_DIMS: dict[str, dict[str, int]] = {
