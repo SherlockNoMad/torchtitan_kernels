@@ -1,0 +1,400 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Verify an op's backends with ptxv (prototype). See verification/README.md.
+
+    python verification/ptxv_verify.py OP [OP ...] [--backend B] [--tokens N]
+        [--model NAME | --case I] [--backward] [--json FILE]
+
+For each op and each non-native backend (or ``--backend``):
+
+1. builds the op's inputs from its test contract (``tests/test_<op>.py``): a
+   model's dims (``MODEL_DIMS``, the first model unless ``--model``) at
+   ``--tokens`` tokens, or the test's ``CASES[--case]``;
+2. captures, on the same tensors, the native reference and the backend: the
+   forward, and with ``--backward`` the gradients too;
+3. checks each of the backend's kernels with ``ptxv check``: the execution
+   verdict over the schedules the hardware may pick (data races, deadlocks,
+   hangs, barrier/TMA/TMEM misuse), whether it covers every schedule, and
+   whether ptxv's simulator reproduces the captured GPU output bitwise;
+4. compares the backend with native, one output at a time, with
+   ``ptxv compare``: proven bitwise for every input of that shape (L0), proven
+   within a bound (L1, L2), or not proven, with ptxv's reasons.
+
+Every verdict holds for the captured shapes and inputs only, and ptxv itself
+warns that a clean verdict is not a proof (its README).
+"""
+
+import ptxv  # noqa: I001 -- ptxv's capture must load before the first CUDA work
+
+import argparse
+import importlib
+import json
+import sys
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+import torch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+from contract import as_tuple, OpContract  # noqa: E402
+
+# Names capture_call gives the outputs of the captured function (out, out0, ...).
+# Listed as write-only so each starts as zeros: the caching allocator's stale
+# bytes would differ between the native and backend captures.
+_OUTPUT_NAMES = ("out",) + tuple(f"out{i}" for i in range(64))
+
+
+@dataclass
+class KernelResult:
+    """``ptxv check`` of one kernel launch shape."""
+
+    name: str
+    grid: tuple[int, int, int]
+    block: tuple[int, int, int]
+    classes: list[str]
+    gb300_classes: list[str] | None
+    clean: bool
+    certified: bool
+    complete: bool
+    sim_equals_gpu: bool | None
+    states: int | None
+    findings: list[str]
+    seconds: float
+
+
+@dataclass
+class OutputResult:
+    """``ptxv compare`` of one output against native."""
+
+    output: str
+    level: str
+    proven: bool
+    headline: str
+    blockers: list[str]
+    seconds: float
+
+
+@dataclass
+class PassResult:
+    """One pass (forward or backward) of one backend."""
+
+    op: str
+    backend: str
+    pass_: str
+    case: str
+    native_kernels: list[str]
+    kernels: list[KernelResult] = field(default_factory=list)
+    outputs: list[OutputResult] = field(default_factory=list)
+    error: str | None = None
+
+    @property
+    def execution_clean(self) -> bool:
+        return bool(self.kernels) and all(k.clean for k in self.kernels)
+
+    @property
+    def all_schedules(self) -> bool:
+        return bool(self.kernels) and all(
+            k.certified or k.complete for k in self.kernels
+        )
+
+    @property
+    def sim_equals_gpu(self) -> bool:
+        return bool(self.kernels) and all(k.sim_equals_gpu for k in self.kernels)
+
+    @property
+    def equivalence(self) -> str:
+        """The weakest level over the outputs, e.g. "L0" (all bitwise)."""
+        if not self.outputs:
+            return "-"
+        levels = [o.level if o.proven else "unproven" for o in self.outputs]
+        order = ["L0", "L0~0", "L1", "L2", "L3", "unproven"]
+        return max(levels, key=lambda lv: order.index(lv) if lv in order else 99)
+
+
+def _contract(op_name: str) -> OpContract:
+    module = importlib.import_module(f"test_{op_name}")
+    classes = [
+        v
+        for v in vars(module).values()
+        if isinstance(v, type) and issubclass(v, OpContract) and v is not OpContract
+    ]
+    if len(classes) != 1:
+        raise ValueError(f"test_{op_name} defines {len(classes)} OpContract tests")
+    return classes[0]()
+
+
+def _case(test, op_module, model, tokens, case_index):
+    if case_index is not None:
+        return test.CASES[case_index], f"CASES[{case_index}]"
+    dims = op_module.MODEL_DIMS
+    model = model or next(iter(dims))
+    return test.model_case(model, dims[model], tokens), f"{model} @ {tokens} tokens"
+
+
+def _short(name: str, n: int = 70) -> str:
+    return name if len(name) <= n else name[: n - 3] + "..."
+
+
+def _gb300_classes(v) -> list[str] | None:
+    """The verdict with GB300's measured behavior assumed (ptxv's two-level
+    verdict): present when the strict PTX-contract verdict isn't clean."""
+    rows = v.json.get("rows") or [{}]
+    two_level = rows[0].get("two_level") or {}
+    classes = two_level.get("sass_classes")
+    return list(classes) if classes is not None else None
+
+
+def _check(kernel, max_states: int) -> KernelResult:
+    t0 = time.time()
+    v = kernel.check(max_states=max_states)
+    findings = [f"{f.kind}: {f.msg}" for f in (v.findings or []) if f.kind != "note"]
+    return KernelResult(
+        name=kernel.name,
+        grid=tuple(kernel.grid),
+        block=tuple(kernel.block),
+        classes=list(v.classes),
+        gb300_classes=_gb300_classes(v),
+        clean=bool(v.clean),
+        certified=bool(v.certified),
+        complete=bool(v.complete),
+        sim_equals_gpu=v.sim_equals_gpu,
+        states=v.states,
+        findings=findings,
+        seconds=time.time() - t0,
+    )
+
+
+class _OneOutput:
+    """A captured group written as a case whose first output is the one
+    ``ptxv compare`` checks (the others stay outputs, not inputs), with the
+    candidate's buffers renamed to the reference's (``ptxv compare`` pairs
+    buffers by name)."""
+
+    def __init__(self, group, outputs: list[str], rename: dict[str, str] | None) -> None:
+        self.group, self.outputs, self.rename = group, outputs, rename
+
+    def case_dir(self):
+        return self.group.case(outputs=self.outputs, rename=self.rename).path
+
+
+def _rename(ref, cand) -> dict[str, str] | None:
+    # ptxv.compare's own alignment: inputs holding the same bytes get the
+    # reference's names.
+    from ptxv.api import _aligned
+
+    _, aligned = _aligned(ref, cand)
+    return getattr(aligned, "rename", None)
+
+
+def _blockers(eq) -> list[str]:
+    # ptxv's notes (e.g. "bytes nothing writes are undefined" for an output
+    # allocated inside the region) aren't reasons a proof failed
+    return [
+        b
+        for b in eq.blockers or []
+        if "note finding" not in b
+        and not b.startswith(("reference: note", "candidate: note"))
+    ]
+
+
+def _compare(ref, cand, max_states: int, timeout: float) -> list[OutputResult]:
+    rename = _rename(ref, cand) or {}
+    ref_outputs = ref.case().outputs
+    cand_outputs = cand.case().outputs
+    results = []
+    for name in ref_outputs:
+        cand_name = next((k for k, v in rename.items() if v == name), name)
+        if cand_name not in cand_outputs or not name.startswith("out"):
+            continue  # native workspaces (W0, ...) aren't the op's outputs
+        ref_rest = [n for n in ref_outputs if n != name]
+        cand_rest = [n for n in cand_outputs if n != cand_name]
+        t0 = time.time()
+        try:
+            eq = ptxv.compare(
+                _OneOutput(ref, [name, *ref_rest], None),
+                _OneOutput(cand, [cand_name, *cand_rest], rename or None),
+                align=False,
+                max_states=max_states,
+                timeout=timeout,
+            )
+        except Exception as e:  # a timeout, or a case ptxv refuses
+            results.append(
+                OutputResult(
+                    name, "error", False, f"{type(e).__name__}: {e}", [], time.time() - t0
+                )
+            )
+            continue
+        results.append(
+            OutputResult(
+                output=name,
+                level=str(eq.level),
+                proven=bool(eq.proven),
+                headline=eq.headline,
+                blockers=_blockers(eq),
+                seconds=time.time() - t0,
+            )
+        )
+    return results
+
+
+def _capture_forward(test, primals, scalars, backend):
+    names = [f"in{i}" for i in range(len(primals))]
+    inputs = {n: p.detach() for n, p in zip(names, primals)}
+
+    def fn(**kw):
+        args = [kw[n] for n in names]
+        if backend == "native":
+            return test.NATIVE(*args, **scalars)
+        return test.OP(*args, backend=backend, **scalars)
+
+    with torch.no_grad():
+        return ptxv.capture_call(fn, inputs, write_only=_OUTPUT_NAMES)
+
+
+def _capture_backward(test, primals, tangents, scalars, backend):
+    primals = [
+        p.detach().requires_grad_(p.requires_grad)
+        if isinstance(p, torch.Tensor)
+        else p
+        for p in primals
+    ]
+    args = primals
+    if backend == "native":
+        outs = as_tuple(test.NATIVE(*args, **scalars))
+    else:
+        outs = as_tuple(test.OP(*args, backend=backend, **scalars))
+    pairs = [(o, t) for o, t in zip(outs, tangents) if t is not None]
+    wrt = [p for p in primals if isinstance(p, torch.Tensor) and p.requires_grad]
+    inputs = {f"in{i}": p.detach() for i, p in enumerate(primals) if isinstance(p, torch.Tensor)}
+    inputs.update({f"grad_out{i}": t for i, (_, t) in enumerate(pairs)})
+
+    def fn(**_):
+        return torch.autograd.grad(
+            [o for o, _ in pairs],
+            wrt,
+            [t for _, t in pairs],
+            retain_graph=True,
+            allow_unused=True,
+        )
+
+    # Warm up here: capture_call's warm-up restores its inputs with copy_,
+    # which would bump the version of tensors autograd saved.
+    fn()
+    torch.cuda.synchronize()
+    return ptxv.capture_call(fn, inputs, warmup=False, write_only=_OUTPUT_NAMES)
+
+
+def verify_op(op_name, args) -> list[PassResult]:
+    op_module = importlib.import_module(f"torchtitan_kernels.interfaces.{op_name}")
+    test = _contract(op_name)
+    case, label = _case(test, op_module, args.model, args.tokens, args.case)
+    scalars = test.scalars(case)
+    primals, tangents = test.make_inputs(case)
+    backends = [b.value for b in op_module.Backend if b.value != "native"]
+    if args.backend:
+        backends = [b for b in backends if b == args.backend]
+    passes = ["forward"] + (["backward"] if args.backward else [])
+    results = []
+    for pass_ in passes:
+        if pass_ == "backward" and not any(t is not None for t in tangents):
+            continue
+        capture = _capture_forward if pass_ == "forward" else _capture_backward
+        extra = () if pass_ == "forward" else (tangents,)
+        ref = capture(test, primals, *extra, scalars, "native")
+        for backend in backends:
+            res = PassResult(
+                op=op_name,
+                backend=backend,
+                pass_=pass_,
+                case=label,
+                native_kernels=[_short(k.name) for k in ref.capture.kernels],
+            )
+            try:
+                cand = capture(test, primals, *extra, scalars, backend)
+                res.kernels = [
+                    _check(k, args.max_states) for k in cand.capture.kernels
+                ]
+                if not args.no_compare:
+                    res.outputs = _compare(
+                        ref, cand, args.max_states, args.compare_timeout
+                    )
+            except Exception as e:  # report and go on to the next backend
+                res.error = f"{type(e).__name__}: {e}"
+            results.append(res)
+            _print(res)
+    return results
+
+
+def _yes(b: bool) -> str:
+    return "yes" if b else "NO"
+
+
+def _print(r: PassResult) -> None:
+    print(f"\n== {r.op} / {r.backend} / {r.pass_} ({r.case})")
+    if r.error:
+        print(f"   error: {r.error}")
+        return
+    print(
+        f"   execution clean: {_yes(r.execution_clean)}   every schedule: "
+        f"{_yes(r.all_schedules)}   simulator = GPU: {_yes(r.sim_equals_gpu)}   "
+        f"equivalence with native: {r.equivalence}"
+    )
+    for k in r.kernels:
+        print(
+            f"   kernel {_short(k.name, 48)} grid={k.grid} block={k.block}: "
+            f"{','.join(k.classes)}"
+            f"{' certified' if k.certified else ''}"
+            f"{'' if k.sim_equals_gpu else ' sim!=GPU'} ({k.seconds:.0f}s)"
+        )
+        for f in k.findings[:3]:
+            print(f"      finding: {_short(f, 140)}")
+    for o in r.outputs:
+        print(f"   {o.output}: {_short(o.headline, 150)} ({o.seconds:.0f}s)")
+        if not o.proven:
+            for b in o.blockers[:3]:
+                print(f"      blocker: {_short(b, 140)}")
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    p.add_argument("ops", nargs="+", help="interface names, e.g. shared_expert_gate")
+    p.add_argument("--backend", help="one backend (default: every non-native one)")
+    p.add_argument("--tokens", type=int, default=64, help="tokens (default 64)")
+    p.add_argument("--model", help="a MODEL_DIMS model (default: the first)")
+    p.add_argument("--case", type=int, help="the test's CASES[i] instead of a model")
+    p.add_argument("--backward", action="store_true", help="also the gradients")
+    p.add_argument("--max-states", type=int, default=200_000)
+    p.add_argument("--no-compare", action="store_true", help="only ptxv check")
+    p.add_argument(
+        "--compare-timeout", type=float, default=900, help="seconds per output"
+    )
+    p.add_argument("--workers", type=int, default=4, help="ptxv jobs at a time")
+    p.add_argument("--json", type=Path, help="write every result here")
+    args = p.parse_args()
+
+    results = []
+    # mem_cap=None: run ptxv directly, without its systemd-run memory scope.
+    with ptxv.Session(mem_cap=None, workers=args.workers):
+        for op_name in args.ops:
+            results += verify_op(op_name, args)
+    if args.json:
+        rows = []
+        for r in results:
+            d = asdict(r)
+            d.update(
+                execution_clean=r.execution_clean,
+                all_schedules=r.all_schedules,
+                sim_equals_gpu=r.sim_equals_gpu,
+                equivalence=r.equivalence,
+            )
+            rows.append(d)
+        args.json.write_text(json.dumps(rows, indent=1, default=str))
+
+
+if __name__ == "__main__":
+    main()
