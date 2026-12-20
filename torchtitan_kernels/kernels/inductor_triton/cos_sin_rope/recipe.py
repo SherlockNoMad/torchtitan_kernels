@@ -23,13 +23,13 @@ NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 # (assert_indirect_indexing), as eager indexing does.
 # avoid_32bit_indexing_guards indexes with int64 wherever a size can't be
 # proven to fit in int32, so each specialization runs every size (AGENTS.md,
-# index width). Each 2D tile's rows find their token by dividing by the head
-# count, so the models' head counts are compiled as constants (below): with
-# them symbolic, the int64 division costs 7% forward and 9% backward against
-# the int32 build at 4k to 256k tokens (geomean; worst 1.23x).
+# index width). No 2D tiling: each kernel finds an element's token by
+# dividing its index by N * R, which the models' widths and head counts make
+# a constant (below), as torch.compile's static shapes do. 2D-tiled, the
+# backward took up to 1.22x torch.compile's time (6 heads, one key head,
+# 256k tokens).
 INDUCTOR_CONFIG = {
     "strict_pointwise": True,
-    "triton.prefer_nd_tiling": True,
     "avoid_32bit_indexing_guards": True,
 }
 

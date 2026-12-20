@@ -30,21 +30,18 @@ GUARDS = []
 SCALARS = {}
 
 
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=128, YBLOCK=8)
+@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=1024)
 @triton.jit
-def triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, ks0: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
-    xnumel = 128
-    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
-    yindex = yoffset + tl.arange(0, YBLOCK)[:, None].to(tl.int64)
-    ymask = yindex < ynumel
+def triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, ks0: tl.int64, xnumel: tl.int64, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[None, :].to(tl.int64)
+    xindex = xoffset + tl.arange(0, XBLOCK)[:].to(tl.int64)
     xmask = xindex < xnumel
-    x2 = xindex
-    y3 = yindex
-    y1 = yindex // 40
-    tmp0 = tl.load(in_ptr0 + (x2 + 128*y3), xmask & ymask).to(tl.float32)
-    tmp4 = tl.load(in_ptr1 + (y1), ymask, eviction_policy='evict_last')
+    x3 = xindex
+    x2 = xindex // 5120
+    x0 = (xindex % 128)
+    x4 = xindex // 128
+    tmp0 = tl.load(in_ptr0 + (x3), xmask).to(tl.float32)
+    tmp4 = tl.load(in_ptr1 + (x2), xmask, eviction_policy='evict_last')
     tmp1 = tmp0.to(tl.bfloat16)
     tmp2 = tmp1.to(tl.float32)
     tmp3 = tmp2.to(tl.float32)
@@ -52,15 +49,15 @@ def triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0(in_ptr0, in_ptr
     tmp6 = tmp4 + tmp5
     tmp7 = tmp4 < 0
     tmp8 = tl.where(tmp7, tmp6, tmp4)
-    tl.device_assert(((0 <= tmp8) & (tmp8 < ks0)) | ~(ymask), "index out of bounds: 0 <= tmp8 < ks0")
-    tmp10 = tl.load(in_ptr2 + (x2 + 256*tmp8), xmask & ymask)
+    tl.device_assert(((0 <= tmp8) & (tmp8 < ks0)) | ~(xmask), "index out of bounds: 0 <= tmp8 < ks0")
+    tmp10 = tl.load(in_ptr2 + (x0 + 256*tmp8), xmask)
     tmp11 = tmp3 * tmp10
-    tmp12 = (x2).to(tl.int64)
-    tmp13 = tl.full([1, 1], 0, tl.int64)
+    tmp12 = (x0).to(tl.int64)
+    tmp13 = tl.full([1], 0, tl.int64)
     tmp14 = tmp12 >= tmp13
-    tmp15 = tl.full([1, 1], 64, tl.int64)
+    tmp15 = tl.full([1], 64, tl.int64)
     tmp16 = tmp12 < tmp15
-    tmp17 = tl.load(in_ptr0 + (64 + 128*y3 + (x2)), tmp16 & xmask & ymask, other=0.0).to(tl.float32)
+    tmp17 = tl.load(in_ptr0 + (64 + 128*x4 + (x0)), tmp16 & xmask, other=0.0).to(tl.float32)
     tmp18 = tmp17.to(tl.bfloat16)
     tmp19 = tmp18.to(tl.float32)
     tmp20 = tmp19.to(tl.float32)
@@ -68,38 +65,35 @@ def triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0(in_ptr0, in_ptr
     tmp22 = tl.full(tmp21.shape, 0.0, tmp21.dtype)
     tmp23 = tl.where(tmp16, tmp21, tmp22)
     tmp24 = tmp12 >= tmp15
-    tmp25 = tl.full([1, 1], 128, tl.int64)
+    tmp25 = tl.full([1], 128, tl.int64)
     tmp26 = tmp12 < tmp25
-    tmp27 = tl.load(in_ptr0 + (128*y3 + ((-64) + x2)), tmp24 & xmask & ymask, other=0.0).to(tl.float32)
+    tmp27 = tl.load(in_ptr0 + (128*x4 + ((-64) + x0)), tmp24 & xmask, other=0.0).to(tl.float32)
     tmp28 = tmp27.to(tl.bfloat16)
     tmp29 = tmp28.to(tl.float32)
     tmp30 = tmp29.to(tl.float32)
     tmp31 = tl.full(tmp30.shape, 0.0, tmp30.dtype)
     tmp32 = tl.where(tmp24, tmp30, tmp31)
     tmp33 = tl.where(tmp16, tmp23, tmp32)
-    tmp34 = tl.load(in_ptr2 + (128 + x2 + 256*tmp8), xmask & ymask)
+    tmp34 = tl.load(in_ptr2 + (128 + x0 + 256*tmp8), xmask)
     tmp35 = tmp33 * tmp34
     tmp36 = tmp11 + tmp35
     tmp37 = tmp36.to(tl.bfloat16)
     tmp38 = tmp37.to(tl.float32)
-    tl.store(out_ptr0 + (x2 + 128*y3), tmp38, xmask & ymask)
+    tl.store(out_ptr0 + (x3), tmp38, xmask)
 
 
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=128, YBLOCK=8)
+@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=1024)
 @triton.jit
-def triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1(in_ptr0, in_ptr1, in_ptr2, out_ptr0, ks0: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
-    xnumel = 128
-    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
-    yindex = yoffset + tl.arange(0, YBLOCK)[:, None].to(tl.int64)
-    ymask = yindex < ynumel
+def triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1(in_ptr0, in_ptr1, in_ptr2, out_ptr0, ks0: tl.int64, xnumel: tl.int64, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[None, :].to(tl.int64)
+    xindex = xoffset + tl.arange(0, XBLOCK)[:].to(tl.int64)
     xmask = xindex < xnumel
-    x2 = xindex
-    y3 = yindex
-    y1 = yindex // 8
-    tmp0 = tl.load(in_ptr0 + (x2 + 128*y3), xmask & ymask).to(tl.float32)
-    tmp4 = tl.load(in_ptr1 + (y1), ymask, eviction_policy='evict_last')
+    x3 = xindex
+    x2 = xindex // 1024
+    x0 = (xindex % 128)
+    x4 = xindex // 128
+    tmp0 = tl.load(in_ptr0 + (x3), xmask).to(tl.float32)
+    tmp4 = tl.load(in_ptr1 + (x2), xmask, eviction_policy='evict_last')
     tmp1 = tmp0.to(tl.bfloat16)
     tmp2 = tmp1.to(tl.float32)
     tmp3 = tmp2.to(tl.float32)
@@ -107,15 +101,15 @@ def triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1(in_ptr0, in_ptr
     tmp6 = tmp4 + tmp5
     tmp7 = tmp4 < 0
     tmp8 = tl.where(tmp7, tmp6, tmp4)
-    tl.device_assert(((0 <= tmp8) & (tmp8 < ks0)) | ~(ymask), "index out of bounds: 0 <= tmp8 < ks0")
-    tmp10 = tl.load(in_ptr2 + (x2 + 256*tmp8), xmask & ymask)
+    tl.device_assert(((0 <= tmp8) & (tmp8 < ks0)) | ~(xmask), "index out of bounds: 0 <= tmp8 < ks0")
+    tmp10 = tl.load(in_ptr2 + (x0 + 256*tmp8), xmask)
     tmp11 = tmp3 * tmp10
-    tmp12 = (x2).to(tl.int64)
-    tmp13 = tl.full([1, 1], 0, tl.int64)
+    tmp12 = (x0).to(tl.int64)
+    tmp13 = tl.full([1], 0, tl.int64)
     tmp14 = tmp12 >= tmp13
-    tmp15 = tl.full([1, 1], 64, tl.int64)
+    tmp15 = tl.full([1], 64, tl.int64)
     tmp16 = tmp12 < tmp15
-    tmp17 = tl.load(in_ptr0 + (64 + 128*y3 + (x2)), tmp16 & xmask & ymask, other=0.0).to(tl.float32)
+    tmp17 = tl.load(in_ptr0 + (64 + 128*x4 + (x0)), tmp16 & xmask, other=0.0).to(tl.float32)
     tmp18 = tmp17.to(tl.bfloat16)
     tmp19 = tmp18.to(tl.float32)
     tmp20 = tmp19.to(tl.float32)
@@ -123,70 +117,66 @@ def triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1(in_ptr0, in_ptr
     tmp22 = tl.full(tmp21.shape, 0.0, tmp21.dtype)
     tmp23 = tl.where(tmp16, tmp21, tmp22)
     tmp24 = tmp12 >= tmp15
-    tmp25 = tl.full([1, 1], 128, tl.int64)
+    tmp25 = tl.full([1], 128, tl.int64)
     tmp26 = tmp12 < tmp25
-    tmp27 = tl.load(in_ptr0 + (128*y3 + ((-64) + x2)), tmp24 & xmask & ymask, other=0.0).to(tl.float32)
+    tmp27 = tl.load(in_ptr0 + (128*x4 + ((-64) + x0)), tmp24 & xmask, other=0.0).to(tl.float32)
     tmp28 = tmp27.to(tl.bfloat16)
     tmp29 = tmp28.to(tl.float32)
     tmp30 = tmp29.to(tl.float32)
     tmp31 = tl.full(tmp30.shape, 0.0, tmp30.dtype)
     tmp32 = tl.where(tmp24, tmp30, tmp31)
     tmp33 = tl.where(tmp16, tmp23, tmp32)
-    tmp34 = tl.load(in_ptr2 + (128 + x2 + 256*tmp8), xmask & ymask)
+    tmp34 = tl.load(in_ptr2 + (128 + x0 + 256*tmp8), xmask)
     tmp35 = tmp33 * tmp34
     tmp36 = tmp11 + tmp35
     tmp37 = tmp36.to(tl.bfloat16)
     tmp38 = tmp37.to(tl.float32)
-    tl.store(out_ptr0 + (x2 + 128*y3), tmp38, xmask & ymask)
+    tl.store(out_ptr0 + (x3), tmp38, xmask)
 
 
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=128, YBLOCK=8)
+@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=1024)
 @triton.jit
-def triton_poi_fused__to_copy_add_index_mul_neg_slice_slice_backward_view_0(in_ptr0, in_ptr1, in_ptr2, out_ptr1, ks0: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
-    xnumel = 128
-    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
-    yindex = yoffset + tl.arange(0, YBLOCK)[:, None].to(tl.int64)
-    ymask = yindex < ynumel
+def triton_poi_fused__to_copy_add_index_mul_neg_slice_slice_backward_view_0(in_ptr0, in_ptr1, in_ptr2, out_ptr1, ks0: tl.int64, xnumel: tl.int64, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[None, :].to(tl.int64)
+    xindex = xoffset + tl.arange(0, XBLOCK)[:].to(tl.int64)
     xmask = xindex < xnumel
-    x2 = xindex
-    y3 = yindex
-    y1 = yindex // 8
-    tmp37 = tl.load(in_ptr0 + (x2 + 128*y3), xmask & ymask).to(tl.float32)
-    tmp41 = tl.load(in_ptr1 + (y1), ymask, eviction_policy='evict_last')
-    tmp0 = (x2).to(tl.int64)
-    tmp1 = tl.full([1, 1], 64, tl.int64)
+    x0 = (xindex % 128)
+    x3 = xindex
+    x2 = xindex // 1024
+    tmp37 = tl.load(in_ptr0 + (x3), xmask).to(tl.float32)
+    tmp41 = tl.load(in_ptr1 + (x2), xmask, eviction_policy='evict_last')
+    tmp0 = (x0).to(tl.int64)
+    tmp1 = tl.full([1], 64, tl.int64)
     tmp2 = tmp0 >= tmp1
-    tmp3 = tl.load(in_ptr0 + ((-64) + x2 + 128*y3), tmp2 & xmask & ymask, other=0.0).to(tl.float32)
+    tmp3 = tl.load(in_ptr0 + ((-64) + x3), tmp2 & xmask, other=0.0).to(tl.float32)
     tmp4 = tmp3.to(tl.bfloat16)
     tmp5 = tmp4.to(tl.float32)
     tmp6 = tmp5.to(tl.float32)
-    tmp7 = tl.load(in_ptr1 + (tl.broadcast_to(y1, [YBLOCK, XBLOCK])), tmp2 & xmask & ymask, eviction_policy='evict_last', other=0.0)
-    tmp8 = (tl.broadcast_to(ks0, [YBLOCK, XBLOCK])).to(tl.int64)
+    tmp7 = tl.load(in_ptr1 + (x2), tmp2 & xmask, eviction_policy='evict_last', other=0.0)
+    tmp8 = (tl.broadcast_to(ks0, [XBLOCK])).to(tl.int64)
     tmp9 = tmp7 + tmp8
     tmp10 = tmp7 < 0
     tmp11 = tl.where(tmp10, tmp9, tmp7)
-    tl.device_assert(((0 <= tl.broadcast_to(tmp11, [YBLOCK, XBLOCK])) & (tl.broadcast_to(tmp11, [YBLOCK, XBLOCK]) < ks0)) | ~(tmp2 & xmask & ymask), "index out of bounds: 0 <= tl.broadcast_to(tmp11, [YBLOCK, XBLOCK]) < ks0")
-    tmp13 = tl.load(in_ptr2 + (tl.broadcast_to(64 + x2 + 256*tmp11, [YBLOCK, XBLOCK])), tmp2 & xmask & ymask, other=0.0)
+    tl.device_assert(((0 <= tl.broadcast_to(tmp11, [XBLOCK])) & (tl.broadcast_to(tmp11, [XBLOCK]) < ks0)) | ~(tmp2 & xmask), "index out of bounds: 0 <= tl.broadcast_to(tmp11, [XBLOCK]) < ks0")
+    tmp13 = tl.load(in_ptr2 + (64 + x0 + 256*tmp11), tmp2 & xmask, other=0.0)
     tmp14 = tmp6 * tmp13
     tmp15 = -tmp14
     tmp16 = tl.full(tmp15.shape, 0.0, tmp15.dtype)
     tmp17 = tl.where(tmp2, tmp15, tmp16)
-    tmp18 = tl.full([1, 1], 0.0, tl.float32)
+    tmp18 = tl.full([1], 0.0, tl.float32)
     tmp19 = tl.where(tmp2, tmp17, tmp18)
     tmp20 = tmp0 < tmp1
-    tmp21 = tl.load(in_ptr0 + (64 + x2 + 128*y3), tmp20 & xmask & ymask, other=0.0).to(tl.float32)
+    tmp21 = tl.load(in_ptr0 + (64 + x3), tmp20 & xmask, other=0.0).to(tl.float32)
     tmp22 = tmp21.to(tl.bfloat16)
     tmp23 = tmp22.to(tl.float32)
     tmp24 = tmp23.to(tl.float32)
-    tmp25 = tl.load(in_ptr1 + (tl.broadcast_to(y1, [YBLOCK, XBLOCK])), tmp20 & xmask & ymask, eviction_policy='evict_last', other=0.0)
-    tmp26 = (tl.broadcast_to(ks0, [YBLOCK, XBLOCK])).to(tl.int64)
+    tmp25 = tl.load(in_ptr1 + (x2), tmp20 & xmask, eviction_policy='evict_last', other=0.0)
+    tmp26 = (tl.broadcast_to(ks0, [XBLOCK])).to(tl.int64)
     tmp27 = tmp25 + tmp26
     tmp28 = tmp25 < 0
     tmp29 = tl.where(tmp28, tmp27, tmp25)
-    tl.device_assert(((0 <= tl.broadcast_to(tmp29, [YBLOCK, XBLOCK])) & (tl.broadcast_to(tmp29, [YBLOCK, XBLOCK]) < ks0)) | ~(tmp20 & xmask & ymask), "index out of bounds: 0 <= tl.broadcast_to(tmp29, [YBLOCK, XBLOCK]) < ks0")
-    tmp31 = tl.load(in_ptr2 + (tl.broadcast_to(192 + x2 + 256*tmp29, [YBLOCK, XBLOCK])), tmp20 & xmask & ymask, other=0.0)
+    tl.device_assert(((0 <= tl.broadcast_to(tmp29, [XBLOCK])) & (tl.broadcast_to(tmp29, [XBLOCK]) < ks0)) | ~(tmp20 & xmask), "index out of bounds: 0 <= tl.broadcast_to(tmp29, [XBLOCK]) < ks0")
+    tmp31 = tl.load(in_ptr2 + (192 + x0 + 256*tmp29), tmp20 & xmask, other=0.0)
     tmp32 = tmp24 * tmp31
     tmp33 = tl.full(tmp32.shape, 0.0, tmp32.dtype)
     tmp34 = tl.where(tmp20, tmp32, tmp33)
@@ -199,62 +189,58 @@ def triton_poi_fused__to_copy_add_index_mul_neg_slice_slice_backward_view_0(in_p
     tmp43 = tmp41 + tmp42
     tmp44 = tmp41 < 0
     tmp45 = tl.where(tmp44, tmp43, tmp41)
-    tl.device_assert(((0 <= tmp45) & (tmp45 < ks0)) | ~(ymask), "index out of bounds: 0 <= tmp45 < ks0")
-    tmp47 = tl.load(in_ptr2 + (x2 + 256*tmp45), xmask & ymask)
+    tl.device_assert(((0 <= tmp45) & (tmp45 < ks0)) | ~(xmask), "index out of bounds: 0 <= tmp45 < ks0")
+    tmp47 = tl.load(in_ptr2 + (x0 + 256*tmp45), xmask)
     tmp48 = tmp40 * tmp47
     tmp49 = tmp36 + tmp48
     tmp50 = tmp49.to(tl.bfloat16)
     tmp51 = tmp50.to(tl.float32)
-    tl.store(out_ptr1 + (x2 + 128*y3), tmp51, xmask & ymask)
+    tl.store(out_ptr1 + (x3), tmp51, xmask)
 
 
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=128, YBLOCK=8)
+@frozen_kernel(grid='Grid1D', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=512)
 @triton.jit
-def triton_poi_fused__to_copy_add_index_mul_neg_slice_slice_backward_view_1(in_ptr0, in_ptr1, in_ptr2, out_ptr1, ks0: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
-    xnumel = 128
-    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
-    yindex = yoffset + tl.arange(0, YBLOCK)[:, None].to(tl.int64)
-    ymask = yindex < ynumel
+def triton_poi_fused__to_copy_add_index_mul_neg_slice_slice_backward_view_1(in_ptr0, in_ptr1, in_ptr2, out_ptr1, ks0: tl.int64, xnumel: tl.int64, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[None, :].to(tl.int64)
+    xindex = xoffset + tl.arange(0, XBLOCK)[:].to(tl.int64)
     xmask = xindex < xnumel
-    x2 = xindex
-    y3 = yindex
-    y1 = yindex // 40
-    tmp37 = tl.load(in_ptr0 + (x2 + 128*y3), xmask & ymask).to(tl.float32)
-    tmp41 = tl.load(in_ptr1 + (y1), ymask, eviction_policy='evict_last')
-    tmp0 = (x2).to(tl.int64)
-    tmp1 = tl.full([1, 1], 64, tl.int64)
+    x0 = (xindex % 128)
+    x3 = xindex
+    x2 = xindex // 5120
+    tmp37 = tl.load(in_ptr0 + (x3), xmask).to(tl.float32)
+    tmp41 = tl.load(in_ptr1 + (x2), xmask, eviction_policy='evict_last')
+    tmp0 = (x0).to(tl.int64)
+    tmp1 = tl.full([1], 64, tl.int64)
     tmp2 = tmp0 >= tmp1
-    tmp3 = tl.load(in_ptr0 + ((-64) + x2 + 128*y3), tmp2 & xmask & ymask, other=0.0).to(tl.float32)
+    tmp3 = tl.load(in_ptr0 + ((-64) + x3), tmp2 & xmask, other=0.0).to(tl.float32)
     tmp4 = tmp3.to(tl.bfloat16)
     tmp5 = tmp4.to(tl.float32)
     tmp6 = tmp5.to(tl.float32)
-    tmp7 = tl.load(in_ptr1 + (tl.broadcast_to(y1, [YBLOCK, XBLOCK])), tmp2 & xmask & ymask, eviction_policy='evict_last', other=0.0)
-    tmp8 = (tl.broadcast_to(ks0, [YBLOCK, XBLOCK])).to(tl.int64)
+    tmp7 = tl.load(in_ptr1 + (x2), tmp2 & xmask, eviction_policy='evict_last', other=0.0)
+    tmp8 = (tl.broadcast_to(ks0, [XBLOCK])).to(tl.int64)
     tmp9 = tmp7 + tmp8
     tmp10 = tmp7 < 0
     tmp11 = tl.where(tmp10, tmp9, tmp7)
-    tl.device_assert(((0 <= tl.broadcast_to(tmp11, [YBLOCK, XBLOCK])) & (tl.broadcast_to(tmp11, [YBLOCK, XBLOCK]) < ks0)) | ~(tmp2 & xmask & ymask), "index out of bounds: 0 <= tl.broadcast_to(tmp11, [YBLOCK, XBLOCK]) < ks0")
-    tmp13 = tl.load(in_ptr2 + (tl.broadcast_to(64 + x2 + 256*tmp11, [YBLOCK, XBLOCK])), tmp2 & xmask & ymask, other=0.0)
+    tl.device_assert(((0 <= tl.broadcast_to(tmp11, [XBLOCK])) & (tl.broadcast_to(tmp11, [XBLOCK]) < ks0)) | ~(tmp2 & xmask), "index out of bounds: 0 <= tl.broadcast_to(tmp11, [XBLOCK]) < ks0")
+    tmp13 = tl.load(in_ptr2 + (64 + x0 + 256*tmp11), tmp2 & xmask, other=0.0)
     tmp14 = tmp6 * tmp13
     tmp15 = -tmp14
     tmp16 = tl.full(tmp15.shape, 0.0, tmp15.dtype)
     tmp17 = tl.where(tmp2, tmp15, tmp16)
-    tmp18 = tl.full([1, 1], 0.0, tl.float32)
+    tmp18 = tl.full([1], 0.0, tl.float32)
     tmp19 = tl.where(tmp2, tmp17, tmp18)
     tmp20 = tmp0 < tmp1
-    tmp21 = tl.load(in_ptr0 + (64 + x2 + 128*y3), tmp20 & xmask & ymask, other=0.0).to(tl.float32)
+    tmp21 = tl.load(in_ptr0 + (64 + x3), tmp20 & xmask, other=0.0).to(tl.float32)
     tmp22 = tmp21.to(tl.bfloat16)
     tmp23 = tmp22.to(tl.float32)
     tmp24 = tmp23.to(tl.float32)
-    tmp25 = tl.load(in_ptr1 + (tl.broadcast_to(y1, [YBLOCK, XBLOCK])), tmp20 & xmask & ymask, eviction_policy='evict_last', other=0.0)
-    tmp26 = (tl.broadcast_to(ks0, [YBLOCK, XBLOCK])).to(tl.int64)
+    tmp25 = tl.load(in_ptr1 + (x2), tmp20 & xmask, eviction_policy='evict_last', other=0.0)
+    tmp26 = (tl.broadcast_to(ks0, [XBLOCK])).to(tl.int64)
     tmp27 = tmp25 + tmp26
     tmp28 = tmp25 < 0
     tmp29 = tl.where(tmp28, tmp27, tmp25)
-    tl.device_assert(((0 <= tl.broadcast_to(tmp29, [YBLOCK, XBLOCK])) & (tl.broadcast_to(tmp29, [YBLOCK, XBLOCK]) < ks0)) | ~(tmp20 & xmask & ymask), "index out of bounds: 0 <= tl.broadcast_to(tmp29, [YBLOCK, XBLOCK]) < ks0")
-    tmp31 = tl.load(in_ptr2 + (tl.broadcast_to(192 + x2 + 256*tmp29, [YBLOCK, XBLOCK])), tmp20 & xmask & ymask, other=0.0)
+    tl.device_assert(((0 <= tl.broadcast_to(tmp29, [XBLOCK])) & (tl.broadcast_to(tmp29, [XBLOCK]) < ks0)) | ~(tmp20 & xmask), "index out of bounds: 0 <= tl.broadcast_to(tmp29, [XBLOCK]) < ks0")
+    tmp31 = tl.load(in_ptr2 + (192 + x0 + 256*tmp29), tmp20 & xmask, other=0.0)
     tmp32 = tmp24 * tmp31
     tmp33 = tl.full(tmp32.shape, 0.0, tmp32.dtype)
     tmp34 = tl.where(tmp20, tmp32, tmp33)
@@ -267,13 +253,13 @@ def triton_poi_fused__to_copy_add_index_mul_neg_slice_slice_backward_view_1(in_p
     tmp43 = tmp41 + tmp42
     tmp44 = tmp41 < 0
     tmp45 = tl.where(tmp44, tmp43, tmp41)
-    tl.device_assert(((0 <= tmp45) & (tmp45 < ks0)) | ~(ymask), "index out of bounds: 0 <= tmp45 < ks0")
-    tmp47 = tl.load(in_ptr2 + (x2 + 256*tmp45), xmask & ymask)
+    tl.device_assert(((0 <= tmp45) & (tmp45 < ks0)) | ~(xmask), "index out of bounds: 0 <= tmp45 < ks0")
+    tmp47 = tl.load(in_ptr2 + (x0 + 256*tmp45), xmask)
     tmp48 = tmp40 * tmp47
     tmp49 = tmp36 + tmp48
     tmp50 = tmp49.to(tl.bfloat16)
     tmp51 = tmp50.to(tl.float32)
-    tl.store(out_ptr1 + (x2 + 128*y3), tmp51, xmask & ymask)
+    tl.store(out_ptr1 + (x3), tmp51, xmask)
 
 
 def forward(primals):
@@ -284,13 +270,13 @@ def forward(primals):
     s55 = s12
     assert_size_stride_grouped((primals_2, primals_4, primals_6), ((s12, 40, 128), (s12,), (s8, 256)), ((5120, 128, 1), (1,), (256, 1)), 'input')
     buf0 = empty_strided_cuda((s12, 40, 128), (5120, 128, 1), torch.bfloat16)
-    triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0_ynumel = 40 * s12
-    triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0.run(primals_2, primals_4, primals_6, buf0, s8, triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0_ynumel, 128)
+    triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0_xnumel = 5120 * s12
+    triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0.run(primals_2, primals_4, primals_6, buf0, s8, triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0_xnumel)
     del primals_2
     assert_size_stride(primals_7, (s12, 8, 128), (1024, 128, 1), 'input')
     buf1 = empty_strided_cuda((s12, 8, 128), (1024, 128, 1), torch.bfloat16)
-    triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1_ynumel = 8 * s12
-    triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1.run(primals_7, primals_4, primals_6, buf1, s8, triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1_ynumel, 128)
+    triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1_xnumel = 1024 * s12
+    triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1.run(primals_7, primals_4, primals_6, buf1, s8, triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1_xnumel)
     del primals_7
     return [buf0, buf1]
 
@@ -309,13 +295,13 @@ def backward(primals, forward_outputs, tangents):
     s55 = s12
     assert_size_stride_grouped((tangents_2, primals_4, primals_6), ((s12, 8, 128), (s12,), (s8, 256)), ((1024, 128, 1), (1,), (256, 1)), 'input')
     buf1 = empty_strided_cuda((s12, 8, 128), (1024, 128, 1), torch.bfloat16)
-    triton_poi_fused__to_copy_add_index_mul_neg_slice_slice_backward_view_0_ynumel = 8 * s12
-    triton_poi_fused__to_copy_add_index_mul_neg_slice_slice_backward_view_0.run(tangents_2, primals_4, primals_6, buf1, s8, triton_poi_fused__to_copy_add_index_mul_neg_slice_slice_backward_view_0_ynumel, 128)
+    triton_poi_fused__to_copy_add_index_mul_neg_slice_slice_backward_view_0_xnumel = 1024 * s12
+    triton_poi_fused__to_copy_add_index_mul_neg_slice_slice_backward_view_0.run(tangents_2, primals_4, primals_6, buf1, s8, triton_poi_fused__to_copy_add_index_mul_neg_slice_slice_backward_view_0_xnumel)
     del tangents_2
     assert_size_stride(tangents_1, (s12, 40, 128), (5120, 128, 1), 'input')
     buf3 = empty_strided_cuda((s12, 40, 128), (5120, 128, 1), torch.bfloat16)
-    triton_poi_fused__to_copy_add_index_mul_neg_slice_slice_backward_view_1_ynumel = 40 * s12
-    triton_poi_fused__to_copy_add_index_mul_neg_slice_slice_backward_view_1.run(tangents_1, primals_4, primals_6, buf3, s8, triton_poi_fused__to_copy_add_index_mul_neg_slice_slice_backward_view_1_ynumel, 128)
+    triton_poi_fused__to_copy_add_index_mul_neg_slice_slice_backward_view_1_xnumel = 5120 * s12
+    triton_poi_fused__to_copy_add_index_mul_neg_slice_slice_backward_view_1.run(tangents_1, primals_4, primals_6, buf3, s8, triton_poi_fused__to_copy_add_index_mul_neg_slice_slice_backward_view_1_xnumel)
     del primals_4
     del primals_6
     del tangents_1
