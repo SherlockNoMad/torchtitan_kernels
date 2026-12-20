@@ -54,6 +54,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.full_sum_order import (
     combine,
     config,
@@ -106,6 +107,7 @@ def _row_stats(LOGITS, VALID, MAX, LOG_SUM, rows, row_ok, one, K: tl.constexpr):
     tl.store(LOG_SUM + rows, libdevice.log(row_sum), mask=row_ok)
 
 
+@TritonLauncher
 @triton.jit(do_not_specialize=["one"])
 def _row_stats_kernel(
     LOGITS, VALID, MAX, LOG_SUM, TICKETS, T, one, K: tl.constexpr, ROWS: tl.constexpr
@@ -177,6 +179,7 @@ def _terms(
     return tl.where(valid, xlogy - w * log_q, 0.0)
 
 
+@TritonLauncher
 @triton.jit
 def _cta_sum_kernel(
     LOGITS,
@@ -239,6 +242,7 @@ def _store_loss(acc, CTA_SUM, TICKETS, LOSS, c, CTAS, BW: tl.constexpr):
             tl.store(LOSS, tl.reshape(tree(tl.reshape(v, [1, BW]), 1, BW), []))
 
 
+@TritonLauncher
 @triton.jit(do_not_specialize=["one"])
 def _fused_kernel(
     LOGITS,
@@ -312,6 +316,7 @@ def _fused_kernel(
     _store_loss(acc, CTA_SUM, TICKETS, LOSS, c, CTAS, BW)
 
 
+@TritonLauncher
 @triton.jit
 def _terms_kernel(
     LOGITS,
@@ -346,6 +351,7 @@ def _slot_grad(LOGITS, VALID, W, base, offs, any_valid, mx, log_sum, neg_grad):
     return tl.where(valid, neg_grad * w, 0.0), (x - mx) - log_sum, valid
 
 
+@TritonLauncher
 @triton.jit(do_not_specialize=["one"])
 def _backward_kernel(
     LOGITS,
@@ -381,6 +387,7 @@ def _backward_kernel(
         tl.store(GRAD_LOGITS + slots, tl.where(tl.load(VALID + slots) != 0, grad, 0.0))
 
 
+@TritonLauncher
 @triton.jit
 def _backward_2048_kernel(LOGITS, VALID, W, MAX, LOG_SUM, GRAD, GRAD_LOGITS):
     """K = 2048, one row per program (8 warps: 256 lanes)."""
@@ -469,7 +476,7 @@ def forward(p_TK, t_TK, logits_TK, slot_valid_TK, *, mass_weighted: bool):
         return loss, max_T, log_sum_T
     tickets = torch.empty((), device=logits_TK.device, dtype=torch.int32)
     rows = _STATS_ROWS[num_slots]
-    _row_stats_kernel[(triton.cdiv(num_tokens, rows),)](
+    _row_stats_kernel[(cdiv(num_tokens, rows),)](
         logits_TK,
         slot_valid_TK,
         max_T,
@@ -484,7 +491,7 @@ def forward(p_TK, t_TK, logits_TK, slot_valid_TK, *, mass_weighted: bool):
     )
     if n > MAX_VALUES:
         out_TK = torch.empty_like(logits_TK)
-        _terms_kernel[(triton.cdiv(n, 2048),)](
+        _terms_kernel[(cdiv(n, 2048),)](
             logits_TK,
             slot_valid_TK,
             t_TK,

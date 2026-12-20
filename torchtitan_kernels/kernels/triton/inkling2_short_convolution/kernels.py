@@ -46,6 +46,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
     combine_partials,
@@ -80,6 +81,7 @@ def _weights(W, cols, cmask, K: tl.constexpr):
     return (w3, w2, w1, w0)
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     X,
@@ -128,6 +130,7 @@ def _forward_kernel(
         tl.store(OUT + t * D + cols, out.to(tl.bfloat16), mask=cmask & (t < T))
 
 
+@TritonLauncher
 @triton.jit
 def _grad_x_kernel(
     DY,
@@ -163,6 +166,7 @@ def _grad_x_kernel(
         tl.store(GX + s * D + cols, grad.to(tl.bfloat16), mask=cmask & (s < T))
 
 
+@TritonLauncher
 @triton.jit
 def _column_kernel(
     DY,
@@ -233,6 +237,7 @@ def _column_kernel(
         )
 
 
+@TritonLauncher
 @triton.jit
 def _weight_grad_kernel(
     PART,
@@ -303,8 +308,8 @@ def forward(
     num_tokens, channels = x_TD.shape
     out = torch.empty_like(x_TD)
     grid = (
-        triton.cdiv(num_tokens, _FORWARD["RP"]),
-        triton.cdiv(channels, _FORWARD["BC"]),
+        cdiv(num_tokens, _FORWARD["RP"]),
+        cdiv(channels, _FORWARD["BC"]),
     )
     _forward_kernel[grid](
         x_TD,
@@ -335,8 +340,8 @@ def backward(
     common = dict(D=channels, K=TAPS, enable_fp_fusion=False, enable_reflect_ftz=False)
     grad_x = torch.empty_like(x_TD)
     grid = (
-        triton.cdiv(num_tokens, _GRAD_X["RP"]),
-        triton.cdiv(channels, _GRAD_X["BC"]),
+        cdiv(num_tokens, _GRAD_X["RP"]),
+        cdiv(channels, _GRAD_X["BC"]),
     )
     _grad_x_kernel[grid](
         grad_TD, weight_DCK, positions_T, grad_x, num_tokens, inv, **common, **_GRAD_X
@@ -348,7 +353,7 @@ def backward(
     for p, (row0, n) in enumerate(pieces):
         height, ctas, stride = column_sum_config(n, channels * TAPS, device)
         part = partials(TAPS, channels, height, ctas, device)
-        _column_kernel[(triton.cdiv(channels, cb), ctas)](
+        _column_kernel[(cdiv(channels, cb), ctas)](
             grad_TD,
             x_TD,
             positions_T,
@@ -362,8 +367,8 @@ def backward(
             **common,
             **_COLUMNS,
         )
-        final_cb = min(triton.next_power_of_2(channels), max(1, 32 // height), 128)
-        _weight_grad_kernel[(triton.cdiv(channels, final_cb),)](
+        final_cb = min(next_power_of_2(channels), max(1, 32 // height), 128)
+        _weight_grad_kernel[(cdiv(channels, final_cb),)](
             part,
             grad_weight,
             ctas,

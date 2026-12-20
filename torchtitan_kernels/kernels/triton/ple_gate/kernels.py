@@ -58,6 +58,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
     combine,
@@ -177,6 +178,7 @@ def _score_ops_backward(grad_sig, score_sum, scale):
     return _bf16(grad_scaled * scale)  # the scale
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     KEY,
@@ -295,6 +297,7 @@ def _forward_kernel(
         )
 
 
+@TritonLauncher
 @triton.jit
 def _gate_backward_kernel(
     G_GATED,
@@ -398,6 +401,7 @@ def _gate_backward_kernel(
         tl.store(GRAD_SCORE_SUM + rows, grad_score_sum.to(tl.bfloat16), mask=token_mask)
 
 
+@TritonLauncher
 @triton.jit
 def _scores_backward_kernel(
     GRAD_SCORE_SUM,
@@ -498,6 +502,7 @@ def _weight_products(
     return pk, pq
 
 
+@TritonLauncher
 @triton.jit
 def _weight_grad_partial_kernel(
     G_OUT,
@@ -574,7 +579,7 @@ def _weight_grads(args, t: int, c: int, d: int, *, score: bool) -> torch.Tensor:
     for k, (row0, n) in enumerate(row_pieces(t, c, element_size=4)):
         height, ctas, stride = column_sum_config(n, c, dev)
         part = partials(num_sums, c, height, ctas, dev)
-        _weight_grad_partial_kernel[(triton.cdiv(c, cols_per_program), ctas)](
+        _weight_grad_partial_kernel[(cdiv(c, cols_per_program), ctas)](
             *args,
             part,
             row0,
@@ -665,7 +670,7 @@ def forward(
         *cfg.get("forward", (1, 1) if small else (None, None)),
         lanes_per_thread=1,
     )
-    _forward_kernel[(triton.cdiv(r, bm),)](
+    _forward_kernel[(cdiv(r, bm),)](
         key_TC,
         x_TC,
         value_TD,
@@ -684,9 +689,9 @@ def forward(
         S=s,
         D=d,
         L=lanes,
-        K=triton.cdiv(d, _VEC * lanes),
+        K=cdiv(d, _VEC * lanes),
         W=sum_lanes,
-        J=triton.cdiv(d, 8 * sum_lanes),
+        J=cdiv(d, 8 * sum_lanes),
         BM=bm,
         UNROLL=2 if small else 1,
         # L2 priorities: keep the key and x rows for the score's second read,
@@ -722,14 +727,14 @@ def backward(
     s = c // d
     r = t * s
     lanes = backward_lanes(d, 4)
-    kblocks = triton.cdiv(d, _VEC * lanes)
+    kblocks = cdiv(d, _VEC * lanes)
     sum_lanes = _row_sum_lanes(r, d)
     grad_score_sum = torch.empty_like(saved["score_sum_TS"])
     grad_value = torch.empty_like(value_TD)
     bt, warps = _launch(
         lanes, *cfg.get("gate_backward", (None, None)), lanes_per_thread=4
     )
-    _gate_backward_kernel[(triton.cdiv(t, bt),)](
+    _gate_backward_kernel[(cdiv(t, bt),)](
         grad_gated_TC,
         grad_out_TC,
         saved["score_sum_TS"],
@@ -745,7 +750,7 @@ def backward(
         L=lanes,
         K=kblocks,
         W=sum_lanes,
-        J=triton.cdiv(d, 8 * sum_lanes),
+        J=cdiv(d, 8 * sum_lanes),
         BT=bt,
         num_warps=warps,
         enable_fp_fusion=False,
@@ -755,7 +760,7 @@ def backward(
     bm, warps = _launch(
         lanes, *cfg.get("scores_backward", (None, None)), lanes_per_thread=4
     )
-    _scores_backward_kernel[(triton.cdiv(r, bm),)](
+    _scores_backward_kernel[(cdiv(r, bm),)](
         grad_score_sum,
         key_TC,
         x_TC,

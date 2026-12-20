@@ -47,6 +47,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.rmsnorm_order import (
     backward_lanes,
     fma_chain,
@@ -119,6 +120,7 @@ def _lane_chains(
     return s
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     X,
@@ -160,6 +162,7 @@ def _forward_kernel(
         tl.store(OUT + offs + col, y.to(OUT.dtype.element_ty), mask=col < D)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     DY,
@@ -191,6 +194,7 @@ def _backward_kernel(
         tl.store(DX + offs + col, dx.to(DX.dtype.element_ty), mask=col < D)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_weighted_kernel(
     DY,
@@ -335,7 +339,7 @@ def forward(x_TD, weight_D, *, gain_center: float, eps: float):
     w_eff = None if weight_D is None else x_TD.new_empty(d)
     lanes = forward_lanes(d)
     vec = vector_width(x_TD.element_size())
-    k = triton.cdiv(d, vec * lanes)
+    k = cdiv(d, vec * lanes)
     h = _groups(k)
     _forward_kernel[(t,)](
         x_TD,
@@ -364,7 +368,7 @@ def backward(grad_TD, x_TD, rstd_T, weight_D=None, w_eff_D=None):
     grad_x = torch.empty_like(x_TD)
     lanes = backward_lanes(d, x_TD.element_size())
     vec = vector_width(x_TD.element_size())
-    k = triton.cdiv(d, vec * lanes)
+    k = cdiv(d, vec * lanes)
     if weight_D is None:
         h = _groups(k)
         _backward_kernel[(t,)](
@@ -411,7 +415,7 @@ def backward(grad_TD, x_TD, rstd_T, weight_D=None, w_eff_D=None):
     # the weight's.
     grad_w = torch.empty(d, device=x_TD.device, dtype=x_TD.dtype)
     cols, threads = reduce_rows_layout(blocks, d)
-    reduce_rows_kernel[(triton.cdiv(d, cols),)](
+    reduce_rows_kernel[(cdiv(d, cols),)](
         partial,
         grad_w,
         blocks,

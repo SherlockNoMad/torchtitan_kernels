@@ -39,6 +39,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain, tree
 
 M = 4  # HC branches
@@ -89,6 +90,7 @@ def _row_sum(acc, BT: tl.constexpr, LANES: tl.constexpr):
     return tree(lane_chain(acc, BT, LANES, 4), BT, LANES)
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     X,
@@ -122,6 +124,7 @@ def _forward_kernel(
         tl.store(OUT + res + j * D, y.to(tl.bfloat16), mask=mask)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     G,
@@ -254,6 +257,7 @@ def _backward_kernel(
     tl.store(GCOMB + rows * 16 + 15, _row_sum(a33, BT, 32), mask=rmask)
 
 
+@TritonLauncher
 @triton.jit
 def _post_grad_kernel(G, X, GPOST, D: tl.constexpr, LANES: tl.constexpr):
     # post's gradient for one token (program), rows (t, j), with LANES lanes:
@@ -309,7 +313,7 @@ def forward(x_TD, residual_TMD, post_TM, comb_TMM):
     """``post * x + sum_i comb[:, i] * residual[:, i]``, bf16 ``[T, 4, D]``."""
     t, d = x_TD.shape
     out = torch.empty_like(residual_TMD)
-    grid = (triton.cdiv(t, _FORWARD_ROWS), triton.cdiv(d, _FORWARD_COLUMNS))
+    grid = (cdiv(t, _FORWARD_ROWS), cdiv(d, _FORWARD_COLUMNS))
     _forward_kernel[grid](
         x_TD,
         residual_TMD,
@@ -335,7 +339,7 @@ def backward(grad_TMD, x_TD, residual_TMD, post_TM, comb_TMM):
     grad_post = torch.empty_like(post_TM)
     grad_comb = torch.empty_like(comb_TMM)
     post_lanes = _lanes(t * M, d)
-    _backward_kernel[(triton.cdiv(t, _BACKWARD_TOKENS),)](
+    _backward_kernel[(cdiv(t, _BACKWARD_TOKENS),)](
         grad_TMD,
         x_TD,
         residual_TMD,

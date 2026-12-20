@@ -76,6 +76,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.full_sum_order import (
     combine,
     config,
@@ -174,6 +175,7 @@ def _xlogy(x, y):
     return tl.where(y != y, float("nan"), r)
 
 
+@TritonLauncher
 @triton.jit(do_not_specialize=["one"])
 def _forward_kernel(
     SCORES,
@@ -276,6 +278,7 @@ def _forward_kernel(
                 tl.store(LOSS + tl.arange(0, 1), combine(PART, ctas, 512, ".cg"))
 
 
+@TritonLauncher
 @triton.jit(do_not_specialize=["one"])
 def _row_forward_kernel(
     SCORES,
@@ -323,6 +326,7 @@ def _row_forward_kernel(
     tl.store(STATS + row * _STATS + 3, 0.0)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(SCORES, TEACHER, STATS, GRAD, GRAD_SCORES, B: tl.constexpr):
     """One row per program (one warp), 8-byte accesses: lane l's slots
@@ -461,7 +465,7 @@ def forward(scores_QB, teacher_QB):
         loss,
         semaphores,
         num_tokens,
-        triton.cdiv(n, _BLOCK.value),
+        cdiv(n, _BLOCK.value),
         ctas,
         1,
         B=num_blocks,

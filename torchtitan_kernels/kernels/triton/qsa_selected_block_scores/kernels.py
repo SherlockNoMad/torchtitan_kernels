@@ -45,6 +45,8 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
+
 # From 64 heads ATen's sum splits them across warps, in another order.
 MAX_HEADS = 63
 
@@ -100,6 +102,7 @@ def _head(ptr, KEEP, h, G, B, bmask):
     return _relu(x)
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     SCORES,
@@ -151,6 +154,7 @@ def _pairs(GRAD_OUT, BLOCKS, KEEP, q, j0, scale, B, stride_gq, stride_gb, HB, PB
     return h, idx, tl.where(keep != 0, (0.0 + g) * scale, 0.0), idx >= 0
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     GRAD_OUT,
@@ -201,8 +205,8 @@ def forward(scores_QHG: torch.Tensor, blocks_QB: torch.Tensor, *, scale: float):
         device=scores_QHG.device,
         dtype=torch.int8,
     )
-    bb = min(triton.next_power_of_2(num_selected), 256)
-    _forward_kernel[(num_queries, triton.cdiv(num_selected, bb))](
+    bb = min(next_power_of_2(num_selected), 256)
+    _forward_kernel[(num_queries, cdiv(num_selected, bb))](
         scores_QHG,
         blocks_QB,
         out_QB,
@@ -241,7 +245,7 @@ def backward(
         grad_QB.stride(1),
         H=num_heads,
         ZB=_ZERO_BLOCK,
-        PB=min(triton.next_power_of_2(num_heads * num_selected), _PAIR_BLOCK),
+        PB=min(next_power_of_2(num_heads * num_selected), _PAIR_BLOCK),
         num_warps=8,
         **_OPTIONS,
     )

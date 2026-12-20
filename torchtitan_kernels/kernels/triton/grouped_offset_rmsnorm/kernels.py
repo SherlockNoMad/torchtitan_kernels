@@ -39,6 +39,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
     combine,
@@ -68,6 +69,7 @@ def _widen(x):
     )
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     X,
@@ -114,6 +116,7 @@ def _forward_kernel(
         )
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     GRAD,
@@ -166,6 +169,7 @@ def _backward_kernel(
         )
 
 
+@TritonLauncher
 @triton.jit
 def _weight_grad_partial_kernel(
     GRAD,
@@ -235,7 +239,7 @@ def _weight_grad(grad_TC, x_TC, rstd_R, d: int, dtype: torch.dtype) -> torch.Ten
     for k, (row0, n) in enumerate(pieces):
         height, ctas, stride = column_sum_config(n, c, x_TC.device)
         part = partials(1, c, height, ctas, x_TC.device)
-        _weight_grad_partial_kernel[(triton.cdiv(c, cols_per_program), ctas)](
+        _weight_grad_partial_kernel[(cdiv(c, cols_per_program), ctas)](
             grad_TC,
             x_TC,
             rstd_R,
@@ -299,7 +303,7 @@ def forward(
     rstd = torch.empty(r, device=x_TC.device, dtype=torch.float32)
     lanes = forward_lanes(d)
     bm, warps = _launch(lanes, rows_per_program, num_warps)
-    _forward_kernel[(triton.cdiv(r, bm),)](
+    _forward_kernel[(cdiv(r, bm),)](
         x_TC,
         weight_C,
         out,
@@ -309,7 +313,7 @@ def forward(
         S=c // d,
         D=d,
         L=lanes,
-        K=triton.cdiv(d, _VEC * lanes),
+        K=cdiv(d, _VEC * lanes),
         BM=bm,
         num_warps=warps,
         enable_fp_fusion=False,
@@ -334,7 +338,7 @@ def backward(
     grad_x = torch.empty_like(x_TC)
     lanes = backward_lanes(d, 4)
     bm, warps = _launch(lanes, rows_per_program, num_warps)
-    _backward_kernel[(triton.cdiv(r, bm),)](
+    _backward_kernel[(cdiv(r, bm),)](
         grad_TC,
         x_TC,
         weight_C,
@@ -344,7 +348,7 @@ def backward(
         S=c // d,
         D=d,
         L=lanes,
-        K=triton.cdiv(d, _VEC * lanes),
+        K=cdiv(d, _VEC * lanes),
         BM=bm,
         num_warps=warps,
         enable_fp_fusion=False,

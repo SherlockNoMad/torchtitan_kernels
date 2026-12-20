@@ -50,6 +50,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.rmsnorm_order import (
     backward_lanes,
     fma_chain,
@@ -89,6 +90,7 @@ def _load_weight(W, k, D: tl.constexpr, L: tl.constexpr):
     return tl.load(W + col, mask=col < D, other=0.0).to(tl.float32)
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     RES,
@@ -159,6 +161,7 @@ def _forward_kernel(
         tl.store(OUT + base + col, out.to(tl.bfloat16), mask=col < D)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     GRAD_OUT,
@@ -268,7 +271,7 @@ def forward(residual_TD, delta_TD, weight_D, *, eps: float):
         eps,
         D=d,
         L=lanes,
-        K=triton.cdiv(d, _VEC.value * lanes),
+        K=cdiv(d, _VEC.value * lanes),
         REREAD=t <= _REREAD_MAX_ROWS,
         num_warps=lanes // 32,
         **_OPTIONS,
@@ -303,7 +306,7 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
     sm_count = torch.cuda.get_device_properties(dev).multi_processor_count
     programs = weight_grad_programs(t, d, sm_count)
     part = torch.empty(programs, d, device=dev, dtype=torch.float32)
-    vectors = triton.cdiv(d, _VEC.value * lanes)
+    vectors = cdiv(d, _VEC.value * lanes)
     warps, stages = _backward_launch(d)
     _backward_kernel[(programs,)](
         grad_out_TD,
@@ -328,7 +331,7 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
     )
     grad_w = torch.empty_like(weight_D)
     cols, threads = reduce_rows_layout(programs, d)
-    reduce_rows_kernel[(triton.cdiv(d, cols),)](
+    reduce_rows_kernel[(cdiv(d, cols),)](
         part,
         grad_w,
         programs,

@@ -54,6 +54,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
 from torchtitan_kernels.kernels.triton import row_sum_order
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
@@ -115,6 +116,7 @@ def _chain(
     return acc
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     RES,
@@ -194,6 +196,7 @@ def _input_grad(GRAD_IN, offs, mask, g, x, grad_h, scale, rstd, coef):
     tl.store(GRAD_IN + offs, grad_in.to(tl.bfloat16), mask=mask)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     GRAD_OUT,
@@ -284,6 +287,7 @@ def _chain_load(GRAD_OUT, GRAD_H, H, r, ok, cols, m, D, EARLY_H: tl.constexpr):
     return g, x, grad_h
 
 
+@TritonLauncher
 @triton.jit
 def _backward_chain_kernel(
     GRAD_OUT,
@@ -408,6 +412,7 @@ def _backward_chain_kernel(
         tl.store(out + col_b, acc_b, mask=m_b)
 
 
+@TritonLauncher
 @triton.jit
 def _fold_kernel(
     ACC, PART, part_strides, D: tl.constexpr, BH: tl.constexpr, CB: tl.constexpr
@@ -425,6 +430,7 @@ def _fold_kernel(
     store_partials(PART, a0, a1, a2, a3, z, cols, cmask, part_strides, BH, CB)
 
 
+@TritonLauncher
 @triton.jit
 def _weight_partial_kernel(
     GRAD_OUT,
@@ -502,7 +508,7 @@ def covers(residual_TD, delta_TD, weight_D) -> bool:
 def _row_layout(d: int) -> dict:
     # The row's pieces, ATen's lanes, and the warps.
     p0 = 1 << (d.bit_length() - 1)
-    p1 = triton.next_power_of_2(d - p0) if d > p0 else 1
+    p1 = next_power_of_2(d - p0) if d > p0 else 1
     lanes = row_sum_order.config(row_sum_order.MIN_ROWS, d, 4).lanes
     warps = max(1, min(16, (p0 + p1) // _ROW_VALUES_PER_WARP[lanes]))
     return dict(
@@ -519,13 +525,13 @@ def _forward_layout(d: int) -> dict:
     # The row's chunks (4 * LANES columns each) over WARPS warps per lane
     # group, at most _CHUNKS_PER_WARP each, in power-of-2 pieces.
     lanes = row_sum_order.config(row_sum_order.MIN_ROWS, d, 4).lanes
-    chunks = triton.cdiv(d, 4 * lanes)
+    chunks = cdiv(d, 4 * lanes)
     warps = 1
-    while triton.cdiv(chunks, warps) > _CHUNKS_PER_WARP:
+    while cdiv(chunks, warps) > _CHUNKS_PER_WARP:
         warps *= 2
-    per_warp = triton.cdiv(chunks, warps)
+    per_warp = cdiv(chunks, warps)
     na = 1 << (per_warp.bit_length() - 1)
-    nb = triton.next_power_of_2(per_warp - na) if per_warp > na else 0
+    nb = next_power_of_2(per_warp - na) if per_warp > na else 0
     return dict(
         D=d, NA=na, NB=nb, LANES=lanes, WARPS=warps, num_warps=warps * lanes // 32
     )
@@ -536,9 +542,9 @@ def _chain_layout(d: int) -> dict:
     # over the given warps) and options.
     warps, num_warps, keep_w, early_h = _CHAIN_LAUNCH[d]
     lanes = row_sum_order.config(row_sum_order.MIN_ROWS, d, 4).lanes
-    per_warp = triton.cdiv(triton.cdiv(d, 4 * lanes), warps)
+    per_warp = cdiv(cdiv(d, 4 * lanes), warps)
     na = 1 << (per_warp.bit_length() - 1)
-    nb = triton.next_power_of_2(per_warp - na) if per_warp > na else 0
+    nb = next_power_of_2(per_warp - na) if per_warp > na else 0
     return dict(
         D=d,
         LANES=lanes,
@@ -619,7 +625,7 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
                     **layout,
                     **_OPTIONS,
                 )
-            _fold_kernel[(triton.cdiv(d, _COLUMNS), ctas)](
+            _fold_kernel[(cdiv(d, _COLUMNS), ctas)](
                 acc,
                 part,
                 part.stride(),
@@ -647,7 +653,7 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
                 **layout,
                 **_OPTIONS,
             )
-            _weight_partial_kernel[(triton.cdiv(d, _COLUMNS), ctas)](
+            _weight_partial_kernel[(cdiv(d, _COLUMNS), ctas)](
                 grad_out_TD[rows],
                 h_TD[rows],
                 rstd_T[rows],

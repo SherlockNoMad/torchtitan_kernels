@@ -46,6 +46,7 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
 from torchtitan_kernels.kernels.triton import column_sum_order, full_sum_order
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
@@ -191,6 +192,7 @@ def _load_logits(MIX, BASE, t, mask, s2):
     )  # fmt: skip
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     MIX, SCALE, BASE, PRE, POST, COMB, T, eps, ITERS: tl.constexpr, BLOCK: tl.constexpr
@@ -308,6 +310,7 @@ def _load16(P, BLOCK: tl.constexpr):
     )  # fmt: skip
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     MIX,
@@ -482,6 +485,7 @@ def _backward_kernel(
     tl.store(gm + 15, g33 * s2, mask=mask)
 
 
+@TritonLauncher
 @triton.jit
 def _column_partial_kernel(
     GSUM,
@@ -524,6 +528,7 @@ def _column_partial_kernel(
         store_partials(PART, a0, a1, a2, a3, z, cols, cmask, part_strides, BH, CB)
 
 
+@TritonLauncher
 @triton.jit
 def _full_sum_kernel(
     GSUM, MIX, OUT, n, ctas, OFF: tl.constexpr, W: tl.constexpr, THREADS: tl.constexpr
@@ -544,6 +549,7 @@ def _full_sum_kernel(
     tl.store(OUT + z + tl.arange(0, 1), full_sum_order.cta_sum(acc, THREADS))
 
 
+@TritonLauncher
 @triton.jit
 def _full_sum_small_kernel(
     GSUM, MIX, OUT, n, OFF: tl.constexpr, W: tl.constexpr, LANES: tl.constexpr
@@ -562,6 +568,7 @@ def _full_sum_small_kernel(
     tl.store(OUT + tl.arange(0, 1), tree(tl.reshape(s, [1, LANES]), 1, LANES))
 
 
+@TritonLauncher
 @triton.jit
 def _full_combine_kernel(PART, OUT, ctas, THREADS: tl.constexpr):
     tl.store(OUT + tl.arange(0, 1), full_sum_order.combine(PART, ctas, THREADS, ""))
@@ -595,7 +602,7 @@ def forward(mixes_TC, hc_scale_3, hc_base_C, sinkhorn_iters, eps):
     pre = mixes_TC.new_empty(t, M)
     post = mixes_TC.new_empty(t, M)
     comb = mixes_TC.new_empty(t, M, M)
-    _forward_kernel[(triton.cdiv(t, _BLOCK),)](
+    _forward_kernel[(cdiv(t, _BLOCK),)](
         mixes_TC,
         hc_scale_3,
         hc_base_C,
@@ -617,7 +624,7 @@ def _column_sum(gsum, out, off, w):
     t = gsum.shape[0]
     warps, ctas, stride = column_sum_config(t, w, gsum.device)
     part = column_sum_order.partials(1, w, warps, ctas, gsum.device)
-    cb = triton.next_power_of_2(w)
+    cb = next_power_of_2(w)
     _column_partial_kernel[(1, ctas)](
         gsum,
         part,
@@ -673,7 +680,7 @@ def backward(
     """``(grad_mixes, grad_hc_scale, grad_hc_base)`` for the outputs'
     gradients (contiguous fp32)."""
     t = mixes_TC.shape[0]
-    programs = triton.cdiv(t, _BLOCK)
+    programs = cdiv(t, _BLOCK)
     grad_mixes = torch.empty_like(mixes_TC)
     gsum = torch.empty_like(mixes_TC)
     scratch = mixes_TC.new_empty(programs * (2 * sinkhorn_iters - 1) * 16 * _BLOCK)

@@ -37,6 +37,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
     combine,
@@ -81,6 +82,7 @@ def _rows(row0, rows, L, sxb, sxl, R: tl.constexpr):
     return row, rmask, b, x_off
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     X,
@@ -129,6 +131,7 @@ def _forward_kernel(
         tl.store(op + c, y.to(tl.bfloat16), mask=m)
 
 
+@TritonLauncher
 @triton.jit
 def _input_grad_kernel(
     G,
@@ -181,6 +184,7 @@ def _input_grad_kernel(
         tl.store(dp + c, dx.to(tl.bfloat16), mask=m)
 
 
+@TritonLauncher
 @triton.jit
 def _modulation_grad_kernel(
     G,
@@ -310,7 +314,7 @@ def forward(x_BLD, scale_B1D, shift_B1D):
         EPS,
         D=D,
         R=1,
-        num_warps=triton.next_power_of_2(triton.cdiv(D, _FORWARD_VALUES_PER_WARP)),
+        num_warps=next_power_of_2(cdiv(D, _FORWARD_VALUES_PER_WARP)),
         **_OPTIONS,
     )
     return out, mean, rstd
@@ -323,7 +327,7 @@ def backward(grad_BLD, x_BLD, scale_B1D, mean, rstd):
     rows = B * L
     dev = x_BLD.device
     grad_x = torch.empty(B, L, D, device=dev, dtype=x_BLD.dtype)
-    _input_grad_kernel[(triton.cdiv(rows, _INPUT_GRAD_LAUNCH["R"]),)](
+    _input_grad_kernel[(cdiv(rows, _INPUT_GRAD_LAUNCH["R"]),)](
         grad_BLD,
         x_BLD,
         scale_B1D,
@@ -348,7 +352,7 @@ def backward(grad_BLD, x_BLD, scale_B1D, mean, rstd):
         part = partials(2, B * D, height, ctas, dev)
         outs, part_strides = (part[0], part[1]), part.stride()
     cb = _MODULATION_GRAD_LAUNCH["CB"]
-    _modulation_grad_kernel[(triton.cdiv(D, cb), ctas, B)](
+    _modulation_grad_kernel[(cdiv(D, cb), ctas, B)](
         grad_BLD,
         x_BLD,
         mean,

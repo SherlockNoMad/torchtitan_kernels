@@ -63,6 +63,7 @@ and 1 to 262144 rows. Other torch builds or GPUs can change the order.
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import next_power_of_2
 from torchtitan_kernels.kernels.triton.rmsnorm_order import halving_tree, split4
 
 _WARP = tl.constexpr(32)
@@ -88,7 +89,7 @@ def last_threads(row_len: int) -> int:
     """The threads, a power of 2, that can hold some of a row's partial last
     chunk (``welford_last_chunk``), 0 if the row has none."""
     left = row_len % CHUNK.value
-    return triton.next_power_of_2(left // 4) if left else 0
+    return next_power_of_2(left // 4) if left else 0
 
 
 @triton.jit

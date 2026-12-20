@@ -46,6 +46,8 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
+
 _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 
 MAX_EXPERTS = 1024
@@ -116,6 +118,7 @@ def _row_min(x):
     return tl.min(tl.min(x, axis=0), axis=1)
 
 
+@TritonLauncher
 @triton.jit
 def _kernel(
     SCORES,
@@ -239,13 +242,13 @@ def _kernel(
 def _config(num_experts: int, top_k: int, num_tokens: int) -> tuple[int, int, int, int]:
     """(lanes per row, groups per lane, rows per lane, slot depth or 0 for
     picks over the whole rows), tuned on GB300 at the models' dims."""
-    ep = max(_VEC, triton.next_power_of_2(num_experts))
+    ep = max(_VEC, next_power_of_2(num_experts))
     if ep >= 256:
         # Slots: each lane's top two of its 8 scores per row, two rows a lane
         # at 256 from 32k tokens.
         return 32, 1, 2 if ep == 256 and num_tokens >= 32768 else 1, 2
     # Fewer lanes per row, so more rows per warp, but at least K.
-    lanes = min(ep // _VEC, max(4, triton.next_power_of_2(top_k)))
+    lanes = min(ep // _VEC, max(4, next_power_of_2(top_k)))
     if ep == 128 and top_k > 4 and num_tokens >= 32768:
         return lanes, 2, 1, 3
     return lanes, 1, 2 if ep == 32 else 1, 0
@@ -260,11 +263,11 @@ def moe_router_topk(
     if num_tokens == 0:
         return out_TK
     lanes, groups, rows, depth = _config(num_experts, top_k, num_tokens)
-    ep = max(_VEC, triton.next_power_of_2(num_experts))
+    ep = max(_VEC, next_power_of_2(num_experts))
     chunks = ep // (lanes * _VEC)
     # One warp; rows across lanes when a row takes fewer than 32.
     block_t = 32 // lanes * rows
-    _kernel[(triton.cdiv(num_tokens, block_t),)](
+    _kernel[(cdiv(num_tokens, block_t),)](
         scores_TE,
         scores_TE if expert_bias_E is None else expert_bias_E,
         out_TK,
@@ -272,7 +275,7 @@ def moe_router_topk(
         HAS_BIAS=expert_bias_E is not None,
         E=num_experts,
         K=top_k,
-        KP=triton.next_power_of_2(top_k),
+        KP=next_power_of_2(top_k),
         G=groups,
         C=chunks // groups,
         L=lanes,

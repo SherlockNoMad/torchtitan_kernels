@@ -66,6 +66,7 @@ import triton.language as tl
 from torch._prims_common import is_non_overlapping_and_dense_or_false
 from triton.language.extra.cuda import libdevice
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
 from torchtitan_kernels.kernels.triton import row_sum_order
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
@@ -126,7 +127,7 @@ FORWARD_LAUNCH_BY_D = {
 
 def _row_launch(launch, lanes: int, d: int, by_d=None) -> tuple[int, int, int]:
     rows, warps, unroll = (by_d or {}).get(d) or launch[lanes]
-    steps = triton.cdiv(d, 4 * lanes)
+    steps = cdiv(d, 4 * lanes)
     while steps % unroll:
         unroll //= 2
     return rows, warps, unroll
@@ -158,6 +159,7 @@ def _row_offsets(rows, H: tl.constexpr, stride_t, stride_h):
         return (r // H) * stride_t + (r % H) * stride_h
 
 
+@TritonLauncher
 @triton.jit
 def _forward_small_kernel(
     X,
@@ -211,6 +213,7 @@ def _forward_small_kernel(
         )
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     X,
@@ -272,6 +275,7 @@ def _forward_kernel(
         )
 
 
+@TritonLauncher
 @triton.jit
 def _backward_row_kernel(
     DY,
@@ -334,6 +338,7 @@ def _input_grad(DX, x, dy, rstd, c, w1, off, mask):
     tl.store(DX + off, dx.to(DX.dtype.element_ty), mask=mask)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_column_kernel(
     DY,
@@ -394,6 +399,7 @@ def _backward_column_kernel(
     store_partials(PART, a0, a1, a2, a3, z, cols, cmask, part_strides, BH, CB)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_small_kernel(
     DY,
@@ -541,6 +547,7 @@ def _segment_ends(
     return acc
 
 
+@TritonLauncher
 @triton.jit
 def _backward_chain_kernel(
     DY,
@@ -668,6 +675,7 @@ def _backward_chain_kernel(
         tl.store(out + col_b, acc_b, mask=m_b)
 
 
+@TritonLauncher
 @triton.jit
 def _fold_kernel(
     ACC, PART, part_strides, D: tl.constexpr, BH: tl.constexpr, CB: tl.constexpr
@@ -690,6 +698,7 @@ def _fold_kernel(
     store_partials(PART, a0, a1, a2, a3, z, cols, cmask, part_strides, BH, CB)
 
 
+@TritonLauncher
 @triton.jit
 def _final_kernel(
     PART,
@@ -747,7 +756,7 @@ def _combine(part, out, ctas, *, accumulate: bool):
     long chains: ``part`` (a one-sum ``partials``) into ``out[0]``."""
     _, c, height, _ = part.shape
     cb, unroll, stages = FINAL_LAUNCH
-    _final_kernel[(triton.cdiv(c, cb),)](
+    _final_kernel[(cdiv(c, cb),)](
         part,
         out,
         ctas,
@@ -806,7 +815,7 @@ def forward(x_TD, weight_D, *, eps: float):
     rstd = torch.empty(num_rows, dtype=torch.float32, device=x_TD.device)
     if d in (128, 256) and lanes == 32:
         rows, warps = SMALL_FORWARD_LAUNCH[d]
-        _forward_small_kernel[(triton.cdiv(num_rows, rows),)](
+        _forward_small_kernel[(cdiv(num_rows, rows),)](
             x_TD,
             weight_D,
             out,
@@ -826,7 +835,7 @@ def forward(x_TD, weight_D, *, eps: float):
         )
         return out, rstd
     rows, warps, unroll = _row_launch(FORWARD_LAUNCH, lanes, d, FORWARD_LAUNCH_BY_D)
-    _forward_kernel[(triton.cdiv(num_rows, rows),)](
+    _forward_kernel[(cdiv(num_rows, rows),)](
         x_TD,
         weight_D,
         out,
@@ -853,16 +862,16 @@ def _chain_layout(d: int, lanes: int) -> tuple[int, int, int, int, bool]:
     """``(G, NA, NB, num_warps, KEEP_W)`` of ``_backward_chain_kernel``: the
     row's chunks of ``4 * lanes`` columns over ``G`` groups of ``lanes``
     lanes (a warp at 32 lanes), in pieces of NA and NB chunks per group."""
-    chunks = triton.cdiv(d, 4 * lanes)
+    chunks = cdiv(d, 4 * lanes)
     groups, keep_w = 1, True
     if d in CHAIN_LAUNCH:
         groups, keep_w = CHAIN_LAUNCH[d]
     else:
-        while triton.cdiv(chunks, groups) > CHAIN_CHUNKS and lanes == 32:
+        while cdiv(chunks, groups) > CHAIN_CHUNKS and lanes == 32:
             groups *= 2
-    s = triton.cdiv(chunks, groups)
+    s = cdiv(chunks, groups)
     na = 1 << (s.bit_length() - 1)
-    nb = triton.next_power_of_2(s - na) if s > na else 0
+    nb = next_power_of_2(s - na) if s > na else 0
     return groups, na, nb, groups * lanes // 32, keep_w
 
 
@@ -915,7 +924,7 @@ def backward(grad_TD, x_TD, weight_D, rstd_R):
             **_OPTIONS,
         )
         part = partials(1, d, height, ctas, dev)
-        _fold_kernel[(triton.cdiv(d, FOLD_COLUMNS), ctas)](
+        _fold_kernel[(cdiv(d, FOLD_COLUMNS), ctas)](
             acc,
             part,
             part.stride(),
@@ -937,7 +946,7 @@ def _backward_two_pass(grad_TD, x_TD, weight_D, rstd_R, lanes):
     num_rows, num_heads, stride_t, stride_h = _layout(x_TD)
     rows, warps, unroll = _row_launch(BACKWARD_LAUNCH, lanes, d)
     c = torch.empty(num_rows, dtype=torch.float32, device=dev)
-    _backward_row_kernel[(triton.cdiv(num_rows, rows),)](
+    _backward_row_kernel[(cdiv(num_rows, rows),)](
         grad_TD,
         x_TD,
         weight_D,
@@ -962,7 +971,7 @@ def _backward_two_pass(grad_TD, x_TD, weight_D, rstd_R, lanes):
     for k, (row0, n) in enumerate(row_pieces(num_rows, d, element_size=4)):
         height, ctas, stride = column_sum_config(n, d, dev)
         part = partials(1, d, height, ctas, dev)
-        _backward_column_kernel[(triton.cdiv(d, columns), ctas)](
+        _backward_column_kernel[(cdiv(d, columns), ctas)](
             grad_TD,
             x_TD,
             weight_D,

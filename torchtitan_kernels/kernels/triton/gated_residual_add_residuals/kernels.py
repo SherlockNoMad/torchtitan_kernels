@@ -37,6 +37,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.rmsnorm_order import split8
 
 NUM_STREAMS = 4
@@ -94,6 +95,7 @@ def _row_sum(acc, BT: tl.constexpr, W: tl.constexpr):
     return _lane_tree(((((((a0 + a1) + a2) + a3) + a4) + a5) + a6) + a7, BT, W)
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     UPDATE,
@@ -119,6 +121,7 @@ def _forward_kernel(
         tl.store(OUT + offs, out.to(tl.bfloat16), mask=mask)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     GRAD,
@@ -205,7 +208,7 @@ def forward(update_TD, residual_TC, write_TS):
     """``residual_TC + update_TD * write_TS`` per stream, bf16 ``[T, C]``."""
     t, d = update_TD.shape
     out = torch.empty_like(residual_TC)
-    grid = (triton.cdiv(d, _FORWARD_COLUMNS), triton.cdiv(t, _FORWARD_ROWS))
+    grid = (cdiv(d, _FORWARD_COLUMNS), cdiv(t, _FORWARD_ROWS))
     _forward_kernel[grid](
         update_TD,
         residual_TC,
@@ -227,7 +230,7 @@ def backward(grad_TC, update_TD, write_TS):
     t, d = update_TD.shape
     grad_update = torch.empty_like(update_TD)
     grad_write = torch.empty_like(write_TS)
-    _backward_kernel[(triton.cdiv(t, _BACKWARD_TOKENS),)](
+    _backward_kernel[(cdiv(t, _BACKWARD_TOKENS),)](
         grad_TC,
         update_TD,
         write_TS,

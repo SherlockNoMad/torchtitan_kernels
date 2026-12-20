@@ -29,6 +29,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.full_sum_order import (
     combine,
     config,
@@ -46,6 +47,7 @@ _BACKWARD_WARPS = 4
 _OPTIONS = dict(enable_fp_fusion=False)
 
 
+@TritonLauncher
 @triton.jit
 def _sum_kernel(PRED, LABELS, OUT, N, ctas, UNROLL: tl.constexpr):
     # CTA z's sum of the squared errors.
@@ -65,12 +67,14 @@ def _sum_kernel(PRED, LABELS, OUT, N, ctas, UNROLL: tl.constexpr):
     tl.store(OUT + z + tl.arange(0, 1), total)
 
 
+@TritonLauncher
 @triton.jit
 def _combine_kernel(PART, OUT, ctas):
     # The last CTA's sum of the CTAs' (a separate launch: plain loads).
     tl.store(OUT + tl.arange(0, 1), combine(PART, ctas, 512, ""))
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(GRAD, PRED, LABELS, GRAD_PRED, N, BLOCK: tl.constexpr):
     e = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
@@ -124,7 +128,7 @@ def backward(grad, pred_BLC, labels_BLC):
     scalar)."""
     n = pred_BLC.numel()
     grad_pred = torch.empty_like(pred_BLC)
-    _backward_kernel[(triton.cdiv(n, _BACKWARD_BLOCK),)](
+    _backward_kernel[(cdiv(n, _BACKWARD_BLOCK),)](
         grad,
         pred_BLC,
         labels_BLC,

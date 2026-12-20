@@ -52,6 +52,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import gdc_launch_dependents, gdc_wait, libdevice
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
 from torchtitan_kernels.kernels.triton import layernorm_order
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
@@ -122,6 +123,7 @@ def _by_thread(v, R: tl.constexpr):
     return tl.reshape(tl.permute(v, (1, 0, 2, 3)), [R, I * LJ, 4])
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     X,
@@ -553,6 +555,7 @@ def _weight_rows(
     tl.store(SB + out, db, mask=cmask)
 
 
+@TritonLauncher
 @triton.jit
 def _weight_chain_kernel(
     TP,
@@ -621,6 +624,7 @@ def _weight_chain_kernel(
         tl.store(SB + y * D + cols[None, :], acc)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     G,
@@ -772,6 +776,7 @@ def _backward_kernel(
         )
 
 
+@TritonLauncher
 @triton.jit
 def _thread_tree_kernel(
     SW,
@@ -797,6 +802,7 @@ def _thread_tree_kernel(
     tl.store(DB + cols, db.to(DB.dtype.element_ty), mask=cols < D)
 
 
+@TritonLauncher
 @triton.jit
 def _cta_sum_kernel(
     SW,
@@ -920,7 +926,7 @@ def _row_tiles(D: int, lj: int) -> dict:
         partial = last
     else:
         partial = T
-    cw = min(CHUNK.value, triton.next_power_of_2(D))
+    cw = min(CHUNK.value, next_power_of_2(D))
     return dict(T=T, TL=partial if last else 0, LJ=lj, CW=cw)
 
 
@@ -952,7 +958,7 @@ def forward(x, weight, bias, *, eps: float, launch: dict | None = None):
     rstd = torch.empty_like(mean)
     launch = launch or _forward_launch(D, affine=weight is not None)
     tiles = _row_tiles(D, launch["LJ"])
-    _forward_kernel[(triton.cdiv(rows, launch["R"]),)](
+    _forward_kernel[(cdiv(rows, launch["R"]),)](
         x,
         weight,
         bias,
@@ -1030,7 +1036,7 @@ def backward(grad, x, weight, mean, rstd, *, launch: dict | None = None):
     one_cta = weight is not None and not huge
     chain = one_cta and launch.get("CHAIN", False)
     if huge:
-        programs = min(_MAX_PARTIAL_CTAS // triton.cdiv(D, 32), triton.cdiv(rows, 32))
+        programs = min(_MAX_PARTIAL_CTAS // cdiv(D, 32), cdiv(rows, 32))
         # The input gradient's programs are the CTAs, adding their partials
         # (up to 5 chunks a row: D < 2432 with 152 SMs).
         assert D <= 5 * CHUNK.value
@@ -1038,13 +1044,13 @@ def backward(grad, x, weight, mean, rstd, *, launch: dict | None = None):
         ncb = 0
     else:
         programs = 1 if rows < 64 else 8 if rows < 128 else 16 if rows < 256 else 32
-        grid = triton.cdiv(rows, launch["R"])
-        ncb = triton.cdiv(D, launch["CB"]) if one_cta else 0
+        grid = cdiv(rows, launch["R"])
+        ncb = cdiv(D, launch["CB"]) if one_cta else 0
         if chain:
             # The input gradient's programs are blocks of 8 rows (ATen's
             # threads' steps), as many as the weight chains' iterations
             # take; they also write the chains' inputs per lane.
-            grid = triton.cdiv(rows, 256 * launch["MS"]) * 32 * launch["MS"]
+            grid = cdiv(rows, 256 * launch["MS"]) * 32 * launch["MS"]
             t_blocks = torch.empty(grid, D, 8, device=dev, dtype=torch.float32)
             rstd_blocks = torch.empty(grid, 8, device=dev, dtype=torch.float32)
         else:
@@ -1110,7 +1116,7 @@ def backward(grad, x, weight, mean, rstd, *, launch: dict | None = None):
         one = ctas == 1
         out_w = grad_w if one else partials(1, D, height, ctas, dev)
         out_b = grad_b if one else partials(1, D, height, ctas, dev)
-        _cta_sum_kernel[(triton.cdiv(D, cb), ctas)](
+        _cta_sum_kernel[(cdiv(D, cb), ctas)](
             sums_w,
             sums_b,
             out_w,
@@ -1131,7 +1137,7 @@ def backward(grad, x, weight, mean, rstd, *, launch: dict | None = None):
             combine(out_b, grad_b.view(1, D), ctas, accumulate=False)
         return grad_x, grad_w, grad_b
     tree_cb = 16 if chain else 64
-    _thread_tree_kernel[(triton.cdiv(D, tree_cb),)](
+    _thread_tree_kernel[(cdiv(D, tree_cb),)](
         sums_w,
         sums_b,
         grad_w,

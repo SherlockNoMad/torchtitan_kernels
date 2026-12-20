@@ -42,6 +42,8 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import TritonLauncher
+
 # (H, K) pairs native sums in the orders above: the models'. ATen's order
 # over the heads depends on H and on K % 4, over the slots on K.
 HEADS_SLOTS = ((64, 512), (64, 1024), (32, 2048))
@@ -120,6 +122,7 @@ def _slots_sum(acc):
     return tl.reshape(v, [R])
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     LOGITS,
@@ -146,6 +149,7 @@ def _forward_kernel(
     tl.store(SCORES + t * K + k, out.to(tl.bfloat16))
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     LOGITS,

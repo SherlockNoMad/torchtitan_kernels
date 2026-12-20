@@ -36,6 +36,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
     combine,
@@ -65,6 +66,7 @@ def _scaled(x, w, gain_center):
     return ws, (ws.to(tl.float32) * x.to(tl.float32)).to(tl.bfloat16)
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     X,
@@ -107,6 +109,7 @@ def _forward_kernel(
         )
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     GRAD,
@@ -165,6 +168,7 @@ def _backward_kernel(
         )
 
 
+@TritonLauncher
 @triton.jit
 def _weight_grad_partial_kernel(
     PROD,
@@ -206,6 +210,7 @@ def _weight_grad_partial_kernel(
     store_partials(PART, a0, a1, a2, a3, z, cols, cmask, part_strides, BH, CB)
 
 
+@TritonLauncher
 @triton.jit
 def _weight_grad_final_kernel(
     PART,
@@ -244,7 +249,7 @@ def _weight_grad(prod_TD, weight_D):
     for k, (row0, n) in enumerate(pieces):
         height, ctas, stride = column_sum_config(n, d, dev)
         part = partials(1, d, height, ctas, dev)
-        _weight_grad_partial_kernel[(triton.cdiv(d, _COLUMNS), ctas)](
+        _weight_grad_partial_kernel[(cdiv(d, _COLUMNS), ctas)](
             prod_TD[row0 : row0 + n],
             part,
             n,
@@ -259,8 +264,8 @@ def _weight_grad(prod_TD, weight_D):
         if k < len(pieces) - 1:
             combine(part, sums, ctas, accumulate=k > 0)
             continue
-        cb = min(triton.next_power_of_2(d), max(1, 32 // height), 128)
-        _weight_grad_final_kernel[(triton.cdiv(d, cb),)](
+        cb = min(next_power_of_2(d), max(1, 32 // height), 128)
+        _weight_grad_final_kernel[(cdiv(d, cb),)](
             part,
             sums,
             grad_w,
@@ -312,7 +317,7 @@ def forward(
     # D = 4096 and 8192 on GB300: 64 lanes per program up to 64 lanes per
     # row; from 128, two rows in 4 warps.
     bm = rows_per_program or (max(1, 64 // lanes) if lanes <= 64 else 2)
-    _forward_kernel[(triton.cdiv(t, bm),)](
+    _forward_kernel[(cdiv(t, bm),)](
         x_TD,
         weight_D,
         out,
@@ -322,7 +327,7 @@ def forward(
         t,
         D=d,
         L=lanes,
-        K=triton.cdiv(d, _VEC * lanes),
+        K=cdiv(d, _VEC * lanes),
         BM=bm,
         num_warps=num_warps or max(1, min(4, bm * lanes // 32)),
         enable_fp_fusion=False,
@@ -346,7 +351,7 @@ def backward(
     prod = torch.empty_like(x_TD)
     lanes = backward_lanes(d, 2)
     bm = rows_per_program or max(1, 64 // lanes)
-    _backward_kernel[(triton.cdiv(t, bm),)](
+    _backward_kernel[(cdiv(t, bm),)](
         grad_TD,
         x_TD,
         weight_D,
@@ -357,7 +362,7 @@ def backward(
         t,
         D=d,
         L=lanes,
-        K=triton.cdiv(d, _VEC * lanes),
+        K=cdiv(d, _VEC * lanes),
         BM=bm,
         num_warps=num_warps or max(1, bm * lanes // 32),
         enable_fp_fusion=False,

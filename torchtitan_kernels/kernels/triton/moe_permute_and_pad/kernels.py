@@ -40,6 +40,8 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
+
 _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 
 DTYPES = (torch.bfloat16, torch.float16, torch.float32)
@@ -110,6 +112,7 @@ def covers_unpermute(
     )
 
 
+@TritonLauncher
 @triton.jit
 def _layout_kernel(
     COUNTS,
@@ -145,6 +148,7 @@ def _layout_kernel(
     tl.store(SEG + 2 * num_segments + s, count, mask=mask)
 
 
+@TritonLauncher
 @triton.jit
 def _index_kernel(SEG, PERM, P, R, S, LOG_S: tl.constexpr, BLOCK: tl.constexpr):
     """``PERM[p]``: the input row of padded row p, or -1. Its segment is the
@@ -164,6 +168,7 @@ def _index_kernel(SEG, PERM, P, R, S, LOG_S: tl.constexpr, BLOCK: tl.constexpr):
     tl.store(PERM + p, row.to(tl.int32), mask=pmask)
 
 
+@TritonLauncher
 @triton.jit
 def _gather_kernel(
     SRC, OUT, PERM, N, stride_src, D: tl.constexpr, XBLOCK: tl.constexpr
@@ -178,6 +183,7 @@ def _gather_kernel(
     tl.store(OUT + x, v, mask=mask)
 
 
+@TritonLauncher
 @triton.jit
 def _scatter_kernel(
     SRC,
@@ -224,12 +230,12 @@ def permute(
         ep_size,
         num_local_experts,
         pad_multiple,
-        BLOCK_EP=triton.next_power_of_2(ep_size),
-        BLOCK_E=triton.next_power_of_2(num_local_experts),
+        BLOCK_EP=next_power_of_2(ep_size),
+        BLOCK_E=next_power_of_2(num_local_experts),
         num_warps=4,
         **_OPTIONS,
     )
-    _index_kernel[(triton.cdiv(p, _INDEX_BLOCK),)](
+    _index_kernel[(cdiv(p, _INDEX_BLOCK),)](
         seg,
         perm_P,
         p,
@@ -250,7 +256,7 @@ def gather(src_RD: torch.Tensor, perm_P: torch.Tensor) -> torch.Tensor:
     n = p * dim
     if n == 0:
         return out_PD
-    _gather_kernel[(triton.cdiv(n, _XBLOCK),)](
+    _gather_kernel[(cdiv(n, _XBLOCK),)](
         src_RD,
         out_PD,
         perm_P,
@@ -276,7 +282,7 @@ def scatter(
         return out_RD
     if dim > 1 and src_PD.stride(1) != 1:
         src_PD = src_PD.contiguous()
-    _scatter_kernel[(triton.cdiv(n, _XBLOCK),)](
+    _scatter_kernel[(cdiv(n, _XBLOCK),)](
         src_PD,
         out_RD,
         perm_P,

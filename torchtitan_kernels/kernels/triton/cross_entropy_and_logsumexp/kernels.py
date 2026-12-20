@@ -65,6 +65,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain
 from torchtitan_kernels.kernels.triton.softmax_order import add_vectors
 
@@ -90,15 +91,15 @@ def _reduction_config(num_tokens: int, vocab_size: int, device) -> tuple[int, in
     props = torch.cuda.get_device_properties(device)
     bh = min(1 << (num_tokens.bit_length() - 1), 16)
     bw = 512 // bh
-    values_per_thread = triton.cdiv(vocab_size, 512)
+    values_per_thread = cdiv(vocab_size, 512)
     target = props.multi_processor_count * (
         props.max_threads_per_multi_processor // 512
     )
     ctas = 1
     if values_per_thread >= 256 and num_tokens <= target:
         ctas = min(
-            max(triton.cdiv(target, num_tokens), triton.cdiv(values_per_thread, 256)),
-            triton.cdiv(values_per_thread, 16),
+            max(cdiv(target, num_tokens), cdiv(values_per_thread, 256)),
+            cdiv(values_per_thread, 16),
         )
     return bw, bh, ctas
 
@@ -253,6 +254,7 @@ def _softmax_sum_guard(softmax_sum, amax):
     return tl.where(tl.abs(amax) == float("inf"), float("nan"), softmax_sum)
 
 
+@TritonLauncher
 @triton.jit
 def _forward_aligned_kernel(
     X,
@@ -305,6 +307,7 @@ def _forward_aligned_kernel(
     tl.store(SOFTMAX_SUM + row, _softmax_sum_guard(softmax_sum, amax))
 
 
+@TritonLauncher
 @triton.jit
 def _forward_unaligned_kernel(
     X,
@@ -329,6 +332,7 @@ def _forward_unaligned_kernel(
     _lse_outputs(row, sum_exp, amax, X, V, LABELS, LSE, CE, LSE_OUT, AMAX, IGNORE_INDEX)
 
 
+@TritonLauncher
 @triton.jit
 def _partial_amax_kernel(X, V, PARTIAL_AMAX, CTAS: tl.constexpr):
     """ctas > 1: each program's amax over a contiguous slice of the row."""
@@ -344,6 +348,7 @@ def _partial_amax_kernel(X, V, PARTIAL_AMAX, CTAS: tl.constexpr):
     tl.store(PARTIAL_AMAX + row * CTAS + cta, tl.reduce(m, 0, _max_propagate_nan))
 
 
+@TritonLauncher
 @triton.jit
 def _partial_sum_kernel(
     X,
@@ -371,6 +376,7 @@ def _partial_sum_kernel(
     tl.store(PARTIAL_SUM + row * 32 + cta, partial)
 
 
+@TritonLauncher
 @triton.jit
 def _combine_kernel(
     X,
@@ -397,6 +403,7 @@ def _combine_kernel(
     _lse_outputs(row, sum_exp, amax, X, V, LABELS, LSE, CE, LSE_OUT, AMAX, IGNORE_INDEX)
 
 
+@TritonLauncher
 @triton.jit
 def _softmax_sum_kernel(X, V, AMAX, SOFTMAX_SUM, UNROLL: tl.constexpr):
     """ctas > 1 on aligned rows: the softmax's sum, for the backward."""
@@ -432,6 +439,7 @@ def _grad_row_scale(
     return label, labeled, 0.0 + neg_grad_ce, scale
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     X,
@@ -462,6 +470,7 @@ def _backward_kernel(
     tl.store(GRAD_X + row * V + offs, grad_x.to(GRAD_X.dtype.element_ty), mask=mask)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_unaligned_kernel(
     X,
@@ -634,7 +643,7 @@ def backward(
     if vocab_size % 4 == 0 and base_shift == 0:
         # Launch shape only: tuned on GB300.
         block = 4096
-        _backward_kernel[(num_tokens, triton.cdiv(vocab_size, block))](
+        _backward_kernel[(num_tokens, cdiv(vocab_size, block))](
             pred_TV,
             labels_T,
             amax_T,

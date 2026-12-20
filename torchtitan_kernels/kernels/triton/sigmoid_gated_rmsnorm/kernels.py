@@ -45,6 +45,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.exact_div import sigmoid_gate_bf16, sigmoid_rn
 from torchtitan_kernels.kernels.triton.rmsnorm_order import (
     backward_lanes,
@@ -126,6 +127,7 @@ def _chain_pairs(lo, hi, s):
     return tl.fma(hi1, hi1, s)
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(X, G, W, OUT, RSTD, eps, M, BM: tl.constexpr):
     # Rows of 64 int32 (bf16 pairs); lane c holds pairs 2 c + j of each half.
@@ -188,6 +190,7 @@ def _bwd_half(x, g, dy, r3, w):
     return xh, dn, dn * w, (ds * (1.0 - s)) * s
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(X, G, W, DY, RSTD, DX, DG, PART, M, NPROG):
     # Program b is native's backward block b (see the module docstring), in
@@ -271,7 +274,7 @@ def forward(x_THV, gate_THV, weight_V, *, eps):
     # and 64k tokens: 48 registers let more blocks hide the loads; persistent
     # grids, with or without prefetching the next block, were slower).
     block_rows = 8
-    _forward_kernel[(triton.cdiv(num_rows, block_rows),)](
+    _forward_kernel[(cdiv(num_rows, block_rows),)](
         x_MV,
         gate_MV,
         weight_V,

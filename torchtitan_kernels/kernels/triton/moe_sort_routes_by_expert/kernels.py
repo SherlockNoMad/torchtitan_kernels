@@ -36,6 +36,8 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
+
 _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 
 DTYPES = (torch.bfloat16, torch.float16, torch.float32)
@@ -79,6 +81,7 @@ def covers(
     )
 
 
+@TritonLauncher
 @triton.jit
 def _invert_kernel(PERM, ROW, N, BLOCK: tl.constexpr):
     """``ROW[PERM[n]] = n``."""
@@ -88,6 +91,7 @@ def _invert_kernel(PERM, ROW, N, BLOCK: tl.constexpr):
     tl.store(ROW + route, n, mask=mask)
 
 
+@TritonLauncher
 @triton.jit
 def _copy_kernel(
     X,
@@ -111,6 +115,7 @@ def _copy_kernel(
         tl.store(OUT + row[:, None] * D + d[None, :], x, mask=mask)
 
 
+@TritonLauncher
 @triton.jit
 def _grad_kernel(
     G,
@@ -161,16 +166,16 @@ def forward(
         topk_expert_ids_TK.view(-1).to(expert_ids_sort_dtype), stable=True
     )
     row_of_route_N = torch.empty_like(perm_N)
-    routed_ND = x_TD.new_empty(n, dim)
+    routed_ND = torch.empty(n, dim, dtype=x_TD.dtype, device=x_TD.device)
     if n == 0:
         return routed_ND, row_of_route_N
-    _invert_kernel[(triton.cdiv(n, _INVERT_BLOCK),)](
+    _invert_kernel[(cdiv(n, _INVERT_BLOCK),)](
         perm_N, row_of_route_N, n, BLOCK=_INVERT_BLOCK, num_warps=4, **_OPTIONS
     )
     if dim == 0:
         return routed_ND, row_of_route_N
-    block_d = min(_COPY_BLOCK_D, triton.next_power_of_2(dim))
-    _copy_kernel[(triton.cdiv(num_tokens, _COPY_TOKENS), triton.cdiv(dim, block_d))](
+    block_d = min(_COPY_BLOCK_D, next_power_of_2(dim))
+    _copy_kernel[(cdiv(num_tokens, _COPY_TOKENS), cdiv(dim, block_d))](
         x_TD,
         row_of_route_N,
         routed_ND,
@@ -193,19 +198,21 @@ def backward(
     tangent's dtype, which is ``x_TD``'s)."""
     dim = grad_routed_ND.shape[1]
     top_k = row_of_route_N.numel() // max(num_tokens, 1)
-    grad_x_TD = grad_routed_ND.new_empty(num_tokens, dim)
+    grad_x_TD = torch.empty(
+        num_tokens, dim, dtype=grad_routed_ND.dtype, device=grad_routed_ND.device
+    )
     if num_tokens == 0 or dim == 0:
         return grad_x_TD
     grad_routed_ND = grad_routed_ND.contiguous()
-    block_d = min(_GRAD_BLOCK_D, triton.next_power_of_2(dim))
-    _grad_kernel[(triton.cdiv(num_tokens, _GRAD_TOKENS), triton.cdiv(dim, block_d))](
+    block_d = min(_GRAD_BLOCK_D, next_power_of_2(dim))
+    _grad_kernel[(cdiv(num_tokens, _GRAD_TOKENS), cdiv(dim, block_d))](
         grad_routed_ND,
         row_of_route_N,
         grad_x_TD,
         num_tokens,
         dim,
         K=top_k,
-        KP=triton.next_power_of_2(top_k),
+        KP=next_power_of_2(top_k),
         ROUND_EACH=dim > _SMALL_STRIDE,
         BLOCK_T=_GRAD_TOKENS,
         BLOCK_D=block_d,

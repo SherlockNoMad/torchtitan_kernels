@@ -42,6 +42,8 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
+
 _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 
 MAX_EXPERTS = 1024
@@ -109,6 +111,7 @@ def _value(key):
     return tl.where(key >= 0, key, key ^ 0x7FFFFFFF).to(tl.float32, bitcast=True)
 
 
+@TritonLauncher
 @triton.jit
 def _kernel(
     SCORES,
@@ -194,19 +197,19 @@ def group_limited_topk(
     if num_tokens == 0:
         return out_TK
     group_size = num_experts // num_expert_groups
-    _kernel[(triton.cdiv(num_tokens, _BLOCK_T),)](
+    _kernel[(cdiv(num_tokens, _BLOCK_T),)](
         scores_TE,
         scores_TE if expert_bias_E is None else expert_bias_E,
         out_TK,
         num_tokens,
         HAS_BIAS=expert_bias_E is not None,
         G=num_expert_groups,
-        GP=triton.next_power_of_2(num_expert_groups),
+        GP=next_power_of_2(num_expert_groups),
         P=group_size,
-        PP=triton.next_power_of_2(group_size),
+        PP=next_power_of_2(group_size),
         L=num_limited_groups,
         K=top_k,
-        KP=triton.next_power_of_2(top_k),
+        KP=next_power_of_2(top_k),
         BLOCK_T=_BLOCK_T,
         num_warps=_NUM_WARPS,
         **_OPTIONS,

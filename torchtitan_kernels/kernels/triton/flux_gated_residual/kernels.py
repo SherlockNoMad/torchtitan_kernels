@@ -34,6 +34,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
     combine,
@@ -55,6 +56,7 @@ _BACKWARD_WARPS = 4
 _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     X,
@@ -120,6 +122,7 @@ def _add(acc, g, y, GRAD_Y, gate, rows, L, cols, cmask, D):
     return acc + (g * y).to(tl.bfloat16).to(tl.float32)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     G,
@@ -208,7 +211,7 @@ def forward(x_BLD, y_BLD, gate_B1D):
     """``x_BLD + gate_B1D * y_BLD``, a contiguous bf16 ``[B, L, D]``."""
     b, seq_len, d = x_BLD.shape
     out = torch.empty(x_BLD.shape, dtype=x_BLD.dtype, device=x_BLD.device)
-    grid = (b * triton.cdiv(seq_len, _FORWARD_ROWS) * triton.cdiv(d, _FORWARD_COLUMNS),)
+    grid = (b * cdiv(seq_len, _FORWARD_ROWS) * cdiv(d, _FORWARD_COLUMNS),)
     _forward_kernel[grid](
         x_BLD,
         y_BLD,
@@ -241,7 +244,7 @@ def backward(grad_BLD, y_BLD, gate_B1D):
         images = slice(b0, b0 + n)
         # With one CTA per sum the kernel writes the gate's gradient itself.
         part = partials(n, d, height, ctas, dev) if ctas > 1 else None
-        _backward_kernel[(n * triton.cdiv(d, _BACKWARD_COLUMNS), ctas)](
+        _backward_kernel[(n * cdiv(d, _BACKWARD_COLUMNS), ctas)](
             grad_BLD[images],
             y_BLD[images],
             gate_B1D[images],
