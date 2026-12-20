@@ -27,6 +27,14 @@ grouped GEMM's group multiple. Only R, P and D reach the op (the layout is in
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - TRITON: hand-written Triton kernels (``moe_permute_and_pad``'s, in
+      ``kernels/triton/moe_permute_and_pad``): one pass that copies each real
+      padded row to its output row, and a backward that gathers the output
+      gradient's rows, zero rows for padding. Bitwise with native on GB300
+      (sm_103) with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0.
+      Nothing checks the target at run time. Inputs the kernels don't take
+      raise ``ValueError``. Default: a kernel override calls the op without
+      ``backend``.
 """
 
 import enum
@@ -34,6 +42,13 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.moe_unpermute_and_unpad import (
+    moe_unpermute_and_unpad as _triton_moe_unpermute_and_unpad,
+)
+
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#37,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
 
 # Layouts per model and recipe: the model dim, top-k (the rows are about
 # T * K), the EP degree, the local experts and the group multiple. No shipped
@@ -48,12 +63,17 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -91,7 +111,7 @@ def moe_unpermute_and_unpad(
         permuted_indices: The int32 ``[P]`` row of each padded row in the
             output: every row in ``[0, R)`` once, -1 for padding rows.
         input_shape: ``(R, D)``.
-        backend: ``"native"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         The rows ``[R, D]`` in ``routed_output_RD``'s dtype. The numerics
@@ -103,6 +123,11 @@ def moe_unpermute_and_unpad(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_moe_unpermute_and_unpad(
+    if backend == Backend.NATIVE.value:
+        return native_moe_unpermute_and_unpad(
+            routed_output_RD, permuted_indices, input_shape=input_shape
+        )
+    _NUMERICS[backend].check()
+    return _triton_moe_unpermute_and_unpad(
         routed_output_RD, permuted_indices, input_shape=input_shape
     )

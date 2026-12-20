@@ -8,11 +8,18 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import inkling2_dynamic_convolution as op
+from torchtitan_kernels.kernels.triton.inkling2_dynamic_convolution import kernels
+
+KERNEL = (
+    "torchtitan_kernels.interfaces.inkling2_dynamic_convolution"
+    ".inkling2_dynamic_convolution"
+)
 
 # (num_tokens, channels, heads, taps, static_KD's dtype): every model's dims at
 # a few token counts with FSDP's bf16 parameter, and once with autocast's fp32.
@@ -74,6 +81,64 @@ class TestInkling2DynamicConvolution(OpContract, unittest.TestCase):
             t.requires_grad_(True) for t in (x_TD, static_KD.to(static_dtype), taps_TJK)
         ]
         return [*primals, positions_T], [torch.randn_like(x_TD)]
+
+    def unsupported_inputs(self, backend):
+        case = (64, 1024, 8, 4, torch.bfloat16)
+        (x_TD, static_KD, taps_TJK, positions_T), _ = self.make_inputs(case)
+        (x_TD3, static_3D, taps_TJ3, _), _ = self.make_inputs(
+            (64, 1024, 8, 3, torch.bfloat16)
+        )
+        (x_TE, static_KE, taps_TIK, _), _ = self.make_inputs(
+            (64, 768, 8, 4, torch.bfloat16)
+        )
+        return [
+            [x_TD.float(), static_KD, taps_TJK, positions_T],
+            [x_TD, static_KD.half(), taps_TJK, positions_T],
+            [x_TD, static_KD, taps_TJK.float(), positions_T],
+            [x_TD3, static_3D, taps_TJ3, positions_T],  # K = 3
+            [x_TE, static_KE, taps_TIK, positions_T],  # N = 96
+            [x_TD, static_KD, taps_TJK, positions_T.int()],
+            [x_TD.t().contiguous().t(), static_KD, taps_TJK, positions_T],
+            # wk_taps's output before a transpose: no model passes it.
+            [
+                x_TD,
+                static_KD,
+                taps_TJK.transpose(1, 2).contiguous().transpose(1, 2),
+                positions_T,
+            ],
+        ]
+
+    def test_triton_row_pieces(self):
+        # From 131072 tokens at D = 1024, ATen's static_KD-gradient sum over
+        # the fp32 [T, D * K] products splits into row pieces whose byte
+        # offsets fit in 32 bits, and adds their sums in fp32 before rounding.
+        primals, tangents = self.make_inputs((131100, 1024, 8, 4, torch.bfloat16))
+        self.assertGreater(len(kernels.row_pieces(131100, 1024 * 4, element_size=4)), 1)
+        self.assert_bitwise(
+            forward_backward(self._op, primals, tangents, backend="triton"),
+            forward_backward(op.native_inkling2_dynamic_convolution, primals, tangents),
+        )
+
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's _local_dynamic_convolution runs the kernel inside
+        # override_kernels and its own body outside it. Both give the same
+        # bits, so count the kernel's forward launches.
+        reference = self.torchtitan_reference()
+        if reference is None:
+            self.skipTest("no torchtitan reference")
+        from torchtitan.distributed.kernel_override import override_kernels
+        from torchtitan.models.inkling2.attention import _local_dynamic_convolution
+
+        primals, tangents = self.make_inputs(CASES[0])
+        with mock.patch.object(kernels, "forward", wraps=kernels.forward) as spy:
+            with override_kernels({"inkling2_dynamic_convolution": KERNEL}):
+                got = forward_backward(_local_dynamic_convolution, primals, tangents)
+            forward_backward(_local_dynamic_convolution, primals, tangents)
+        spy.assert_called_once()
+        self.assert_bitwise(
+            got,
+            forward_backward(op.native_inkling2_dynamic_convolution, primals, tangents),
+        )
 
     def torchtitan_reference(self):
         # SherlockNoMad/torchtitan#24 declares the override point; torchtitan

@@ -20,6 +20,14 @@ the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/deepseek_v4_q_rms_rescale``), one pass each way, that
+      sum over D in the order of ATen's reduction and round every step to
+      bf16 where native's ops do. Bitwise with native on GB300 (sm_103) with
+      torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs
+      can change native's order. Nothing checks the target at run time.
+      Inputs the kernels don't take raise ``ValueError``. Default: a kernel
+      override calls the op without ``backend``.
 """
 
 import enum
@@ -27,6 +35,13 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.deepseek_v4_q_rms_rescale import (
+    deepseek_v4_q_rms_rescale as _triton_deepseek_v4_q_rms_rescale,
+)
+
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#14,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
 
 # Fixed dims per model flavor, unsharded (TP 1: DeepSeek-V4's recipes, its
 # DistMuon optimizer among them, run without tensor parallelism). H is the
@@ -39,14 +54,19 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     # Batch invariant: ATen's row sum picks its order from the row count only
     # below 16 rows, and T * H is at least 64 rows at every model's heads.
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -57,7 +77,9 @@ def get_numerics(backend: str) -> Numerics:
     return _NUMERICS[backend]
 
 
-def native_deepseek_v4_q_rms_rescale(q_THD: torch.Tensor, *, eps: float) -> torch.Tensor:
+def native_deepseek_v4_q_rms_rescale(
+    q_THD: torch.Tensor, *, eps: float
+) -> torch.Tensor:
     """Reference implementation: the same ops as torchtitan's function."""
     return q_THD * torch.rsqrt(q_THD.square().mean(-1, keepdim=True) + eps)
 
@@ -74,7 +96,7 @@ def deepseek_v4_q_rms_rescale(
         q_THD: The queries, ``[T, H, D]`` (rank-local heads), bf16 in
             mixed-precision training.
         eps: Added to the mean square; DeepSeek-V4's ``norm_eps``.
-        backend: ``"native"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         ``q * rsqrt(mean(q * q, -1) + eps)``, ``[T, H, D]`` in ``q_THD``'s
@@ -87,4 +109,7 @@ def deepseek_v4_q_rms_rescale(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_deepseek_v4_q_rms_rescale(q_THD, eps=eps)
+    if backend == Backend.NATIVE.value:
+        return native_deepseek_v4_q_rms_rescale(q_THD, eps=eps)
+    _NUMERICS[backend].check()
+    return _triton_deepseek_v4_q_rms_rescale(q_THD, eps=eps)

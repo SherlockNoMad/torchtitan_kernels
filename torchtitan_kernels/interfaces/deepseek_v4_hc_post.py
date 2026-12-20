@@ -25,7 +25,14 @@ of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
+    - TRITON: hand-written Triton kernels (``kernels/triton/deepseek_v4_hc_post``)
+      that sum over the branches and over D in the order of ATen's reductions.
+      Bitwise with native on GB300 (sm_103) with torch
+      2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
+      change native's order. Nothing checks the target at run time. It raises
+      ``ValueError`` for inputs it doesn't take (``covers``: other dtypes or
+      layouts, D outside 128-8064 or not a multiple of 4). Default: a kernel
+      override calls the op without ``backend``.
 """
 
 import enum
@@ -33,6 +40,13 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.deepseek_v4_hc_post import (
+    deepseek_v4_hc_post as _triton_deepseek_v4_hc_post,
+)
+
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#7,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
 
 # Fixed dims per model flavor. The residual stream isn't tensor-parallel: TP
 # (with sequence parallelism) shards T only.
@@ -44,12 +58,17 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Bitwise on the target above, so batch-variant as native is.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
@@ -90,7 +109,7 @@ def deepseek_v4_hc_post(
         post_TM: Each branch's weight for ``x_TD``, ``[T, M]`` float32.
         comb_TMM: The branch mixing weights, ``[T, M, M]`` float32:
             ``comb_TMM[t, i, j]`` weighs branch ``i`` in output branch ``j``.
-        backend: ``"native"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         ``post * x + sum_i comb[:, i] * residual[:, i]``, ``[T, M, D]`` in
@@ -103,4 +122,7 @@ def deepseek_v4_hc_post(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_deepseek_v4_hc_post(x_TD, residual_TMD, post_TM, comb_TMM)
+    if backend == Backend.NATIVE.value:
+        return native_deepseek_v4_hc_post(x_TD, residual_TMD, post_TM, comb_TMM)
+    _NUMERICS[backend].check()
+    return _triton_deepseek_v4_hc_post(x_TD, residual_TMD, post_TM, comb_TMM)

@@ -9,11 +9,14 @@
 import inspect
 import random
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import scatter_vision_embeds as op
+
+KERNEL = "torchtitan_kernels.interfaces.scatter_vision_embeds.scatter_vision_embeds"
 
 # (num_tokens, dims, vision_embeds dtype): every model's dims at a few token
 # counts, packed as packed_runs lays them out (16384 tokens hold 36
@@ -90,6 +93,100 @@ class TestScatterVisionEmbeds(OpContract, unittest.TestCase):
 
         return call
 
+    def unsupported_inputs(self, backend):
+        num_tokens, dims, _ = CASES[0]
+        d = dims["D"]
+        num_vision_rows = sum(n for _, _, n in packed_runs(num_tokens))
+        cuda = {"device": "cuda", "dtype": torch.bfloat16}
+        inputs_TD = torch.randn(num_tokens, d, **cuda)
+        vision_VD = torch.randn(num_vision_rows, d, **cuda)
+        return [
+            [inputs_TD.double(), vision_VD],  # fp64
+            [inputs_TD, vision_VD.double()],
+            [torch.randn(d, num_tokens, **cuda).t(), vision_VD],  # non-contiguous
+            [inputs_TD, torch.randn(d, num_vision_rows, **cuda).t()],
+            [inputs_TD, torch.randn(num_vision_rows, d // 2, **cuda)],  # another D
+            [inputs_TD.unsqueeze(0), vision_VD],  # [B, T, D]
+        ]
+
+    def _bitwise(self, inputs_TD, vision_VD, runs):
+        tangent_TD = torch.randn_like(inputs_TD)
+        tangent_TD[torch.rand_like(tangent_TD, dtype=torch.float32) < 0.01] = -0.0
+        primals = [inputs_TD.requires_grad_(True), vision_VD.requires_grad_(True)]
+        kw = {"vision_positions": runs}
+        self.assert_bitwise(
+            forward_backward(self._op, primals, [tangent_TD], backend="triton", **kw),
+            forward_backward(type(self).NATIVE, primals, [tangent_TD], **kw),
+        )
+
+    def test_triton_bitwise_at_edges(self):
+        # Runs at the first and last tokens, an empty run, a one-row run, and
+        # runs out of start order (each entry still owns the next vision rows).
+        torch.manual_seed(0)
+        cuda = {"device": "cuda", "dtype": torch.bfloat16}
+        layouts = {
+            "edges": (40, [(0, 0, 3), (1, 7, 0), (2, 12, 1), (3, 36, 4)]),
+            "unsorted": (40, [(0, 20, 5), (1, 2, 6), (2, 30, 10)]),
+            "one run of every token": (17, [(0, 0, 17)]),
+            "empty run and one run": (17, [(0, 3, 0), (1, 4, 5)]),
+            # More runs than a launch takes as arguments: the table on the
+            # GPU. Adjacent runs, covering every token.
+            "40 adjacent runs": (200, [(i, 5 * i, 5) for i in range(40)]),
+        }
+        for name, (num_tokens, runs) in layouts.items():
+            num_vision_rows = sum(n for _, _, n in runs)
+            for d in (5120, 2048, 72):
+                with self.subTest(layout=name, D=d):
+                    self._bitwise(
+                        torch.randn(num_tokens, d, **cuda),
+                        torch.randn(num_vision_rows, d, **cuda),
+                        runs,
+                    )
+
+    def test_triton_bitwise_dtypes(self):
+        # Each of bf16, fp16 and fp32 for either input: casts both ways. 36
+        # runs: the table on the GPU (the model cases' 4096 tokens pass theirs
+        # as arguments).
+        dtypes = (torch.bfloat16, torch.float16, torch.float32)
+        runs = packed_runs(16384)
+        num_vision_rows = sum(n for _, _, n in runs)
+        for inputs_dtype in dtypes:
+            for vision_dtype in dtypes:
+                with self.subTest(inputs=inputs_dtype, vision=vision_dtype):
+                    torch.manual_seed(0)
+                    self._bitwise(
+                        torch.randn(16384, 512, device="cuda", dtype=inputs_dtype),
+                        torch.randn(
+                            num_vision_rows, 512, device="cuda", dtype=vision_dtype
+                        ),
+                        runs,
+                    )
+
+    def test_triton_non_contiguous_tangent(self):
+        primals, _ = self.make_inputs(CASES[1])
+        kw = self.scalars(CASES[1])
+        tangent_TD = torch.randn(
+            primals[0].shape[::-1], device="cuda", dtype=torch.bfloat16
+        ).t()
+        self.assert_bitwise(
+            forward_backward(self._op, primals, [tangent_TD], backend="triton", **kw),
+            forward_backward(type(self).NATIVE, primals, [tangent_TD], **kw),
+        )
+
+    def test_triton_rejects_bad_runs(self):
+        cuda = {"device": "cuda", "dtype": torch.bfloat16}
+        inputs_TD = torch.randn(32, 64, **cuda)
+        vision_VD = torch.randn(8, 64, **cuda)
+        bad = {
+            "overlap": [(0, 2, 4), (1, 4, 4)],
+            "past the last token": [(0, 2, 4), (1, 30, 4)],
+            "negative start": [(0, -2, 4), (1, 8, 4)],
+            "too few rows": [(0, 2, 4)],
+        }
+        for name, runs in bad.items():
+            with self.subTest(runs=name), self.assertRaises(ValueError):
+                self._op(inputs_TD, vision_VD, vision_positions=runs, backend="triton")
+
     def test_run_counts(self):
         # The cases cover one run (the vision gradient keeps -0.0) and many.
         counts = {len(packed_runs(t)) for t, _, _ in CASES}
@@ -101,6 +198,53 @@ class TestScatterVisionEmbeds(OpContract, unittest.TestCase):
         runs = packed_runs(CASES[-1][0])
         with self.assertRaisesRegex(ValueError, "consume"):
             self._op(*primals, vision_positions=runs[:-1])
+
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's scatter_vision_embeds runs the default backend (triton)
+        # inside override_kernels, with the arguments it passes.
+        scatter = self.torchtitan_override_point()
+        if scatter is None:
+            self.skipTest("no torchtitan override point")
+        from torchtitan.distributed.kernel_override import override_kernels
+
+        primals, tangents = self.make_inputs(CASES[1])
+        runs = packed_runs(CASES[1][0])
+
+        def as_torchtitan_calls(fn):
+            def call(inputs_embeds, vision_embeds):
+                return fn(
+                    inputs_embeds, vision_embeds=vision_embeds, vision_positions=runs
+                )
+
+            return call
+
+        triton = op._triton_scatter_vision_embeds
+        with mock.patch.object(
+            op, "_triton_scatter_vision_embeds", wraps=triton
+        ) as spy:
+            with override_kernels({"scatter_vision_embeds": KERNEL}):
+                got = forward_backward(as_torchtitan_calls(scatter), primals, tangents)
+        spy.assert_called_once()
+        self.assert_bitwise(
+            got,
+            forward_backward(
+                as_torchtitan_calls(inspect.unwrap(scatter)), primals, tangents
+            ),
+        )
+
+    def torchtitan_override_point(self):
+        # SherlockNoMad/torchtitan#32 declares torchtitan's scatter_vision_embeds
+        # an override point; None for torchtitan without it.
+        try:
+            from torchtitan.distributed.kernel_override import resolve_kernels
+            from torchtitan.models.common import multimodal
+        except ImportError:
+            return None
+        try:
+            resolve_kernels({"scatter_vision_embeds": op.scatter_vision_embeds})
+        except ValueError:  # the name isn't declared
+            return None
+        return multimodal.scatter_vision_embeds
 
 
 if __name__ == "__main__":

@@ -29,6 +29,13 @@ same function.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/scatter_vision_embeds``), one pass over the tokens
+      each way, every row finding its run in a table of the runs. Pure data
+      movement and casts, which keep the -0.0 rule above: bitwise with native.
+      Inputs the kernels don't take, and runs that leave the sequence or
+      overlap, raise ``ValueError``. Default: torchtitan's kernel override
+      passes no ``backend``.
 """
 
 import enum
@@ -36,6 +43,13 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.scatter_vision_embeds import (
+    scatter_vision_embeds as _triton_scatter_vision_embeds,
+)
+
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#32,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
 
 # Fixed dims per model flavor. The scatter runs on the TP-gathered sequence,
 # so D is the full model dim at every TP degree.
@@ -47,14 +61,18 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     # Not batch invariant: whether the vision gradient keeps a -0.0 depends on
     # how many images the batch packs (one keeps it, two or more don't).
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
@@ -106,7 +124,7 @@ def scatter_vision_embeds(
         vision_positions: ``(_, s_i, n_i)`` per run, from torchtitan's
             ``get_vision_positions``: run ``i`` writes ``n_i`` vision rows at
             token ``s_i``.
-        backend: ``"native"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         ``[T, D]`` in ``inputs_embeds``' dtype, forward and backward, with the
@@ -119,6 +137,11 @@ def scatter_vision_embeds(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_scatter_vision_embeds(
+    if backend == Backend.NATIVE.value:
+        return native_scatter_vision_embeds(
+            inputs_embeds, vision_embeds, vision_positions=vision_positions
+        )
+    _NUMERICS[backend].check()
+    return _triton_scatter_vision_embeds(
         inputs_embeds, vision_embeds, vision_positions=vision_positions
     )

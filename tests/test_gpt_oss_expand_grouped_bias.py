@@ -8,11 +8,18 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, HAS_TORCHTITAN, OpContract
 from torchtitan_kernels.interfaces import gpt_oss_expand_grouped_bias as op
+from torchtitan_kernels.kernels.triton.gpt_oss_expand_grouped_bias import kernels
+
+KERNEL = (
+    "torchtitan_kernels.interfaces.gpt_oss_expand_grouped_bias."
+    "gpt_oss_expand_grouped_bias"
+)
 
 # (num_rows, num_experts, num_features, dtype, num_tail_rows): every model's
 # dims at 256 and 129 tokens (bf16 under FSDP mixed precision, else fp32),
@@ -100,6 +107,53 @@ class TestGptOssExpandGroupedBias(OpContract, unittest.TestCase):
         except ImportError:
             return None
         return inspect.unwrap(GptOssGroupedLinear._expand_grouped_bias)
+
+    def unsupported_inputs(self, backend):
+        (bias_EO, offsets_E, num_rows), _ = self.make_inputs(CASES[0])
+        many_experts, _ = self.make_inputs(
+            (4096, kernels.MAX_EXPERTS + 1, 64, torch.bfloat16, 0)
+        )
+        return [
+            [bias_EO.half(), offsets_E, num_rows],
+            [bias_EO.t().contiguous().t(), offsets_E, num_rows],
+            [bias_EO, offsets_E.long(), num_rows],
+            [bias_EO, offsets_E[:-1], num_rows],
+            [bias_EO.cpu(), offsets_E.cpu(), num_rows],
+            many_experts,
+        ]
+
+    def test_triton_saves_no_output(self):
+        # The backward reads only offsets_E: the [R, O] output must not stay
+        # alive for it (native keeps only its int64 row index).
+        (bias_EO, offsets_E, num_rows), _ = self.make_inputs(CASES[0])
+        out_RO = op.gpt_oss_expand_grouped_bias(
+            bias_EO, offsets_E, num_rows, backend="triton"
+        )
+        saved = out_RO.grad_fn.saved_tensors
+        self.assertEqual([t.data_ptr() for t in saved], [offsets_E.data_ptr()])
+
+    @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's _expand_grouped_bias runs the kernel inside
+        # override_kernels and its own body outside it.
+        from torchtitan.distributed import kernel_override
+
+        if "gpt_oss_expand_grouped_bias" not in kernel_override._DECLARED:
+            self.skipTest("torchtitan without SherlockNoMad/torchtitan#23")
+        from torchtitan.models.gpt_oss.moe import GptOssGroupedLinear
+
+        primals, tangents = self.make_inputs(CASES[0])
+        fn = GptOssGroupedLinear._expand_grouped_bias
+        with mock.patch.object(
+            kernels, "forward", wraps=kernels.forward
+        ) as kernel_forward:
+            with kernel_override.override_kernels(
+                {"gpt_oss_expand_grouped_bias": KERNEL}
+            ):
+                got = forward_backward(fn, primals, tangents)
+            want = forward_backward(fn, primals, tangents)
+        kernel_forward.assert_called_once()
+        self.assert_bitwise(got, want)
 
 
 if __name__ == "__main__":

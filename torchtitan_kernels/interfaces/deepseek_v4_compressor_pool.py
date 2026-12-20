@@ -52,6 +52,10 @@ import torch.nn.functional as F
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#34,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
 # Fixed dims per model call site. The compressor's parameters are replicated
 # and its inputs are the rank's own tokens.
 MODEL_DIMS: dict[str, dict[str, int]] = {

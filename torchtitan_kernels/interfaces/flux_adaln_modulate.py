@@ -36,7 +36,14 @@ with 512 text tokens (flux-dev) or 256 (flux-schnell, flux-debug).
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/flux_adaln_modulate``) with ATen's LayerNorm order
+      (``kernels/triton/layernorm_order.py``) and its sums over L in ATen's
+      column order. Bitwise with native on GB300 (sm_103) with torch
+      2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
+      change native's order. Nothing checks the target at run time. Raises
+      ``ValueError`` for inputs the kernels don't take (``kernels.covers``).
+      Default: the kernel override calls this op without ``backend``.
 """
 
 import enum
@@ -44,10 +51,17 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.flux_adaln_modulate import (
+    flux_adaln_modulate as _triton_flux_adaln_modulate,
+)
 
 # eps of the parameter-free LayerNorm, as in torchtitan's _ADALN_NORM_EPS.
 _EPS = 1e-6
 
+
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#27,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
 
 # Fixed dims per call site, per rank (FSDP only, except the flux-debug
 # integration test's context parallelism 2, which halves L).
@@ -73,15 +87,20 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 # Each token's norm runs in an order fixed by D. The sums over L run in an
 # order fixed by L below 1021 tokens per image (every Flux call site); from
 # there ATen can split them across CTAs, by a count that depends on B.
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Bitwise on the target above, so batch invariant where native is.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -114,7 +133,7 @@ def flux_adaln_modulate(
         x_BLD: The tokens, ``[B, L, D]``; its dtype is the output's.
         scale_B1D: The modulation scale, ``[B, 1, D]``.
         shift_B1D: The modulation shift, ``[B, 1, D]``.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         ``(1 + scale_B1D) * layer_norm(x_BLD) + shift_B1D``, ``[B, L, D]``,
@@ -122,8 +141,14 @@ def flux_adaln_modulate(
         declares.
 
     Raises:
-        ValueError: An unknown backend.
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_flux_adaln_modulate(x_BLD, scale_B1D=scale_B1D, shift_B1D=shift_B1D)
+    if backend == Backend.NATIVE.value:
+        return native_flux_adaln_modulate(
+            x_BLD, scale_B1D=scale_B1D, shift_B1D=shift_B1D
+        )
+    _NUMERICS[backend].check()
+    return _triton_flux_adaln_modulate(x_BLD, scale_B1D=scale_B1D, shift_B1D=shift_B1D)

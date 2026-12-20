@@ -44,6 +44,8 @@ from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.triton.ple_conv import ple_conv as _triton_ple_conv
 from torchtitan_kernels.kernels.triton.ple_conv.kernels import covers as _triton_covers
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Qwen3.8 Flash Next 125B-A6B-text": {"C": 10240, "W": 4},

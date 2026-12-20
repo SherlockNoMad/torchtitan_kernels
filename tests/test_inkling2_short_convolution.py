@@ -8,11 +8,18 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import inkling2_short_convolution as op
+from torchtitan_kernels.kernels.triton.inkling2_short_convolution import kernels
+
+KERNEL = (
+    "torchtitan_kernels.interfaces.inkling2_short_convolution"
+    ".inkling2_short_convolution"
+)
 
 # (num_tokens, channels, taps): every model's dims at a few token counts.
 CASES = list(
@@ -65,6 +72,49 @@ class TestInkling2ShortConvolution(OpContract, unittest.TestCase):
         primals = [x_TD.requires_grad_(True), weight_DCK.requires_grad_(True)]
         tangent_TD = torch.randn_like(x_TD)
         return [*primals, positions_T], [tangent_TD]
+
+    def unsupported_inputs(self, backend):
+        (x_TD, weight_DCK, positions_T), _ = self.make_inputs((64, 256, 4))
+        (_, weight_DC3, _), _ = self.make_inputs((64, 256, 3))
+        return [
+            [x_TD.float(), weight_DCK, positions_T],
+            [x_TD, weight_DCK.bfloat16(), positions_T],
+            [x_TD, weight_DC3, positions_T],
+            [x_TD, weight_DCK, positions_T.int()],
+            [x_TD.t().contiguous().t(), weight_DCK, positions_T],
+        ]
+
+    def test_triton_row_pieces(self):
+        # From 29128 tokens at D = 4608, ATen's weight-gradient sum over the
+        # fp32 [T, D * K] products splits into row pieces whose byte offsets
+        # fit in 32 bits, and adds their sums in order.
+        primals, tangents = self.make_inputs((29200, 4608, 4))
+        self.assertGreater(len(kernels.row_pieces(29200, 4608 * 4, element_size=4)), 1)
+        self.assert_bitwise(
+            forward_backward(self._op, primals, tangents, backend="triton"),
+            forward_backward(op.native_inkling2_short_convolution, primals, tangents),
+        )
+
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's _local_short_convolution runs the kernel inside
+        # override_kernels and its own body outside it. Both give the same
+        # bits, so count the kernel's forward launches.
+        reference = self.torchtitan_reference()
+        if reference is None:
+            self.skipTest("no torchtitan reference")
+        from torchtitan.distributed.kernel_override import override_kernels
+        from torchtitan.models.inkling2.attention import _local_short_convolution
+
+        primals, tangents = self.make_inputs(CASES[0])
+        with mock.patch.object(kernels, "forward", wraps=kernels.forward) as spy:
+            with override_kernels({"inkling2_short_convolution": KERNEL}):
+                got = forward_backward(_local_short_convolution, primals, tangents)
+            forward_backward(_local_short_convolution, primals, tangents)
+        spy.assert_called_once()
+        self.assert_bitwise(
+            got,
+            forward_backward(op.native_inkling2_short_convolution, primals, tangents),
+        )
 
     def torchtitan_reference(self):
         # SherlockNoMad/torchtitan#9 declares the override point; torchtitan
