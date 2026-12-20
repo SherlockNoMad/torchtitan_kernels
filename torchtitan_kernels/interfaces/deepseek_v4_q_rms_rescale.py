@@ -28,6 +28,10 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#14,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
 # Fixed dims per model flavor, unsharded (TP 1: DeepSeek-V4's recipes, its
 # DistMuon optimizer among them, run without tensor parallelism). H is the
 # local query heads, so TP divides it.

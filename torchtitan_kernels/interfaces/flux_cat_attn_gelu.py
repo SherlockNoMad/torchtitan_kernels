@@ -36,6 +36,10 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#26,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
 # Fixed dims per recipe, rank-local. L is text plus image tokens: a 256-pixel
 # image is 256 latent patches, after 512 T5 tokens (flux-dev) or 256 (the
 # others). B, dynamic, is 32 (flux-dev), 64 (flux-schnell) and 4 (the debug

@@ -50,6 +50,10 @@ from torchtitan_kernels.kernels.triton.gpt_oss_expand_grouped_bias import (
     gpt_oss_expand_grouped_bias as _triton_gpt_oss_expand_grouped_bias,
 )
 
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#23,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
 # Fixed dims per model flavor and projection: E local experts, O bias
 # features, K experts per token. TP doesn't shard the experts; EP shards E
 # (the 20b RL recipe runs EP2; 120b is listed at EP8, one node).

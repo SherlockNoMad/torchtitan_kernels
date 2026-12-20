@@ -46,6 +46,10 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#33,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
 # Fixed dims per call site, per rank (full D on every rank). Qwen3.6, the
 # Qwen3.8 debug and 27B flavors, Qwen3.8-Flash-Next and Qwen4-MoE build Qwen3.5's
 # vision encoder; Muse Glimmer builds Muse Spark's. Flux's norms are the ones

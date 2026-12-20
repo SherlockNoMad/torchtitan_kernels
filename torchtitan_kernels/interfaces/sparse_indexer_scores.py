@@ -43,6 +43,8 @@ from torchtitan_kernels.kernels.triton.sparse_indexer_scores import (
     sparse_indexer_scores as _triton_sparse_indexer_scores,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "DeepSeek-V4 deepseek_v4_flash": {"H": 64, "K": 512},

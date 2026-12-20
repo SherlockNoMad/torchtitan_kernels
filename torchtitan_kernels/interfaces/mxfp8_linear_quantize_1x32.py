@@ -42,6 +42,10 @@ import torch.nn.functional as F
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#20,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
 # DeepSeek-V3 671B's MXFP8 dense linears (no tensor parallelism; dim 7168,
 # q_lora 1536, kv_lora 512 + rope 64, 128 heads, shared experts 2048 wide,
 # dense FFN 18432 wide, vocab 129280), one entry per distinct cast. An input

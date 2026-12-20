@@ -48,6 +48,10 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#11,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
 # Fixed dims per model flavor and call site, unsharded (Inkling 2 bans TP and
 # CP; EP doesn't shard attention).
 MODEL_DIMS: dict[str, dict[str, int]] = {

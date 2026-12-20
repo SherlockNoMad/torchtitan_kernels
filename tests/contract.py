@@ -297,11 +297,20 @@ class OpContract:
                         )
 
     def test_native_matches_torchtitan(self):
+        in_upstream = importlib.import_module(
+            type(self).OP.__module__
+        ).IN_UPSTREAM_TORCHTITAN
+        self.assertIsInstance(in_upstream, bool)
         if not HAS_TORCHTITAN:
             self.skipTest("torchtitan is not installed")
         reference = self.torchtitan_reference()
         if reference is None:
-            self.skipTest("no torchtitan reference")
+            # Only an interface whose function is still in a torchtitan PR may
+            # skip: one in upstream torchtitan must find it.
+            self.assertFalse(
+                in_upstream, "IN_UPSTREAM_TORCHTITAN, but torchtitan has no reference"
+            )
+            self.skipTest("not in upstream torchtitan yet")
         for case in self.CASES:
             with self.subTest(case=case):
                 primals, tangents = self.make_inputs(case)

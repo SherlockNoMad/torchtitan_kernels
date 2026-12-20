@@ -58,6 +58,10 @@ from torchtitan_kernels.kernels.triton.inkling2_message_gate_input import (
     inkling2_message_gate_input as _triton_inkling2_message_gate_input,
 )
 
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#18,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
 # Fixed dims per model flavor, unsharded (Inkling 2 bans TP and CP). Only
 # Mini has message gates.
 MODEL_DIMS: dict[str, dict[str, int]] = {

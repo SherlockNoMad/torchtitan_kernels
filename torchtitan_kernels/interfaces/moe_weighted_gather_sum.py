@@ -35,6 +35,10 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#2,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
 # Fixed dims per model flavor. EP and TP leave D and K whole: with TP the
 # routed branch shards tokens (T), and the combine all-to-all brings each
 # local token's K rows back. Muse Spark's D is its pooled expert width.
