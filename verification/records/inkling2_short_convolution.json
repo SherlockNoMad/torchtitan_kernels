@@ -1,0 +1,606 @@
+{
+ "op": "inkling2_short_convolution",
+ "backends": {
+  "triton": {
+   "fingerprint": "36b045ef6261d52212561ef091afa5c4dbf727209ba7cd97119f8e11d71ca5d4",
+   "sources": [
+    "torchtitan_kernels/kernels/triton/column_sum_order.py",
+    "torchtitan_kernels/kernels/triton/inkling2_short_convolution/__init__.py",
+    "torchtitan_kernels/kernels/triton/inkling2_short_convolution/kernels.py"
+   ],
+   "toolchain": {
+    "torch": "2.17.0.dev20261215+cu132",
+    "triton": "3.9.0",
+    "gpu": "NVIDIA GB300",
+    "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"
+   },
+   "checks": [
+    {
+     "case": "Inkling 2 2-small residual stream @ 1 tokens",
+     "pass": "forward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [1, 9, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 225,
+       "findings": [
+        "contract: SCOREBOARD WAR: R38 overwritten at sass:0x0540 `LDS.128 R36, [R14+UR4]` while sass:0x0420 `STSM.16.M88.4 [R52], R36` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measu...",
+        "contract: SCOREBOARD WAR: R40 overwritten at sass:0x0530 `LDS.128 R40, [R30+UR4+0x400]` while sass:0x0500 `STSM.16.M88.4 [R52+0x200], R40` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-...",
+        "contract: SCOREBOARD WAR: R46 overwritten at sass:0x0640 `LDS.128 R44, [R30+UR4+0x400]` while sass:0x0560 `STSM.16.M88.4 [R52], R44` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE:..."
+       ],
+       "gb300_findings": []
+      }
+     ]
+    },
+    {
+     "case": "Inkling 2 2-small residual stream @ 1 tokens",
+     "pass": "backward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_grad_x_kernel",
+       "grid": [1, 18, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 414,
+       "findings": []
+      },
+      {
+       "name": "_column_kernel",
+       "grid": [72, 1, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 288,
+       "findings": []
+      },
+      {
+       "name": "_weight_grad_kernel",
+       "grid": [144, 1, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 720,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "Inkling 2 2-small residual stream @ 129 tokens",
+     "pass": "forward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [17, 9, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "contract"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 3825,
+       "findings": [
+        "contract: SCOREBOARD WAR: R33 overwritten at sass:0x0d20 `LDS.128 R32, [R32+UR20+0x400]` while the read by sass:0x0b00 `STSM.16.M88.4 [R33+0x200], R40` (SB3) may be outstanding: no wait on SB3 on some path (stall=1 wr=SB2 rd=- wait=[]) (cleared only by queue orders ptxas relies on that no GB300 p..."
+       ],
+       "gb300_findings": [
+        "contract: SCOREBOARD WAR: R33 overwritten at sass:0x0d20 `LDS.128 R32, [R32+UR20+0x400]` while the read by sass:0x0b00 `STSM.16.M88.4 [R33+0x200], R40` (SB3) may be outstanding: no wait on SB3 on some path (stall=1 wr=SB2 rd=- wait=[]) (cleared only by queue orders ptxas relies on that no GB300 p..."
+       ]
+      }
+     ]
+    },
+    {
+     "case": "Inkling 2 2-small residual stream @ 129 tokens",
+     "pass": "backward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_grad_x_kernel",
+       "grid": [33, 18, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 14850,
+       "findings": [
+        "contract: SCOREBOARD WAR: R13 overwritten at sass:0x05e0 `LDS.128 R12, [R24]` while sass:0x04d0 `STSM.16.M88.4 [R3], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured o..."
+       ],
+       "gb300_findings": []
+      },
+      {
+       "name": "_column_kernel",
+       "grid": [72, 1, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 5256,
+       "findings": [
+        "contract: SCOREBOARD WAR: R21 overwritten at sass:0x21a0 `IMAD.MOV.U32 R21, RZ, RZ, R31` while sass:0x2060 `STS.128 [R3], R20` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x21b0 0x21e0 0x21f0 (cleared by GB300's queue ru...",
+        "contract: SCOREBOARD WAR: R24 overwritten at sass:0x23c0 `LDS.128 R24, [R0]` while sass:0x2310 `STS.128 [R7], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300...",
+        "contract: SCOREBOARD WAR: R29 overwritten at sass:0x24b0 `LDS.128 R28, [R4]` while sass:0x2380 `STG.E desc[UR6][R22.64], R29` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measur..."
+       ],
+       "gb300_findings": []
+      },
+      {
+       "name": "_weight_grad_kernel",
+       "grid": [576, 1, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 4032,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "Inkling 2 2-small residual stream @ 2049 tokens",
+     "pass": "backward",
+     "tokens": 2049,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_weight_grad_kernel",
+       "grid": [576, 1, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 13824,
+       "findings": [
+        "contract: SCOREBOARD WAR: R20 overwritten at sass:0x0390 `LOP3.LUT R20, R8, R5, RZ, 0xfc, !PT` while sass:0x0770 `STS.128 [R7], R20` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0590 0x05d0 0x08d0 0x0c30 0x0c40 0x0d80 0...",
+        "contract: SCOREBOARD WAR: R9 overwritten at sass:0x0cd0 `LDSM.16.M88.4 R8, [R31]` while sass:0x0c70 `STS.128 [R31], R8` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x12a0 0x1980 (cleared by GB300's queue rules only, E-HW...",
+        "contract: SCOREBOARD WAR: R14 overwritten at sass:0x0d90 `LDSM.16.M88.4 R12, [R31]` while sass:0x0d30 `STS.128 [R31], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x12a0 0x1980 (cleared by GB300's queue rules only, E..."
+       ],
+       "gb300_findings": []
+      }
+     ]
+    },
+    {
+     "case": "Inkling 2 2-small keys and values @ 1 tokens",
+     "pass": "forward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [1, 2, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 50,
+       "findings": [
+        "contract: SCOREBOARD WAR: R38 overwritten at sass:0x0580 `LDS.128 R36, [R52+UR4]` while sass:0x04a0 `STSM.16.M88.4 [R0+0x200], R36` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: ...",
+        "contract: SCOREBOARD WAR: R45 overwritten at sass:0x0650 `LDS.128 R44, [R22+UR4+0x400]` while sass:0x05a0 `STSM.16.M88.4 [R0], R44` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: ...",
+        "contract: SCOREBOARD WAR: R40 overwritten at sass:0x0610 `LDS.128 R40, [R52+UR4]` while sass:0x05b0 `STSM.16.M88.4 [R0+0x200], R40` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: ..."
+       ],
+       "gb300_findings": []
+      }
+     ]
+    },
+    {
+     "case": "Inkling 2 2-small keys and values @ 1 tokens",
+     "pass": "backward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_grad_x_kernel",
+       "grid": [1, 4, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 92,
+       "findings": []
+      },
+      {
+       "name": "_column_kernel",
+       "grid": [16, 1, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 64,
+       "findings": []
+      },
+      {
+       "name": "_weight_grad_kernel",
+       "grid": [32, 1, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 160,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "Inkling 2 2-small keys and values @ 129 tokens",
+     "pass": "forward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [17, 2, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "contract"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 850,
+       "findings": [
+        "contract: SCOREBOARD WAR: R33 overwritten at sass:0x0db0 `LDS.128 R32, [R32+UR20+0x400]` while the read by sass:0x0b60 `STSM.16.M88.4 [R33+0x200], R40` (SB3) may be outstanding: no wait on SB3 on some path (stall=4 wr=SB0 rd=- wait=[]) (cleared only by queue orders ptxas relies on that no GB300 p..."
+       ],
+       "gb300_findings": [
+        "contract: SCOREBOARD WAR: R33 overwritten at sass:0x0db0 `LDS.128 R32, [R32+UR20+0x400]` while the read by sass:0x0b60 `STSM.16.M88.4 [R33+0x200], R40` (SB3) may be outstanding: no wait on SB3 on some path (stall=4 wr=SB0 rd=- wait=[]) (cleared only by queue orders ptxas relies on that no GB300 p..."
+       ]
+      }
+     ]
+    },
+    {
+     "case": "Inkling 2 2-small keys and values @ 129 tokens",
+     "pass": "backward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_grad_x_kernel",
+       "grid": [33, 4, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 3300,
+       "findings": [
+        "contract: SCOREBOARD WAR: R15 overwritten at sass:0x0650 `LDS.128 R12, [R24]` while sass:0x05c0 `STSM.16.M88.4 [R28], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured ..."
+       ],
+       "gb300_findings": []
+      },
+      {
+       "name": "_column_kernel",
+       "grid": [16, 1, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 1168,
+       "findings": [
+        "contract: SCOREBOARD WAR: R21 overwritten at sass:0x21a0 `IMAD.MOV.U32 R21, RZ, RZ, R31` while sass:0x2060 `STS.128 [R3], R20` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x21b0 0x21e0 0x21f0 (cleared by GB300's queue ru...",
+        "contract: SCOREBOARD WAR: R27 overwritten at sass:0x23c0 `LDS.128 R24, [R0]` while sass:0x2310 `STS.128 [R7], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300...",
+        "contract: SCOREBOARD WAR: R29 overwritten at sass:0x24b0 `LDS.128 R28, [R4]` while sass:0x2380 `STG.E desc[UR6][R22.64], R29` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measur..."
+       ],
+       "gb300_findings": []
+      },
+      {
+       "name": "_weight_grad_kernel",
+       "grid": [128, 1, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 896,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "Inkling 2 2-small keys and values @ 2049 tokens",
+     "pass": "backward",
+     "tokens": 2049,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_weight_grad_kernel",
+       "grid": [128, 1, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 1024,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "Inkling 2 2-mini residual stream @ 1 tokens",
+     "pass": "forward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [1, 5, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 125,
+       "findings": [
+        "contract: SCOREBOARD WAR: R47 overwritten at sass:0x0590 `LDS.128 R44, [R52+UR4]` while sass:0x04d0 `STSM.16.M88.4 [R0+0x200], R44` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: ...",
+        "contract: SCOREBOARD WAR: R38 overwritten at sass:0x0680 `LDS.128 R36, [R22+UR4+0x400]` while sass:0x05b0 `STSM.16.M88.4 [R0], R36` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: ...",
+        "contract: SCOREBOARD WAR: R40 overwritten at sass:0x0640 `LDS.128 R40, [R52+UR4]` while sass:0x05c0 `STSM.16.M88.4 [R0+0x200], R40` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: ..."
+       ],
+       "gb300_findings": []
+      }
+     ]
+    },
+    {
+     "case": "Inkling 2 2-mini residual stream @ 1 tokens",
+     "pass": "backward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_grad_x_kernel",
+       "grid": [1, 9, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 207,
+       "findings": []
+      },
+      {
+       "name": "_column_kernel",
+       "grid": [36, 1, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 144,
+       "findings": []
+      },
+      {
+       "name": "_weight_grad_kernel",
+       "grid": [72, 1, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 360,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "Inkling 2 2-mini residual stream @ 129 tokens",
+     "pass": "forward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [17, 5, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 2125,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "Inkling 2 2-mini residual stream @ 129 tokens",
+     "pass": "backward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_grad_x_kernel",
+       "grid": [33, 9, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 7425,
+       "findings": [
+        "contract: SCOREBOARD WAR: R13 overwritten at sass:0x05e0 `LDS.128 R12, [R24]` while sass:0x04d0 `STSM.16.M88.4 [R3], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured o..."
+       ],
+       "gb300_findings": []
+      },
+      {
+       "name": "_column_kernel",
+       "grid": [36, 1, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 2628,
+       "findings": [
+        "contract: SCOREBOARD WAR: R21 overwritten at sass:0x21a0 `IMAD.MOV.U32 R21, RZ, RZ, R31` while sass:0x2060 `STS.128 [R3], R20` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x21b0 0x21e0 0x21f0 (cleared by GB300's queue ru...",
+        "contract: SCOREBOARD WAR: R26 overwritten at sass:0x23c0 `LDS.128 R24, [R0]` while sass:0x2310 `STS.128 [R7], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300...",
+        "contract: SCOREBOARD WAR: R29 overwritten at sass:0x24b0 `LDS.128 R28, [R4]` while sass:0x2380 `STG.E desc[UR6][R22.64], R29` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measur..."
+       ],
+       "gb300_findings": []
+      },
+      {
+       "name": "_weight_grad_kernel",
+       "grid": [288, 1, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 2016,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "Inkling 2 2-mini residual stream @ 2049 tokens",
+     "pass": "backward",
+     "tokens": 2049,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_weight_grad_kernel",
+       "grid": [288, 1, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 2304,
+       "findings": []
+      }
+     ]
+    }
+   ],
+   "uncovered": [],
+   "safety": {
+    "memory_safe": true,
+    "race_free": true,
+    "terminates": true,
+    "initialized": true,
+    "schedule_deterministic": true
+   },
+   "reasons": {}
+  }
+ }
+}

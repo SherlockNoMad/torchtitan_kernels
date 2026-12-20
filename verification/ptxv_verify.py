@@ -197,13 +197,16 @@ def _check_all(kernels, max_states: int) -> list[KernelResult]:
     return _collect(_submit(kernels, max_states))
 
 
-def _submit(kernels, max_states: int) -> list:
-    """Start ``ptxv check`` of each kernel; ``_collect`` waits for them."""
+def _submit(kernels, max_states: int, timeout: float | None = None) -> list:
+    """Start ``ptxv check`` of each kernel; ``_collect`` waits for them.
+    ``timeout``: seconds each check may run (from its start) before it's
+    stopped and reported as an error."""
     t0 = time.time()
+    extra = {} if timeout is None else {"timeout": timeout}
     jobs = []
     for k in kernels:
         try:
-            jobs.append((k, k.check(max_states=max_states, wait=False), t0))
+            jobs.append((k, k.check(max_states=max_states, wait=False, **extra), t0))
         except Exception as e:
             jobs.append((k, e, t0))
     return jobs
@@ -447,7 +450,36 @@ class _KeepAlive(TorchDispatchMode):
         return out
 
 
-def _capture_forward(test, primals, scalars, backend):
+class _Raw:
+    """A device byte range, for torch.as_tensor."""
+
+    def __init__(self, address: int, size: int) -> None:
+        self.__cuda_array_interface__ = {
+            "shape": (size,),
+            "typestr": "|u1",
+            "data": (address, False),
+            "version": 3,
+        }
+
+
+def _zero_free_memory() -> None:
+    """Zeroes the caching allocator's free blocks before a capture.
+
+    The captured call's new tensors come out of these blocks, and ptxv
+    starts a write-only output as zeros. An output's buffer can be larger
+    than what the kernels write (the rest of its allocator block, or rows
+    an op leaves unset), and those bytes then hold zeros on the GPU too, so
+    the simulation can match it."""
+    torch.cuda.synchronize()
+    for segment in torch.cuda.memory_snapshot():
+        for block in segment["blocks"]:
+            if block["state"] == "inactive":
+                raw = _Raw(block["address"], block["size"])
+                torch.as_tensor(raw, device="cuda").zero_()
+    torch.cuda.synchronize()
+
+
+def _capture_forward(test, primals, scalars, backend, write_only=_OUTPUT_NAMES):
     inputs = {n: t.detach() for n, t in _named_tensors(primals).items()}
 
     def fn(**kw):
@@ -455,10 +487,20 @@ def _capture_forward(test, primals, scalars, backend):
             return _call(test, backend, _rebuild(primals, kw), scalars)
 
     with torch.no_grad():
-        return ptxv.capture_call(fn, inputs, write_only=_OUTPUT_NAMES)
+        # Warm up here (compiles, autotunes), restoring inputs an op updates,
+        # so the zeroed free memory is what the captured call allocates from.
+        saved = {n: t.clone() for n, t in inputs.items()}
+        fn(**inputs)
+        for n, t in inputs.items():
+            t.copy_(saved[n])
+        del saved
+        _zero_free_memory()
+        return ptxv.capture_call(fn, inputs, warmup=False, write_only=write_only)
 
 
-def _capture_backward(test, primals, tangents, scalars, backend):
+def _capture_backward(
+    test, primals, tangents, scalars, backend, write_only=_OUTPUT_NAMES
+):
     primals = [_leaf(p) for p in primals]
     named = _named_tensors(primals)
     outs = as_tuple(_call(test, backend, primals, scalars))
@@ -480,8 +522,8 @@ def _capture_backward(test, primals, tangents, scalars, backend):
     # Warm up here: capture_call's warm-up restores its inputs with copy_,
     # which would bump the version of tensors autograd saved.
     fn()
-    torch.cuda.synchronize()
-    return ptxv.capture_call(fn, inputs, warmup=False, write_only=_OUTPUT_NAMES)
+    _zero_free_memory()
+    return ptxv.capture_call(fn, inputs, warmup=False, write_only=write_only)
 
 
 def verify_op(op_name, args) -> list[PassResult]:
@@ -662,7 +704,12 @@ def record_op(op_name: str, backend: str, args) -> dict:
                         if wanted is None or _matches(k, wanted)
                     ]
                     pending.append(
-                        (res, tokens, cand, _submit(kernels, args.max_states))
+                        (
+                            res,
+                            tokens,
+                            cand,
+                            _submit(kernels, args.max_states, args.check_timeout),
+                        )
                     )
                 except Exception as e:
                     res.error = f"{type(e).__name__}: {e}"
@@ -677,7 +724,9 @@ def record_op(op_name: str, backend: str, args) -> dict:
             if k.classes == ["error"]
             for f in k.findings
         ):
-            res.kernels += _check_all([_Region(cand)], args.max_states)
+            res.kernels += _collect(
+                _submit([_Region(cand)], args.max_states, args.check_timeout)
+            )
         _print(res)
         done.append(_compact(res, tokens))
     claims, reasons = records.safety(done, uncovered)
@@ -761,6 +810,12 @@ def main() -> None:
         "--record",
         action="store_true",
         help="check the shapes records.plan picks and write verification/records/OP.json",
+    )
+    p.add_argument(
+        "--check-timeout",
+        type=float,
+        default=1800,
+        help="with --record: seconds per ptxv check before it counts as unchecked",
     )
     p.add_argument(
         "--stale",

@@ -1,0 +1,174 @@
+{
+ "op": "inkling2_message_gate_input",
+ "backends": {
+  "triton": {
+   "fingerprint": "74940564ac6e9cdf060bb54fc457db227c9a21ff808d24cde549d234dd0dc696",
+   "sources": [
+    "torchtitan_kernels/kernels/triton/inkling2_message_gate_input/__init__.py",
+    "torchtitan_kernels/kernels/triton/inkling2_message_gate_input/kernels.py",
+    "torchtitan_kernels/kernels/triton/rmsnorm_order.py",
+    "torchtitan_kernels/kernels/triton/row_sum_order.py"
+   ],
+   "toolchain": {
+    "torch": "2.17.0.dev20261215+cu132",
+    "triton": "3.9.0",
+    "gpu": "NVIDIA GB300",
+    "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"
+   },
+   "checks": [
+    {
+     "case": "Inkling 2 2-mini @ 1 tokens",
+     "pass": "forward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [2, 1, 1],
+       "block": [128, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 122,
+       "findings": [
+        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x07d0 `LOP3.LUT R7, R4, 0x20, RZ, 0xc0, !PT` while sass:0x06d0 `STS [R12+UR4], R7` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0830 (cleared by GB300's queue rules only...",
+        "contract: SCOREBOARD WAR: R11 overwritten at sass:0x08f0 `SHFL.BFLY PT, R11, R12, 0x1, 0x1f` while sass:0x07f0 `STS [R10], R11` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x09b0 (cleared by GB300's queue rules only, E-H...",
+        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x0970 `SHFL.BFLY PT, R8, R5, 0x10, 0x1f` while sass:0x08a0 `STS [R7+UR4], R8` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0990 (cleared by GB300's queue rules only, E-H..."
+       ],
+       "gb300_findings": []
+      }
+     ]
+    },
+    {
+     "case": "Inkling 2 2-mini @ 1 tokens",
+     "pass": "backward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [2, 1, 1],
+       "block": [128, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 114,
+       "findings": [
+        "contract: SCOREBOARD WAR: R6 overwritten at sass:0x0db0 `IMAD.WIDE.U32 R6, R14, 0x10, R8` while sass:0x0cd0 `STS.64 [R11+UR11], R6` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0dc0 (cleared by GB300's queue rules only,...",
+        "contract: SCOREBOARD WAR: R18 overwritten at sass:0x0f90 `LDS.64 R18, [R12+UR11]` while sass:0x0e40 `STS.64 [R15], R18` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0fa0 (cleared by GB300's queue rules only, E-HW-SB-QUE...",
+        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x0c90 `LOP3.LUT R8, R2, 0x20, RZ, 0xc0, !PT` while the read by sass:0x0b30 `STS.64 [R8+UR11], R18` (SB3) may be outstanding: no wait on SB3 on some path (stall=2 wr=- rd=- wait=[]) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on G..."
+       ],
+       "gb300_findings": []
+      }
+     ]
+    },
+    {
+     "case": "Inkling 2 2-mini @ 129 tokens",
+     "pass": "forward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [258, 1, 1],
+       "block": [128, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "contract"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 4902,
+       "findings": [
+        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x06d0 `SHFL.BFLY PT, R8, R7, 0x2, 0x1f` while sass:0x05f0 `STSM.16.M88 [R3], R8` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0700 (cleared only by queue orders ptxas re..."
+       ],
+       "gb300_findings": [
+        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x06d0 `SHFL.BFLY PT, R8, R7, 0x2, 0x1f` while sass:0x05f0 `STSM.16.M88 [R3], R8` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0700 (cleared only by queue orders ptxas re..."
+       ]
+      }
+     ]
+    },
+    {
+     "case": "Inkling 2 2-mini @ 129 tokens",
+     "pass": "backward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [130, 1, 1],
+       "block": [128, 1, 1],
+       "classes": [
+        "error"
+       ],
+       "gb300_classes": null,
+       "certified": false,
+       "complete": false,
+       "sim_equals_gpu": null,
+       "states": null,
+       "findings": [
+        "error: CaseError: no output: no buffer changed and none was allocated in the capture region"
+       ]
+      },
+      {
+       "name": "<1 launches together>",
+       "grid": [0, 0, 0],
+       "block": [0, 0, 0],
+       "classes": [
+        "error"
+       ],
+       "gb300_classes": null,
+       "certified": false,
+       "complete": false,
+       "sim_equals_gpu": null,
+       "states": null,
+       "findings": [
+        "error: CaseError: no output: no buffer changed and none was allocated in the capture region"
+       ]
+      }
+     ]
+    }
+   ],
+   "uncovered": [],
+   "safety": {
+    "memory_safe": false,
+    "race_free": false,
+    "terminates": false,
+    "initialized": false,
+    "schedule_deterministic": false
+   },
+   "reasons": {
+    "memory_safe": [
+     "<1 launches together> (backward at Inkling 2 2-mini @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region"
+    ],
+    "race_free": [
+     "<1 launches together> (backward at Inkling 2 2-mini @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region"
+    ],
+    "terminates": [
+     "<1 launches together> (backward at Inkling 2 2-mini @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region"
+    ],
+    "initialized": [
+     "<1 launches together> (backward at Inkling 2 2-mini @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region"
+    ],
+    "schedule_deterministic": [
+     "<1 launches together> (backward at Inkling 2 2-mini @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region"
+    ]
+   }
+  }
+ }
+}

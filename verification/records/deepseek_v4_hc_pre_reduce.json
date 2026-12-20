@@ -1,0 +1,249 @@
+{
+ "op": "deepseek_v4_hc_pre_reduce",
+ "backends": {
+  "triton": {
+   "fingerprint": "4806e4c77a6fd4f21e799b12e4eded71abee20cc8d7dacafe35833151c29d7a0",
+   "sources": [
+    "torchtitan_kernels/kernels/triton/deepseek_v4_hc_pre_reduce/__init__.py",
+    "torchtitan_kernels/kernels/triton/deepseek_v4_hc_pre_reduce/kernels.py",
+    "torchtitan_kernels/kernels/triton/rmsnorm_order.py",
+    "torchtitan_kernels/kernels/triton/row_sum_order.py"
+   ],
+   "toolchain": {
+    "torch": "2.17.0.dev20261215+cu132",
+    "triton": "3.9.0",
+    "gpu": "NVIDIA GB300",
+    "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"
+   },
+   "checks": [
+    {
+     "case": "DeepSeek-V4 deepseek_v4_flash @ 1 tokens",
+     "pass": "forward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [1, 8, 1],
+       "block": [128, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 64,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "DeepSeek-V4 deepseek_v4_flash @ 1 tokens",
+     "pass": "backward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [1, 1, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "contract"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 102,
+       "findings": [
+        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x21c0 `MOV R8, R14` while sass:0x2140 `STS.128 [R0+UR6], R8` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x21d0 0x2200 0x2210 0x2f40 (cleared by GB300's queue rules only,...",
+        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x22b0 `SHFL.BFLY PT, R8, R7, 0x8, 0x1f` while sass:0x2220 `STS.128 [R4], R8` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x22d0 0x22f0 0x2300 0x2f90 (cleared by GB300's q...",
+        "contract: SCOREBOARD WAR: R3 overwritten at sass:0x26b0 `SHFL.BFLY PT, R3, R16, 0x10, 0x1f` while sass:0x2580 `STG.E desc[UR12][R6.64], R3` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB..."
+       ],
+       "gb300_findings": [
+        "contract: SCOREBOARD WAR: R31 overwritten at sass:0x0ac0 `CS2R R30, SRZ` while sass:0x08a0 `LDGSTS.E.BYPASS.128 [R35+0xb800], desc[UR12][R30.64], !PT` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0b20 (cleared only by q...",
+        "contract: SCOREBOARD WAR: R31 overwritten at sass:0x0ac0 `CS2R R30, SRZ` while sass:0x08b0 `LDGSTS.E.BYPASS.128 [R35+0xb810], desc[UR12][R30.64+0x10], !PT` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0b20 (cleared only..."
+       ]
+      }
+     ]
+    },
+    {
+     "case": "DeepSeek-V4 deepseek_v4_flash @ 129 tokens",
+     "pass": "forward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [65, 8, 1],
+       "block": [128, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 4160,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "DeepSeek-V4 deepseek_v4_flash @ 129 tokens",
+     "pass": "backward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [65, 1, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "contract"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 14365,
+       "findings": [
+        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x1380 `LDS R7, [R5]` while sass:0x12e0 `STG.E desc[UR12][R2.64], R7` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on G...",
+        "contract: SCOREBOARD WAR: R21 overwritten at sass:0x09b0 `LDS.128 R20, [R24+0x2400]` while sass:0x0960 `STG.E.128 desc[UR12][R10.64+0x4000], R20` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas rel...",
+        "contract: SCOREBOARD WAR: R19 overwritten at sass:0x09c0 `LDS.128 R16, [R24+0x1800]` while sass:0x0990 `STG.E.128 desc[UR12][R10.64], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on ..."
+       ],
+       "gb300_findings": [
+        "contract: SCOREBOARD WAR: R21 overwritten at sass:0x09b0 `LDS.128 R20, [R24+0x2400]` while sass:0x0960 `STG.E.128 desc[UR12][R10.64+0x4000], R20` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas rel...",
+        "contract: SCOREBOARD WAR: R19 overwritten at sass:0x09c0 `LDS.128 R16, [R24+0x1800]` while sass:0x0990 `STG.E.128 desc[UR12][R10.64], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on ...",
+        "contract: SCOREBOARD WAR: R12 overwritten at sass:0x07f0 `LDS.128 R12, [R24+0xc00]` while sass:0x0250 `LDG.E R2, desc[UR12][R12.64]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that n..."
+       ]
+      }
+     ]
+    },
+    {
+     "case": "DeepSeek-V4 deepseek_v4_pro @ 1 tokens",
+     "pass": "forward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [1, 14, 1],
+       "block": [128, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 112,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "DeepSeek-V4 deepseek_v4_pro @ 1 tokens",
+     "pass": "backward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [1, 1, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "contract"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 138,
+       "findings": [
+        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x2190 `MOV R8, R14` while sass:0x2110 `STS.128 [R0+UR6], R8` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x21a0 0x21d0 0x21e0 0x2f10 (cleared by GB300's queue rules only,...",
+        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x2280 `SHFL.BFLY PT, R8, R7, 0x8, 0x1f` while sass:0x21f0 `STS.128 [R4], R8` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x22a0 0x22c0 0x22d0 0x2f60 (cleared by GB300's q...",
+        "contract: SCOREBOARD WAR: R3 overwritten at sass:0x2680 `SHFL.BFLY PT, R3, R16, 0x10, 0x1f` while sass:0x2550 `STG.E desc[UR12][R6.64], R3` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB..."
+       ],
+       "gb300_findings": [
+        "contract: SCOREBOARD WAR: R30 overwritten at sass:0x0a90 `CS2R R30, SRZ` while sass:0x0870 `LDGSTS.E.BYPASS.128 [R35+0xb800], desc[UR12][R30.64], !PT` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0af0 (cleared only by q...",
+        "contract: SCOREBOARD WAR: R31 overwritten at sass:0x0a90 `CS2R R30, SRZ` while sass:0x0880 `LDGSTS.E.BYPASS.128 [R35+0xb810], desc[UR12][R30.64+0x10], !PT` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0af0 (cleared only..."
+       ]
+      }
+     ]
+    },
+    {
+     "case": "DeepSeek-V4 deepseek_v4_pro @ 129 tokens",
+     "pass": "forward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [65, 14, 1],
+       "block": [128, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 7280,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "DeepSeek-V4 deepseek_v4_pro @ 129 tokens",
+     "pass": "backward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [65, 1, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "contract"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 23725,
+       "findings": [
+        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x1370 `LDS R7, [R5]` while sass:0x12d0 `STG.E desc[UR12][R2.64], R7` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on G...",
+        "contract: SCOREBOARD WAR: R20 overwritten at sass:0x09a0 `LDS.128 R20, [R24+0x2400]` while sass:0x0950 `STG.E.128 desc[UR12][R10.64+0x7000], R20` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas rel...",
+        "contract: SCOREBOARD WAR: R18 overwritten at sass:0x09b0 `LDS.128 R16, [R24+0x1800]` while sass:0x0980 `STG.E.128 desc[UR12][R10.64], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on ..."
+       ],
+       "gb300_findings": [
+        "contract: SCOREBOARD WAR: R20 overwritten at sass:0x09a0 `LDS.128 R20, [R24+0x2400]` while sass:0x0950 `STG.E.128 desc[UR12][R10.64+0x7000], R20` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas rel...",
+        "contract: SCOREBOARD WAR: R18 overwritten at sass:0x09b0 `LDS.128 R16, [R24+0x1800]` while sass:0x0980 `STG.E.128 desc[UR12][R10.64], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on ...",
+        "contract: SCOREBOARD WAR: R10 overwritten at sass:0x0740 `IADD3 R10, P4, PT, R36, UR6, RZ` while sass:0x0460 `LDG.E R2, desc[UR12][R10.64]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x07f0 (cleared only by queue orders..."
+       ]
+      }
+     ]
+    }
+   ],
+   "uncovered": [],
+   "safety": {
+    "memory_safe": true,
+    "race_free": true,
+    "terminates": true,
+    "initialized": true,
+    "schedule_deterministic": true
+   },
+   "reasons": {}
+  }
+ }
+}

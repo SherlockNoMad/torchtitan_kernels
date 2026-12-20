@@ -1,0 +1,154 @@
+{
+ "op": "mse_loss",
+ "backends": {
+  "triton": {
+   "fingerprint": "94b2c5e97627076092ef7377a3690f3a81858e9e18879fd5b248bc1300047019",
+   "sources": [
+    "torchtitan_kernels/kernels/triton/full_sum_order.py",
+    "torchtitan_kernels/kernels/triton/mse_loss/__init__.py",
+    "torchtitan_kernels/kernels/triton/mse_loss/kernels.py",
+    "torchtitan_kernels/kernels/triton/rmsnorm_order.py",
+    "torchtitan_kernels/kernels/triton/row_sum_order.py"
+   ],
+   "toolchain": {
+    "torch": "2.17.0.dev20261215+cu132",
+    "triton": "3.9.0",
+    "gpu": "NVIDIA GB300",
+    "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"
+   },
+   "checks": [
+    {
+     "case": "Flux flux-dev @ 1 tokens",
+     "pass": "forward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_sum_kernel",
+       "grid": [1, 1, 1],
+       "block": [256, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 183,
+       "findings": [
+        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x1b90 `SHFL.BFLY PT, R8, R5, 0x8, 0x1f` while sass:0x1a60 `STS.64 [R11+UR4], R8` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1ba0 (cleared by GB300's queue rules only, ...",
+        "contract: SCOREBOARD WAR: R3 overwritten at sass:0x1bd0 `SHFL.BFLY PT, R3, R8, 0x4, 0x1f` while sass:0x1af0 `STS.64 [R13], R2` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1be0 (cleared by GB300's queue rules only, E-HW..."
+       ],
+       "gb300_findings": []
+      }
+     ]
+    },
+    {
+     "case": "Flux flux-dev @ 1 tokens",
+     "pass": "backward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [8, 1, 1],
+       "block": [128, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 64,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "Flux flux-dev @ 129 tokens",
+     "pass": "forward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_sum_kernel",
+       "grid": [1, 1, 1],
+       "block": [256, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 183,
+       "findings": [
+        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x1b90 `SHFL.BFLY PT, R8, R5, 0x8, 0x1f` while sass:0x1a60 `STS.64 [R11+UR4], R8` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1ba0 (cleared by GB300's queue rules only, ...",
+        "contract: SCOREBOARD WAR: R3 overwritten at sass:0x1bd0 `SHFL.BFLY PT, R3, R8, 0x4, 0x1f` while sass:0x1af0 `STS.64 [R13], R2` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1be0 (cleared by GB300's queue rules only, E-HW..."
+       ],
+       "gb300_findings": []
+      }
+     ]
+    },
+    {
+     "case": "Flux flux-dev @ 129 tokens",
+     "pass": "backward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [8, 1, 1],
+       "block": [128, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 64,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "Flux flux-dev @ 2049 tokens",
+     "pass": "forward",
+     "tokens": 2049,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_combine_kernel",
+       "grid": [1, 1, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 4,
+       "findings": []
+      }
+     ]
+    }
+   ],
+   "uncovered": [],
+   "safety": {
+    "memory_safe": true,
+    "race_free": true,
+    "terminates": true,
+    "initialized": true,
+    "schedule_deterministic": true
+   },
+   "reasons": {}
+  }
+ }
+}

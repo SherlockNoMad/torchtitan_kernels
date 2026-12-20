@@ -39,13 +39,13 @@ CLAIMS = (
 )
 
 # The shapes a record checks, per pass of each model's case: every launch at
-# BASE_TOKENS; at LOOP_TOKENS, the launches whose grid stayed fixed (they loop
-# over more rows as the tokens grow); and each other kernel variant (name and
-# block) at the first ladder count it runs at, when it fits THREAD_CAP
-# simulated threads (ptxv keeps about 37 KB per thread).
+# BASE_TOKENS; at LOOP_TOKENS, the launches whose grid grew less than half as
+# much as the tokens (each block loops over more rows); and each other kernel
+# variant (name and block) at the first ladder count it runs at, when it fits
+# THREAD_CAP simulated threads (ptxv keeps about 37 KB per thread).
 BASE_TOKENS = (1, 129)
 LOOP_TOKENS = 2049
-THREAD_CAP = 1 << 19
+THREAD_CAP = 1 << 20
 
 
 # -- sources ----------------------------------------------------------------
@@ -178,15 +178,20 @@ def plan(ladder: list[dict], pass_: str) -> tuple[dict[int, list | None], list[d
         if t in rows:
             checks[t] = None
             covered |= {(n, tuple(b)) for n, _, b in rows[t]}
-    base = rows.get(BASE_TOKENS[-1], [])
+    base = {}
+    for n, g, b in rows.get(BASE_TOKENS[-1], []):
+        base.setdefault((n, tuple(b)), _prod(g))
     if LOOP_TOKENS in rows:
-        fixed = [
-            (n, g, b)
+        # launches whose blocks each take at least twice the rows: their grid
+        # grew less than half as much as the tokens
+        most = LOOP_TOKENS / BASE_TOKENS[-1] / 2
+        looping = {
+            (n, tuple(g), tuple(b))
             for n, g, b in rows[LOOP_TOKENS]
-            if [n, g, b] in [list(x) for x in base]
-        ]
-        if fixed:
-            checks[LOOP_TOKENS] = sorted({tuple(map(_key, x)) for x in fixed})
+            if (n, tuple(b)) in base and _prod(g) <= most * base[(n, tuple(b))]
+        }
+        if looping:
+            checks[LOOP_TOKENS] = sorted(looping)
     uncovered = []
     for t in sorted(rows):
         for n, g, b in rows[t]:
@@ -213,10 +218,6 @@ def plan(ladder: list[dict], pass_: str) -> tuple[dict[int, list | None], list[d
                     }
                 )
     return dict(sorted(checks.items())), uncovered
-
-
-def _key(x):
-    return tuple(x) if isinstance(x, list) else x
 
 
 def _prod(xs) -> int:

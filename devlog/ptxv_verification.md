@@ -93,7 +93,12 @@ Notes from getting it to work:
 - Outputs must be captured as write-only (they start as zeros). Otherwise an
   output's stale caching-allocator bytes become an "input": the two captures
   differ, and an Inf left over from an earlier run turns a NaN/Inf finding into
-  a note.
+  a note. Without write-only, an output can also come back holding the
+  warm-up's identical bytes, and ptxv finds "no buffer changed".
+- An output's buffer can be larger than what the kernels write (the rest of
+  its allocator block, or rows an op leaves unset). Those bytes are zeros in
+  the simulation and stale on the GPU, so "simulator = GPU" fails. The script
+  zeroes the allocator's free blocks after warm-up.
 - The backward is captured on `torch.autograd.grad` with the graph kept.
   ptxv's own warm-up restores inputs with `copy_`, which bumps the version of
   tensors autograd saved, so the script warms up itself.
@@ -397,11 +402,55 @@ These complement our numerics properties rather than replace them:
 They hold for the captured shape only, so check each model's dims at a few
 token counts (one block, several blocks, a partial last block).
 
-Start as a report on the dashboard, next to deterministic / bitwise / batch
-invariant. Make them a landing gate after:
-1. the scoreboard findings are triaged with the ptxv authors (real hazards or
-   model gaps);
-2. the `FADD2 .NP` lift gap is closed, so every kernel can be checked.
+### Adopted: declared per backend, backed by a record
+
+Each kernel backend now declares these five claims as a `Safety`, next to its
+`Numerics` (`get_safety(backend)`; native declares none).
+`verification/records/OP.json` backs them: the ptxv checks they come from,
+and a hash of the kernel sources those checks ran on. `tests/test_safety.py`
+runs with the other tests and needs no GPU or ptxv. It fails when:
+- a declaration isn't what its record supports, or
+- the kernel sources changed since the record was made.
+
+So changing a kernel means re-recording it (`ptxv_verify.py OP --record`, or
+`--stale` for all of them). If a claim drops, the diff shows it.
+
+**Which token counts.** A kernel's code doesn't depend on the token count:
+only its launches do. To find where the launches change, we recorded every
+triton backend's launches (kernel, grid, block) with the profiler at 1 to
+262145 tokens. That took 3 minutes for all of them. They change more often
+than we expected:
+- below 17 tokens, three rmsnorm backends fall back to native;
+- `offset_rmsnorm`'s backward switches to a "wide" kernel at 16k tokens;
+- `residual_sum_and_offset_rmsnorm`'s backward adds a fold kernel at 32k;
+- `gdn_gate`'s backward switches to a fused kernel at 64k, and `layer_norm`'s
+  changes kernels at 64k;
+- column reductions grow their partial-sum grids more slowly than the tokens,
+  so each block loops over more rows.
+
+So `--record` plans the shapes from each backend's own launches, for every
+distinct `MODEL_DIMS` case:
+- every launch at 1 and 129 tokens;
+- at 2049 tokens, the launches whose grid grew less than half as much as the
+  tokens;
+- every other kernel variant at the first count it runs at, up to the number
+  of threads ptxv can simulate here. Larger ones are listed as uncovered, and
+  an uncovered kernel of ours makes every claim false.
+
+**What a claim needs** (`verification/records.py`):
+- **Every schedule.** Each of our kernels is checked over every schedule
+  (certified or complete).
+- **A trusted simulation.** ptxv's simulation reproduces the GPU's output.
+- **No finding** of the claim's kind under ptxv's GB300 profile.
+- **Kernels we call.** A PyTorch or cuBLAS kernel the backend calls is
+  checked too, and a finding in it counts. One ptxv can't check doesn't block
+  a claim.
+- **A lift gap blocks every claim.** A kernel of ours that ptxv can't lift
+  (the `.NP` gap) makes all five false: unverified, not violated. The record
+  says which.
+
+Scoreboard hazards stay out of the claims until they're triaged with the
+ptxv authors.
 
 **Opt-in, per op:**
 - `no_nonfinite_birth`: no Inf or NaN from finite inputs (`--nonfinite`). Worth

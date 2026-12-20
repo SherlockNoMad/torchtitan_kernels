@@ -1,0 +1,425 @@
+{
+ "op": "qsa_selected_block_scores",
+ "backends": {
+  "triton": {
+   "fingerprint": "7ab402b69242ed379dd26de65d9393cc9c296503d4717568b15e758e150b3b47",
+   "sources": [
+    "torchtitan_kernels/kernels/triton/qsa_selected_block_scores/__init__.py",
+    "torchtitan_kernels/kernels/triton/qsa_selected_block_scores/kernels.py"
+   ],
+   "toolchain": {
+    "torch": "2.17.0.dev20261215+cu132",
+    "triton": "3.9.0",
+    "gpu": "NVIDIA GB300",
+    "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"
+   },
+   "checks": [
+    {
+     "case": "Qwen3.8 Flash Next 125B-A6B @ 1 tokens",
+     "pass": "forward",
+     "tokens": 1,
+     "error": "RuntimeError: no kernel launches recorded",
+     "kernels": []
+    },
+    {
+     "case": "Qwen3.8 Flash Next 125B-A6B @ 1 tokens",
+     "pass": "backward",
+     "tokens": 1,
+     "error": "RuntimeError: no kernel launches recorded",
+     "kernels": []
+    },
+    {
+     "case": "Qwen3.8 Flash Next 125B-A6B @ 17 tokens",
+     "pass": "backward",
+     "tokens": 17,
+     "error": null,
+     "kernels": [
+      {
+       "name": "cutlass3x_sm100_simt_sgemm_f32_f32_f32_f32_f32_32x32x16_1x1x1_3_ntn_align1_bias_f32_relu",
+       "grid": [1, 4, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 380,
+       "findings": [
+        "contract: SCOREBOARD WAR: R14 overwritten at sass:0x24b0 `LDS R14, [R59+UR18+0xf00]` while the read by sass:0x2480 `STS.128 [R2+0x100], R12` (SB4) may be outstanding: no wait on SB4 on some path (stall=4 wr=SB2 rd=SB2 wait=[]); also at 0x2590 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: m...",
+        "contract: SCOREBOARD WAR: R19 overwritten at sass:0x2550 `LDS R19, [R59+UR18+0x900]` while the read by sass:0x2490 `STS.128 [R2+0x180], R16` (SB1) may be outstanding: no wait on SB1 on some path (stall=4 wr=SB1 rd=SB3 wait=[]); also at 0x2560 0x2570 0x2580 (cleared by GB300's queue rules only, E-..."
+       ],
+       "gb300_findings": []
+      }
+     ]
+    },
+    {
+     "case": "Qwen3.8 Flash Next 125B-A6B @ 129 tokens",
+     "pass": "forward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "cutlass3x_sm100_simt_sgemm_f32_f32_f32_f32_f32_32x32x16_1x1x1_3_tnn_align1_bias_f32_relu",
+       "grid": [1, 17, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 1224,
+       "findings": [
+        "contract: SCOREBOARD WAR: R26 overwritten at sass:0x2bc0 `LDS R26, [R52+UR11+0xb00]` while the read by sass:0x2ac0 `STS.128 [R26], R4` (SB2) may be outstanding: no wait on SB2 on some path (stall=4 wr=SB2 rd=SB2 wait=[]) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bo...",
+        "contract: SCOREBOARD WAR: R26 overwritten at sass:0x2bc0 `LDS R26, [R52+UR11+0xb00]` while the read by sass:0x2ad0 `STS.128 [R26+0x80], R8` (SB3) may be outstanding: no wait on SB3 on some path (stall=4 wr=SB2 rd=SB2 wait=[]) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300,...",
+        "contract: SCOREBOARD WAR: R26 overwritten at sass:0x2bc0 `LDS R26, [R52+UR11+0xb00]` while the read by sass:0x2ae0 `STS.128 [R26+0x100], R12` (SB4) may be outstanding: no wait on SB4 on some path (stall=4 wr=SB2 rd=SB2 wait=[]) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
+       ],
+       "gb300_findings": []
+      },
+      {
+       "name": "_forward_kernel",
+       "grid": [129, 1, 1],
+       "block": [128, 1, 1],
+       "classes": [
+        "error"
+       ],
+       "gb300_classes": null,
+       "certified": false,
+       "complete": false,
+       "sim_equals_gpu": null,
+       "states": null,
+       "findings": [
+        "error: Error: sass 0x0550: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`"
+       ]
+      }
+     ]
+    },
+    {
+     "case": "Qwen3.8 Flash Next 125B-A6B @ 129 tokens",
+     "pass": "backward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [129, 1, 1],
+       "block": [256, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 3999,
+       "findings": []
+      },
+      {
+       "name": "_ZN7cutlass7Kernel2I41cutlass_80_simt_sgemm_64x64_8x5_nt_align1EEvNT_6ParamsE",
+       "grid": [2, 1, 8],
+       "block": [128, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "contract"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": false,
+       "states": 3272,
+       "findings": [
+        "contract: SCOREBOARD WAR: R5 overwritten at sass:0x4220 `IMAD.MOV.U32 R5, RZ, RZ, R39` while sass:0x3f20 `STS [R43+0xc], R5` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...",
+        "contract: SCOREBOARD WAR: R26 overwritten at sass:0x43e0 `IADD3 R26, P2, PT, R34, UR4, RZ` while sass:0x4280 `STS [R43+0x4], R26` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: me...",
+        "contract: SCOREBOARD WAR: R6 overwritten at sass:0x44c0 `FFMA R6, R42, R33, R3` while sass:0x42a0 `STS [R43+0xc], R6` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB..."
+       ],
+       "gb300_findings": [
+        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x5b50 `IADD3.X R7, PT, PT, R33, UR5, RZ, P4, !PT` while sass:0x5a00 `STG.E [R30+0x80], R7` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies o..."
+       ]
+      },
+      {
+       "name": "_ZN8cublasLt19splitKreduce_kernelILi32ELi16EiffffLb0EfffLb1ELb0ELb0ELb0EEEvNS_18cublasSplitKParamsIT4_EEPKT2_PKT8_PT7_PT3_PKS2_SF_PKT9_S6_PSG_PvlPS2_PiSL_SL_SF_SF_SF_SF_SF_",
+       "grid": [1, 8, 1],
+       "block": [32, 16, 1],
+       "classes": [
+        "error"
+       ],
+       "gb300_classes": null,
+       "certified": false,
+       "complete": false,
+       "sim_equals_gpu": null,
+       "states": null,
+       "findings": [
+        "error: CaseError: no output: no buffer changed and none was allocated in the capture region"
+       ]
+      },
+      {
+       "name": "cutlass3x_sm100_simt_sgemm_f32_f32_f32_f32_f32_32x32x16_1x1x1_3_nnn_align1_bias_f32_relu",
+       "grid": [4, 17, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 3672,
+       "findings": [
+        "contract: SCOREBOARD WAR: R15 overwritten at sass:0x29a0 `LDS R15, [R60+UR17+0xd00]` while the read by sass:0x28a0 `STS.128 [R2+0x100], R12` (SB4) may be outstanding: no wait on SB4 on some path (stall=4 wr=SB4 rd=SB1 wait=[]); also at 0x29b0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: m...",
+        "contract: SCOREBOARD WAR: R19 overwritten at sass:0x2960 `LDS R19, [R60+UR17+0x900]` while the read by sass:0x28b0 `STS.128 [R2+0x180], R16` (SB1) may be outstanding: no wait on SB1 on some path (stall=4 wr=SB3 rd=SB1 wait=[]); also at 0x2970 0x2980 0x2990 (cleared by GB300's queue rules only, E-..."
+       ],
+       "gb300_findings": []
+      },
+      {
+       "name": "<4 launches together>",
+       "grid": [0, 0, 0],
+       "block": [0, 0, 0],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "contract"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 11675,
+       "findings": [
+        "contract: SCOREBOARD WAR: R5 overwritten at sass:0x4220 `IMAD.MOV.U32 R5, RZ, RZ, R39` while sass:0x3f20 `STS [R43+0xc], R5` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...",
+        "contract: SCOREBOARD WAR: R26 overwritten at sass:0x43e0 `IADD3 R26, P2, PT, R34, UR4, RZ` while sass:0x4280 `STS [R43+0x4], R26` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: me...",
+        "contract: SCOREBOARD WAR: R6 overwritten at sass:0x44c0 `FFMA R6, R42, R33, R3` while sass:0x42a0 `STS [R43+0xc], R6` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB..."
+       ],
+       "gb300_findings": [
+        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x5b50 `IADD3.X R7, PT, PT, R33, UR5, RZ, P4, !PT` while sass:0x5a00 `STG.E [R30+0x80], R7` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies o..."
+       ]
+      }
+     ]
+    },
+    {
+     "case": "Qwen3.8 Flash Next 125B-A6B @ 1025 tokens",
+     "pass": "forward",
+     "tokens": 1025,
+     "error": null,
+     "kernels": [
+      {
+       "name": "cutlass3x_sm100_simt_sgemm_f32_f32_f32_f32_f32_64x32x16_1x1x1_3_tnn_align1_bias_f32_relu",
+       "grid": [4, 128, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 24576,
+       "findings": [
+        "contract: SCOREBOARD WAR: R22 overwritten at sass:0x64c0 `LDS R22, [R76+UR11+0xd00]` while sass:0x5930 `STS.128 [R42], R20` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x64d0 0x67f0 0x6ca0 0x6ec0 0x6ed0 (cleared by GB300...",
+        "contract: SCOREBOARD WAR: R26 overwritten at sass:0x64a0 `LDS R26, [R76+UR11+0xb00]` while sass:0x5950 `STS.128 [R42+0x80], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x64b0 0x6840 0x6890 0x6ee0 0x6ef0 (cleared by ...",
+        "contract: SCOREBOARD WAR: R30 overwritten at sass:0x6480 `LDS R30, [R76+UR11+0x900]` while sass:0x5970 `STS.128 [R42+0x100], R28` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x6490 0x68e0 0x6930 0x6f00 0x6f10 (cleared by..."
+       ],
+       "gb300_findings": []
+      }
+     ]
+    },
+    {
+     "case": "Qwen3.8 Flash Next 125B-A6B @ 1025 tokens",
+     "pass": "backward",
+     "tokens": 1025,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_ZN7cutlass7Kernel2I42cutlass_80_simt_sgemm_128x64_8x5_nt_align1EEvNT_6ParamsE",
+       "grid": [4, 1, 38],
+       "block": [128, 1, 1],
+       "classes": [
+        "error"
+       ],
+       "gb300_classes": null,
+       "certified": false,
+       "complete": false,
+       "sim_equals_gpu": null,
+       "states": null,
+       "findings": [
+        "error: Error: sass 0x0970: modifier .B1 of P2R not modeled (not in the audited set, modset.rs) `P2R.B1 R6, PR, R5, 0xf`"
+       ]
+      },
+      {
+       "name": "cutlass3x_sm100_simt_sgemm_f32_f32_f32_f32_f32_64x32x16_1x1x1_3_nnn_align1_bias_f32_relu",
+       "grid": [2, 128, 1],
+       "block": [64, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 18432,
+       "findings": [
+        "contract: SCOREBOARD WAR: R22 overwritten at sass:0x5ec0 `LDS R22, [R77+UR18+0xc00]` while sass:0x5330 `STS.128 [R42], R20` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x5ed0 0x61f0 0x66a0 0x68c0 0x68d0 (cleared by GB300...",
+        "contract: SCOREBOARD WAR: R26 overwritten at sass:0x5ea0 `LDS R26, [R77+UR18+0xa00]` while sass:0x5350 `STS.128 [R42+0x80], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x5eb0 0x6240 0x6290 0x68e0 0x68f0 (cleared by ...",
+        "contract: SCOREBOARD WAR: R30 overwritten at sass:0x5e80 `LDS R30, [R77+UR18+0x800]` while sass:0x5370 `STS.128 [R42+0x100], R28` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x5e90 0x62e0 0x6330 0x6900 0x6910 (cleared by..."
+       ],
+       "gb300_findings": []
+      }
+     ]
+    },
+    {
+     "case": "Qwen3.8 Flash Next 125B-A6B @ 2049 tokens",
+     "pass": "forward",
+     "tokens": 2049,
+     "error": null,
+     "kernels": [
+      {
+       "name": "cutlass3x_sm100_simt_sgemm_f32_f32_f32_f32_f32_128x64x16_1x1x1_3_tnn_align1_bias_f32_relu",
+       "grid": [4, 64, 1],
+       "block": [128, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 35328,
+       "findings": [
+        "contract: SCOREBOARD WAR: R37 overwritten at sass:0x9410 `LDS R37, [R115+UR11]` while sass:0x8ad0 `STS.128 [R69], R36` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x9420 0x9780 0x97c0 (cleared by GB300's queue rules only...",
+        "contract: SCOREBOARD WAR: R87 overwritten at sass:0x7f60 `LDS R87, [R115+UR11+0x1e00]` while the read by sass:0x7e50 `STG.E [R160], R87` (SB1) may be outstanding: no wait on SB1 on some path (stall=1 wr=SB2 rd=SB1 wait=[]) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a ...",
+        "contract: SCOREBOARD WAR: R34 overwritten at sass:0xa390 `LDS R34, [R115+UR11+0x1c00]` while the read by sass:0xa0b0 `STG.E [R186+0x100], R34` (SB1) may be outstanding: no wait on SB1 on some path (stall=1 wr=SB1 rd=SB1 wait=[]) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB3..."
+       ],
+       "gb300_findings": []
+      }
+     ]
+    },
+    {
+     "case": "Qwen3.8 Flash Next 125B-A6B @ 2049 tokens",
+     "pass": "backward",
+     "tokens": 2049,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [1024, 1, 1],
+       "block": [256, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "contract"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 108544,
+       "findings": [
+        "contract: SCOREBOARD: R20 read at sass:0x12e0 `STG.E desc[UR20][R48.64], R20`, but its producer sass:0x1170 `LDSM.16.M88.4 R20, [R4]` is variable-latency and has no write scoreboard; also at 0x1310 0x1350 0x1360 (cleared only by queue orders ptxas relies on that no GB300 probe measured, E-HW-SB-Q...",
+        "contract: SCOREBOARD: R12 read at sass:0x1380 `STG.E desc[UR20][R30.64], R12`, but its producer sass:0x1180 `LDSM.16.M88.4 R12, [R4+0x800]` is variable-latency and has no write scoreboard; also at 0x1390 0x13a0 0x13b0 (cleared only by queue orders ptxas relies on that no GB300 probe measured, E-H...",
+        "contract: SCOREBOARD: R20 read at sass:0x20a0 `STG.E desc[UR20][R54.64], R20`, but its producer sass:0x1f20 `LDSM.16.M88.4 R20, [R4]` is variable-latency and has no write scoreboard; also at 0x20e0 0x20f0 0x2100 (cleared only by queue orders ptxas relies on that no GB300 probe measured, E-HW-SB-Q..."
+       ],
+       "gb300_findings": [
+        "contract: SCOREBOARD: R20 read at sass:0x12e0 `STG.E desc[UR20][R48.64], R20`, but its producer sass:0x1170 `LDSM.16.M88.4 R20, [R4]` is variable-latency and has no write scoreboard; also at 0x1310 0x1350 0x1360 (cleared only by queue orders ptxas relies on that no GB300 probe measured, E-HW-SB-Q...",
+        "contract: SCOREBOARD: R12 read at sass:0x1380 `STG.E desc[UR20][R30.64], R12`, but its producer sass:0x1180 `LDSM.16.M88.4 R12, [R4+0x800]` is variable-latency and has no write scoreboard; also at 0x1390 0x13a0 0x13b0 (cleared only by queue orders ptxas relies on that no GB300 probe measured, E-H...",
+        "contract: SCOREBOARD: R20 read at sass:0x20a0 `STG.E desc[UR20][R54.64], R20`, but its producer sass:0x1f20 `LDSM.16.M88.4 R20, [R4]` is variable-latency and has no write scoreboard; also at 0x20e0 0x20f0 0x2100 (cleared only by queue orders ptxas relies on that no GB300 probe measured, E-HW-SB-Q..."
+       ]
+      }
+     ]
+    },
+    {
+     "case": "Qwen3.8 Flash Next 125B-A6B @ 4097 tokens",
+     "pass": "forward",
+     "tokens": 4097,
+     "error": null,
+     "kernels": [
+      {
+       "name": "cutlass3x_sm100_simt_sgemm_f32_f32_f32_f32_f32_64x64x16_1x1x1_3_tnn_align1_bias_f32_relu",
+       "grid": [16, 64, 1],
+       "block": [128, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 239616,
+       "findings": [
+        "contract: SCOREBOARD WAR: R26 overwritten at sass:0x63e0 `LDS R26, [R76+UR11+0x1400]` while the read by sass:0x62f0 `STS.128 [R40+0x100], R24` (SB2) may be outstanding: no wait on SB2 on some path (stall=4 wr=SB3 rd=SB3 wait=[]); also at 0x63f0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE:...",
+        "contract: SCOREBOARD WAR: R30 overwritten at sass:0x63c0 `LDS R30, [R76+UR11+0x1000]` while the read by sass:0x6300 `STS.128 [R40+0x200], R28` (SB3) may be outstanding: no wait on SB3 on some path (stall=4 wr=SB2 rd=SB2 wait=[]); also at 0x63d0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE:...",
+        "contract: SCOREBOARD WAR: R32 overwritten at sass:0x6430 `LDS R32, [R76+UR11+0x1e00]` while the read by sass:0x6310 `STS.128 [R40+0x300], R32` (SB4) may be outstanding: no wait on SB4 on some path (stall=1 wr=SB4 rd=SB4 wait=[]) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB3..."
+       ],
+       "gb300_findings": []
+      }
+     ]
+    },
+    {
+     "case": "Qwen3.8 Flash Next 125B-A6B @ 4097 tokens",
+     "pass": "backward",
+     "tokens": 4097,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_ZN7cutlass7Kernel2I43cutlass_80_simt_sgemm_128x128_8x4_nt_align1EEvNT_6ParamsE",
+       "grid": [8, 1, 38],
+       "block": [128, 1, 1],
+       "classes": [
+        "error"
+       ],
+       "gb300_classes": null,
+       "certified": false,
+       "complete": false,
+       "sim_equals_gpu": null,
+       "states": null,
+       "findings": [
+        "error: Error: sass 0x0870: modifier .B1 of P2R not modeled (not in the audited set, modset.rs) `P2R.B1 R7, PR, R7, 0xf`"
+       ]
+      }
+     ]
+    }
+   ],
+   "uncovered": [],
+   "safety": {
+    "memory_safe": false,
+    "race_free": false,
+    "terminates": false,
+    "initialized": false,
+    "schedule_deterministic": false
+   },
+   "reasons": {
+    "memory_safe": [
+     "_forward_kernel (forward at Qwen3.8 Flash Next 125B-A6B @ 129 tokens): ptxv can't check it: error: Error: sass 0x0550: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`"
+    ],
+    "race_free": [
+     "_forward_kernel (forward at Qwen3.8 Flash Next 125B-A6B @ 129 tokens): ptxv can't check it: error: Error: sass 0x0550: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`"
+    ],
+    "terminates": [
+     "_forward_kernel (forward at Qwen3.8 Flash Next 125B-A6B @ 129 tokens): ptxv can't check it: error: Error: sass 0x0550: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`"
+    ],
+    "initialized": [
+     "_forward_kernel (forward at Qwen3.8 Flash Next 125B-A6B @ 129 tokens): ptxv can't check it: error: Error: sass 0x0550: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`"
+    ],
+    "schedule_deterministic": [
+     "_forward_kernel (forward at Qwen3.8 Flash Next 125B-A6B @ 129 tokens): ptxv can't check it: error: Error: sass 0x0550: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`"
+    ]
+   }
+  }
+ }
+}

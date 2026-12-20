@@ -1,0 +1,711 @@
+{
+ "op": "gpt_oss_expand_grouped_bias",
+ "backends": {
+  "triton": {
+   "fingerprint": "df5dc6087bc0aff66e9ec81afc6f9cd8a98375ed102046dce999460f38b6e02b",
+   "sources": [
+    "torchtitan_kernels/kernels/triton/gpt_oss_expand_grouped_bias/__init__.py",
+    "torchtitan_kernels/kernels/triton/gpt_oss_expand_grouped_bias/kernels.py"
+   ],
+   "toolchain": {
+    "torch": "2.17.0.dev20261215+cu132",
+    "triton": "3.9.0",
+    "gpu": "NVIDIA GB300",
+    "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"
+   },
+   "checks": [
+    {
+     "case": "gpt-oss 20b w13 @ 1 tokens",
+     "pass": "forward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [6, 1, 1],
+       "block": [256, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 186,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 20b w13 @ 1 tokens",
+     "pass": "backward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [90, 32, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 5760,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 20b w13 @ 129 tokens",
+     "pass": "forward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [390, 1, 1],
+       "block": [256, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 12346,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 20b w13 @ 129 tokens",
+     "pass": "backward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [90, 32, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 5760,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 20b w13 @ 2049 tokens",
+     "pass": "backward",
+     "tokens": 2049,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [90, 32, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 5760,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 20b w2 @ 1 tokens",
+     "pass": "forward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [3, 1, 1],
+       "block": [256, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 93,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 20b w2 @ 1 tokens",
+     "pass": "backward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [45, 32, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 2880,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 20b w2 @ 129 tokens",
+     "pass": "forward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [195, 1, 1],
+       "block": [256, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 6301,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 20b w2 @ 129 tokens",
+     "pass": "backward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [45, 32, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 2880,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 20b w2 @ 2049 tokens",
+     "pass": "backward",
+     "tokens": 2049,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [45, 32, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 2880,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 20b w13 (EP2) @ 1 tokens",
+     "pass": "forward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [6, 1, 1],
+       "block": [256, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 186,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 20b w13 (EP2) @ 1 tokens",
+     "pass": "backward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [90, 16, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 2880,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 20b w13 (EP2) @ 129 tokens",
+     "pass": "forward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [390, 1, 1],
+       "block": [256, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 12346,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 20b w13 (EP2) @ 129 tokens",
+     "pass": "backward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [90, 16, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 2880,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 20b w13 (EP2) @ 2049 tokens",
+     "pass": "backward",
+     "tokens": 2049,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [90, 16, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 2880,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 20b w2 (EP2) @ 1 tokens",
+     "pass": "forward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [3, 1, 1],
+       "block": [256, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 93,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 20b w2 (EP2) @ 1 tokens",
+     "pass": "backward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [45, 16, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 1440,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 20b w2 (EP2) @ 129 tokens",
+     "pass": "forward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [195, 1, 1],
+       "block": [256, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 6301,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 20b w2 (EP2) @ 129 tokens",
+     "pass": "backward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [45, 16, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 1440,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 20b w2 (EP2) @ 2049 tokens",
+     "pass": "backward",
+     "tokens": 2049,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [45, 16, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 1440,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 120b w13 @ 1 tokens",
+     "pass": "forward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [6, 1, 1],
+       "block": [256, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 366,
+       "findings": [
+        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x0990 `IMAD.WIDE R8, R12, 0x2d00, RZ` while sass:0x08c0 `STS.128 [R18], R8` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x09b0 0x09c0 0x09d0 (cleared by GB300's queue rul..."
+       ],
+       "gb300_findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 120b w13 @ 1 tokens",
+     "pass": "backward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [90, 128, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 23040,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 120b w13 @ 129 tokens",
+     "pass": "forward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [390, 1, 1],
+       "block": [256, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 24046,
+       "findings": [
+        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x0990 `IMAD.WIDE R8, R12, 0x2d00, RZ` while sass:0x08c0 `STS.128 [R18], R8` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x09b0 0x09c0 0x09d0 (cleared by GB300's queue rul..."
+       ],
+       "gb300_findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 120b w13 @ 129 tokens",
+     "pass": "backward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [90, 128, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 23040,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 120b w13 @ 2049 tokens",
+     "pass": "backward",
+     "tokens": 2049,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [90, 128, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 23040,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 120b w2 @ 1 tokens",
+     "pass": "forward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [3, 1, 1],
+       "block": [256, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 183,
+       "findings": [
+        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x0960 `IMAD.WIDE R8, R13, 0x1680, RZ` while sass:0x08a0 `STS.128 [R14], R8` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0980 0x09a0 0x09d0 (cleared by GB300's queue rul...",
+        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x03a0 `IMAD.WIDE.U32 R6, R16, 0x1680, R2` while sass:0x0340 `STS [R7], R4` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0450 (cleared by GB300's queue rules only, E-HW-S..."
+       ],
+       "gb300_findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 120b w2 @ 1 tokens",
+     "pass": "backward",
+     "tokens": 1,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [45, 128, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 11520,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 120b w2 @ 129 tokens",
+     "pass": "forward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_forward_kernel",
+       "grid": [195, 1, 1],
+       "block": [256, 1, 1],
+       "classes": [
+        "contract"
+       ],
+       "gb300_classes": [
+        "clean"
+       ],
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 12151,
+       "findings": [
+        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x0960 `IMAD.WIDE R8, R13, 0x1680, RZ` while sass:0x08a0 `STS.128 [R14], R8` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0980 0x09a0 0x09d0 (cleared by GB300's queue rul...",
+        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x03a0 `IMAD.WIDE.U32 R6, R16, 0x1680, R2` while sass:0x0340 `STS [R7], R4` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0450 (cleared by GB300's queue rules only, E-HW-S..."
+       ],
+       "gb300_findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 120b w2 @ 129 tokens",
+     "pass": "backward",
+     "tokens": 129,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [45, 128, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 11520,
+       "findings": []
+      }
+     ]
+    },
+    {
+     "case": "gpt-oss 120b w2 @ 2049 tokens",
+     "pass": "backward",
+     "tokens": 2049,
+     "error": null,
+     "kernels": [
+      {
+       "name": "_backward_kernel",
+       "grid": [45, 128, 1],
+       "block": [32, 1, 1],
+       "classes": [
+        "clean"
+       ],
+       "gb300_classes": null,
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 11520,
+       "findings": []
+      }
+     ]
+    }
+   ],
+   "uncovered": [],
+   "safety": {
+    "memory_safe": true,
+    "race_free": true,
+    "terminates": true,
+    "initialized": true,
+    "schedule_deterministic": true
+   },
+   "reasons": {}
+  }
+ }
+}
