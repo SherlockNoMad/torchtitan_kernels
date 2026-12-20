@@ -56,6 +56,8 @@ unchanged. Measured on GB300 (sm_103, 152 SMs) with torch
 2.17.0.dev20261215+cu132.
 """
 
+import functools
+
 import torch
 import triton
 import triton.language as tl
@@ -75,10 +77,14 @@ def _last_pow2(n: int) -> int:
     return 1 << (n.bit_length() - 1)
 
 
+# A backward calls it once per call (and row piece) with a few shapes; the
+# bound only stops shapes that change every call from growing the cache.
+@functools.lru_cache(maxsize=256)
 def column_sum_config(t: int, c: int, device: torch.device) -> tuple[int, int, int]:
     """``(height, ctas, stride)`` of ATen's sum over dim 0 of a contiguous
     ``[t, c]``: the warps along T (1 if they don't split the rows), the CTAs
-    along T, and the row stride of a thread's accumulators."""
+    along T, and the row stride of a thread's accumulators. Cached: about
+    3 us per call otherwise (the device's properties)."""
     assert c >= 2, "ATen sums a [T, 1] as a contiguous vector, in another order"
     props = torch.cuda.get_device_properties(device)
     out_vec = 4 if c % 4 == 0 else 2 if c % 2 == 0 else 1

@@ -65,18 +65,18 @@ class _TritonOpFunction(torch.autograd.Function):
         ctx.save_for_backward(*saved_primals, *saved_results)
         # The shape, dtype and device of each output that takes a gradient but
         # isn't saved, for its zero tangent (backward).
-        ctx.unsaved_outputs = {
-            i: (results[i].shape, results[i].dtype, results[i].device)
-            for i in op._unsaved_tangent_outputs
-        }
+        if op._unsaved_tangent_outputs:
+            ctx.unsaved_outputs = {
+                i: (results[i].shape, results[i].dtype, results[i].device)
+                for i in op._unsaved_tangent_outputs
+            }
         # Unused outputs' tangents arrive as None rather than as zeros autograd
         # fills (a memset per call); backward zero-fills only the tangents the
         # op's backward reads.
         ctx.set_materialize_grads(False)
         outputs = tuple(results[: op.num_outputs])
-        ctx.mark_non_differentiable(
-            *(o for i, o in enumerate(outputs) if i not in op.tangents)
-        )
+        if op._non_differentiable:
+            ctx.mark_non_differentiable(*(outputs[i] for i in op._non_differentiable))
         return outputs
 
     @staticmethod
@@ -87,7 +87,7 @@ class _TritonOpFunction(torch.autograd.Function):
         results = list(saved[ctx.num_saved_primals :])
 
         def zeros(i: int) -> torch.Tensor:
-            if i in ctx.unsaved_outputs:
+            if op._unsaved_tangent_outputs and i in ctx.unsaved_outputs:
                 shape, dtype, device = ctx.unsaved_outputs[i]
                 return torch.zeros(shape, dtype=dtype, device=device)
             if op.saved_results is not None:
@@ -223,13 +223,20 @@ class TritonOp:
         self._backward_impl = backward
         self.num_outputs = num_outputs
         self.grads = tuple(grads)
+        # The outputs that take no gradient (non-differentiable, as native's).
+        self._non_differentiable = tuple(
+            i for i in range(num_outputs) if i not in self.tangents
+        )
 
     def __call__(
         self, *primals: torch.Tensor, **scalars: Any
     ) -> tuple[torch.Tensor, ...]:
         """The op's outputs; with autograd if a primal requires grad."""
-        if torch.is_grad_enabled() and any(p.requires_grad for p in primals):
-            return _TritonOpFunction.apply(self, scalars, *primals)
+        if torch.is_grad_enabled():
+            # A loop, not any() over a generator: half a microsecond per call.
+            for p in primals:
+                if p.requires_grad:
+                    return _TritonOpFunction.apply(self, scalars, *primals)
         return tuple(self._forward(list(primals), scalars)[: self.num_outputs])
 
     def _forward(
