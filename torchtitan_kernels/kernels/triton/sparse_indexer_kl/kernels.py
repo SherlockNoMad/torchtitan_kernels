@@ -25,7 +25,9 @@ kernels reproduce its sums:
   in ATen. A chunk holds whole rows (4 BW is a multiple of K), so one
   program per CTA reads each row's max and log-sum once per chunk. Past 2^29 slots,
   native's sum splits for 32-bit indexing: the kernels write the terms and
-  run native's sum on them.
+  run native's sum on them. At K = 512 the CTA's program computes its own
+  rows' max and log-sum first (``_fused_kernel``), one launch instead of
+  two.
 - Backward, the row sum ``S`` of log_softmax's output gradient: for
   K <= 1024 in the forward's lane order; for K = 2048, 256 lanes, lane t
   adds the elements of its 4-vectors t and t + 256 in order, then a halving
@@ -79,16 +81,11 @@ def _xlogy(x, y):
     return tl.where(y != y, float("nan"), r)
 
 
-@triton.jit(do_not_specialize=["one"])
-def _row_stats_kernel(
-    LOGITS, VALID, MAX, LOG_SUM, TICKETS, T, one, K: tl.constexpr, ROWS: tl.constexpr
-):
-    """ROWS rows per program, one per warp: each row's max and log-sum. Also
-    zeroes the CTA sum kernel's ticket counter, which runs next."""
+@triton.jit
+def _row_stats(LOGITS, VALID, MAX, LOG_SUM, rows, row_ok, one, K: tl.constexpr):
+    """Rows ``rows`` (``[ROWS]``, one per warp of a ``ROWS``-warp program)
+    where ``row_ok``: each row's max and log-sum, stored."""
     NUM_ITERS: tl.constexpr = K // 32
-    pid = tl.program_id(0)
-    rows = pid * ROWS + tl.arange(0, ROWS)
-    row_ok = rows < T
     # [NUM_ITERS, ROWS, 32]: lane l of row r's warp holds slots 32 i + l.
     lanes = (
         tl.arange(0, NUM_ITERS)[:, None, None] * 32
@@ -107,15 +104,36 @@ def _row_stats_kernel(
     row_sum = tl.sum(tl.sum(tl.where(last, cumsum, 0.0), axis=0), axis=1)
     tl.store(MAX + rows, mx, mask=row_ok)
     tl.store(LOG_SUM + rows, libdevice.log(row_sum), mask=row_ok)
+
+
+@triton.jit(do_not_specialize=["one"])
+def _row_stats_kernel(
+    LOGITS, VALID, MAX, LOG_SUM, TICKETS, T, one, K: tl.constexpr, ROWS: tl.constexpr
+):
+    """ROWS rows per program, one per warp: each row's max and log-sum. Also
+    zeroes the CTA sum kernel's ticket counter, which runs next."""
+    pid = tl.program_id(0)
+    rows = pid * ROWS + tl.arange(0, ROWS)
+    _row_stats(LOGITS, VALID, MAX, LOG_SUM, rows, rows < T, one, K)
     if pid == 0:
         tl.store(TICKETS, 0)
+
+
+@triton.jit
+def _chunk_t(T_, g, N, K: tl.constexpr, R: tl.constexpr, MASKED: tl.constexpr):
+    """Chunk g's ``t_TK``, [R, K]."""
+    slots = g * (R * K) + tl.arange(0, R)[:, None] * K + tl.arange(0, K)[None, :]
+    if MASKED:
+        return tl.load(T_ + slots, mask=slots < N, other=0.0)
+    else:
+        return tl.load(T_ + slots)
 
 
 @triton.jit
 def _terms(
     LOGITS,
     VALID,
-    T_,
+    t,
     W,
     MAX,
     LOG_SUM,
@@ -127,7 +145,8 @@ def _terms(
     MASKED: tl.constexpr,
 ):
     """Chunk g's terms ``where(valid, xlogy(w, t) - w * log_q, 0)``, [R, K]
-    for its R rows; MASKED for the last chunk, which can end past slot N."""
+    for its R rows, given its ``t`` (``_chunk_t``); MASKED for the last
+    chunk, which can end past slot N."""
     rr = tl.arange(0, R)
     slots = g * (R * K) + rr[:, None] * K + tl.arange(0, K)[None, :]
     rows = g * R + rr
@@ -138,7 +157,6 @@ def _terms(
         x = tl.load(LOGITS + slots, mask=mask, other=0.0)
         mx = tl.load(MAX + rows, mask=row_ok, other=0.0)
         log_sum = tl.load(LOG_SUM + rows, mask=row_ok, other=0.0)
-        t = tl.load(T_ + slots, mask=mask, other=0.0)
         if MASS_WEIGHTED:
             w = tl.load(W + slots, mask=mask, other=0.0)
     else:
@@ -146,7 +164,6 @@ def _terms(
         x = tl.load(LOGITS + slots)
         mx = tl.load(MAX + rows)
         log_sum = tl.load(LOG_SUM + rows)
-        t = tl.load(T_ + slots)
         if MASS_WEIGHTED:
             w = tl.load(W + slots)
     # Invalid slots' log_q is masked below.
@@ -184,14 +201,23 @@ def _cta_sum_kernel(
     acc = tl.zeros([R, K], tl.float32)
     num_full = N // (4 * BW)
     for g in tl.range(c, num_full, CTAS):
+        t = _chunk_t(T_, g, N, K, R, False)
         acc += _terms(
-            LOGITS, VALID, T_, W, MAX, LOG_SUM, g, N, K, R, MASS_WEIGHTED, False
+            LOGITS, VALID, t, W, MAX, LOG_SUM, g, N, K, R, MASS_WEIGHTED, False
         )
     # A partial last chunk is its CTA's last.
     if (N % (4 * BW) != 0) & (num_full % CTAS == c):
+        t = _chunk_t(T_, num_full, N, K, R, True)
         acc += _terms(
-            LOGITS, VALID, T_, W, MAX, LOG_SUM, num_full, N, K, R, MASS_WEIGHTED, True
+            LOGITS, VALID, t, W, MAX, LOG_SUM, num_full, N, K, R, MASS_WEIGHTED, True
         )
+    _store_loss(acc, CTA_SUM, TICKETS, LOSS, c, CTAS, BW)
+
+
+@triton.jit
+def _store_loss(acc, CTA_SUM, TICKETS, LOSS, c, CTAS, BW: tl.constexpr):
+    """CTA c's sum of its ``[R, K]`` accumulators; the last CTA to finish
+    then adds the CTAs' sums into LOSS, as ATen's does."""
     # Thread t's accumulators are 4 t + e, e = 0..3.
     total = tl.reshape(cta_sum(acc, BW), [])
     if CTAS == 1:
@@ -213,6 +239,79 @@ def _cta_sum_kernel(
             tl.store(LOSS, tl.reshape(tree(tl.reshape(v, [1, BW]), 1, BW), []))
 
 
+@triton.jit(do_not_specialize=["one"])
+def _fused_kernel(
+    LOGITS,
+    VALID,
+    T_,
+    W,
+    MAX,
+    LOG_SUM,
+    CTA_SUM,
+    TICKETS,
+    LOSS,
+    N,
+    T,
+    CTAS,
+    one,
+    K: tl.constexpr,
+    BW: tl.constexpr,
+    MASS_WEIGHTED: tl.constexpr,
+    PREFETCH_T: tl.constexpr,
+):
+    """The whole forward (K = 512): ``_cta_sum_kernel``'s program per CTA
+    that also computes its rows' max and log-sum, so each slot is read from
+    DRAM once. Its chunks c, c + CTAS, .. go in pairs, one row of the pair
+    per warp: first the 2 R rows' stats (``_row_stats``), stored and read
+    back by ``_terms``, then the two chunks' terms in order. PREFETCH_T
+    loads the pair's ``t_TK`` first (it takes more registers)."""
+    c = tl.program_id(0)
+    R: tl.constexpr = 4 * BW // K
+    num_full = N // (4 * BW)
+    num_chunks = tl.cdiv(N, 4 * BW)
+    my_chunks = tl.cdiv(num_chunks - c, CTAS)
+    acc = tl.zeros([R, K], tl.float32)
+    i = tl.arange(0, 2 * R)
+    for j0 in range(0, my_chunks, 2):
+        g0 = c + j0 * CTAS
+        g1 = g0 + CTAS
+        if PREFETCH_T:
+            t0 = _chunk_t(T_, g0, N, K, R, True)
+            t1 = _chunk_t(T_, g1, N, K, R, True)
+        j = j0 + i // R
+        rows = (c + j * CTAS) * R + i % R
+        _row_stats(
+            LOGITS, VALID, MAX, LOG_SUM, rows, (j < my_chunks) & (rows < T), one, K
+        )
+        # The stats' stores, read below by the CTA's other threads.
+        tl.debug_barrier()
+        if g0 < num_full:
+            if not PREFETCH_T:
+                t0 = _chunk_t(T_, g0, N, K, R, False)
+            acc += _terms(
+                LOGITS, VALID, t0, W, MAX, LOG_SUM, g0, N, K, R, MASS_WEIGHTED, False
+            )
+        else:
+            if not PREFETCH_T:
+                t0 = _chunk_t(T_, g0, N, K, R, True)
+            acc += _terms(
+                LOGITS, VALID, t0, W, MAX, LOG_SUM, g0, N, K, R, MASS_WEIGHTED, True
+            )
+        if g1 < num_full:
+            if not PREFETCH_T:
+                t1 = _chunk_t(T_, g1, N, K, R, False)
+            acc += _terms(
+                LOGITS, VALID, t1, W, MAX, LOG_SUM, g1, N, K, R, MASS_WEIGHTED, False
+            )
+        elif g1 < num_chunks:
+            if not PREFETCH_T:
+                t1 = _chunk_t(T_, g1, N, K, R, True)
+            acc += _terms(
+                LOGITS, VALID, t1, W, MAX, LOG_SUM, g1, N, K, R, MASS_WEIGHTED, True
+            )
+    _store_loss(acc, CTA_SUM, TICKETS, LOSS, c, CTAS, BW)
+
+
 @triton.jit
 def _terms_kernel(
     LOGITS,
@@ -229,7 +328,8 @@ def _terms_kernel(
     """Chunk g's terms, written out (the sum past 2^29 slots)."""
     g = tl.program_id(0).to(tl.int64)
     R: tl.constexpr = 2048 // K
-    terms = _terms(LOGITS, VALID, T_, W, MAX, LOG_SUM, g, N, K, R, MASS_WEIGHTED, True)
+    t = _chunk_t(T_, g, N, K, R, True)
+    terms = _terms(LOGITS, VALID, t, W, MAX, LOG_SUM, g, N, K, R, MASS_WEIGHTED, True)
     rr = tl.arange(0, R)
     slots = g * 2048 + rr[:, None] * K + tl.arange(0, K)[None, :]
     tl.store(OUT + slots, terms, mask=slots < N)
@@ -323,9 +423,12 @@ def covers(p_TK, t_TK, logits_TK, slot_valid_TK) -> bool:
 
 
 # Launch shapes only, tuned on GB300: rows per program of the row stats
-# kernel, warps per program of the CTA sum kernel.
+# kernel, warps per program of the CTA sum kernel (K > 512).
 _STATS_ROWS = {512: 2, 1024: 1, 2048: 1}
-_SUM_WARPS = {512: 8, 1024: 8, 2048: 16}
+_SUM_WARPS = {1024: 8, 2048: 16}
+# The K that runs in one kernel (_fused_kernel); larger K run the row stats
+# and CTA sum kernels, which are faster there.
+_FUSED_SLOTS = 512
 
 
 def forward(p_TK, t_TK, logits_TK, slot_valid_TK, *, mass_weighted: bool):
@@ -335,6 +438,35 @@ def forward(p_TK, t_TK, logits_TK, slot_valid_TK, *, mass_weighted: bool):
     n = num_tokens * num_slots
     f32 = dict(device=logits_TK.device, dtype=torch.float32)
     max_T, log_sum_T = torch.empty(num_tokens, **f32), torch.empty(num_tokens, **f32)
+    w_TK = p_TK if mass_weighted else t_TK
+    if num_slots == _FUSED_SLOTS and n <= MAX_VALUES:
+        bw, ctas = config(n, logits_TK.device)
+        loss = torch.empty((), **f32)
+        sms = torch.cuda.get_device_properties(logits_TK.device).multi_processor_count
+        _fused_kernel[(ctas,)](
+            logits_TK,
+            slot_valid_TK,
+            t_TK,
+            w_TK,
+            max_T,
+            log_sum_T,
+            torch.empty(ctas, **f32),
+            torch.zeros((), device=logits_TK.device, dtype=torch.int32),
+            loss,
+            n,
+            num_tokens,
+            ctas,
+            1,
+            K=num_slots,
+            BW=bw,
+            MASS_WEIGHTED=mass_weighted,
+            # Launch shape only: the prefetch's registers leave room for 2
+            # CTAs per SM, so only while every CTA fits at once.
+            PREFETCH_T=ctas <= 2 * sms,
+            num_warps=8 * bw // num_slots,  # 2 R: one row of a chunk pair each
+            **_OPTIONS,
+        )
+        return loss, max_T, log_sum_T
     tickets = torch.empty((), device=logits_TK.device, dtype=torch.int32)
     rows = _STATS_ROWS[num_slots]
     _row_stats_kernel[(triton.cdiv(num_tokens, rows),)](
@@ -350,7 +482,6 @@ def forward(p_TK, t_TK, logits_TK, slot_valid_TK, *, mass_weighted: bool):
         num_warps=rows,
         **_OPTIONS,
     )
-    w_TK = p_TK if mass_weighted else t_TK
     if n > MAX_VALUES:
         out_TK = torch.empty_like(logits_TK)
         _terms_kernel[(triton.cdiv(n, 2048),)](
