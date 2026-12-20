@@ -45,6 +45,8 @@ from torchtitan_kernels.kernels.triton.attention_residual import (
     attention_residual as _triton_attention_residual,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Kimi K3 Kimi-K3": {"D": 7168},

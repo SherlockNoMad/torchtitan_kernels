@@ -35,6 +35,8 @@ from torchtitan_kernels.kernels.inductor_triton.attn_output_gate import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, including observed TP cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Qwen3.5 0.8B": {"H": 8, "V": 256},

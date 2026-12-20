@@ -43,6 +43,10 @@ from torchtitan_kernels.kernels.triton.moe_sort_routes_by_expert import (
     moe_sort_routes_by_expert as _triton_moe_sort_routes_by_expert,
 )
 
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#4,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
 # Fixed dims per model flavor: the MoE layers' input dim, top-k and routed
 # experts. A multimodal flavor's MoE layers have its text flavor's dims.
 MODEL_DIMS: dict[str, dict[str, int]] = {

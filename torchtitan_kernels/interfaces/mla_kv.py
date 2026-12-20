@@ -38,6 +38,8 @@ from torchtitan_kernels.kernels.inductor_triton.mla_kv import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "DeepSeek-V3 16B": {"H": 16, "N": 128, "R": 64, "V": 128},

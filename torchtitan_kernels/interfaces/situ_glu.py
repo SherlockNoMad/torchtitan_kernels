@@ -37,6 +37,8 @@ from torchtitan_kernels.kernels.inductor_triton.situ_glu import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Kimi K3 Kimi-K3 dense": {"F": 33792},
