@@ -32,6 +32,7 @@ asked for.
 | Op | Replaces (`@kernel_override` name) | Backends (default first) |
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/attn_output_gate.py) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
+| [`scatter_vision_embeds`](torchtitan_kernels/interfaces/scatter_vision_embeds.py) | `scatter_vision_embeds` (`multimodal.scatter_vision_embeds`) | `triton`, `native` |
 | [`deepseek_v4_hc_split_sinkhorn`](torchtitan_kernels/interfaces/deepseek_v4_hc_split_sinkhorn.py) | `deepseek_v4_hc_split_sinkhorn` (`deepseek_v4.mhc._hc_split_sinkhorn`) | `triton`, `native` |
 | [`deepseek_v4_hc_pre_reduce`](torchtitan_kernels/interfaces/deepseek_v4_hc_pre_reduce.py) | `deepseek_v4_hc_pre_reduce` (`deepseek_v4.mhc._hc_pre_reduce`) | `triton`, `native` |
 | [`moe_sort_routes_by_expert`](torchtitan_kernels/interfaces/moe_sort_routes_by_expert.py) | `moe_sort_routes_by_expert` (`_sort_routes_by_expert`) | `triton`, `native` |
