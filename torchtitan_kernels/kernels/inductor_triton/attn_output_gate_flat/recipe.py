@@ -32,24 +32,50 @@ INDUCTOR_CONFIG = {
 # out_THV layouts torchtitan's attentions produce (see make_primals).
 LAYOUTS = ("token_major", "head_major")
 
-# Every dim is symbolic and indexing is int64, so one specialization per
-# layout covers every token count, head count and head dim. Their sizes are
-# the hints Inductor picks launch configs for.
+# Per layout, one specialization with every model's head shape (H = 96,
+# V = 128) static and T symbolic, and one with every dim symbolic for head
+# shapes no model uses, compiled at one of them. Indexing is int64, so each
+# runs every token count. With V symbolic, the head-major out_THV's address
+# divides each feature index by V at run time, which ran at 1.09-1.13x
+# torch.compile's time; with V static it is a shift.
+_MODEL_SHAPES = sorted({(d["H"], d["V"]) for d in MODEL_DIMS.values()})
+_UNUSED_SHAPE = (40, 96)
 SPECIALIZATIONS = {
-    ("bf16" if layout == "token_major" else f"bf16_{layout}"): dict(
-        num_tokens=4096,
-        num_heads=96,
-        head_dim=128,
-        dtype=torch.bfloat16,
-        layout=layout,
-    )
-    for layout in LAYOUTS
+    **{
+        ("bf16" if layout == "token_major" else f"bf16_{layout}")
+        + f"_h{h}_v{v}": dict(
+            num_tokens=4096,
+            num_heads=h,
+            head_dim=v,
+            dtype=torch.bfloat16,
+            layout=layout,
+        )
+        for h, v in _MODEL_SHAPES
+        for layout in LAYOUTS
+    },
+    **{
+        ("bf16" if layout == "token_major" else f"bf16_{layout}"): dict(
+            num_tokens=4096,
+            num_heads=_UNUSED_SHAPE[0],
+            head_dim=_UNUSED_SHAPE[1],
+            dtype=torch.bfloat16,
+            layout=layout,
+        )
+        for layout in LAYOUTS
+    },
+}
+# out_THV's H and V, gate_TD's H * V.
+SPECIALIZATION_STATIC_DIMS = {
+    name: [(0, 1), (0, 2), (1, 1)]
+    for name in SPECIALIZATIONS
+    if name not in ("bf16", "bf16_head_major")
 }
 
-# Shapes the launch configs are tuned at: every model's head shape, in every
-# layout, at 4k to 256k tokens up to 2^31 elements (tuning holds copies of
-# every launch's arguments and outputs), and just over 2^31 elements, where
-# the int64 index math must still be fast.
+# Shapes the launch configs are tuned at: every model's head shape, and the
+# symbolic specializations' (which no model uses), in every layout, at 4k to
+# 256k tokens up to 2^31 elements (tuning holds copies of every launch's
+# arguments and outputs), and just over 2^31 elements, where the int64 index
+# math must still be fast.
 # TODO: add 256k tokens and up.
 TUNE_CASES = [
     dict(
@@ -59,7 +85,7 @@ TUNE_CASES = [
         dtype=torch.bfloat16,
         layout=layout,
     )
-    for h, v in sorted({(d["H"], d["V"]) for d in MODEL_DIMS.values()})
+    for h, v in [*_MODEL_SHAPES, _UNUSED_SHAPE]
     for layout in LAYOUTS
     for t in [t for t in (2**i for i in range(12, 19)) if t * h * v <= 2**31]
     + [2**31 // (h * v) + 1]
