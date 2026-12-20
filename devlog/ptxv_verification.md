@@ -211,14 +211,21 @@ rejects by design.
   them.**
 - **7 kernels in 5 passes have SASS scoreboard hazards** of the same kind as
   above. The GB300 profile clears 4, which leaves `gdn_split_in_proj`'s
-  backward (`cat_slice_view_0`) and two of `ple_hash_ids`' kernels.
+  backward (`cat_slice_view_0`) and two of `ple_hash_ids`' kernels flagged.
 - **The forwards of `mla_qk`, `partial_rope` and
   `qwen3_8_flash_next_partial_rope` can't be checked one kernel at a time.**
   A `cat` kernel there rewrites bytes another kernel of the region writes, so
   alone it has no output of its own (`CaseError: no output`). The verifier now
-  checks the region's launches together when that happens: on `partial_rope`,
-  clean, certified, and the simulator matches the GPU.
-- **`mla_kv`'s backward doesn't lift.**
+  checks the region's launches together when that happens:
+  - both partial ropes: clean, certified, and the simulator matches the GPU;
+  - `mla_qk`: certified with the simulator matching the GPU, but one
+    scoreboard WAR, which the GB300 profile clears.
+- **`mla_kv`'s backward doesn't lift**: the same `FADD2 ... .NP` gap.
+
+So after these, the inductor_triton backends have no finding besides
+scoreboard hazards. Four kernels are still flagged under the GB300 profile:
+`mla_qk`'s forward, `gdn_split_in_proj`'s backward, and two of
+`ple_hash_ids`'.
 
 ## 6. Equivalence with native
 
