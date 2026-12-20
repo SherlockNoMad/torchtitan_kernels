@@ -1,0 +1,72 @@
+{
+ "op": "fp32_to_bf16_split",
+ "backends": {
+  "inductor_triton": {
+   "fingerprint": "ad46d5289a7e6b55985bc58cf0d63cb19e2efc040e88f7fa2e024726cf9523bf",
+   "sources": ["torchtitan_kernels/kernels/inductor_triton/fp32_to_bf16_split/__init__.py", "torchtitan_kernels/kernels/inductor_triton/fp32_to_bf16_split/generated/__init__.py", "torchtitan_kernels/kernels/inductor_triton/fp32_to_bf16_split/generated/hi_mid_columns.py", "torchtitan_kernels/kernels/inductor_triton/fp32_to_bf16_split/generated/hi_mid_columns_o25256.py", "torchtitan_kernels/kernels/inductor_triton/fp32_to_bf16_split/generated/hi_mid_lo_columns.py", "torchtitan_kernels/kernels/inductor_triton/fp32_to_bf16_split/generated/hi_mid_lo_rows.py", "torchtitan_kernels/kernels/inductor_triton/fp32_to_bf16_split/generated/hi_mid_rows.py", "torchtitan_kernels/kernels/inductor_triton/fp32_to_bf16_split/manifest.json", "torchtitan_kernels/kernels/inductor_triton/fp32_to_bf16_split/recipe.py", "torchtitan_kernels/kernels/inductor_triton/runtime.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
+   "checks": [
+    {"case": "Muse Spark 816B-A42B LM head @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused___lshift____to_copy_sub_view_0", "grid": [50907, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 101816, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B (TP4) LM head @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused___lshift____to_copy_sub_view_0", "grid": [12727, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 25456, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B (TP8) LM head @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused___lshift____to_copy_sub_view_0", "grid": [6364, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 12728, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B router @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused___lshift____to_copy_sub_view_0", "grid": [129, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 516, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B router @ 2049 tokens", "pass": "forward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "triton_poi_fused___lshift____to_copy_sub_view_0", "grid": [4, 65, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1040, "findings": []}
+    ]},
+    {"case": "Qwen3 30B-A3B router @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused___lshift____to_copy_sub_view_0", "grid": [2, 5, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 40, "findings": []}
+    ]},
+    {"case": "Qwen3.5 397B-A17B router @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused___lshift____to_copy_sub_view_0", "grid": [258, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1032, "findings": []}
+    ]},
+    {"case": "Qwen3.5 397B-A17B router @ 2049 tokens", "pass": "forward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "triton_poi_fused___lshift____to_copy_sub_view_0", "grid": [8, 65, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 2080, "findings": []}
+    ]},
+    {"case": "DeepSeek-V3 16B router @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused___lshift____to_copy_sub_view_0", "grid": [1, 5, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 20, "findings": []}
+    ]},
+    {"case": "DeepSeek-V3 236B router @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused___lshift____to_copy_sub_view_0", "grid": [81, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 326, "findings": []}
+    ]},
+    {"case": "DeepSeek-V3 236B router @ 2049 tokens", "pass": "forward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "triton_poi_fused___lshift____to_copy_sub_view_0", "grid": [3, 65, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1036, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_pro router @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused___lshift____to_copy_sub_view_0", "grid": [194, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 776, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_pro router @ 2049 tokens", "pass": "forward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "triton_poi_fused___lshift____to_copy_sub_view_0", "grid": [6, 65, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1560, "findings": []}
+    ]},
+    {"case": "gpt-oss 20b router @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused___lshift____to_copy_sub_view_0", "grid": [1, 5, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 36, "findings": []}
+    ]},
+    {"case": "Kimi K3 Kimi-K3 router @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused___lshift____to_copy_sub_view_0", "grid": [452, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1808, "findings": []}
+    ]},
+    {"case": "Kimi K3 Kimi-K3 router @ 2049 tokens", "pass": "forward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "triton_poi_fused___lshift____to_copy_sub_view_0", "grid": [14, 65, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 3640, "findings": []}
+    ]}
+   ],
+   "uncovered": [
+    {"pass": "forward", "kernel": "triton_poi_fused___lshift____to_copy_sub_view_0", "tokens": 65537, "grid": [395, 2049, 1], "block": [256, 1, 1], "why": "first runs at 65537 tokens with 207194880 threads, over the 1048576 ptxv can simulate here", "case": "Muse Spark 816B-A42B (TP4) LM head"},
+    {"pass": "forward", "kernel": "triton_poi_fused___lshift____to_copy_sub_view_0", "tokens": 32769, "grid": [198, 1025, 1], "block": [256, 1, 1], "why": "first runs at 32769 tokens with 51955200 threads, over the 1048576 ptxv can simulate here", "case": "Muse Spark 816B-A42B (TP8) LM head"}
+   ],
+   "safety": {"memory_safe": false, "race_free": false, "terminates": false, "initialized": false, "schedule_deterministic": false},
+   "reasons": {
+    "memory_safe": ["triton_poi_fused___lshift____to_copy_sub_view_0 (forward): not checked: first runs at 65537 tokens with 207194880 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused___lshift____to_copy_sub_view_0 (forward): not checked: first runs at 32769 tokens with 51955200 threads, over the 1048576 ptxv can simulate here"],
+    "race_free": ["triton_poi_fused___lshift____to_copy_sub_view_0 (forward): not checked: first runs at 65537 tokens with 207194880 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused___lshift____to_copy_sub_view_0 (forward): not checked: first runs at 32769 tokens with 51955200 threads, over the 1048576 ptxv can simulate here"],
+    "terminates": ["triton_poi_fused___lshift____to_copy_sub_view_0 (forward): not checked: first runs at 65537 tokens with 207194880 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused___lshift____to_copy_sub_view_0 (forward): not checked: first runs at 32769 tokens with 51955200 threads, over the 1048576 ptxv can simulate here"],
+    "initialized": ["triton_poi_fused___lshift____to_copy_sub_view_0 (forward): not checked: first runs at 65537 tokens with 207194880 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused___lshift____to_copy_sub_view_0 (forward): not checked: first runs at 32769 tokens with 51955200 threads, over the 1048576 ptxv can simulate here"],
+    "schedule_deterministic": ["triton_poi_fused___lshift____to_copy_sub_view_0 (forward): not checked: first runs at 65537 tokens with 207194880 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused___lshift____to_copy_sub_view_0 (forward): not checked: first runs at 32769 tokens with 51955200 threads, over the 1048576 ptxv can simulate here"]
+   }
+  }
+ }
+}

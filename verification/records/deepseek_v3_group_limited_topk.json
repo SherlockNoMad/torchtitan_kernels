@@ -1,0 +1,27 @@
+{
+ "op": "deepseek_v3_group_limited_topk",
+ "backends": {
+  "triton": {
+   "fingerprint": "dfc9b43718e1f84a6f45dad2aa1b3b3463ed4cf32ab4789e5b699744952730c7",
+   "sources": ["torchtitan_kernels/kernels/triton/deepseek_v3_group_limited_topk/__init__.py", "torchtitan_kernels/kernels/triton/deepseek_v3_group_limited_topk/kernels.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
+   "checks": [
+    {"case": "DeepSeek V3 236B @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_kernel", "grid": [1, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 5, "findings": []}
+    ]},
+    {"case": "DeepSeek V3 236B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_kernel", "grid": [65, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 325, "findings": []}
+    ]},
+    {"case": "DeepSeek V3 671B @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_kernel", "grid": [1, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 5, "findings": []}
+    ]},
+    {"case": "DeepSeek V3 671B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_kernel", "grid": [65, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 325, "findings": []}
+    ]}
+   ],
+   "uncovered": [],
+   "safety": {"memory_safe": true, "race_free": true, "terminates": true, "initialized": true, "schedule_deterministic": true},
+   "reasons": {}
+  }
+ }
+}

@@ -35,6 +35,11 @@ bugs and on every merged Triton kernel, and which properties we could adopt.
   doesn't yet track bf16 outputs that combine several inputs. It also refuses
   kernels whose control flow depends on the data, and `exp`, `sigmoid` and
   division all branch on their input. No merged op got a proof (section 6).
+- **Declared per backend** (section 7). Each kernel backend now declares the
+  five claims, backed by a ptxv record that a cheap test keeps current. 53 of
+  the 79 kernel backends earn all five: 30 of 52 triton, 23 of 27
+  inductor_triton. The other 26 earn none because ptxv couldn't check one of
+  their kernels (19 of them hit the `.NP` gap), not because it found a bug.
 - **Proposal** (section 7): adopt five execution properties now, measured per
   kernel at a model shape and reported, not gated. Make it a gate once the
   scoreboard findings are triaged. Track equivalence and NaN/Inf as opt-in.
@@ -93,7 +98,18 @@ Notes from getting it to work:
 - Outputs must be captured as write-only (they start as zeros). Otherwise an
   output's stale caching-allocator bytes become an "input": the two captures
   differ, and an Inf left over from an earlier run turns a NaN/Inf finding into
-  a note.
+  a note. Without write-only, an output can also come back holding the
+  warm-up's identical bytes, and ptxv finds "no buffer changed".
+- An output's buffer can be larger than what the kernels write (the rest of
+  its allocator block, or rows an op leaves unset). Those bytes are zeros in
+  the simulation and stale on the GPU, so "simulator = GPU" fails. The script
+  zeroes the allocator's free blocks after warm-up.
+- ptxv snapshots whole CUDA allocations, and skips those over 1G. After a
+  large case, a small case's tensors can be carved out of a multi-GB segment
+  still in the allocator's cache. They aren't snapshotted, and a write to
+  them goes unseen: "no output", seemingly at random. The script frees the
+  cache (`gc.collect()`, `torch.cuda.empty_cache()`) before each case and
+  each capture.
 - The backward is captured on `torch.autograd.grad` with the graph kept.
   ptxv's own warm-up restores inputs with `copy_`, which bumps the version of
   tensors autograd saved, so the script warms up itself.
@@ -296,8 +312,10 @@ rejects by design.
 - **The forwards of `mla_qk`, `partial_rope` and
   `qwen3_8_flash_next_partial_rope` can't be checked one kernel at a time.**
   A `cat` kernel there rewrites bytes another kernel of the region writes, so
-  alone it has no output of its own (`CaseError: no output`). The verifier now
-  checks the region's launches together when that happens:
+  alone it has no output of its own (`CaseError: no output`). Once outputs
+  start as zeros (section 3), the same kernels fail "simulator = GPU"
+  instead: the other launches write the rest of the output. The verifier now
+  checks the region's launches together in both cases:
   - both partial ropes: clean, certified, and the simulator matches the GPU;
   - `mla_qk`: certified with the simulator matching the GPU, but one
     scoreboard WAR, which the GB300 profile clears.
@@ -397,11 +415,55 @@ These complement our numerics properties rather than replace them:
 They hold for the captured shape only, so check each model's dims at a few
 token counts (one block, several blocks, a partial last block).
 
-Start as a report on the dashboard, next to deterministic / bitwise / batch
-invariant. Make them a landing gate after:
-1. the scoreboard findings are triaged with the ptxv authors (real hazards or
-   model gaps);
-2. the `FADD2 .NP` lift gap is closed, so every kernel can be checked.
+### Adopted: declared per backend, backed by a record
+
+Each kernel backend now declares these five claims as a `Safety`, next to its
+`Numerics` (`get_safety(backend)`; native declares none).
+`verification/records/OP.json` backs them: the ptxv checks they come from,
+and a hash of the kernel sources those checks ran on. `tests/test_safety.py`
+runs with the other tests and needs no GPU or ptxv. It fails when:
+- a declaration isn't what its record supports, or
+- the kernel sources changed since the record was made.
+
+So changing a kernel means re-recording it (`ptxv_verify.py OP --record`, or
+`--stale` for all of them). If a claim drops, the diff shows it.
+
+**Which token counts.** A kernel's code doesn't depend on the token count:
+only its launches do. To find where the launches change, we recorded every
+triton backend's launches (kernel, grid, block) with the profiler at 1 to
+262145 tokens. That took 3 minutes for all of them. They change more often
+than we expected:
+- below 17 tokens, three rmsnorm backends fall back to native;
+- `offset_rmsnorm`'s backward switches to a "wide" kernel at 16k tokens;
+- `residual_sum_and_offset_rmsnorm`'s backward adds a fold kernel at 32k;
+- `gdn_gate`'s backward switches to a fused kernel at 64k, and `layer_norm`'s
+  changes kernels at 64k;
+- column reductions grow their partial-sum grids more slowly than the tokens,
+  so each block loops over more rows.
+
+So `--record` plans the shapes from each backend's own launches, for every
+distinct `MODEL_DIMS` case:
+- every launch at 1 and 129 tokens;
+- at 2049 tokens, the launches whose grid grew less than half as much as the
+  tokens;
+- every other kernel variant at the first count it runs at, up to the number
+  of threads ptxv can simulate here. Larger ones are listed as uncovered, and
+  an uncovered kernel of ours makes every claim false.
+
+**What a claim needs** (`verification/records.py`):
+- **Every schedule.** Each of our kernels is checked over every schedule
+  (certified or complete).
+- **A trusted simulation.** ptxv's simulation reproduces the GPU's output.
+- **No finding** of the claim's kind under ptxv's GB300 profile.
+- **Kernels we call.** A PyTorch or cuBLAS kernel the backend calls is
+  checked too, and a finding in it counts. One ptxv can't check doesn't block
+  a claim.
+- **A lift gap blocks every claim.** A kernel of ours that ptxv can't lift
+  (the `.NP` gap) makes all five false: unverified, not violated. The record
+  says which.
+
+Scoreboard hazards stay out of the claims until they're triaged with the
+ptxv authors.
 
 **Opt-in, per op:**
 - `no_nonfinite_birth`: no Inf or NaN from finite inputs (`--nonfinite`). Worth
@@ -416,6 +478,39 @@ invariant. Make them a landing gate after:
 **Not available:** memory safety for every input or every shape, and any
 property at a shape we didn't capture.
 
+### What the records say
+
+Every kernel backend has a record on main at 18d60f3.
+
+Triton backends (52):
+- **30 earn all five claims.**
+- **22 earn none**, each because ptxv couldn't verify a kernel, never because
+  it found a fault, race, deadlock or nondeterminism in ours:
+
+| Blocker | Backends |
+|---|---|
+| `.NP` lift gap only | 15 |
+| `.NP`, plus another blocker (simulation ≠ GPU, a GB300 S-INIT finding, a kernel over the thread cap) | 3 |
+| simulation ≠ GPU (`I2F.U16` latency) | 1 |
+| `bad f32 operand` lift gap | 1 |
+| a fault in PyTorch's `reduce_kernel`, plus a kernel over the thread cap | 1 |
+| a check that couldn't explore every schedule (1M states), plus a kernel over the thread cap | 1 |
+
+inductor_triton backends (27):
+- **23 earn all five claims.**
+- **4 earn none**, again with no finding:
+  - `fp32_to_bf16_split` and `qwen3_8_flash_next_rope`: launches that first
+    run at 32k tokens or more, over the thread cap;
+  - `mla_kv`: the `.NP` gap, in its backward;
+  - `ple_hash_ids`: a check that couldn't explore every schedule.
+
+No backend earns some claims but not others: every blocker so far is a check
+that couldn't be completed, and those make all five false.
+
+Recording a backend took from minutes to a few hours, with 4 to 6 ptxv
+checks running at a time on the CPU. The GPU is needed only for the captures,
+which take a few minutes.
+
 ## 8. To raise with the ptxv authors
 
 - The scoreboard findings in section 5, with the kernels' SASS and the GB300
@@ -424,7 +519,15 @@ property at a shape we didn't capture.
   `muse_spark_input_scaled_rmsnorm`'s forward, after it discharges the WARs.
 - Lift gaps: `FADD2` / `FMUL2` with `.NP` operands (Triton 3.9), and
   `bad f32 operand` on a negated register in an ATen `elementwise_kernel` and in
-  one Triton kernel.
+  one Triton kernel. `.NP` isn't a no-op: with the suffix stripped (a local
+  experiment), the 129 blocked cases lift, but 75 then fail "simulator = GPU".
+  In one row sum, it reads as a sign on lane 0 only, which ptxas uses to make
+  -0, the exact additive identity, in an unused lane. The `FMUL2` form, with no
+  `-`, isn't explained by that.
+- `I2F.U16` treated as variable-latency: ptxv reports a scoreboard violation
+  where ptxas gave it no write scoreboard (ple_conv's backward). In
+  `_tail_kernel` the simulation then differs from the GPU, whose output is
+  bitwise equal to native, so ple_conv's claims are false.
 - The ATen `reduce_kernel` fault at a 16-thread launch: a real undefined read,
   or a lane CUB discards?
 - `--residency auto` missing a spin-wait on an atomic.
@@ -433,6 +536,9 @@ property at a shape we didn't capture.
   is one input element, yet 82944 of the backend's 98304 outputs have "no
   dataflow history over the inputs".
 - The Python job runner's deadlock on large results.
+- Capture skips an allocation over `max_alloc` whole, so a small tensor
+  inside a large cached segment isn't snapshotted, and the case fails with "no
+  output". Snapshotting the ranges a launch's pointers reach would avoid it.
 
 ## Reproduce
 

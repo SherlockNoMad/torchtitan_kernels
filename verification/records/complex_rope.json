@@ -1,0 +1,221 @@
+{
+ "op": "complex_rope",
+ "backends": {
+  "inductor_triton": {
+   "fingerprint": "288ac25e48e69796bf2c12f69d22e5f5ffdf11a9e62b6887832f94fe20805a6b",
+   "sources": ["torchtitan_kernels/kernels/inductor_triton/complex_rope/__init__.py", "torchtitan_kernels/kernels/inductor_triton/complex_rope/generated/__init__.py", "torchtitan_kernels/kernels/inductor_triton/complex_rope/generated/bf16.py", "torchtitan_kernels/kernels/inductor_triton/complex_rope/generated/bf16_one_kv_head.py", "torchtitan_kernels/kernels/inductor_triton/complex_rope/generated/bf16_query_rows.py", "torchtitan_kernels/kernels/inductor_triton/complex_rope/generated/bf16_query_rows_inverse.py", "torchtitan_kernels/kernels/inductor_triton/complex_rope/generated/bf16_query_rows_one_head.py", "torchtitan_kernels/kernels/inductor_triton/complex_rope/generated/bf16_query_rows_one_head_r64.py", "torchtitan_kernels/kernels/inductor_triton/complex_rope/generated/bf16_rows.py", "torchtitan_kernels/kernels/inductor_triton/complex_rope/manifest.json", "torchtitan_kernels/kernels/inductor_triton/complex_rope/recipe.py", "torchtitan_kernels/kernels/inductor_triton/runtime.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
+   "checks": [
+    {"case": "Llama 3 1B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [1, 516, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 7224, "findings": []},
+     {"name": "triton_poi_fused__to_copy_index_mul_view_1", "grid": [1, 129, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1806, "findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 5, 1], "block": [512, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 630, "findings": []}
+    ]},
+    {"case": "Llama 3 1B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [2, 33, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 528, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [1, 516, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 2064, "findings": []}
+    ]},
+    {"case": "Llama 3 3B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [2, 387, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 10836, "findings": []},
+     {"name": "triton_poi_fused__to_copy_index_mul_view_1", "grid": [2, 129, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 3612, "findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 9, 1], "block": [512, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1134, "findings": []}
+    ]},
+    {"case": "Llama 3 3B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [4, 33, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1056, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [2, 387, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 3096, "findings": []}
+    ]},
+    {"case": "Llama 3 8B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [2, 516, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 14448, "findings": []},
+     {"name": "triton_poi_fused__to_copy_index_mul_view_1", "grid": [2, 129, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 3612, "findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 9, 1], "block": [512, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1134, "findings": []}
+    ]},
+    {"case": "Llama 3 8B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [4, 33, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1056, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [2, 516, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 4128, "findings": []}
+    ]},
+    {"case": "Llama 3 70B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [2, 1032, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 28896, "findings": []},
+     {"name": "triton_poi_fused__to_copy_index_mul_view_1", "grid": [2, 129, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 3612, "findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 9, 1], "block": [512, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1134, "findings": []}
+    ]},
+    {"case": "Llama 3 70B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [4, 33, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1056, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [2, 1032, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 8256, "findings": []}
+    ]},
+    {"case": "Llama 3 70B (TP8) @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [1, 258, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 3612, "findings": []},
+     {"name": "triton_poi_fused__to_copy_index_mul_view_1", "grid": [2, 17, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 2686, "findings": ["contract: SCOREBOARD WAR: R25 overwritten at sass:0x0d30 `LDS.64 R24, [R11+UR6]` while sass:0x0cf0 `STS.64 [R15+0x100], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...", "contract: SCOREBOARD WAR: R23 overwritten at sass:0x1760 `LDS.64 R22, [R13+UR6+0x800]` while sass:0x1690 `STS.64 [R15+0x100], R22` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1850 (cleared by GB300's queue rules only, ...", "contract: SCOREBOARD WAR: R25 overwritten at sass:0x1770 `LDS.64 R24, [R11+UR6+0xc00]` while sass:0x16e0 `STS.64 [R15+0x180], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1850 (cleared by GB300's queue rules only, ..."], "gb300_findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 9, 1], "block": [512, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1134, "findings": []}
+    ]},
+    {"case": "Llama 3 70B (TP8) @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [2, 17, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 272, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [1, 129, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 516, "findings": []}
+    ]},
+    {"case": "Llama 3 405B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [2, 2064, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 57792, "findings": []},
+     {"name": "triton_poi_fused__to_copy_index_mul_view_1", "grid": [2, 129, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 3612, "findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 9, 1], "block": [512, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1134, "findings": []}
+    ]},
+    {"case": "Llama 3 405B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [4, 33, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1056, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [2, 2064, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 16512, "findings": []}
+    ]},
+    {"case": "DeepSeek-V3 16B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [1, 258, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 3612, "findings": []},
+     {"name": "triton_poi_fused__to_copy_index_mul_view_1", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1343, "findings": ["contract: SCOREBOARD WAR: R25 overwritten at sass:0x0d30 `LDS.64 R24, [R11+UR6]` while sass:0x0cf0 `STS.64 [R15+0x100], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...", "contract: SCOREBOARD WAR: R23 overwritten at sass:0x1760 `LDS.64 R22, [R13+UR6+0x800]` while sass:0x1690 `STS.64 [R15+0x100], R22` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1850 (cleared by GB300's queue rules only, ...", "contract: SCOREBOARD WAR: R25 overwritten at sass:0x1770 `LDS.64 R24, [R11+UR6+0xc00]` while sass:0x16e0 `STS.64 [R15+0x180], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1850 (cleared by GB300's queue rules only, ..."], "gb300_findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 5, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 310, "findings": []}
+    ]},
+    {"case": "DeepSeek-V3 16B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 136, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [2, 129, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1032, "findings": []}
+    ]},
+    {"case": "DeepSeek-V3 236B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [1, 2064, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 28896, "findings": []},
+     {"name": "triton_poi_fused__to_copy_index_mul_view_1", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1343, "findings": ["contract: SCOREBOARD WAR: R24 overwritten at sass:0x0d30 `LDS.64 R24, [R11+UR6]` while sass:0x0cf0 `STS.64 [R15+0x100], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...", "contract: SCOREBOARD WAR: R22 overwritten at sass:0x1760 `LDS.64 R22, [R13+UR6+0x800]` while sass:0x1690 `STS.64 [R15+0x100], R22` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1850 (cleared by GB300's queue rules only, ...", "contract: SCOREBOARD WAR: R24 overwritten at sass:0x1770 `LDS.64 R24, [R11+UR6+0xc00]` while sass:0x16e0 `STS.64 [R15+0x180], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1850 (cleared by GB300's queue rules only, ..."], "gb300_findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 5, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 310, "findings": []}
+    ]},
+    {"case": "DeepSeek-V3 236B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 136, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [2, 1032, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 8256, "findings": []}
+    ]},
+    {"case": "DeepSeek-V3 671B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [1, 2064, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 28896, "findings": []},
+     {"name": "triton_poi_fused__to_copy_index_mul_view_1", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1343, "findings": ["contract: SCOREBOARD WAR: R24 overwritten at sass:0x0d30 `LDS.64 R24, [R11+UR6]` while sass:0x0cf0 `STS.64 [R15+0x100], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...", "contract: SCOREBOARD WAR: R22 overwritten at sass:0x1760 `LDS.64 R22, [R13+UR6+0x800]` while sass:0x1690 `STS.64 [R15+0x100], R22` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1850 (cleared by GB300's queue rules only, ...", "contract: SCOREBOARD WAR: R24 overwritten at sass:0x1770 `LDS.64 R24, [R11+UR6+0xc00]` while sass:0x16e0 `STS.64 [R15+0x180], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1850 (cleared by GB300's queue rules only, ..."], "gb300_findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 5, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 310, "findings": []}
+    ]},
+    {"case": "DeepSeek-V3 671B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 136, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [2, 1032, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 8256, "findings": []}
+    ]},
+    {"case": "Kimi K2.7 moonlight-16B-A3B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [1, 258, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 3612, "findings": []},
+     {"name": "triton_poi_fused__to_copy_index_mul_view_1", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1343, "findings": ["contract: SCOREBOARD WAR: R24 overwritten at sass:0x0d30 `LDS.64 R24, [R11+UR6]` while sass:0x0cf0 `STS.64 [R15+0x100], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...", "contract: SCOREBOARD WAR: R22 overwritten at sass:0x1760 `LDS.64 R22, [R13+UR6+0x800]` while sass:0x1690 `STS.64 [R15+0x100], R22` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1850 (cleared by GB300's queue rules only, ...", "contract: SCOREBOARD WAR: R24 overwritten at sass:0x1770 `LDS.64 R24, [R11+UR6+0xc00]` while sass:0x16e0 `STS.64 [R15+0x180], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1850 (cleared by GB300's queue rules only, ..."], "gb300_findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 5, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 310, "findings": []}
+    ]},
+    {"case": "Kimi K2.7 moonlight-16B-A3B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 136, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [2, 129, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1032, "findings": []}
+    ]},
+    {"case": "Kimi K2.7 Kimi-VL-A3B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [1, 258, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 3612, "findings": []},
+     {"name": "triton_poi_fused__to_copy_index_mul_view_1", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1343, "findings": ["contract: SCOREBOARD WAR: R24 overwritten at sass:0x0d30 `LDS.64 R24, [R11+UR6]` while sass:0x0cf0 `STS.64 [R15+0x100], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...", "contract: SCOREBOARD WAR: R22 overwritten at sass:0x1760 `LDS.64 R22, [R13+UR6+0x800]` while sass:0x1690 `STS.64 [R15+0x100], R22` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1850 (cleared by GB300's queue rules only, ...", "contract: SCOREBOARD WAR: R24 overwritten at sass:0x1770 `LDS.64 R24, [R11+UR6+0xc00]` while sass:0x16e0 `STS.64 [R15+0x180], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1850 (cleared by GB300's queue rules only, ..."], "gb300_findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 5, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 310, "findings": []}
+    ]},
+    {"case": "Kimi K2.7 Kimi-VL-A3B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 136, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [2, 129, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1032, "findings": []}
+    ]},
+    {"case": "Kimi K2.7 Kimi-K2.5 @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [1, 1032, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 14448, "findings": []},
+     {"name": "triton_poi_fused__to_copy_index_mul_view_1", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1343, "findings": ["contract: SCOREBOARD WAR: R24 overwritten at sass:0x0d30 `LDS.64 R24, [R11+UR6]` while sass:0x0cf0 `STS.64 [R15+0x100], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...", "contract: SCOREBOARD WAR: R22 overwritten at sass:0x1760 `LDS.64 R22, [R13+UR6+0x800]` while sass:0x1690 `STS.64 [R15+0x100], R22` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1850 (cleared by GB300's queue rules only, ...", "contract: SCOREBOARD WAR: R24 overwritten at sass:0x1770 `LDS.64 R24, [R11+UR6+0xc00]` while sass:0x16e0 `STS.64 [R15+0x180], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1850 (cleared by GB300's queue rules only, ..."], "gb300_findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 5, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 310, "findings": []}
+    ]},
+    {"case": "Kimi K2.7 Kimi-K2.5 @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 136, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [2, 516, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 4128, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_flash attention @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [1, 1032, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 14448, "findings": []},
+     {"name": "triton_poi_fused__to_copy_index_mul_view_1", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1343, "findings": ["contract: SCOREBOARD WAR: R24 overwritten at sass:0x0d30 `LDS.64 R24, [R11+UR6]` while sass:0x0cf0 `STS.64 [R15+0x100], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...", "contract: SCOREBOARD WAR: R22 overwritten at sass:0x1760 `LDS.64 R22, [R13+UR6+0x800]` while sass:0x1690 `STS.64 [R15+0x100], R22` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1850 (cleared by GB300's queue rules only, ...", "contract: SCOREBOARD WAR: R24 overwritten at sass:0x1770 `LDS.64 R24, [R11+UR6+0xc00]` while sass:0x16e0 `STS.64 [R15+0x180], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1850 (cleared by GB300's queue rules only, ..."], "gb300_findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 5, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 310, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_flash attention @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 136, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [2, 516, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 4128, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_flash attention output @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__conj__to_copy_index_mul_view_0", "grid": [1, 516, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 10320, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [1, 516, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 4128, "findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 5, 1], "block": [512, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 865, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_flash attention output @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [2, 516, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 4128, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_flash indexer @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [1, 1032, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 14448, "findings": []},
+     {"name": "triton_poi_fused__conj_index_view_1", "grid": [1, 5, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 310, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_flash indexer @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [2, 516, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 4128, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_flash compressor @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1294, "findings": ["contract: SCOREBOARD WAR: R4 overwritten at sass:0x0b00 `LDS.64 R4, [R35+UR6]` while sass:0x0ae0 `STS.64 [R25+UR6+0x80], R4` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...", "contract: SCOREBOARD WAR: R12 overwritten at sass:0x12a0 `LDS.64 R12, [R35+UR6+0xc00]` while the read by sass:0x1260 `STS.64 [R25+UR6], R12` (SB0) may be outstanding: no wait on SB0 on some path (stall=1 wr=SB3 rd=- wait=[]) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, ...", "contract: SCOREBOARD WAR: R10 overwritten at sass:0x1290 `LDS.64 R10, [R34+UR6+0x400]` while the read by sass:0x1270 `STS.64 [R25+UR6+0x80], R10` (SB0) may be outstanding: no wait on SB0 on some path (stall=4 wr=SB1 rd=- wait=[]) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB..."], "gb300_findings": []},
+     {"name": "triton_poi_fused__conj_index_view_1", "grid": [1, 9, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 270, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_flash compressor @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [1, 17, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 272, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_pro attention @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [1, 2064, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 28896, "findings": []},
+     {"name": "triton_poi_fused__to_copy_index_mul_view_1", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1343, "findings": ["contract: SCOREBOARD WAR: R25 overwritten at sass:0x0d30 `LDS.64 R24, [R11+UR6]` while sass:0x0cf0 `STS.64 [R15+0x100], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...", "contract: SCOREBOARD WAR: R23 overwritten at sass:0x1760 `LDS.64 R22, [R13+UR6+0x800]` while sass:0x1690 `STS.64 [R15+0x100], R22` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1850 (cleared by GB300's queue rules only, ...", "contract: SCOREBOARD WAR: R25 overwritten at sass:0x1770 `LDS.64 R24, [R11+UR6+0xc00]` while sass:0x16e0 `STS.64 [R15+0x180], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1850 (cleared by GB300's queue rules only, ..."], "gb300_findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 5, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 310, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_pro attention @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 136, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [2, 1032, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 8256, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_pro attention output @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__conj__to_copy_index_mul_view_0", "grid": [1, 1032, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 20640, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [1, 1032, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 8256, "findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 5, 1], "block": [512, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 865, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_pro attention output @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [2, 1032, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 8256, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_pro indexer @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [1, 1032, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 14448, "findings": []},
+     {"name": "triton_poi_fused__conj_index_view_1", "grid": [1, 5, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 310, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_pro indexer @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [2, 516, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 4128, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_pro compressor @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1294, "findings": ["contract: SCOREBOARD WAR: R4 overwritten at sass:0x0b00 `LDS.64 R4, [R35+UR6]` while sass:0x0ae0 `STS.64 [R25+UR6+0x80], R4` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...", "contract: SCOREBOARD WAR: R13 overwritten at sass:0x12a0 `LDS.64 R12, [R35+UR6+0xc00]` while the read by sass:0x1260 `STS.64 [R25+UR6], R12` (SB0) may be outstanding: no wait on SB0 on some path (stall=1 wr=SB3 rd=- wait=[]) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, ...", "contract: SCOREBOARD WAR: R11 overwritten at sass:0x1290 `LDS.64 R10, [R34+UR6+0x400]` while the read by sass:0x1270 `STS.64 [R25+UR6+0x80], R10` (SB0) may be outstanding: no wait on SB0 on some path (stall=4 wr=SB1 rd=- wait=[]) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB..."], "gb300_findings": []},
+     {"name": "triton_poi_fused__conj_index_view_1", "grid": [1, 9, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 270, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_pro compressor @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [1, 17, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 272, "findings": []}
+    ]},
+    {"case": "Muse Glimmer 30B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [2, 516, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 14448, "findings": []},
+     {"name": "triton_poi_fused__to_copy_index_mul_view_1", "grid": [2, 33, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 924, "findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 9, 1], "block": [512, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1134, "findings": []}
+    ]},
+    {"case": "Muse Glimmer 30B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [4, 9, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 288, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [2, 516, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 4128, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [1, 2064, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 28896, "findings": []},
+     {"name": "triton_poi_fused__to_copy_index_mul_view_1", "grid": [1, 258, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 3612, "findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 5, 1], "block": [512, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 630, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [2, 65, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1040, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [1, 2064, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 8256, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B (TP4) @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [1, 516, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 7224, "findings": []},
+     {"name": "triton_poi_fused__to_copy_index_mul_view_1", "grid": [1, 65, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 910, "findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 5, 1], "block": [512, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 630, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B (TP4) @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [2, 17, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 272, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [1, 516, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 2064, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B (TP8) @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_mul_view_0", "grid": [1, 258, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 3612, "findings": []},
+     {"name": "triton_poi_fused__to_copy_index_mul_view_1", "grid": [1, 33, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 462, "findings": []},
+     {"name": "triton_poi_fused__conj_index_view_2", "grid": [1, 5, 1], "block": [512, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 630, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B (TP8) @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [2, 9, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 144, "findings": []},
+     {"name": "triton_poi_fused__to_copy_mul_view_1", "grid": [1, 258, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1032, "findings": []}
+    ]}
+   ],
+   "uncovered": [],
+   "safety": {"memory_safe": true, "race_free": true, "terminates": true, "initialized": true, "schedule_deterministic": true},
+   "reasons": {}
+  }
+ }
+}

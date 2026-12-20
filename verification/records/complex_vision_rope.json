@@ -1,0 +1,187 @@
+{
+ "op": "complex_vision_rope",
+ "backends": {
+  "inductor_triton": {
+   "fingerprint": "adbe88eb898c4e5bca9101332a95c736826a88c583c47dd92350b6ea273ebeeb",
+   "sources": ["torchtitan_kernels/kernels/inductor_triton/complex_vision_rope/__init__.py", "torchtitan_kernels/kernels/inductor_triton/complex_vision_rope/generated/__init__.py", "torchtitan_kernels/kernels/inductor_triton/complex_vision_rope/generated/bf16.py", "torchtitan_kernels/kernels/inductor_triton/complex_vision_rope/manifest.json", "torchtitan_kernels/kernels/inductor_triton/complex_vision_rope/recipe.py", "torchtitan_kernels/kernels/inductor_triton/runtime.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
+   "checks": [
+    {"case": "Muse Spark 816B-A42B_mm @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [3, 129, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 3096, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B_mm @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__conj__to_copy_mul_view_0", "grid": [3, 129, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 3096, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B_mm (TP4) @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [3, 33, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 792, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B_mm (TP4) @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__conj__to_copy_mul_view_0", "grid": [3, 33, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 792, "findings": []}
+    ]},
+    {"case": "Muse Spark debugmodel_mm @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [1, 33, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 520, "findings": []}
+    ]},
+    {"case": "Muse Spark debugmodel_mm @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__conj__to_copy_mul_view_0", "grid": [1, 33, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 520, "findings": []}
+    ]},
+    {"case": "Muse Spark debugmodel_mm (TP2) @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 264, "findings": []}
+    ]},
+    {"case": "Muse Spark debugmodel_mm (TP2) @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__conj__to_copy_mul_view_0", "grid": [1, 17, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 264, "findings": []}
+    ]},
+    {"case": "Muse Glimmer 1.5 30B_mm (TP2) @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [3, 65, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1560, "findings": []}
+    ]},
+    {"case": "Muse Glimmer 1.5 30B_mm (TP2) @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__conj__to_copy_mul_view_0", "grid": [3, 65, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1560, "findings": []}
+    ]},
+    {"case": "Kimi K2.7 Kimi-VL-A3B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [3, 129, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 4128, "findings": []}
+    ]},
+    {"case": "Kimi K2.7 Kimi-VL-A3B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__conj__to_copy_mul_view_0", "grid": [3, 129, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 4128, "findings": []}
+    ]},
+    {"case": "Kimi K2.7 debugmodel @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [2, 33, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 528, "findings": []}
+    ]},
+    {"case": "Kimi K2.7 debugmodel @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__conj__to_copy_mul_view_0", "grid": [2, 33, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 528, "findings": []}
+    ]},
+    {"case": "Kimi K3 Kimi-K3_mm @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [4, 97, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 3104, "findings": []}
+    ]},
+    {"case": "Kimi K3 Kimi-K3_mm @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__conj__to_copy_mul_view_0", "grid": [4, 97, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 3104, "findings": []}
+    ]},
+    {"case": "Kimi K3 debugmodel_mm @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_mul_view_0", "grid": [4, 33, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1056, "findings": []}
+    ]},
+    {"case": "Kimi K3 debugmodel_mm @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__conj__to_copy_mul_view_0", "grid": [4, 33, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1056, "findings": []}
+    ]}
+   ],
+   "uncovered": [],
+   "safety": {"memory_safe": true, "race_free": true, "terminates": true, "initialized": true, "schedule_deterministic": true},
+   "reasons": {}
+  },
+  "triton": {
+   "fingerprint": "496d292ca9f9bf27b2b449ae85fb1a2976a3979e032164cc1156321f625181d5",
+   "sources": ["torchtitan_kernels/kernels/triton/complex_vision_rope/__init__.py", "torchtitan_kernels/kernels/triton/complex_vision_rope/kernels.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
+   "checks": [
+    {"case": "Muse Spark 816B-A42B_mm @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [12, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 216, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B_mm @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [12, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 216, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B_mm @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [60, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 960, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B_mm @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [60, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 960, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B_mm (TP4) @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [3, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 54, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B_mm (TP4) @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [3, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 54, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B_mm (TP4) @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [15, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 240, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B_mm (TP4) @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [15, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 240, "findings": []}
+    ]},
+    {"case": "Muse Spark debugmodel_mm @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [1, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 18, "findings": []}
+    ]},
+    {"case": "Muse Spark debugmodel_mm @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [1, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 18, "findings": []}
+    ]},
+    {"case": "Muse Spark debugmodel_mm @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [3, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 48, "findings": []}
+    ]},
+    {"case": "Muse Spark debugmodel_mm @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [3, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 48, "findings": []}
+    ]},
+    {"case": "Muse Spark debugmodel_mm (TP2) @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [1, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 18, "findings": []}
+    ]},
+    {"case": "Muse Spark debugmodel_mm (TP2) @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [1, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 18, "findings": []}
+    ]},
+    {"case": "Muse Spark debugmodel_mm (TP2) @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [2, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 32, "findings": []}
+    ]},
+    {"case": "Muse Spark debugmodel_mm (TP2) @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [2, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 32, "findings": []}
+    ]},
+    {"case": "Muse Glimmer 1.5 30B_mm (TP2) @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [6, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 108, "findings": []}
+    ]},
+    {"case": "Muse Glimmer 1.5 30B_mm (TP2) @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [6, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 108, "findings": []}
+    ]},
+    {"case": "Muse Glimmer 1.5 30B_mm (TP2) @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [30, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 480, "findings": []}
+    ]},
+    {"case": "Muse Glimmer 1.5 30B_mm (TP2) @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [30, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 480, "findings": []}
+    ]},
+    {"case": "Kimi K2.7 Kimi-VL-A3B @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [9, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 162, "findings": []}
+    ]},
+    {"case": "Kimi K2.7 Kimi-VL-A3B @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [9, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 162, "findings": []}
+    ]},
+    {"case": "Kimi K2.7 Kimi-VL-A3B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [45, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 720, "findings": []}
+    ]},
+    {"case": "Kimi K2.7 Kimi-VL-A3B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [45, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 720, "findings": []}
+    ]},
+    {"case": "Kimi K2.7 debugmodel @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [2, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 36, "findings": []}
+    ]},
+    {"case": "Kimi K2.7 debugmodel @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [2, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 36, "findings": []}
+    ]},
+    {"case": "Kimi K2.7 debugmodel @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [10, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 160, "findings": []}
+    ]},
+    {"case": "Kimi K2.7 debugmodel @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [10, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 160, "findings": []}
+    ]},
+    {"case": "Kimi K3 Kimi-K3_mm @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [12, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 216, "findings": []}
+    ]},
+    {"case": "Kimi K3 Kimi-K3_mm @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [12, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 216, "findings": []}
+    ]},
+    {"case": "Kimi K3 Kimi-K3_mm @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [60, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 960, "findings": []}
+    ]},
+    {"case": "Kimi K3 Kimi-K3_mm @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [60, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 960, "findings": []}
+    ]},
+    {"case": "Kimi K3 debugmodel_mm @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [4, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 72, "findings": []}
+    ]},
+    {"case": "Kimi K3 debugmodel_mm @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [4, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 72, "findings": []}
+    ]},
+    {"case": "Kimi K3 debugmodel_mm @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [20, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 320, "findings": []}
+    ]},
+    {"case": "Kimi K3 debugmodel_mm @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_rotate_kernel", "grid": [20, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 320, "findings": []}
+    ]}
+   ],
+   "uncovered": [],
+   "safety": {"memory_safe": true, "race_free": true, "terminates": true, "initialized": true, "schedule_deterministic": true},
+   "reasons": {}
+  }
+ }
+}

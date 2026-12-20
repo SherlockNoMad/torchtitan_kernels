@@ -1,0 +1,114 @@
+{
+ "op": "qwen3_8_flash_next_rope",
+ "backends": {
+  "inductor_triton": {
+   "fingerprint": "04c13b98821186ba7cb3ede30ff7a63c048e335e9e373b0397adfacae6bfa1a8",
+   "sources": ["torchtitan_kernels/kernels/inductor_triton/qwen3_8_flash_next_rope/__init__.py", "torchtitan_kernels/kernels/inductor_triton/qwen3_8_flash_next_rope/generated/__init__.py", "torchtitan_kernels/kernels/inductor_triton/qwen3_8_flash_next_rope/generated/bf16_attention_multimodal.py", "torchtitan_kernels/kernels/inductor_triton/qwen3_8_flash_next_rope/generated/bf16_attention_text.py", "torchtitan_kernels/kernels/inductor_triton/qwen3_8_flash_next_rope/generated/bf16_attention_text_few_tokens.py", "torchtitan_kernels/kernels/inductor_triton/qwen3_8_flash_next_rope/generated/bf16_indexer_key_multimodal.py", "torchtitan_kernels/kernels/inductor_triton/qwen3_8_flash_next_rope/generated/bf16_indexer_key_text.py", "torchtitan_kernels/kernels/inductor_triton/qwen3_8_flash_next_rope/generated/bf16_indexer_key_text_few_tokens.py", "torchtitan_kernels/kernels/inductor_triton/qwen3_8_flash_next_rope/generated/bf16_indexer_query_multimodal.py", "torchtitan_kernels/kernels/inductor_triton/qwen3_8_flash_next_rope/generated/bf16_indexer_query_text.py", "torchtitan_kernels/kernels/inductor_triton/qwen3_8_flash_next_rope/generated/bf16_indexer_query_text_few_tokens.py", "torchtitan_kernels/kernels/inductor_triton/qwen3_8_flash_next_rope/generated/bf16_indexer_query_text_fewest_tokens.py", "torchtitan_kernels/kernels/inductor_triton/qwen3_8_flash_next_rope/manifest.json", "torchtitan_kernels/kernels/inductor_triton/qwen3_8_flash_next_rope/recipe.py", "torchtitan_kernels/kernels/inductor_triton/runtime.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
+   "checks": [
+    {"case": "Qwen3.8 Flash Next 125B-A6B attention @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_slice_view_0", "grid": [5, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 95, "findings": []},
+     {"name": "triton_poi_fused_add_cat_mul_neg_split_1", "grid": [194, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1552, "findings": []},
+     {"name": "triton_poi_fused_add_cat_mul_neg_split_2", "grid": [17, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 272, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B attention @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_add_cat_mul_neg_slice_0", "grid": [9, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 146, "findings": []},
+     {"name": "triton_poi_fused_add_cat_mul_neg_slice_1", "grid": [194, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1552, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B attention @ 32769 tokens", "pass": "forward", "tokens": 32769, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_1", "grid": [2049, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 38931, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B attention @ 32769 tokens", "pass": "backward", "tokens": 32769, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0", "grid": [4097, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 167979, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B indexer query @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0", "grid": [33, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 627, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B indexer query @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0", "grid": [65, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1235, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B indexer query @ 8193 tokens", "pass": "forward", "tokens": 8193, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_slice_view_0", "grid": [257, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 12083, "findings": []},
+     {"name": "triton_poi_fused_add_cat_mul_neg_split_1", "grid": [1025, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 16400, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B indexer query @ 8193 tokens", "pass": "backward", "tokens": 8193, "error": null, "kernels": [
+     {"name": "triton_poi_fused_add_cat_mul_neg_slice_0", "grid": [1025, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 16400, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B indexer query @ 32769 tokens", "pass": "forward", "tokens": 32769, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0", "grid": [8193, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 73737, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B indexer key @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0", "grid": [9, 1, 1], "block": [512, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 711, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B indexer key @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_add_cat_mul_neg_slice_0", "grid": [17, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 138, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B indexer key @ 32769 tokens", "pass": "forward", "tokens": 32769, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0", "grid": [2049, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 79913, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B indexer key @ 32769 tokens", "pass": "backward", "tokens": 32769, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0", "grid": [4097, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 77845, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B attention @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_slice_view_0", "grid": [5, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 95, "findings": []},
+     {"name": "triton_poi_fused_add_cat_mul_neg_split_1", "grid": [129, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1032, "findings": []},
+     {"name": "triton_poi_fused_add_cat_mul_neg_split_2", "grid": [17, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 272, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B attention @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_add_cat_mul_neg_slice_0", "grid": [9, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 146, "findings": []},
+     {"name": "triton_poi_fused_add_cat_mul_neg_slice_1", "grid": [129, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1032, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B attention @ 32769 tokens", "pass": "forward", "tokens": 32769, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_1", "grid": [2049, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 38931, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B attention @ 32769 tokens", "pass": "backward", "tokens": 32769, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0", "grid": [4097, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 167979, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B indexer query @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0", "grid": [33, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 627, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B indexer query @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0", "grid": [65, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1235, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B indexer query @ 8193 tokens", "pass": "forward", "tokens": 8193, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_index_slice_view_0", "grid": [257, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 12083, "findings": []},
+     {"name": "triton_poi_fused_add_cat_mul_neg_split_1", "grid": [1025, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 16400, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B indexer query @ 8193 tokens", "pass": "backward", "tokens": 8193, "error": null, "kernels": [
+     {"name": "triton_poi_fused_add_cat_mul_neg_slice_0", "grid": [1025, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 16400, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B indexer query @ 32769 tokens", "pass": "forward", "tokens": 32769, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0", "grid": [8193, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 73737, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B indexer key @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0", "grid": [9, 1, 1], "block": [512, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 711, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B indexer key @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "triton_poi_fused_add_cat_mul_neg_slice_0", "grid": [17, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 138, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B indexer key @ 32769 tokens", "pass": "forward", "tokens": 32769, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0", "grid": [2049, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 79913, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B indexer key @ 32769 tokens", "pass": "backward", "tokens": 32769, "error": null, "kernels": [
+     {"name": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0", "grid": [4097, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 77845, "findings": []}
+    ]}
+   ],
+   "uncovered": [
+    {"pass": "forward", "kernel": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0", "tokens": 32769, "grid": [49154, 1, 1], "block": [64, 1, 1], "why": "first runs at 32769 tokens with 3145856 threads, over the 1048576 ptxv can simulate here", "case": "Qwen3.8 Flash Next 125B-A6B attention"},
+    {"pass": "backward", "kernel": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1", "tokens": 32769, "grid": [98307, 1, 1], "block": [64, 1, 1], "why": "first runs at 32769 tokens with 6291648 threads, over the 1048576 ptxv can simulate here", "case": "Qwen3.8 Flash Next 125B-A6B attention"},
+    {"pass": "backward", "kernel": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0", "tokens": 32769, "grid": [8193, 1, 1], "block": [128, 1, 1], "why": "first runs at 32769 tokens with 1048704 threads, over the 1048576 ptxv can simulate here", "case": "Qwen3.8 Flash Next 125B-A6B indexer query"},
+    {"pass": "forward", "kernel": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0", "tokens": 32769, "grid": [32769, 1, 1], "block": [64, 1, 1], "why": "first runs at 32769 tokens with 2097216 threads, over the 1048576 ptxv can simulate here", "case": "Qwen4 35B-A3B attention"},
+    {"pass": "backward", "kernel": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1", "tokens": 32769, "grid": [65538, 1, 1], "block": [64, 1, 1], "why": "first runs at 32769 tokens with 4194432 threads, over the 1048576 ptxv can simulate here", "case": "Qwen4 35B-A3B attention"},
+    {"pass": "backward", "kernel": "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0", "tokens": 32769, "grid": [8193, 1, 1], "block": [128, 1, 1], "why": "first runs at 32769 tokens with 1048704 threads, over the 1048576 ptxv can simulate here", "case": "Qwen4 35B-A3B indexer query"}
+   ],
+   "safety": {"memory_safe": false, "race_free": false, "terminates": false, "initialized": false, "schedule_deterministic": false},
+   "reasons": {
+    "memory_safe": ["triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0 (forward): not checked: first runs at 32769 tokens with 3145856 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1 (backward): not checked: first runs at 32769 tokens with 6291648 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0 (backward): not checked: first runs at 32769 tokens with 1048704 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0 (forward): not checked: first runs at 32769 tokens with 2097216 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1 (backward): not checked: first runs at 32769 tokens with 4194432 threads, over the 1048576 ptxv can simulate here"],
+    "race_free": ["triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0 (forward): not checked: first runs at 32769 tokens with 3145856 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1 (backward): not checked: first runs at 32769 tokens with 6291648 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0 (backward): not checked: first runs at 32769 tokens with 1048704 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0 (forward): not checked: first runs at 32769 tokens with 2097216 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1 (backward): not checked: first runs at 32769 tokens with 4194432 threads, over the 1048576 ptxv can simulate here"],
+    "terminates": ["triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0 (forward): not checked: first runs at 32769 tokens with 3145856 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1 (backward): not checked: first runs at 32769 tokens with 6291648 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0 (backward): not checked: first runs at 32769 tokens with 1048704 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0 (forward): not checked: first runs at 32769 tokens with 2097216 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1 (backward): not checked: first runs at 32769 tokens with 4194432 threads, over the 1048576 ptxv can simulate here"],
+    "initialized": ["triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0 (forward): not checked: first runs at 32769 tokens with 3145856 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1 (backward): not checked: first runs at 32769 tokens with 6291648 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0 (backward): not checked: first runs at 32769 tokens with 1048704 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0 (forward): not checked: first runs at 32769 tokens with 2097216 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1 (backward): not checked: first runs at 32769 tokens with 4194432 threads, over the 1048576 ptxv can simulate here"],
+    "schedule_deterministic": ["triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0 (forward): not checked: first runs at 32769 tokens with 3145856 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1 (backward): not checked: first runs at 32769 tokens with 6291648 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_0 (backward): not checked: first runs at 32769 tokens with 1048704 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_split_view_0 (forward): not checked: first runs at 32769 tokens with 2097216 threads, over the 1048576 ptxv can simulate here", "triton_poi_fused__to_copy_add_cat_index_mul_neg_slice_view_1 (backward): not checked: first runs at 32769 tokens with 4194432 threads, over the 1048576 ptxv can simulate here"]
+   }
+  }
+ }
+}

@@ -39,6 +39,7 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.interfaces.safety import Safety
 from torchtitan_kernels.kernels.triton.moe_sort_routes_by_expert import (
     moe_sort_routes_by_expert as _triton_moe_sort_routes_by_expert,
 )
@@ -111,6 +112,26 @@ _NUMERICS: dict[str, Numerics] = {
 def get_numerics(backend: str) -> Numerics:
     """The numerics ``backend`` declares; its tests check each claim."""
     return _NUMERICS[backend]
+
+
+# What ptxv checked about each kernel backend's launches; tests/test_safety.py
+# keeps it equal to the op's record,
+# verification/records/moe_sort_routes_by_expert.json.
+_SAFETY: dict[str, Safety] = {
+    Backend.TRITON.value: Safety(
+        memory_safe=True,
+        race_free=True,
+        terminates=True,
+        initialized=True,
+        schedule_deterministic=True,
+    ),
+}
+
+
+def get_safety(backend: str) -> Safety | None:
+    """What ``backend``'s kernels guarantee about how they execute, as ptxv
+    checked them; None for native, which is PyTorch's own code."""
+    return _SAFETY.get(backend)
 
 
 def _inverse_permutation(perm_R: torch.Tensor) -> torch.Tensor:

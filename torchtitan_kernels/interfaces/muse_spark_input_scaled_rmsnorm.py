@@ -34,6 +34,7 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.interfaces.safety import Safety
 from torchtitan_kernels.kernels.triton.muse_spark_input_scaled_rmsnorm import (
     covers as _triton_covers,
     muse_spark_input_scaled_rmsnorm as _triton_muse_spark_input_scaled_rmsnorm,
@@ -70,6 +71,30 @@ _NUMERICS: dict[str, Numerics] = {
 def get_numerics(backend: str) -> Numerics:
     """The numerics ``backend`` declares; its tests check each claim."""
     return _NUMERICS[backend]
+
+
+# What ptxv checked about each kernel backend's launches; tests/test_safety.py
+# keeps it equal to the op's record,
+# verification/records/muse_spark_input_scaled_rmsnorm.json.
+_SAFETY: dict[str, Safety] = {
+    # False claims: see the record's reasons. First: _forward_kernel (forward at Muse
+    # Spark 816B-A42B post_ffn_norm @ 129 tokens): violation: the store at sass:0x34b0
+    # `STG.E desc[UR4][R12.64], R141` leaves undefined data in global byte 0x4 of W0
+    # when the launch ends (S-INIT)
+    Backend.TRITON.value: Safety(
+        memory_safe=False,
+        race_free=False,
+        terminates=False,
+        initialized=False,
+        schedule_deterministic=False,
+    ),
+}
+
+
+def get_safety(backend: str) -> Safety | None:
+    """What ``backend``'s kernels guarantee about how they execute, as ptxv
+    checked them; None for native, which is PyTorch's own code."""
+    return _SAFETY.get(backend)
 
 
 def native_muse_spark_input_scaled_rmsnorm(

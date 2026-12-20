@@ -36,6 +36,7 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.interfaces.safety import Safety
 from torchtitan_kernels.kernels.inductor_triton.ple_hash_ids import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
@@ -71,6 +72,29 @@ _NUMERICS: dict[str, Numerics] = {
 def get_numerics(backend: str) -> Numerics:
     """The numerics ``backend`` declares; its tests check each claim."""
     return _NUMERICS[backend]
+
+
+# What ptxv checked about each kernel backend's launches; tests/test_safety.py
+# keeps it equal to the op's record, verification/records/ple_hash_ids.json.
+_SAFETY: dict[str, Safety] = {
+    # False claims: see the record's reasons. First:
+    # triton_spl_fused_bitwise_and_bitwise_or_bitwise_xor_clamp_min_cummax_eq_ge_gt_index_mul_scalar_tensor_select_sub_where_0
+    # (forward at Qwen3.8-Flash-Next 125B-A6B-text @ 2049 tokens): not every schedule
+    # explored
+    Backend.INDUCTOR_TRITON.value: Safety(
+        memory_safe=False,
+        race_free=False,
+        terminates=False,
+        initialized=False,
+        schedule_deterministic=False,
+    ),
+}
+
+
+def get_safety(backend: str) -> Safety | None:
+    """What ``backend``'s kernels guarantee about how they execute, as ptxv
+    checked them; None for native, which is PyTorch's own code."""
+    return _SAFETY.get(backend)
 
 
 def native_ple_hash_ids(

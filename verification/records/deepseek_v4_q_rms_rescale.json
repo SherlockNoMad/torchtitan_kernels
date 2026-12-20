@@ -1,0 +1,39 @@
+{
+ "op": "deepseek_v4_q_rms_rescale",
+ "backends": {
+  "triton": {
+   "fingerprint": "c2bc24c08096f0aaecce2b1eaf8219fbfe956d6719006daaf33461df91ac31ec",
+   "sources": ["torchtitan_kernels/kernels/triton/deepseek_v4_q_rms_rescale/__init__.py", "torchtitan_kernels/kernels/triton/deepseek_v4_q_rms_rescale/kernels.py", "torchtitan_kernels/kernels/triton/rmsnorm_order.py", "torchtitan_kernels/kernels/triton/row_sum_order.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
+   "checks": [
+    {"case": "DeepSeek-V4 deepseek_v4_flash @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [8, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 120, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_flash @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [8, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 64, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_flash @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [1032, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 15480, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_flash @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [1032, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 8256, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_pro @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [16, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 240, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_pro @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [16, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 128, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_pro @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [2064, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 30960, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_pro @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [2064, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 16512, "findings": []}
+    ]}
+   ],
+   "uncovered": [],
+   "safety": {"memory_safe": true, "race_free": true, "terminates": true, "initialized": true, "schedule_deterministic": true},
+   "reasons": {}
+  }
+ }
+}

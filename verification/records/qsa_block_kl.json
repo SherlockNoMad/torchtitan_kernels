@@ -1,0 +1,37 @@
+{
+ "op": "qsa_block_kl",
+ "backends": {
+  "triton": {
+   "fingerprint": "c35b531bd7829af047df6ca8646dcb6ec139fb8f287c315d1bf3afffa3833b4b",
+   "sources": ["torchtitan_kernels/kernels/triton/full_sum_order.py", "torchtitan_kernels/kernels/triton/qsa_block_kl/__init__.py", "torchtitan_kernels/kernels/triton/qsa_block_kl/kernels.py", "torchtitan_kernels/kernels/triton/rmsnorm_order.py", "torchtitan_kernels/kernels/triton/row_sum_order.py", "torchtitan_kernels/kernels/triton/softmax_order.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
+   "checks": [
+    {"case": "Qwen3.8 Flash Next 125B-A6B @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_row_forward_kernel", "grid": [1, 1, 1], "block": [32, 1, 1], "classes": ["error"], "gb300_classes": null, "certified": false, "complete": false, "sim_equals_gpu": null, "states": null, "findings": ["error: Error: sass 0x15f0: FFMA2 operand R14.F32x2.HI_LO.NP not modeled `FADD2 R12, -R14.F32x2.HI_LO.NP, -R12.F32x2.HI_LO.NP`"]},
+     {"name": "_ZN2at6native13reduce_kernelILi512ELi1ENS0_8ReduceOpIfNS0_14func_wrapper_tIfZNS0_11sum_functorIfffEclERNS_14TensorIteratorEEUlffE_EEjfLi4ELi4EEEEEvT1_", "grid": [1, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 47, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [1, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 18, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B @ 3 tokens", "pass": "forward", "tokens": 3, "error": null, "kernels": [
+     {"name": "_ZN2at6native13reduce_kernelILi512ELi1ENS0_8ReduceOpIfNS0_14func_wrapper_tIfZNS0_11sum_functorIfffEclERNS_14TensorIteratorEEUlffE_EEjfLi4ELi4EEEEEvT1_", "grid": [1, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 110, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [4, 1, 1], "block": [32, 1, 1], "classes": ["error"], "gb300_classes": null, "certified": false, "complete": false, "sim_equals_gpu": null, "states": null, "findings": ["error: Error: sass 0x6880: FFMA2 operand R70.F32x2.LO_HI.NP not modeled `FADD2 R56, -R70.F32x2.LO_HI.NP, R56.F32x2.HI_LO`"]}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [129, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 258, "findings": []}
+    ]}
+   ],
+   "uncovered": [],
+   "safety": {"memory_safe": false, "race_free": false, "terminates": false, "initialized": false, "schedule_deterministic": false},
+   "reasons": {
+    "memory_safe": ["_row_forward_kernel (forward at Qwen3.8 Flash Next 125B-A6B @ 1 tokens): ptxv can't check it: error: Error: sass 0x15f0: FFMA2 operand R14.F32x2.HI_LO.NP not modeled `FADD2 R12, -R14.F32x2.HI_LO.NP, -R12.F32x2.HI_LO.NP`", "_forward_kernel (forward at Qwen3.8 Flash Next 125B-A6B @ 129 tokens): ptxv can't check it: error: Error: sass 0x6880: FFMA2 operand R70.F32x2.LO_HI.NP not modeled `FADD2 R56, -R70.F32x2.LO_HI.NP, R56.F32x2.HI_LO`"],
+    "race_free": ["_row_forward_kernel (forward at Qwen3.8 Flash Next 125B-A6B @ 1 tokens): ptxv can't check it: error: Error: sass 0x15f0: FFMA2 operand R14.F32x2.HI_LO.NP not modeled `FADD2 R12, -R14.F32x2.HI_LO.NP, -R12.F32x2.HI_LO.NP`", "_forward_kernel (forward at Qwen3.8 Flash Next 125B-A6B @ 129 tokens): ptxv can't check it: error: Error: sass 0x6880: FFMA2 operand R70.F32x2.LO_HI.NP not modeled `FADD2 R56, -R70.F32x2.LO_HI.NP, R56.F32x2.HI_LO`"],
+    "terminates": ["_row_forward_kernel (forward at Qwen3.8 Flash Next 125B-A6B @ 1 tokens): ptxv can't check it: error: Error: sass 0x15f0: FFMA2 operand R14.F32x2.HI_LO.NP not modeled `FADD2 R12, -R14.F32x2.HI_LO.NP, -R12.F32x2.HI_LO.NP`", "_forward_kernel (forward at Qwen3.8 Flash Next 125B-A6B @ 129 tokens): ptxv can't check it: error: Error: sass 0x6880: FFMA2 operand R70.F32x2.LO_HI.NP not modeled `FADD2 R56, -R70.F32x2.LO_HI.NP, R56.F32x2.HI_LO`"],
+    "initialized": ["_row_forward_kernel (forward at Qwen3.8 Flash Next 125B-A6B @ 1 tokens): ptxv can't check it: error: Error: sass 0x15f0: FFMA2 operand R14.F32x2.HI_LO.NP not modeled `FADD2 R12, -R14.F32x2.HI_LO.NP, -R12.F32x2.HI_LO.NP`", "_forward_kernel (forward at Qwen3.8 Flash Next 125B-A6B @ 129 tokens): ptxv can't check it: error: Error: sass 0x6880: FFMA2 operand R70.F32x2.LO_HI.NP not modeled `FADD2 R56, -R70.F32x2.LO_HI.NP, R56.F32x2.HI_LO`"],
+    "schedule_deterministic": ["_row_forward_kernel (forward at Qwen3.8 Flash Next 125B-A6B @ 1 tokens): ptxv can't check it: error: Error: sass 0x15f0: FFMA2 operand R14.F32x2.HI_LO.NP not modeled `FADD2 R12, -R14.F32x2.HI_LO.NP, -R12.F32x2.HI_LO.NP`", "_forward_kernel (forward at Qwen3.8 Flash Next 125B-A6B @ 129 tokens): ptxv can't check it: error: Error: sass 0x6880: FFMA2 operand R70.F32x2.LO_HI.NP not modeled `FADD2 R56, -R70.F32x2.LO_HI.NP, R56.F32x2.HI_LO`"]
+   }
+  }
+ }
+}
