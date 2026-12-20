@@ -32,7 +32,7 @@ def _backward(
 ) -> list[torch.Tensor]:
     """The gradients of ``y`` and the gate; ``x``'s is the tangent itself
     (``grads``)."""
-    _, y_BLD, gate_B1D = primals
+    y_BLD, gate_B1D = primals
     grad_BLD = tangents[0]
     if grad_BLD.stride(2) != 1:
         grad_BLD = grad_BLD.contiguous()
@@ -44,7 +44,7 @@ def _backward_fake(
     results: list[torch.Tensor],
     tangents: list[torch.Tensor],
 ) -> list[torch.Tensor]:
-    _, y_BLD, gate_B1D = primals
+    y_BLD, gate_B1D = primals
     return [
         torch.empty(y_BLD.shape, dtype=y_BLD.dtype, device=y_BLD.device),
         torch.empty(gate_B1D.shape, dtype=gate_B1D.dtype, device=gate_B1D.device),
@@ -59,6 +59,9 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(("tangent", 0), 0, 1),
+    # y and the gate, not x or the output.
+    saved_primals=(1, 2),
+    saved_results=(),
 )
 
 

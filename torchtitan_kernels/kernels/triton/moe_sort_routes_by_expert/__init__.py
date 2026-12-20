@@ -44,7 +44,10 @@ def _backward(
     expert_ids_sort_dtype: torch.dtype,
 ) -> list[torch.Tensor]:
     """``x_TD``'s gradient, from ``routed_input_ND``'s tangent."""
-    return [kernels.backward(tangents[0], results[1], primals[0])]
+    (topk_expert_ids_TK,) = primals
+    (row_of_route_N,) = results
+    num_tokens = topk_expert_ids_TK.shape[0]
+    return [kernels.backward(tangents[0], row_of_route_N, num_tokens)]
 
 
 def _backward_fake(
@@ -53,8 +56,8 @@ def _backward_fake(
     tangents: list[torch.Tensor],
     expert_ids_sort_dtype: torch.dtype,
 ) -> list[torch.Tensor]:
-    x_TD = primals[0]
-    return [x_TD.new_empty(x_TD.shape)]
+    grad_ND = tangents[0]
+    return [grad_ND.new_empty(primals[0].shape[0], grad_ND.shape[1])]
 
 
 _OP = TritonOp(
@@ -66,6 +69,10 @@ _OP = TritonOp(
     num_outputs=2,
     grads=(0, None),
     tangents=(0,),  # row_of_route_N takes no gradient
+    # The expert ids (for the token count) and row_of_route_N: not x_TD,
+    # whose gradient's shape they and the tangent give, or routed_input_ND.
+    saved_primals=(1,),
+    saved_results=(1,),
 )
 
 

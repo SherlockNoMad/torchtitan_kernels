@@ -49,13 +49,13 @@ def _backward(
     tangents: list[torch.Tensor],
 ) -> list[torch.Tensor]:
     """The scores' gradient, from ``prob_sums_E``'s tangent."""
-    scores_TE, _, *padding_mask_T = primals
+    scores_TE, *padding_mask_T = primals
     return [
         kernels.backward(
             tangents[0],
             scores_TE,
             padding_mask_T[0] if padding_mask_T else None,
-            results[2],
+            results[0],
         )
     ]
 
@@ -79,6 +79,10 @@ _OPS = {
         num_outputs=2,
         grads=(0, None, None) if padded else (0, None),
         tangents=(1,),  # the counts take no gradient
+        # The scores and the padding mask, not the routing map; norm_T, not
+        # the outputs.
+        saved_primals=(0, 2) if padded else (0,),
+        saved_results=(2,),
     )
     for padded in (False, True)
 }

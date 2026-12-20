@@ -18,7 +18,7 @@ over dim 0 adds. The kernels:
   threads on registers and lanes so its combine tree needs few shuffles
   (short rows keep only the threads that hold values), then the output in a
   plain coalesced layout. Writes each row's mean and rstd, which the custom
-  op saves with the inputs.
+  op saves with `x` and the weight.
 - Input gradient: a few rows per program, ATen's two row sums
   (`layernorm_order`), then `dx`; rows over 512 values go one at a time,
   keeping the row's `dy * weight` and `x - mean` in registers from the sums

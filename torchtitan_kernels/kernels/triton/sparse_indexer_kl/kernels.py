@@ -392,16 +392,15 @@ def forward(p_TK, t_TK, logits_TK, slot_valid_TK, *, mass_weighted: bool):
     return loss, max_T, log_sum_T
 
 
-def backward(
-    grad, p_TK, t_TK, logits_TK, slot_valid_TK, max_T, log_sum_T, *, mass_weighted
-):
-    """``logits_TK``'s gradient for the loss's gradient ``grad``."""
+def backward(grad, w_TK, logits_TK, slot_valid_TK, max_T, log_sum_T):
+    """``logits_TK``'s gradient for the loss's gradient ``grad``; ``w_TK`` is
+    the KL's weight (``p_TK`` if mass-weighted, else ``t_TK``)."""
     num_tokens, num_slots = logits_TK.shape
     grad_TK = torch.empty_like(logits_TK)
     args = (
         logits_TK,
         slot_valid_TK,
-        p_TK if mass_weighted else t_TK,
+        w_TK,
         max_T,
         log_sum_T,
         grad.contiguous(),

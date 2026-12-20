@@ -127,6 +127,9 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=3,
     grads=(0, 1, 2),
+    # The backward recomputes the forward from the inputs: it reads none of
+    # pre, post and comb.
+    saved_results=(),
 )
 
 
