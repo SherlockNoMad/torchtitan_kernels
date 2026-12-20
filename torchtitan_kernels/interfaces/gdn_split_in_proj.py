@@ -40,6 +40,8 @@ from torchtitan_kernels.kernels.inductor_triton.gdn_split_in_proj import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, including observed tensor-parallel cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Qwen3.5 0.8B": {"G": 16, "H": 16, "K": 128, "V": 128},

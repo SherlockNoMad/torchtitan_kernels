@@ -25,6 +25,8 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor and use, unsharded (TP 1). attention_norm and
 # ffn_norm read the fp32 residual stream; the others take bf16 inputs.
 # tok_embeddings.norm and post_attention_norm have no weight. The multimodal

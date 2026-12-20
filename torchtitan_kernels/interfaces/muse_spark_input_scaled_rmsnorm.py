@@ -39,6 +39,8 @@ from torchtitan_kernels.kernels.triton.muse_spark_input_scaled_rmsnorm import (
     muse_spark_input_scaled_rmsnorm as _triton_muse_spark_input_scaled_rmsnorm,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor and use, unsharded (TP 1). The multimodal flavor
 # shares the text flavor's dims.
 MODEL_DIMS: dict[str, dict[str, int]] = {
