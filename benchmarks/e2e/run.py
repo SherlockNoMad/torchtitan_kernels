@@ -183,17 +183,21 @@ def main() -> None:
             mode = None if run == "native" else mode_of.get(case_id)
             res = run_one(case_id, run, args.out, args.steps, lane, mode=mode)
             # A timing run that shared its GPU with another job in most timed
-            # steps is set aside ("<run>.shared<k>") and run again.
+            # steps, or any run that ran out of memory (another job's memory on
+            # the GPU, as a case that fits otherwise), is set aside
+            # ("<run>.shared<k>") and run again.
             for _ in range(SHARED_RETRIES):
                 t = _timing(res)
-                if run.endswith("-det") or res.get("error") or not t.get("shared_gpu"):
+                oom = "out of memory" in (res.get("error") or "").lower()
+                shared = not run.endswith("-det") and not res.get("error") and t.get("shared_gpu")
+                if not (oom or shared):
                     break
                 out = args.out / case_id / run.replace(":", "_")
                 k = 1
                 while out.with_name(f"{out.name}.shared{k}").exists():
                     k += 1
                 out.rename(out.with_name(f"{out.name}.shared{k}"))
-                log(f"{lane} retry {case_id} {run}: GPU shared in {t['shared_steps']} timed steps")
+                log(f"{lane} retry {case_id} {run}: " + ("out of memory" if oom else f"GPU shared in {t['shared_steps']} timed steps"))
                 res = run_one(case_id, run, args.out, args.steps, lane, mode=mode)
             log(f"{lane} done  {case_id} {run} graphs={res.get('graphs')} docs={res.get('max_docs')} "
                 f"err={(res.get('error') or '')[:200] or None}")

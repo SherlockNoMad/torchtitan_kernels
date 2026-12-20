@@ -43,7 +43,8 @@ def _timing(res: dict | None) -> dict:
     steps = res.get("steps", [])
     # Steps with another job's process on the GPU are left out while 3 timed
     # steps remain; with fewer, the timing is marked shared_gpu.
-    after_warmup = steps[WARMUP:] or steps
+    # A run that stopped before any timed step has no step time.
+    after_warmup = [] if res.get("error") and len(steps) <= WARMUP else (steps[WARMUP:] or steps)
     clean = [s for s in after_warmup if not s.get("gpu_neighbors")]
     shared_gpu = len(clean) < min(3, len(after_warmup))
     timed = [s["ms"] for s in (after_warmup if shared_gpu else clean)]
