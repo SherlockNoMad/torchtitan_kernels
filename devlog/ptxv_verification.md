@@ -18,7 +18,8 @@ bugs and on every merged Triton kernel, and which properties we could adopt.
   miss. On 41 of the 51 forward and backward passes of the 26 merged Triton ops,
   it checked every kernel at a 16-token model shape: median 3.4 s per kernel,
   9 minutes for everything.
-- **Merged kernels: no memory, race or deadlock finding in our code.**
+- **Merged kernels: no memory, race or deadlock finding in our code**, in the
+  triton backends or the inductor_triton ones.
   - What it did report is in the SASS that ptxas generated: register
     scoreboard hazards in 21 of 71 Triton kernels. Under ptxv's GB300
     hardware profile 12 remain. Every such kernel's GPU output is bitwise
@@ -196,6 +197,28 @@ dims and 16 tokens, forward and backward: 51 passes, 86 kernel launch shapes
   branches untaken: a division's slow path (`FCHK`), `exp` range guards
   (`|x| >= 2^100`), NaN handling. Our special-value tests cover some of these
   on purpose; ptxv lists exactly which ones the captured inputs missed.
+
+### The inductor_triton backends
+
+Every `inductor_triton` backend on main (25d0346) went through the same check:
+25 ops, forward and backward, each op's first model at 16 tokens. `mse_loss`
+ran at 512 tokens, since at 16 its Flux case has one image, which the kernel
+rejects by design.
+
+- **48 passes, 69 kernel launch shapes. 39 passes are clean, certified, and
+  the simulator matches the GPU.**
+- **No race, deadlock, fault, uninitialized read or nondeterminism in any of
+  them.**
+- **7 kernels in 5 passes have SASS scoreboard hazards** of the same kind as
+  above. The GB300 profile clears 4, which leaves `gdn_split_in_proj`'s
+  backward (`cat_slice_view_0`) and two of `ple_hash_ids`' kernels.
+- **The forwards of `mla_qk`, `partial_rope` and
+  `qwen3_8_flash_next_partial_rope` can't be checked one kernel at a time.**
+  A `cat` kernel there rewrites bytes another kernel of the region writes, so
+  alone it has no output of its own (`CaseError: no output`). The verifier now
+  checks the region's launches together when that happens: on `partial_rope`,
+  clean, certified, and the simulator matches the GPU.
+- **`mla_kv`'s backward doesn't lift.**
 
 ## 6. Equivalence with native
 

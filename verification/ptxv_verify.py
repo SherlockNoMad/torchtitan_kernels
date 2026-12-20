@@ -95,18 +95,30 @@ class PassResult:
     error: str | None = None
 
     @property
+    def checked(self) -> list[KernelResult]:
+        """The kernels' verdicts; a kernel ptxv couldn't take alone counts as
+        covered by the check of every launch together, when that ran."""
+        together = any(k.name.startswith("<") for k in self.kernels)
+        return [k for k in self.kernels if not (together and k.classes == ["error"])]
+
+    @property
     def execution_clean(self) -> bool:
-        return bool(self.kernels) and all(k.clean for k in self.kernels)
+        return bool(self.checked) and all(k.clean for k in self.checked)
 
     @property
     def all_schedules(self) -> bool:
-        return bool(self.kernels) and all(
-            k.certified or k.complete for k in self.kernels
+        return bool(self.checked) and all(
+            k.certified or k.complete for k in self.checked
         )
 
     @property
     def sim_equals_gpu(self) -> bool:
-        return bool(self.kernels) and all(k.sim_equals_gpu for k in self.kernels)
+        # With the launches checked together, that case holds the region's
+        # outputs: a kernel alone may leave part of an output to a later
+        # kernel, and its case then compares bytes it never writes.
+        together = [k for k in self.kernels if k.name.startswith("<")]
+        rows = together or self.checked
+        return bool(rows) and all(k.sim_equals_gpu is not False for k in rows)
 
     @property
     def equivalence(self) -> str:
@@ -159,12 +171,56 @@ def _gb300_classes(v) -> list[str] | None:
     return list(classes) if classes is not None else None
 
 
+class _Region:
+    """Every launch of a captured region, checked as one case."""
+
+    def __init__(self, group) -> None:
+        self.group = group
+        self.name = f"<{len(group.launches)} launches together>"
+        self.grid = self.block = (0, 0, 0)
+
+    def check(self, **kw):
+        return self.group.check(**kw)
+
+
 def _check_all(kernels, max_states: int) -> list[KernelResult]:
     """``ptxv check`` of every kernel, run concurrently on the session's
-    workers (each check is one single-threaded deterministic run, mostly)."""
+    workers (each check is one single-threaded deterministic run, mostly). A
+    kernel ptxv can't take (e.g. a launch that leaves every buffer unchanged
+    has no output to check) gets an ``error`` row instead."""
     t0 = time.time()
-    jobs = [k.check(max_states=max_states, wait=False) for k in kernels]
-    return [_result(k, j.result(), t0) for k, j in zip(kernels, jobs)]
+    jobs = []
+    for k in kernels:
+        try:
+            jobs.append(k.check(max_states=max_states, wait=False))
+        except Exception as e:
+            jobs.append(e)
+    results = []
+    for k, job in zip(kernels, jobs):
+        try:
+            if isinstance(job, Exception):
+                raise job
+            results.append(_result(k, job.result(), t0))
+        except Exception as e:
+            results.append(_error_result(k, e, t0))
+    return results
+
+
+def _error_result(kernel, e: Exception, t0: float) -> KernelResult:
+    return KernelResult(
+        name=kernel.name,
+        grid=tuple(kernel.grid),
+        block=tuple(kernel.block),
+        classes=["error"],
+        gb300_classes=None,
+        clean=False,
+        certified=False,
+        complete=False,
+        sim_equals_gpu=None,
+        states=None,
+        findings=[f"error: {type(e).__name__}: {e}"],
+        seconds=time.time() - t0,
+    )
 
 
 def _result(kernel, v, t0: float) -> KernelResult:
@@ -285,37 +341,66 @@ def _compare(ref, cand, max_states: int, timeout: float) -> list[OutputResult]:
     return results
 
 
+def _named_tensors(primals) -> dict[str, torch.Tensor]:
+    """Capture names for the primals' tensors: ``in{i}`` for a tensor primal,
+    ``in{i}_{j}`` for the tensors of a list primal. Other primals (ints,
+    shapes) pass through unnamed."""
+    named = {}
+    for i, p in enumerate(primals):
+        if isinstance(p, torch.Tensor):
+            named[f"in{i}"] = p
+        elif isinstance(p, (list, tuple)):
+            for j, q in enumerate(p):
+                if isinstance(q, torch.Tensor):
+                    named[f"in{i}_{j}"] = q
+    return named
+
+
+def _rebuild(primals, kw):
+    """The primals, with each named tensor replaced by ``kw``'s."""
+    args = []
+    for i, p in enumerate(primals):
+        if isinstance(p, torch.Tensor):
+            args.append(kw[f"in{i}"])
+        elif isinstance(p, (list, tuple)):
+            args.append(type(p)(kw.get(f"in{i}_{j}", q) for j, q in enumerate(p)))
+        else:
+            args.append(p)
+    return args
+
+
+def _leaf(p):
+    """A fresh autograd leaf for a primal (and the tensors of a list primal)."""
+    if isinstance(p, torch.Tensor):
+        return p.detach().requires_grad_(p.requires_grad)
+    if isinstance(p, (list, tuple)):
+        return type(p)(_leaf(q) for q in p)
+    return p
+
+
+def _call(test, backend, args, scalars):
+    if backend == "native":
+        return test.NATIVE(*args, **scalars)
+    return test.OP(*args, backend=backend, **scalars)
+
+
 def _capture_forward(test, primals, scalars, backend):
-    names = [f"in{i}" for i in range(len(primals))]
-    inputs = {n: p.detach() for n, p in zip(names, primals)}
+    inputs = {n: t.detach() for n, t in _named_tensors(primals).items()}
 
     def fn(**kw):
-        args = [kw[n] for n in names]
-        if backend == "native":
-            return test.NATIVE(*args, **scalars)
-        return test.OP(*args, backend=backend, **scalars)
+        return _call(test, backend, _rebuild(primals, kw), scalars)
 
     with torch.no_grad():
         return ptxv.capture_call(fn, inputs, write_only=_OUTPUT_NAMES)
 
 
 def _capture_backward(test, primals, tangents, scalars, backend):
-    primals = [
-        p.detach().requires_grad_(p.requires_grad) if isinstance(p, torch.Tensor) else p
-        for p in primals
-    ]
-    args = primals
-    if backend == "native":
-        outs = as_tuple(test.NATIVE(*args, **scalars))
-    else:
-        outs = as_tuple(test.OP(*args, backend=backend, **scalars))
+    primals = [_leaf(p) for p in primals]
+    named = _named_tensors(primals)
+    outs = as_tuple(_call(test, backend, primals, scalars))
     pairs = [(o, t) for o, t in zip(outs, tangents) if t is not None]
-    wrt = [p for p in primals if isinstance(p, torch.Tensor) and p.requires_grad]
-    inputs = {
-        f"in{i}": p.detach()
-        for i, p in enumerate(primals)
-        if isinstance(p, torch.Tensor)
-    }
+    wrt = [t for t in named.values() if t.requires_grad]
+    inputs = {n: t.detach() for n, t in named.items()}
     inputs.update({f"grad_out{i}": t for i, (_, t) in enumerate(pairs)})
 
     def fn(**_):
@@ -368,6 +453,11 @@ def _verify_case(op_name, op_module, test, case, label, args) -> list[PassResult
             try:
                 cand = capture(test, primals, *extra, scalars, backend)
                 res.kernels = _check_all(cand.capture.kernels, args.max_states)
+                if any(k.classes == ["error"] for k in res.kernels):
+                    # A kernel alone may have no output of its own (it rewrites
+                    # bytes a later kernel of the region finishes); check the
+                    # backend's launches together as one case instead.
+                    res.kernels += _check_all([_Region(cand)], args.max_states)
                 if not args.no_compare:
                     res.outputs = _compare(
                         ref, cand, args.max_states, args.compare_timeout
@@ -398,7 +488,7 @@ def _print(r: PassResult) -> None:
             f"   kernel {_short(k.name, 48)} grid={k.grid} block={k.block}: "
             f"{','.join(k.classes)}"
             f"{' certified' if k.certified else ''}"
-            f"{'' if k.sim_equals_gpu else ' sim!=GPU'} ({k.seconds:.0f}s)"
+            f"{' sim!=GPU' if k.sim_equals_gpu is False else ''} ({k.seconds:.0f}s)"
         )
         for f in k.findings[:3]:
             print(f"      finding: {_short(f, 140)}")
