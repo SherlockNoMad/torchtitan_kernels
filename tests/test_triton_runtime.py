@@ -76,7 +76,14 @@ class TestTritonOp(unittest.TestCase):
                 self.assertTrue(torch.equal(grads[1], 2 * tangent))
 
     def test_bad_tangent_gradient_raises(self):
-        for bad in [("tangnet", 0), ("tangent", 1), ("tangent", -1), ("tangent",)]:
+        for bad in [
+            ("tangnet", 0),
+            ("tangent", 1),
+            ("tangent", -1),
+            ("tangent",),
+            ("tangent", 0, 1),
+            ("tangent", 0, 1, 0.5),
+        ]:
             with self.subTest(grads=bad), self.assertRaises(ValueError):
                 TritonOp(
                     "test_bad_tangent_gradient",

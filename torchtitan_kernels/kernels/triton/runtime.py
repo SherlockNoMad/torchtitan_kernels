@@ -41,6 +41,10 @@ from torchtitan_kernels.kernels.custom_ops import define_op, plain_eager
 # One namespace per backend, so two backends can each implement an op.
 _OP_NAMESPACE = "torchtitan_kernels_triton"
 
+# A primal's gradient: an index into the backward's grads, a tangent or a
+# slice of one, or None (TritonOp's ``grads``).
+_Grad = int | tuple[str, int] | tuple[str, int, int, int] | None
+
 
 class _TritonOpFunction(torch.autograd.Function):
     @staticmethod
@@ -68,6 +72,13 @@ class _TritonOpFunction(torch.autograd.Function):
         ctx.unsaved_outputs = {
             i: (results[i].shape, results[i].dtype, results[i].device)
             for i in op._unsaved_tangent_outputs
+        }
+        # The length along ``dim`` of each primal whose gradient is a slice of
+        # a tangent (backward), so the primal needn't be saved for it.
+        ctx.slice_lengths = {
+            i: primals[i].shape[g[2]]
+            for i, g in enumerate(op.grads)
+            if isinstance(g, tuple) and len(g) == 4
         }
         # Unused outputs' tangents arrive as None rather than as zeros autograd
         # fills (a memset per call); backward zero-fills only the tangents the
@@ -107,13 +118,21 @@ class _TritonOpFunction(torch.autograd.Function):
         )
         grads = backward(primals, results, tangents, **ctx.scalars)
 
-        def grad(g: int | tuple[str, int] | None) -> torch.Tensor | None:
+        def grad(i: int, g: _Grad) -> torch.Tensor | None:
             if g is None:
                 return None
-            # ("tangent", i): the backward's tangent i, passed on as eager's is.
-            return tangents[g[1]] if isinstance(g, tuple) else grads[g]
+            if not isinstance(g, tuple):
+                return grads[g]
+            # ("tangent", i): the backward's tangent i, passed on as eager's is;
+            # ("tangent", i, dim, start): the primal's slice of it, a view of
+            # it as eager's cat backward gives.
+            tangent = tangents[g[1]]
+            if len(g) == 2:
+                return tangent
+            _, _, dim, start = g
+            return tangent.narrow(dim, start, ctx.slice_lengths[i])
 
-        return (None, None, *(grad(g) for g in op.grads))
+        return (None, None, *(grad(i, g) for i, g in enumerate(op.grads)))
 
 
 class TritonOp:
@@ -132,9 +151,12 @@ class TritonOp:
             ``("tangent", i)`` if its gradient is tangent ``i`` itself (``i``
             indexes the backward's tangents; ``x``'s in ``x + f(y)``, passed
             on without a copy, as eager autograd does, since a custom op
-            can't return its input), or None if it takes none. Two primals
-            can share one gradient tensor (``a`` and ``b`` in ``a + b``), as
-            eager autograd passes them.
+            can't return its input), ``("tangent", i, dim, start)`` if it is
+            ``tangent_i.narrow(dim, start, primal.shape[dim])`` (``a``'s in
+            ``cat((a, f(b)), dim)``, a view of the tangent, as eager's cat
+            backward gives), or None if it takes none. Two primals can share
+            one gradient tensor (``a`` and ``b`` in ``a + b``), as eager
+            autograd passes them.
         saved_primals: The primals the backward reads (default: every
             primal), in order; the backward gets them as its ``primals``.
             The others aren't kept alive for it.
@@ -146,8 +168,9 @@ class TritonOp:
 
     Raises:
         ValueError: ``tangents`` that aren't distinct output indices, a
-            ``grads`` entry that is a tuple but not ``("tangent", i)`` with
-            ``i`` a tangent's index, ``saved_primals`` that aren't distinct
+            ``grads`` entry that is a tuple but not ``("tangent", i)`` or
+            ``("tangent", i, dim, start)`` with ``i`` a tangent's index and
+            ``dim``, ``start`` ints, ``saved_primals`` that aren't distinct
             primal indices (below ``len(grads)``), or ``saved_results`` that
             aren't distinct non-negative indices.
     """
@@ -161,7 +184,7 @@ class TritonOp:
         backward: Callable,
         backward_fake: Callable,
         num_outputs: int,
-        grads: Sequence[int | tuple[str, int] | None],
+        grads: Sequence[_Grad],
         tangents: Sequence[int] | None = None,
         saved_primals: Sequence[int] | None = None,
         saved_results: Sequence[int] | None = None,
@@ -177,14 +200,15 @@ class TritonOp:
             )
         for g in grads:
             if isinstance(g, tuple) and not (
-                len(g) == 2
+                len(g) in (2, 4)
                 and g[0] == "tangent"
-                and type(g[1]) is int
+                and all(type(v) is int for v in g[1:])
                 and 0 <= g[1] < len(self.tangents)
             ):
                 raise ValueError(
-                    f"{name}: grads entry {g!r} is not ('tangent', i) with i a "
-                    f"tangent's index (0 to {len(self.tangents) - 1})"
+                    f"{name}: grads entry {g!r} is not ('tangent', i) or "
+                    f"('tangent', i, dim, start) with i a tangent's index (0 to "
+                    f"{len(self.tangents) - 1}) and dim, start ints"
                 )
         self.saved_primals = None if saved_primals is None else tuple(saved_primals)
         if self.saved_primals is not None and (
