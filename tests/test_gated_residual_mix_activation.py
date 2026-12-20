@@ -20,11 +20,12 @@ from torchtitan_kernels.kernels.inductor_triton.gated_residual_mix_activation im
 NUM_STREAMS = 4
 
 # (num_tokens, rank): every model's dims at a few token counts, then shapes no
-# model uses.
+# model uses. At 4096 tokens default torch.compile's gradient differs from
+# native in a few elements (test_compile_options).
 CASES = [
     (t, r)
     for r in dict.fromkeys(d["R"] for d in op.MODEL_DIMS.values())
-    for t in (256, 129, 2)
+    for t in (4096, 256, 129, 2)
 ] + [(129, 3), (2, 2)]
 
 
@@ -35,6 +36,9 @@ class TestGatedResidualMixActivation(OpContract, unittest.TestCase):
     get_numerics = staticmethod(op.get_numerics)
     REGION = REGION
     CASES = CASES
+    # The kernel computes as eager does (accurate exp and division, bf16
+    # rounding between ops); default torch.compile doesn't.
+    COMPILE_OPTIONS = {"strict_pointwise": True}
 
     def model_case(self, model, dims, num_tokens):
         return (num_tokens, dims["R"])
