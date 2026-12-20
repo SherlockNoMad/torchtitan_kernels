@@ -102,6 +102,8 @@ Over both dims at 4k to 256k tokens:
 
 Under 2^15 rows (4k tokens) the forward runs one row per warp with its
 loops unrolled twice: it is latency bound there, and this keeps more loads
-in flight. `torch.compile`'s forward at D = 2048 varies by up to 10% from
+in flight. It also reads the key and x rows with L2's evict_last priority
+for the score's second read (then evict_first) and stores its outputs
+evict_first, 3.5% faster at D = 2048 (no gain on larger launches). `torch.compile`'s forward at D = 2048 varies by up to 10% from
 one compile to the next (its autotuned config), so the ratio at 64k and 256k
 tokens there moves between about 0.95x and 1.05x with the same Triton time.

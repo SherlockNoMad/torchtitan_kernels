@@ -30,7 +30,7 @@ SCALARS = {}
 
 
 # Topologically Sorted Source Nodes: [flatten, sigmoid, mul], Original ATen: [aten.view, aten.sigmoid, aten.mul]
-@frozen_kernel(grid='Grid1D', num_warps=1, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=1024)
+@frozen_kernel(grid='Grid1D', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=1024)
 @triton.jit
 def triton_poi_fused_mul_sigmoid_view_0(in_ptr0, in_ptr1, out_ptr0, xnumel: tl.int64, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
@@ -53,7 +53,7 @@ def triton_poi_fused_mul_sigmoid_view_0(in_ptr0, in_ptr1, out_ptr0, xnumel: tl.i
 
 
 # Topologically Sorted Source Nodes: [flatten, mul_8, sigmoid, mul_9, convert_element_type, convert_element_type_1, sub, mul_10, mul_11, convert_element_type_2], Original ATen: [aten.view, aten.mul, aten.sigmoid, aten.sigmoid_backward]
-@frozen_kernel(grid='Grid1D', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=2048)
+@frozen_kernel(grid='Grid1D', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=1024)
 @triton.jit
 def triton_poi_fused_mul_sigmoid_sigmoid_backward_view_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, out_ptr1, xnumel: tl.int64, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0).to(tl.int64) * XBLOCK

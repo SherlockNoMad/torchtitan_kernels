@@ -29,16 +29,24 @@ These kernels:
   backward, then writes the output. At D = 128 and 256 the row stays in
   registers between the two (``_forward_small_kernel``); wider rows are read
   twice (``_forward_kernel``, the second read from cache).
-- backward at D = 128 and 256, and at D = 1024 from 16384 rows
-  (``_backward_small_kernel``, ``_backward_wide_kernel``): one pass in the
+- backward at D = 128 and 256 (``_backward_small_kernel``): one pass in the
   column-sum order of ``kernels/triton/column_sum_order.py``. Each program
   is one of ATen's CTAs and owns whole rows: per step it takes the rows of
   its four accumulators, adds each row's ``fl(g * xf)`` in ATen's row order,
   writes the input gradients and adds the weight's products, so x and dy are
   read once from DRAM.
-- backward otherwise: a row pass adds ``fl(g * xf)`` in the same order and
-  writes each row's ``c``; a pass in the column-sum order writes the input
-  gradient of the rows it visits and sums the weight's products.
+- backward at D = 5120, and at D = 3072 below 16384 rows (faster there): a
+  row pass adds ``fl(g * xf)`` in the same order and writes each row's
+  ``c``; a pass in the column-sum order writes the input gradient of the rows
+  it visits and sums the weight's products.
+- backward at other D (``_backward_chain_kernel``): also one pass, with one
+  program per accumulator of ATen's column sum (CTA z, warp y, accumulator
+  i), visiting its rows in order with the next row's loads in flight. A row
+  is held in ATen's row layout (each lane's columns, chunk by chunk, within
+  the thread), so the row sum is in-thread cumsums (Triton 3.9 runs them in
+  order; the bitwise tests guard this) plus the lane trees, and the
+  accumulator for the whole row stays in registers; ``_fold_kernel`` then
+  adds each CTA's accumulators as ``store_partials`` does.
 - both backwards end with ``_combine``, the column-sum module's last step
   (the same order) with a software-pipelined launch.
 
@@ -71,17 +79,24 @@ from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain, lane_tre
 # Launch shapes, tuned on GB300; they don't change the bits.
 # D = 128 and 256: the backward is one pass over whole rows (warps by D).
 FUSED_WARPS = {128: 4, 256: 8}
-# (warps, stages) of the one-pass backward at wider D.
-WIDE_LAUNCH = {1024: (16, 1)}
-# Fewer rows run the two-pass backward (faster there).
-WIDE_MIN_ROWS = 16384
+# The backward's chain kernel at wider D: at most this many chunks of a row
+# per group (warp) by default, and (groups, keep 1 + w in registers) by D
+# where it differs.
+CHAIN_CHUNKS = 8
+CHAIN_LAUNCH = {2560: (2, False)}
+# The two-pass backward is as fast or faster at these D below these row
+# counts (None: at every row count; measured at 4k to 256k rows).
+TWO_PASS_BELOW = {3072: 16384, 5120: None}
+# Columns per program and warps of the weight gradient's fold kernel.
+FOLD_COLUMNS = 128
+FOLD_WARPS = 4
+COLUMNS = 128  # columns per program of the two-pass column pass (at most D)
+COLUMN_WARPS = 2
 # (columns per program, loads of 4 per stage, stages) of the dW combine.
 FINAL_LAUNCH = (2, 8, 4)
 FUSED_STAGES = 4
 # (rows per program, warps) of the forward at D = 128 and 256.
 SMALL_FORWARD_LAUNCH = {128: (16, 4), 256: (16, 4)}
-COLUMNS = 128  # columns per program of the column pass (at most D)
-COLUMN_WARPS = 2
 # From this D the forward keeps x in L2 for its second read and streams the
 # output past it.
 _CACHE_HINTS_FROM = 2048
@@ -92,7 +107,7 @@ _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 
 
 # (rows per program, warps, steps unrolled per loop iteration) of the forward
-# and of the backward's row pass, by lanes per row.
+# and of the two-pass backward's row pass, by lanes per row.
 FORWARD_LAUNCH = {32: (4, 4, 4), 512: (1, 8, 4)}
 BACKWARD_LAUNCH = {32: (8, 8, 4), 512: (1, 8, 4)}
 
@@ -478,6 +493,204 @@ def _backward_small_kernel(
 
 
 @triton.jit
+def _chain_load(
+    DY,
+    X,
+    RSTD,
+    r,
+    ok,
+    H: tl.constexpr,
+    stride_t,
+    stride_h,
+    col_a,
+    m_a,
+    col_b,
+    m_b,
+    D,
+    NB,
+):
+    # Row r of x and dy at the chain kernel's columns (zeros where not ok),
+    # and its rstd.
+    x_row = _row_offsets(r, H, stride_t, stride_h)
+    dy_row = r * D
+    x_a = tl.load(X + x_row + col_a, mask=m_a & ok, other=0.0)
+    dy_a = tl.load(DY + dy_row + col_a, mask=m_a & ok, other=0.0)
+    if NB > 0:
+        x_b = tl.load(X + x_row + col_b, mask=m_b & ok, other=0.0)
+        dy_b = tl.load(DY + dy_row + col_b, mask=m_b & ok, other=0.0)
+    else:
+        x_b = x_a
+        dy_b = dy_a
+    rstd = tl.load(RSTD + r, mask=ok, other=0.0)
+    return x_a, dy_a, x_b, dy_b, rstd
+
+
+@triton.jit
+def _segment_ends(
+    v_a, c_a, v_b, c_b, seg, carry, s, NA: tl.constexpr, NB: tl.constexpr
+):
+    # [G, L, 4]: the ends of each group's segment of the row's accumulator
+    # chains, over its pieces a then b in order (axis 0, within the thread);
+    # group s's chains start from carry (+0 for the first group, so -0
+    # products add as ATen's do).
+    v_a = tl.where((seg == s) & (c_a == 0), carry + v_a, v_a)
+    acc = tl.sum(tl.where(c_a == NA - 1, tl.cumsum(v_a, axis=0), -0.0), axis=0)
+    if NB > 0:
+        v_b = tl.where(c_b == 0, acc[None] + v_b, v_b)
+        acc = tl.sum(tl.where(c_b == NB - 1, tl.cumsum(v_b, axis=0), -0.0), axis=0)
+    return acc
+
+
+@triton.jit
+def _backward_chain_kernel(
+    DY,
+    X,
+    W,
+    RSTD,
+    DX,
+    ACC,
+    row0,
+    n,
+    H: tl.constexpr,
+    stride_t,
+    stride_h,
+    stride,
+    inv_d,
+    D: tl.constexpr,
+    L: tl.constexpr,
+    G: tl.constexpr,
+    NA: tl.constexpr,
+    NB: tl.constexpr,
+    BH: tl.constexpr,
+    KEEP_W: tl.constexpr,
+):
+    # Program p is accumulator i of warp y of CTA z in ATen's column sum of
+    # the weight's products (p = (z * BH + y) * 4 + i): it visits the piece's
+    # rows y + z * BH + (4 j + i) * stride in order, writes each row's input
+    # gradient and adds its products into ACC[p]. A row is held in ATen's row
+    # layout: lane l holds columns 4 L c + 4 l + e (e < 4) of chunk c, group g
+    # (a warp, or with L = 512 the whole row) the chunks [g S, (g + 1) S) in
+    # pieces of NA and NB (S = NA + NB; the chunk axis within the thread), so
+    # the row's sum is each lane's chains by in-thread cumsums, group after
+    # group, then lane_chain and lane_tree. The next row's loads are issued
+    # before this row's work.
+    R: tl.constexpr = 4 * L
+    S: tl.constexpr = NA + NB
+    p = tl.program_id(0)
+    i = p % 4
+    y = (p // 4) % BH
+    z = p // (4 * BH)
+    seg = tl.arange(0, G)[None, :, None, None]
+    seg3 = tl.arange(0, G)[:, None, None]
+    lane = (
+        tl.arange(0, L)[None, None, :, None] * 4 + tl.arange(0, 4)[None, None, None, :]
+    )
+    c_a = tl.arange(0, NA)[:, None, None, None]
+    col_a = (seg * S + c_a) * R + lane
+    m_a = col_a < D
+    if NB > 0:
+        c_b = tl.arange(0, NB)[:, None, None, None]
+        col_b = (seg * S + NA + c_b) * R + lane
+        m_b = col_b < D
+    else:  # no piece b
+        c_b = c_a
+        col_b = col_a
+        m_b = m_a
+    if KEEP_W:
+        w1_a = 1.0 + tl.load(W + col_a, mask=m_a, other=0.0).to(tl.float32)
+        w1_b = 1.0 + tl.load(W + col_b, mask=m_b, other=0.0).to(tl.float32)
+    acc_a = tl.zeros(col_a.shape, tl.float32)
+    acc_b = tl.zeros(col_b.shape, tl.float32)
+    first = (y + z * BH + i * stride).to(tl.int64)
+    end = row0 + n
+    r = row0 + first
+    x_a, dy_a, x_b, dy_b, rstd = _chain_load(
+        DY, X, RSTD, r, r < end, H, stride_t, stride_h, col_a, m_a, col_b, m_b, D, NB
+    )
+    for _ in range(0, tl.cdiv(n - first, 4 * stride)):
+        rn = r + 4 * stride
+        nx_a, ndy_a, nx_b, ndy_b, nrstd = _chain_load(
+            DY,
+            X,
+            RSTD,
+            rn,
+            rn < end,
+            H,
+            stride_t,
+            stride_h,
+            col_a,
+            m_a,
+            col_b,
+            m_b,
+            D,
+            NB,
+        )
+        if not KEEP_W:
+            w1_a = 1.0 + tl.load(W + col_a, mask=m_a, other=0.0).to(tl.float32)
+            w1_b = 1.0 + tl.load(W + col_b, mask=m_b, other=0.0).to(tl.float32)
+        xf_a = x_a.to(tl.float32)
+        dyf_a = dy_a.to(tl.float32)
+        g_a = dyf_a * w1_a
+        v_a = g_a * xf_a
+        if NB > 0:
+            xf_b = x_b.to(tl.float32)
+            dyf_b = dy_b.to(tl.float32)
+            g_b = dyf_b * w1_b
+            v_b = g_b * xf_b
+        else:
+            v_b = v_a
+        ends = _segment_ends(v_a, c_a, v_b, c_b, seg, 0.0, 0, NA, NB)
+        for s in tl.static_range(1, G):
+            carry = tl.sum(tl.where(seg3 == s - 1, ends, -0.0), axis=0)[None, None]
+            ends = _segment_ends(v_a, c_a, v_b, c_b, seg, carry, s, NA, NB)
+        row = tl.sum(tl.where(seg3 == G - 1, ends, -0.0), axis=0)
+        gr = lane_tree(lane_chain(tl.reshape(row, [1, R]), 1, L, 4), 1, L)
+        c = ((-0.5 * gr) * ((rstd * rstd) * rstd)) * inv_d
+        dy_row = r * D
+        tl.store(
+            DX + dy_row + col_a,
+            (g_a * rstd + c * (2.0 * xf_a)).to(DX.dtype.element_ty),
+            mask=m_a,
+        )
+        acc_a += dyf_a * (xf_a * rstd)
+        if NB > 0:
+            tl.store(
+                DX + dy_row + col_b,
+                (g_b * rstd + c * (2.0 * xf_b)).to(DX.dtype.element_ty),
+                mask=m_b,
+            )
+            acc_b += dyf_b * (xf_b * rstd)
+        x_a, dy_a, x_b, dy_b, rstd = nx_a, ndy_a, nx_b, ndy_b, nrstd
+        r = rn
+    out = ACC + p.to(tl.int64) * D
+    tl.store(out + col_a, acc_a, mask=m_a)
+    if NB > 0:
+        tl.store(out + col_b, acc_b, mask=m_b)
+
+
+@triton.jit
+def _fold_kernel(
+    ACC, PART, part_strides, D: tl.constexpr, BH: tl.constexpr, CB: tl.constexpr
+):
+    # CTA z's result for columns cols from its accumulators ACC[(z * BH + y)
+    # * 4 + i] (store_partials).
+    cols = tl.program_id(0) * CB + tl.arange(0, CB)
+    z = tl.program_id(1)
+    cmask = cols < D
+    m = cmask[None, :]
+    a = (
+        ACC
+        + ((z * BH + tl.arange(0, BH)[:, None]) * 4).to(tl.int64) * D
+        + cols[None, :]
+    )
+    a0 = tl.load(a, mask=m, other=0.0)
+    a1 = tl.load(a + D, mask=m, other=0.0)
+    a2 = tl.load(a + 2 * D, mask=m, other=0.0)
+    a3 = tl.load(a + 3 * D, mask=m, other=0.0)
+    store_partials(PART, a0, a1, a2, a3, z, cols, cmask, part_strides, BH, CB)
+
+
+@triton.jit
 def _final_kernel(
     PART,
     OUT,
@@ -548,76 +761,6 @@ def _combine(part, out, ctas, *, accumulate: bool):
         num_warps=1,
         **_OPTIONS,
     )
-
-
-@triton.jit
-def _backward_wide_kernel(
-    DY,
-    X,
-    W,
-    RSTD,
-    DX,
-    PART,
-    row0,
-    n,
-    H: tl.constexpr,
-    stride_t,
-    stride_h,
-    stride,
-    part_strides,
-    inv_d,
-    D: tl.constexpr,
-    L: tl.constexpr,
-    BH: tl.constexpr,
-    STAGES: tl.constexpr,
-):
-    # As _backward_small_kernel for wider rows: CTA z owns whole rows and
-    # all four accumulators ([4 BH, D], row i * BH + y). Each step adds the
-    # 4 BH rows' sums by chunks of 4 L columns (ATen's row order), then
-    # rereads the rows whole (from L1) for the input gradient and products.
-    STEP: tl.constexpr = 4 * L
-    RB: tl.constexpr = 4 * BH
-    z = tl.program_id(0)
-    cols = tl.arange(0, D)
-    step = tl.arange(0, STEP)
-    w1 = (1.0 + tl.load(W + cols).to(tl.float32))[None, :]
-    k = tl.arange(0, RB)
-    rows = row0 + z * BH + (k % BH) + (k // BH) * stride
-    end = row0 + n
-    acc = tl.zeros([RB, D], tl.float32)
-    for j in tl.range(0, tl.cdiv(n, 4 * stride), num_stages=STAGES):
-        g = rows + j * (4 * stride)
-        m = g < end
-        mask = m[:, None]
-        x_row = _row_offsets(g, H, stride_t, stride_h)[:, None]
-        dy_row = g.to(tl.int64)[:, None] * D
-        s = tl.zeros([RB, STEP], tl.float32)
-        for c in tl.static_range(D // STEP):
-            kc = c * STEP + step
-            xk = tl.load(X + x_row + kc[None, :], mask=mask, other=0.0).to(tl.float32)
-            dyk = tl.load(DY + dy_row + kc[None, :], mask=mask, other=0.0).to(
-                tl.float32
-            )
-            w1k = 1.0 + tl.load(W + kc).to(tl.float32)
-            s += (dyk * w1k[None, :]) * xk
-        rstd = tl.load(RSTD + g, mask=m, other=0.0)
-        cc = (((-0.5 * _row_sum(s, RB, L)) * ((rstd * rstd) * rstd)) * inv_d)[:, None]
-        r = rstd[:, None]
-        x = tl.load(X + x_row + cols[None, :], mask=mask, other=0.0).to(tl.float32)
-        dy = tl.load(DY + dy_row + cols[None, :], mask=mask, other=0.0).to(tl.float32)
-        tl.store(
-            DX + dy_row + cols[None, :],
-            ((dy * w1) * r + cc * (2.0 * x)).to(DX.dtype.element_ty),
-            mask=mask,
-        )
-        acc += dy * (x * r)
-    a = tl.reshape(
-        tl.permute(tl.reshape(acc, [2, 2, BH, D]), (2, 3, 0, 1)), [BH, D, 2, 2]
-    )
-    lo, hi = tl.split(a)  # i = 0, 2 and i = 1, 3
-    a0, a2 = tl.split(lo)
-    a1, a3 = tl.split(hi)
-    store_partials(PART, a0, a1, a2, a3, z, cols, cols < D, part_strides, BH, D)
 
 
 def _layout(x):
@@ -706,6 +849,23 @@ def forward(x_TD, weight_D, *, eps: float):
     return out, rstd
 
 
+def _chain_layout(d: int, lanes: int) -> tuple[int, int, int, int, bool]:
+    """``(G, NA, NB, num_warps, KEEP_W)`` of ``_backward_chain_kernel``: the
+    row's chunks of ``4 * lanes`` columns over ``G`` groups of ``lanes``
+    lanes (a warp at 32 lanes), in pieces of NA and NB chunks per group."""
+    chunks = triton.cdiv(d, 4 * lanes)
+    groups, keep_w = 1, True
+    if d in CHAIN_LAUNCH:
+        groups, keep_w = CHAIN_LAUNCH[d]
+    else:
+        while triton.cdiv(chunks, groups) > CHAIN_CHUNKS and lanes == 32:
+            groups *= 2
+    s = triton.cdiv(chunks, groups)
+    na = 1 << (s.bit_length() - 1)
+    nb = triton.next_power_of_2(s - na) if s > na else 0
+    return groups, na, nb, groups * lanes // 32, keep_w
+
+
 def backward(grad_TD, x_TD, weight_D, rstd_R):
     """``(grad_x_TD, grad_weight_D)`` for ``forward``'s output gradient
     ``grad_TD`` (contiguous, ``x_TD``'s shape)."""
@@ -715,8 +875,66 @@ def backward(grad_TD, x_TD, weight_D, rstd_R):
     lanes = row_sum_order.config(num_rows, d, element_size=4).lanes
     if d in (128, 256) and lanes == 32:
         return _backward_small(grad_TD, x_TD, weight_D, rstd_R, lanes)
-    if d in WIDE_LAUNCH and lanes == 32 and num_rows >= WIDE_MIN_ROWS:
-        return _backward_wide(grad_TD, x_TD, weight_D, rstd_R, lanes)
+    if d in TWO_PASS_BELOW and (
+        TWO_PASS_BELOW[d] is None or num_rows < TWO_PASS_BELOW[d]
+    ):
+        return _backward_two_pass(grad_TD, x_TD, weight_D, rstd_R, lanes)
+    groups, na, nb, warps, keep_w = _chain_layout(d, lanes)
+    grad_x = torch.empty(x_TD.shape, dtype=x_TD.dtype, device=dev)
+    pieces = row_pieces(num_rows, d, element_size=4)
+    # One row piece: the last step rounds into the weight's dtype as it stores.
+    sums = torch.empty(
+        1, d, device=dev, dtype=torch.float32 if len(pieces) > 1 else weight_D.dtype
+    )
+    for k, (row0, n) in enumerate(pieces):
+        height, ctas, stride = column_sum_config(n, d, dev)
+        acc = torch.empty(ctas * height * 4, d, device=dev, dtype=torch.float32)
+        _backward_chain_kernel[(ctas * height * 4,)](
+            grad_TD,
+            x_TD,
+            weight_D,
+            rstd_R,
+            grad_x,
+            acc,
+            row0,
+            n,
+            num_heads,
+            stride_t,
+            stride_h,
+            stride,
+            # ATen's fp32 reciprocal of D, fp32(1) / fp32(D)
+            row_sum_order.mean_factor(1, d),
+            D=d,
+            L=lanes,
+            G=groups,
+            NA=na,
+            NB=nb,
+            BH=height,
+            KEEP_W=keep_w,
+            num_warps=warps,
+            **_OPTIONS,
+        )
+        part = partials(1, d, height, ctas, dev)
+        _fold_kernel[(triton.cdiv(d, FOLD_COLUMNS), ctas)](
+            acc,
+            part,
+            part.stride(),
+            D=d,
+            BH=height,
+            CB=FOLD_COLUMNS,
+            num_warps=FOLD_WARPS,
+            **_OPTIONS,
+        )
+        _combine(part, sums, ctas, accumulate=k > 0)
+    return grad_x, sums[0].to(weight_D.dtype)
+
+
+def _backward_two_pass(grad_TD, x_TD, weight_D, rstd_R, lanes):
+    """``backward`` as a row pass (each row's coefficient) and a pass in the
+    column-sum order (the input gradient and the weight's sums)."""
+    d = x_TD.shape[-1]
+    dev = x_TD.device
+    num_rows, num_heads, stride_t, stride_h = _layout(x_TD)
     rows, warps, unroll = _row_launch(BACKWARD_LAUNCH, lanes, d)
     c = torch.empty(num_rows, dtype=torch.float32, device=dev)
     _backward_row_kernel[(triton.cdiv(num_rows, rows),)](
@@ -800,44 +1018,6 @@ def _backward_small(grad_TD, x_TD, weight_D, rstd_R, lanes):
             NC=d // 128,
             STAGES=FUSED_STAGES,
             num_warps=FUSED_WARPS[d],
-            **_OPTIONS,
-        )
-        _combine(part, sums, ctas, accumulate=k > 0)
-    return grad_x, sums[0].to(weight_D.dtype)
-
-
-def _backward_wide(grad_TD, x_TD, weight_D, rstd_R, lanes):
-    """``backward`` for D = 1024: one pass over whole rows (x and dy read
-    once from DRAM)."""
-    d = x_TD.shape[-1]
-    dev = x_TD.device
-    num_rows, num_heads, stride_t, stride_h = _layout(x_TD)
-    grad_x = torch.empty(x_TD.shape, dtype=x_TD.dtype, device=dev)
-    sums = torch.empty(1, d, device=dev, dtype=torch.float32)
-    warps, stages = WIDE_LAUNCH[d]
-    for k, (row0, n) in enumerate(row_pieces(num_rows, d, element_size=4)):
-        height, ctas, stride = column_sum_config(n, d, dev)
-        part = partials(1, d, height, ctas, dev)
-        _backward_wide_kernel[(ctas,)](
-            grad_TD,
-            x_TD,
-            weight_D,
-            rstd_R,
-            grad_x,
-            part,
-            row0,
-            n,
-            num_heads,
-            stride_t,
-            stride_h,
-            stride,
-            part.stride(),
-            row_sum_order.mean_factor(1, d),
-            D=d,
-            L=lanes,
-            BH=height,
-            STAGES=stages,
-            num_warps=warps,
             **_OPTIONS,
         )
         _combine(part, sums, ctas, accumulate=k > 0)
