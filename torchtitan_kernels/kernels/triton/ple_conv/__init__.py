@@ -38,8 +38,8 @@ def _backward(
     dilation: int,
 ) -> list[torch.Tensor]:
     """Normed's and the weight's gradients (gated's is the tangent)."""
-    normed_TC = primals[1]
-    _, mask_T, weight_WC = results
+    normed_TC = primals[0]
+    mask_T, weight_WC = results
     return list(
         kernels.backward(
             tangents[0].contiguous(), normed_TC, mask_T, weight_WC, dilation=dilation
@@ -53,7 +53,7 @@ def _backward_fake(
     tangents: list[torch.Tensor],
     dilation: int,
 ) -> list[torch.Tensor]:
-    _, normed_TC, _, conv_weight_C1W = primals
+    normed_TC, conv_weight_C1W = primals
     return [torch.empty_like(normed_TC), torch.empty_like(conv_weight_C1W)]
 
 
@@ -67,6 +67,10 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(("tangent", 0), 0, None, 1),
+    # Normed and the conv weight (whose gradient the fake shapes as it), not
+    # gated, the positions or out_TC.
+    saved_primals=(1, 3),
+    saved_results=(1, 2),
 )
 
 
