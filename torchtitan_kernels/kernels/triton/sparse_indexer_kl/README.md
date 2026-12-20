@@ -19,6 +19,12 @@ runs their gradients and log_softmax's backward. These kernels:
   to memory, and the loss sums in native's order at every T. Past 2^29
   slots native's sum splits for 32-bit indexing; the kernels then write the
   terms and run native's sum on them.
+- Forward at K = 512, one kernel: the second kernel's programs compute their
+  own rows' max and `log(sum)` (a chunk of a CTA holds whole rows), in the
+  first kernel's order, so each slot is read from DRAM once. A CTA takes
+  its chunks in pairs: the pair's rows' stats, one row per warp, then the
+  two chunks' terms in order. Its ticket counter is zeroed by a memset.
+  Larger K keep the two kernels, which are faster there.
 - Backward: one warp per row (K <= 1024) or 8 warps (K = 2048). It sums
   log_softmax's output gradient `-g * w` over the row's valid slots in the
   order of native's log_softmax backward, then writes
@@ -88,12 +94,14 @@ tokens:
 
 | Model | K | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| DeepSeek-V4 deepseek_v4_flash | 512 | 162.2 / 114.5 | 38.0 / 26.0 | 34.4 / 26.4 |
-| DeepSeek-V4 deepseek_v4_pro | 1024 | 333.0 / 257.3 | 57.2 / 44.2 | 60.1 / 46.2 |
-| Kimi K3.1 Kimi-K3.1-Pro | 2048 | 700.7 / 576.3 | 111.8 / 74.3 | 101.9 / 74.9 |
+| DeepSeek-V4 deepseek_v4_flash | 512 | 159.8 / 115.2 | 37.4 / 25.4 | 33.3 / 26.2 |
+| DeepSeek-V4 deepseek_v4_pro | 1024 | 332.5 / 254.7 | 55.8 / 43.5 | 59.9 / 45.6 |
+| Kimi K3.1 Kimi-K3.1-Pro | 2048 | 700.4 / 574.0 | 111.1 / 73.5 | 105.5 / 76.3 |
 
 Over every model at 4k to 256k tokens:
-- forward: 3.5x to 11.1x native's speed (geomean 6.59x), and 1.02x
-  `torch.compile`'s time (geomean; 0.82x to 1.27x, worst at K = 512);
-- backward: 3.4x to 10.6x native's speed (geomean 6.65x), and 0.99x
-  `torch.compile`'s time (geomean; 0.92x to 1.05x).
+- forward: 4.0x to 11.3x native's speed (geomean 6.81x), and 1.00x
+  `torch.compile`'s time (geomean; 0.83x to 1.14x, worst at 4k tokens,
+  where the forward's two launches and its CTAs' chunk-by-chunk order
+  cost more than `torch.compile`'s two kernels);
+- backward: 3.6x to 10.6x native's speed (geomean 6.71x), and 1.00x
+  `torch.compile`'s time (geomean; 0.91x to 1.07x).

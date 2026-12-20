@@ -202,6 +202,8 @@ def _forward_kernel(
     J: tl.constexpr,
     BM: tl.constexpr,
     UNROLL: tl.constexpr,
+    KEEP: tl.constexpr,
+    DROP: tl.constexpr,
 ):
     # rows r = t * S + s: the key and query norms of the group, their score,
     # the gate and the third norm
@@ -217,8 +219,12 @@ def _forward_kernel(
     for k in tl.range(K, loop_unroll_factor=UNROLL):
         col = (k * L + lane)[None, :, None] * 4 + e[None, None, :]
         mask = row_mask[:, None, None] & (col < D)
-        kx = tl.load(KEY + base + col, mask=mask, other=0.0).to(tl.float32)
-        qx = tl.load(X + base + col, mask=mask, other=0.0).to(tl.float32)
+        kx = tl.load(KEY + base + col, mask=mask, other=0.0, eviction_policy=KEEP).to(
+            tl.float32
+        )
+        qx = tl.load(X + base + col, mask=mask, other=0.0, eviction_policy=KEEP).to(
+            tl.float32
+        )
         sk = fma_chain(kx, kx, sk, BM, L, 4)
         sq = fma_chain(qx, qx, sq, BM, L, 4)
     rk = _rstd(sk, eps, BM, L, D)[:, None, None]
@@ -239,8 +245,12 @@ def _forward_kernel(
     for j in tl.range(J, loop_unroll_factor=UNROLL):
         col = (j * W + wlane)[None, :, None] * 8 + e8[None, None, :]
         mask = row_mask[:, None, None] & (col < D)
-        kx = tl.load(KEY + base + col, mask=mask, other=0.0).to(tl.float32)
-        qx = tl.load(X + base + col, mask=mask, other=0.0).to(tl.float32)
+        kx = tl.load(KEY + base + col, mask=mask, other=0.0, eviction_policy=DROP).to(
+            tl.float32
+        )
+        qx = tl.load(X + base + col, mask=mask, other=0.0, eviction_policy=DROP).to(
+            tl.float32
+        )
         kn = _bf16((kx * rk) * _offset(WK, wbase + col, mask))
         qn = _bf16((qx * rq) * _offset(WQ, wbase + col, mask))
         e0, e1, e2, e3, e4, e5, e6, e7 = split8(_bf16(kn * qn), BM, W)
@@ -263,7 +273,12 @@ def _forward_kernel(
         mask = row_mask[:, None, None] & (col < D)
         v = tl.load(VALUE + vbase + col, mask=mask, other=0.0).to(tl.float32)
         gated = _bf16(sig * v)
-        tl.store(GATED + base + col, gated.to(GATED.dtype.element_ty), mask=mask)
+        tl.store(
+            GATED + base + col,
+            gated.to(GATED.dtype.element_ty),
+            mask=mask,
+            eviction_policy=DROP,
+        )
         s = fma_chain(gated, gated, s, BM, L, 4)
     rc = _rstd(s, eps, BM, L, D)[:, None, None]
     tl.store(RSTD_C + rows[:, None, None], rc, mask=row_mask[:, None, None])
@@ -272,7 +287,12 @@ def _forward_kernel(
         mask = row_mask[:, None, None] & (col < D)
         v = tl.load(VALUE + vbase + col, mask=mask, other=0.0).to(tl.float32)
         out = (_bf16(sig * v) * rc) * _offset(WC, wbase + col, mask)
-        tl.store(OUT + base + col, out.to(OUT.dtype.element_ty), mask=mask)
+        tl.store(
+            OUT + base + col,
+            out.to(OUT.dtype.element_ty),
+            mask=mask,
+            eviction_policy=DROP,
+        )
 
 
 @triton.jit
@@ -669,6 +689,10 @@ def forward(
         J=triton.cdiv(d, 8 * sum_lanes),
         BM=bm,
         UNROLL=2 if small else 1,
+        # L2 priorities: keep the key and x rows for the score's second read,
+        # stream the outputs. They help the small, latency-bound launch only.
+        KEEP="evict_last" if small else "",
+        DROP="evict_first" if small else "",
         num_warps=warps,
         enable_fp_fusion=False,
     )

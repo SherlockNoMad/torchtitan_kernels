@@ -14,12 +14,16 @@ separate kernels, then a cat).
 `num_pieces` and `dim` are compile-time constants, so there is one
 specialization per pair, each compiled with every dim symbolic (any token
 count and feature count) and int64 indexing (any size); `x_TO` is contiguous
-fp32 `[T, O]`:
+fp32 `[T, O]`. Muse Spark TP8's LM head also gets one with O static: its O,
+25256, is the only model O that isn't a multiple of 16, and with O symbolic
+Triton can't tell its rows start 16-byte aligned, so it would load and store
+one element at a time.
 
 | Name | `num_pieces`, `dim` | Used by |
 |---|---|---|
 | `hi_mid_rows` | 2, 0 | Muse Spark's LM head while out_features > tokens |
-| `hi_mid_columns` | 2, 1 | the LM head when tokens > out_features (TP8 from 32k tokens, unsharded from 256k) |
+| `hi_mid_columns_o25256` | 2, 1; O = 25256 | the TP8 LM head from 32k tokens |
+| `hi_mid_columns` | 2, 1 | the LM head when tokens > out_features (TP4 from 64k tokens, unsharded from 256k) |
 | `hi_mid_lo_rows` | 3, 0 | routers when out_features > tokens (fewer than 896 tokens) |
 | `hi_mid_lo_columns` | 3, 1 | routers |
 
