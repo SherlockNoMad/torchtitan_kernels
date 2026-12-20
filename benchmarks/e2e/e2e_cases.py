@@ -7,8 +7,9 @@
 """The e2e suite: production distributed configs of every model variant.
 
 Tier 1 (``CASES_TIER1``) is one config per model variant; tier 2
-(``CASES_TIER2``) holds the other verified configs (other dispatchers and
-precisions, CP/TP layouts, multimodal, first pipeline stages).
+(``CASES_TIER2``) holds the other verified configs (other precisions, CP/TP
+layouts, multimodal, first pipeline stages). MoE models run their routed
+experts on Dist-MoE only: a MoE variant without a Dist-MoE recipe has no case.
 
 Each case runs one rank of its full logical world on one GPU under the fake
 process group (``--comm-backend fake``, ``NGPU`` = world size): real per-rank
@@ -78,29 +79,19 @@ class Case:
 
 CASES_TIER1 = [
     Case("deepseek_v3_671b_pp_last", "DeepSeek V3 671B", pp=4, dp_shard=128, ep=64),
-    Case("deepseek_v4_flash_fsdp256", "DeepSeek V4 flash", dp_shard=256),
-    Case("deepseek_v4_deepseek_v4_pro", "DeepSeek V4 pro", dp_shard=512, ep=64),
     Case("flux_flux_dev", "Flux dev", dp_shard=8),
-    Case("gpt_oss_120b", "gpt-oss 120B", dp_shard=64, ep=16),
-    Case("inkling2_2_mini_ep16", "Inkling 2 mini", dp_shard=64, ep=16),
-    Case("inkling2_2_small", "Inkling 2 small", dp_shard=256, ep=64),
-    Case("kimi_k2_7_kimi_k2_5_pp_last", "Kimi K2.5", pp=4, dp_shard=128, ep=64),
-    Case("kimi_k2_7_kimi_vl_a3b_mm_packed", "Kimi-VL A3B", dp_shard=8, ep=8),
     Case("kimi_k3_512_4k_pp_last", "Kimi K3", pp=4, dp_shard=128, ep=64),
-    Case("kimi_k3_1_kimi_k3_1_pro_pp_last", "Kimi K3.1 pro", pp=4, dp_shard=128, ep=64),
     Case("llama3_405b", "Llama 3 405B", dp_shard=64, tp=8),
     Case("llama3_8b", "Llama 3 8B", dp_shard=8),
     Case("muse_glimmer1_5_30b", "Muse Glimmer 1.5 30B", dp_shard=64),
     Case("muse_glimmer_30b", "Muse Glimmer 30B", dp_shard=64),
     Case("muse_spark_816b_a42b", "Muse Spark 816B-A42B", dp_shard=8, cp=8, ep=64),
     Case("qwen3_14b", "Qwen3 14B", dp_shard=8),
-    Case("qwen3_235b_a22b", "Qwen3 235B-A22B", dp_shard=64, ep=8),
+    Case("qwen3_235b_a22b_dist_moe_ep32", "Qwen3 235B-A22B", dp_shard=64, ep=32),
     Case("qwen3_5_27b_cp4_allgather_kv", "Qwen3.5 27B", dp_shard=2, cp=4, tp=4),
-    Case("qwen3_5_397b_a17b", "Qwen3.5 397B-A17B", dp_shard=64, tp=2, ep=64),
     Case("qwen3_5_9b_varlen_fsdp8", "Qwen3.5 9B", dp_shard=8),
     Case("qwen3_6_27b_mm_packed_flex_tp4", "Qwen3.6 27B", dp_shard=8, tp=4),
-    Case("qwen3_6_35b_a3b", "Qwen3.6 35B-A3B", dp_shard=4, tp=2, ep=8),
-    Case("qwen3_8_2_4t_a95b", "Qwen3.8 2.4T-A95B", dp_shard=256, tp=4, ep=64),
+    Case("qwen3_6_35b_a3b_dist_moe_tp2_ep8", "Qwen3.6 35B-A3B", dp_shard=4, tp=2, ep=8),
     Case(
         "qwen3_8_flash_next_125b_a6b_text",
         "Qwen3.8 Flash-Next 125B-A6B",
@@ -126,23 +117,6 @@ CASES_TIER2 = [
         pp_rank=0,
     ),
     _t2(
-        "deepseek_v3_671b_a2a_pp_first",
-        "DeepSeek V3 671B",
-        "all-to-all EP",
-        pp=4,
-        dp_shard=128,
-        ep=64,
-        pp_rank=0,
-    ),
-    _t2(
-        "deepseek_v3_671b_a2a_pp_last",
-        "DeepSeek V3 671B",
-        "all-to-all EP",
-        pp=4,
-        dp_shard=128,
-        ep=64,
-    ),
-    _t2(
         "deepseek_v3_671b_dist_moe_mxfp8_pp_first",
         "DeepSeek V3 671B",
         "MXFP8 Dist-MoE",
@@ -159,51 +133,7 @@ CASES_TIER2 = [
         dp_shard=64,
         ep=64,
     ),
-    _t2(
-        "deepseek_v3_671b_fsdp256",
-        "DeepSeek V3 671B",
-        "256 GPUs, no PP",
-        dp_shard=256,
-        ep=64,
-    ),
-    _t2(
-        "deepseek_v3_671b_nvfp4_ffn_mxfp8_attn_pp_first",
-        "DeepSeek V3 671B",
-        "NVFP4 FFN, MXFP8 attention",
-        pp=4,
-        dp_shard=128,
-        ep=64,
-        pp_rank=0,
-    ),
-    _t2(
-        "deepseek_v4_pro_tp8_ep64", "DeepSeek V4 pro", "TP 8", dp_shard=64, tp=8, ep=64
-    ),
     _t2("flux_dev_mxfp8", "Flux dev", "MXFP8", dp_shard=8),
-    _t2("gpt_oss_120b_flex", "gpt-oss 120B", "flex attention", dp_shard=64, ep=16),
-    _t2(
-        "gpt_oss_120b_flex_cp2",
-        "gpt-oss 120B",
-        "flex attention, CP 2",
-        dp_shard=32,
-        cp=2,
-        ep=16,
-    ),
-    _t2(
-        "gpt_oss_120b_pp2_first",
-        "gpt-oss 120B",
-        "PP 2",
-        pp=2,
-        dp_shard=32,
-        ep=16,
-        pp_rank=0,
-    ),
-    _t2("gpt_oss_120b_pp2_last", "gpt-oss 120B", "PP 2", pp=2, dp_shard=32, ep=16),
-    _t2("gpt_oss_120b_tp2_ep16", "gpt-oss 120B", "TP 2", dp_shard=32, tp=2, ep=16),
-    _t2("inkling2_2_mini_ep1", "Inkling 2 mini", "no EP", dp_shard=64),
-    _t2("kimi_k2_5_fsdp512_ep8", "Kimi K2.5", "EP 8, no PP", dp_shard=512, ep=8),
-    _t2(
-        "kimi_k2_5_pp_first", "Kimi K2.5", "PP 4", pp=4, dp_shard=128, ep=64, pp_rank=0
-    ),
     _t2(
         "kimi_k3_256_16k_pp_first",
         "Kimi K3",
@@ -235,26 +165,6 @@ CASES_TIER2 = [
     ),
     _t2("kimi_k3_512_256k", "Kimi K3", "seq 256K", dp_shard=32, cp=16, ep=64),
     _t2("kimi_k3_512_1m", "Kimi K3", "seq 1M", dp_shard=16, cp=32, ep=64),
-    _t2(
-        "kimi_k3_1_pro_pp_first",
-        "Kimi K3.1 pro",
-        "PP 4",
-        pp=4,
-        dp_shard=128,
-        ep=64,
-        pp_rank=0,
-    ),
-    _t2("kimi_k3_1_pro_16k", "Kimi K3.1 pro", "seq 16K, no PP", dp_shard=512, ep=64),
-    _t2(
-        "kimi_k3_1_pro_tp2_pp4_first",
-        "Kimi K3.1 pro",
-        "TP 2",
-        pp=4,
-        dp_shard=64,
-        tp=2,
-        ep=64,
-        pp_rank=0,
-    ),
     _t2("llama3_405b_pp8_tp8_last", "Llama 3 405B", "PP 8", pp=8, dp_shard=8, tp=8),
     _t2(
         "llama3_405b_tp8_cp4_flex",
@@ -293,14 +203,6 @@ CASES_TIER2 = [
         cp=2,
     ),
     _t2(
-        "muse_spark_816b_a42b_base",
-        "Muse Spark 816B-A42B",
-        "base",
-        dp_shard=16,
-        tp=8,
-        ep=32,
-    ),
-    _t2(
         "muse_spark_816b_a42b_dist_moe_spmd_256",
         "Muse Spark 816B-A42B",
         "Dist-MoE, 256 GPUs",
@@ -330,60 +232,6 @@ CASES_TIER2 = [
         "Muse Spark 816B-A42B",
         "LoRA SFT, CP 16, seq 128K",
         cp=16,
-        ep=16,
-    ),
-    _t2(
-        "qwen3_235b_a22b_dist_moe_ep32",
-        "Qwen3 235B-A22B",
-        "Dist-MoE",
-        dp_shard=64,
-        ep=32,
-    ),
-    _t2(
-        "qwen3_235b_a22b_tp4_cp2_ep16_flex",
-        "Qwen3 235B-A22B",
-        "flex attention, TP 4, CP 2",
-        dp_shard=16,
-        cp=2,
-        tp=4,
-        ep=16,
-    ),
-    _t2(
-        "qwen3_6_35b_a3b_dist_moe_tp2_ep8",
-        "Qwen3.6 35B-A3B",
-        "Dist-MoE",
-        dp_shard=4,
-        tp=2,
-        ep=8,
-    ),
-    _t2(
-        "qwen3_6_35b_a3b_mm_packed_flex_tp2_ep8",
-        "Qwen3.6 35B-A3B",
-        "multimodal, packed, flex",
-        dp_shard=4,
-        tp=2,
-        ep=8,
-    ),
-    _t2(
-        "qwen3_6_35b_a3b_mm_unpacked",
-        "Qwen3.6 35B-A3B",
-        "multimodal, unpacked",
-        dp_shard=4,
-        tp=2,
-        ep=8,
-    ),
-    _t2(
-        "qwen3_6_35b_a3b_varlen_fsdp8_ep8",
-        "Qwen3.6 35B-A3B",
-        "varlen, no TP",
-        dp_shard=8,
-        ep=8,
-    ),
-    _t2(
-        "qwen3_8_flash_next_125b_a6b_a2a",
-        "Qwen3.8 Flash-Next 125B-A6B",
-        "all-to-all EP",
-        dp_shard=16,
         ep=16,
     ),
     _t2(
