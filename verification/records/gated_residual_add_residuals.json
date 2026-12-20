@@ -3,242 +3,42 @@
  "backends": {
   "triton": {
    "fingerprint": "7c1436b9a1d65b99570660593fdf57215b80837e5994c0067f819775eed3887b",
-   "sources": [
-    "torchtitan_kernels/kernels/triton/gated_residual_add_residuals/__init__.py",
-    "torchtitan_kernels/kernels/triton/gated_residual_add_residuals/kernels.py",
-    "torchtitan_kernels/kernels/triton/rmsnorm_order.py"
-   ],
-   "toolchain": {
-    "torch": "2.17.0.dev20261215+cu132",
-    "triton": "3.9.0",
-    "gpu": "NVIDIA GB300",
-    "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"
-   },
+   "sources": ["torchtitan_kernels/kernels/triton/gated_residual_add_residuals/__init__.py", "torchtitan_kernels/kernels/triton/gated_residual_add_residuals/kernels.py", "torchtitan_kernels/kernels/triton/rmsnorm_order.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
    "checks": [
-    {
-     "case": "Qwen3.8 Flash Next 125B-A6B-text @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [10, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 80,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.8 Flash Next 125B-A6B-text @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [1, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "error"
-       ],
-       "gb300_classes": null,
-       "certified": false,
-       "complete": false,
-       "sim_equals_gpu": null,
-       "states": null,
-       "findings": [
-        "error: Error: sass 0x0820: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`"
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.8 Flash Next 125B-A6B-text @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [10, 17, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 1360,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.8 Flash Next 125B-A6B-text @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [65, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "error"
-       ],
-       "gb300_classes": null,
-       "certified": false,
-       "complete": false,
-       "sim_equals_gpu": null,
-       "states": null,
-       "findings": [
-        "error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`"
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Qwen4 35B-A3B @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [8, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 64,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen4 35B-A3B @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [1, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "error"
-       ],
-       "gb300_classes": null,
-       "certified": false,
-       "complete": false,
-       "sim_equals_gpu": null,
-       "states": null,
-       "findings": [
-        "error: Error: sass 0x0770: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`"
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Qwen4 35B-A3B @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [8, 17, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 1088,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen4 35B-A3B @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [65, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "error"
-       ],
-       "gb300_classes": null,
-       "certified": false,
-       "complete": false,
-       "sim_equals_gpu": null,
-       "states": null,
-       "findings": [
-        "error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`"
-       ]
-      }
-     ]
-    }
+    {"case": "Qwen3.8 Flash Next 125B-A6B-text @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [10, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 80, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B-text @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [1, 1, 1], "block": [128, 1, 1], "classes": ["error"], "gb300_classes": null, "certified": false, "complete": false, "sim_equals_gpu": null, "states": null, "findings": ["error: Error: sass 0x0820: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`"]}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B-text @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [10, 17, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1360, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B-text @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [65, 1, 1], "block": [128, 1, 1], "classes": ["error"], "gb300_classes": null, "certified": false, "complete": false, "sim_equals_gpu": null, "states": null, "findings": ["error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`"]}
+    ]},
+    {"case": "Qwen4 35B-A3B @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [8, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 64, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [1, 1, 1], "block": [128, 1, 1], "classes": ["error"], "gb300_classes": null, "certified": false, "complete": false, "sim_equals_gpu": null, "states": null, "findings": ["error: Error: sass 0x0770: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`"]}
+    ]},
+    {"case": "Qwen4 35B-A3B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [8, 17, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1088, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [65, 1, 1], "block": [128, 1, 1], "classes": ["error"], "gb300_classes": null, "certified": false, "complete": false, "sim_equals_gpu": null, "states": null, "findings": ["error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`"]}
+    ]}
    ],
    "uncovered": [],
-   "safety": {
-    "memory_safe": false,
-    "race_free": false,
-    "terminates": false,
-    "initialized": false,
-    "schedule_deterministic": false
-   },
+   "safety": {"memory_safe": false, "race_free": false, "terminates": false, "initialized": false, "schedule_deterministic": false},
    "reasons": {
-    "memory_safe": [
-     "_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 1 tokens): ptxv can't check it: error: Error: sass 0x0820: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`",
-     "_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`",
-     "_backward_kernel (backward at Qwen4 35B-A3B @ 1 tokens): ptxv can't check it: error: Error: sass 0x0770: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`",
-     "_backward_kernel (backward at Qwen4 35B-A3B @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`"
-    ],
-    "race_free": [
-     "_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 1 tokens): ptxv can't check it: error: Error: sass 0x0820: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`",
-     "_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`",
-     "_backward_kernel (backward at Qwen4 35B-A3B @ 1 tokens): ptxv can't check it: error: Error: sass 0x0770: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`",
-     "_backward_kernel (backward at Qwen4 35B-A3B @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`"
-    ],
-    "terminates": [
-     "_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 1 tokens): ptxv can't check it: error: Error: sass 0x0820: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`",
-     "_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`",
-     "_backward_kernel (backward at Qwen4 35B-A3B @ 1 tokens): ptxv can't check it: error: Error: sass 0x0770: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`",
-     "_backward_kernel (backward at Qwen4 35B-A3B @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`"
-    ],
-    "initialized": [
-     "_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 1 tokens): ptxv can't check it: error: Error: sass 0x0820: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`",
-     "_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`",
-     "_backward_kernel (backward at Qwen4 35B-A3B @ 1 tokens): ptxv can't check it: error: Error: sass 0x0770: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`",
-     "_backward_kernel (backward at Qwen4 35B-A3B @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`"
-    ],
-    "schedule_deterministic": [
-     "_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 1 tokens): ptxv can't check it: error: Error: sass 0x0820: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`",
-     "_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`",
-     "_backward_kernel (backward at Qwen4 35B-A3B @ 1 tokens): ptxv can't check it: error: Error: sass 0x0770: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`",
-     "_backward_kernel (backward at Qwen4 35B-A3B @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`"
-    ]
+    "memory_safe": ["_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 1 tokens): ptxv can't check it: error: Error: sass 0x0820: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`", "_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`", "_backward_kernel (backward at Qwen4 35B-A3B @ 1 tokens): ptxv can't check it: error: Error: sass 0x0770: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`", "_backward_kernel (backward at Qwen4 35B-A3B @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`"],
+    "race_free": ["_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 1 tokens): ptxv can't check it: error: Error: sass 0x0820: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`", "_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`", "_backward_kernel (backward at Qwen4 35B-A3B @ 1 tokens): ptxv can't check it: error: Error: sass 0x0770: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`", "_backward_kernel (backward at Qwen4 35B-A3B @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`"],
+    "terminates": ["_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 1 tokens): ptxv can't check it: error: Error: sass 0x0820: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`", "_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`", "_backward_kernel (backward at Qwen4 35B-A3B @ 1 tokens): ptxv can't check it: error: Error: sass 0x0770: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`", "_backward_kernel (backward at Qwen4 35B-A3B @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`"],
+    "initialized": ["_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 1 tokens): ptxv can't check it: error: Error: sass 0x0820: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`", "_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`", "_backward_kernel (backward at Qwen4 35B-A3B @ 1 tokens): ptxv can't check it: error: Error: sass 0x0770: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`", "_backward_kernel (backward at Qwen4 35B-A3B @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`"],
+    "schedule_deterministic": ["_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 1 tokens): ptxv can't check it: error: Error: sass 0x0820: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`", "_backward_kernel (backward at Qwen3.8 Flash Next 125B-A6B-text @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`", "_backward_kernel (backward at Qwen4 35B-A3B @ 1 tokens): ptxv can't check it: error: Error: sass 0x0770: FFMA2 operand R16.F32x2.HI_LO.NP not modeled `FADD2 R16, -R16.F32x2.HI_LO.NP, RZ.F32`", "_backward_kernel (backward at Qwen4 35B-A3B @ 129 tokens): ptxv can't check it: error: Error: sass 0x0440: FFMA2 operand R6.F32x2.HI_LO.NP not modeled `FADD2 R6, -R6.F32x2.HI_LO.NP, RZ.F32`"]
    }
   }
  }

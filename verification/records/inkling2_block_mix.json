@@ -3,345 +3,39 @@
  "backends": {
   "triton": {
    "fingerprint": "3094f021b200354b76631747da9601aa62152fee34e5f54291ccac852865af68",
-   "sources": [
-    "torchtitan_kernels/kernels/triton/column_sum_order.py",
-    "torchtitan_kernels/kernels/triton/inkling2_block_mix/__init__.py",
-    "torchtitan_kernels/kernels/triton/inkling2_block_mix/kernels.py",
-    "torchtitan_kernels/kernels/triton/rmsnorm_order.py",
-    "torchtitan_kernels/kernels/triton/row_sum_order.py"
-   ],
-   "toolchain": {
-    "torch": "2.17.0.dev20261215+cu132",
-    "triton": "3.9.0",
-    "gpu": "NVIDIA GB300",
-    "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"
-   },
+   "sources": ["torchtitan_kernels/kernels/triton/column_sum_order.py", "torchtitan_kernels/kernels/triton/inkling2_block_mix/__init__.py", "torchtitan_kernels/kernels/triton/inkling2_block_mix/kernels.py", "torchtitan_kernels/kernels/triton/rmsnorm_order.py", "torchtitan_kernels/kernels/triton/row_sum_order.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
    "checks": [
-    {
-     "case": "Inkling 2 2-small @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [1, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "clean"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 784,
-       "findings": [
-        "contract: SCOREBOARD: R142 read at sass:0x2650 `SHFL.BFLY PT, R3, R142, 0x1, 0x1f`, but its producer sass:0x25f0 `LDS R142, [R142+UR6]` is variable-latency and has no write scoreboard; also at 0x2670 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that holds at the...",
-        "contract: SCOREBOARD: R3 read at sass:0x2760 `STS [R148+UR6], R3`, but its producer sass:0x2700 `LDS R3, [R140+UR6]` is variable-latency and has no write scoreboard (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that holds at the gb300 profile)",
-        "contract: SCOREBOARD: R149 read at sass:0x27e0 `SHFL.BFLY PT, R2, R149, 0x1, 0x1f`, but its producer sass:0x27a0 `LDS R149, [R149+UR6]` is variable-latency and has no write scoreboard; also at 0x2800 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that holds at the..."
-       ],
-       "gb300_findings": []
-      }
-     ]
-    },
-    {
-     "case": "Inkling 2 2-small @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_grad_scores_kernel",
-       "grid": [1, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "clean"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 738,
-       "findings": [
-        "contract: SCOREBOARD: R27 read at sass:0x21c0 `SHFL.BFLY PT, R28, R27, 0x10, 0x1f`, but its producer sass:0x20b0 `LDS R27, [R74+UR4]` is variable-latency and has no write scoreboard; also at 0x2270 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that holds at the g...",
-        "contract: SCOREBOARD WAR: R15 overwritten at sass:0x17c0 `LDS.128 R12, [R28+UR4]` while sass:0x16c0 `STS.128 [R25+UR4], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...",
-        "contract: SCOREBOARD WAR: R16 overwritten at sass:0x1800 `IMAD.MOV.U32 R16, RZ, RZ, R34` while sass:0x1760 `STS.128 [R29], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1810 0x1860 0x1870 (cleared by GB300's queue r..."
-       ],
-       "gb300_findings": []
-      },
-      {
-       "name": "_grad_states_kernel",
-       "grid": [1, 5, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 40,
-       "findings": []
-      },
-      {
-       "name": "_query_grad_partial_kernel",
-       "grid": [36, 1, 9],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 2592,
-       "findings": []
-      },
-      {
-       "name": "column_sum_final_kernel",
-       "grid": [144, 9, 1],
-       "block": [32, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 2592,
-       "findings": []
-      },
-      {
-       "name": "_query_grad_final_kernel",
-       "grid": [5, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 40,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Inkling 2 2-small @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [129, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 46956,
-       "findings": [
-        "contract: SCOREBOARD: R19 read at sass:0x38d0 `SHFL.BFLY PT, R26, R19, 0x4, 0x1f`, but its producer sass:0x3890 `LDS R19, [R10+UR4]` is variable-latency and has no write scoreboard; also at 0x38f0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that holds at the gb...",
-        "contract: SCOREBOARD WAR: R24 overwritten at sass:0x39d0 `SHFL.BFLY PT, R24, R19, 0x4, 0x1f` while sass:0x3860 `STS [R9], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measu...",
-        "contract: SCOREBOARD WAR: R28 overwritten at sass:0x3a90 `SHFL.BFLY PT, R28, R19, 0x4, 0x1f` while sass:0x39a0 `STS [R9], R28` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measu..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R19 overwritten at sass:0x0c50 `SHFL.BFLY PT, R19, R20, 0x1, 0x1f` while sass:0x0ac0 `STSM.16.M88 [R12], R19` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on tha...",
-        "contract: SCOREBOARD WAR: R19 overwritten at sass:0x3890 `LDS R19, [R10+UR4]` while sass:0x37d0 `STSM.16.M88 [R12], R19` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB300 prob..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Inkling 2 2-small @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_grad_scores_kernel",
-       "grid": [129, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 40764,
-       "findings": [
-        "contract: SCOREBOARD: R25 read at sass:0x34d0 `SHFL.BFLY PT, R26, R25, 0x4, 0x1f`, but its producer sass:0x3210 `LDS R25, [R3+UR6]` is variable-latency and has no write scoreboard; also at 0x3580 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that holds at the gb3...",
-        "contract: SCOREBOARD: R27 read at sass:0x34e0 `SHFL.BFLY PT, R28, R27, 0x4, 0x1f`, but its producer sass:0x3270 `LDS R27, [R3+UR6]` is variable-latency and has no write scoreboard; also at 0x3590 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that holds at the gb3...",
-        "contract: SCOREBOARD: R29 read at sass:0x34f0 `SHFL.BFLY PT, R30, R29, 0x4, 0x1f`, but its producer sass:0x32d0 `LDS R29, [R3+UR6]` is variable-latency and has no write scoreboard; also at 0x35a0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that holds at the gb3..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R27 overwritten at sass:0x05a0 `LDG.E.128 R24, desc[UR10][R46.64+0x200]` while sass:0x48c0 `STSM.16.M88 [R4], R27` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies o...",
-        "contract: SCOREBOARD WAR: R25 overwritten at sass:0x3210 `LDS R25, [R3+UR6]` while sass:0x30b0 `STSM.16.M88 [R4], R25` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB300 probe ..."
-       ]
-      },
-      {
-       "name": "_grad_states_kernel",
-       "grid": [65, 5, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 2600,
-       "findings": []
-      },
-      {
-       "name": "_query_grad_partial_kernel",
-       "grid": [36, 1, 9],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "clean"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 23004,
-       "findings": [
-        "contract: SCOREBOARD WAR: R10 overwritten at sass:0x1ef0 `LDS.128 R8, [R6+UR4]` while sass:0x1e90 `STS.128 [R17], R8` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1f10 (cleared by GB300's queue rules only, E-HW-SB-QUEUE...",
-        "contract: SCOREBOARD WAR: R13 overwritten at sass:0x1f90 `LDS.128 R12, [R19+UR4]` while sass:0x1ed0 `STS.128 [R7+UR4], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured...",
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2030 `LDSM.16.M88 R7, [R4]` while the read by sass:0x1ed0 `STS.128 [R7+UR4], R12` (SB0) may be outstanding: no wait on SB0 on some path (stall=1 wr=SB1 rd=SB0 wait=[]) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a boun..."
-       ],
-       "gb300_findings": []
-      },
-      {
-       "name": "column_sum_final_kernel",
-       "grid": [576, 9, 1],
-       "block": [32, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 20736,
-       "findings": []
-      },
-      {
-       "name": "_query_grad_final_kernel",
-       "grid": [5, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 40,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Inkling 2 2-small @ 2049 tokens",
-     "pass": "forward",
-     "tokens": 2049,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [608, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 722780,
-       "findings": [
-        "contract: SCOREBOARD: R19 read at sass:0x38d0 `SHFL.BFLY PT, R26, R19, 0x4, 0x1f`, but its producer sass:0x3890 `LDS R19, [R10+UR4]` is variable-latency and has no write scoreboard; also at 0x38f0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that holds at the gb...",
-        "contract: SCOREBOARD WAR: R24 overwritten at sass:0x39d0 `SHFL.BFLY PT, R24, R19, 0x4, 0x1f` while sass:0x3860 `STS [R9], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measu...",
-        "contract: SCOREBOARD WAR: R28 overwritten at sass:0x3a90 `SHFL.BFLY PT, R28, R19, 0x4, 0x1f` while sass:0x39a0 `STS [R9], R28` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measu..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R19 overwritten at sass:0x0c50 `SHFL.BFLY PT, R19, R20, 0x1, 0x1f` while sass:0x0ac0 `STSM.16.M88 [R12], R19` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on tha...",
-        "contract: SCOREBOARD WAR: R19 overwritten at sass:0x3890 `LDS R19, [R10+UR4]` while sass:0x37d0 `STSM.16.M88 [R12], R19` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB300 prob..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Inkling 2 2-small @ 2049 tokens",
-     "pass": "backward",
-     "tokens": 2049,
-     "error": null,
-     "kernels": [
-      {
-       "name": "column_sum_final_kernel",
-       "grid": [576, 9, 1],
-       "block": [32, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "clean"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 108864,
-       "findings": [
-        "contract: SCOREBOARD WAR: R22 overwritten at sass:0x0700 `LDSM.16.M88.4 R20, [R57]` while sass:0x06b0 `STS.128 [R57], R20` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured ...",
-        "contract: SCOREBOARD WAR: R13 overwritten at sass:0x0950 `LDSM.16.M88.4 R12, [R57]` while sass:0x08f0 `STS.128 [R57], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured ...",
-        "contract: SCOREBOARD WAR: R25 overwritten at sass:0x0ab0 `LDSM.16.M88.4 R24, [R57]` while sass:0x0a60 `STS.128 [R57], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured ..."
-       ],
-       "gb300_findings": []
-      },
-      {
-       "name": "_query_grad_final_kernel",
-       "grid": [5, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 40,
-       "findings": []
-      }
-     ]
-    }
+    {"case": "Inkling 2 2-small @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [1, 1, 1], "block": [256, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 784, "findings": ["contract: SCOREBOARD: R142 read at sass:0x2650 `SHFL.BFLY PT, R3, R142, 0x1, 0x1f`, but its producer sass:0x25f0 `LDS R142, [R142+UR6]` is variable-latency and has no write scoreboard; also at 0x2670 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that holds at the...", "contract: SCOREBOARD: R3 read at sass:0x2760 `STS [R148+UR6], R3`, but its producer sass:0x2700 `LDS R3, [R140+UR6]` is variable-latency and has no write scoreboard (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that holds at the gb300 profile)", "contract: SCOREBOARD: R149 read at sass:0x27e0 `SHFL.BFLY PT, R2, R149, 0x1, 0x1f`, but its producer sass:0x27a0 `LDS R149, [R149+UR6]` is variable-latency and has no write scoreboard; also at 0x2800 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that holds at the..."], "gb300_findings": []}
+    ]},
+    {"case": "Inkling 2 2-small @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_grad_scores_kernel", "grid": [1, 1, 1], "block": [256, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 738, "findings": ["contract: SCOREBOARD: R27 read at sass:0x21c0 `SHFL.BFLY PT, R28, R27, 0x10, 0x1f`, but its producer sass:0x20b0 `LDS R27, [R74+UR4]` is variable-latency and has no write scoreboard; also at 0x2270 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that holds at the g...", "contract: SCOREBOARD WAR: R15 overwritten at sass:0x17c0 `LDS.128 R12, [R28+UR4]` while sass:0x16c0 `STS.128 [R25+UR4], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...", "contract: SCOREBOARD WAR: R16 overwritten at sass:0x1800 `IMAD.MOV.U32 R16, RZ, RZ, R34` while sass:0x1760 `STS.128 [R29], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1810 0x1860 0x1870 (cleared by GB300's queue r..."], "gb300_findings": []},
+     {"name": "_grad_states_kernel", "grid": [1, 5, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 40, "findings": []},
+     {"name": "_query_grad_partial_kernel", "grid": [36, 1, 9], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 2592, "findings": []},
+     {"name": "column_sum_final_kernel", "grid": [144, 9, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 2592, "findings": []},
+     {"name": "_query_grad_final_kernel", "grid": [5, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 40, "findings": []}
+    ]},
+    {"case": "Inkling 2 2-small @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [129, 1, 1], "block": [256, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 46956, "findings": ["contract: SCOREBOARD: R19 read at sass:0x38d0 `SHFL.BFLY PT, R26, R19, 0x4, 0x1f`, but its producer sass:0x3890 `LDS R19, [R10+UR4]` is variable-latency and has no write scoreboard; also at 0x38f0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that holds at the gb...", "contract: SCOREBOARD WAR: R24 overwritten at sass:0x39d0 `SHFL.BFLY PT, R24, R19, 0x4, 0x1f` while sass:0x3860 `STS [R9], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measu...", "contract: SCOREBOARD WAR: R28 overwritten at sass:0x3a90 `SHFL.BFLY PT, R28, R19, 0x4, 0x1f` while sass:0x39a0 `STS [R9], R28` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measu..."], "gb300_findings": ["contract: SCOREBOARD WAR: R19 overwritten at sass:0x0c50 `SHFL.BFLY PT, R19, R20, 0x1, 0x1f` while sass:0x0ac0 `STSM.16.M88 [R12], R19` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on tha...", "contract: SCOREBOARD WAR: R19 overwritten at sass:0x3890 `LDS R19, [R10+UR4]` while sass:0x37d0 `STSM.16.M88 [R12], R19` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB300 prob..."]}
+    ]},
+    {"case": "Inkling 2 2-small @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_grad_scores_kernel", "grid": [129, 1, 1], "block": [256, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 40764, "findings": ["contract: SCOREBOARD: R25 read at sass:0x34d0 `SHFL.BFLY PT, R26, R25, 0x4, 0x1f`, but its producer sass:0x3210 `LDS R25, [R3+UR6]` is variable-latency and has no write scoreboard; also at 0x3580 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that holds at the gb3...", "contract: SCOREBOARD: R27 read at sass:0x34e0 `SHFL.BFLY PT, R28, R27, 0x4, 0x1f`, but its producer sass:0x3270 `LDS R27, [R3+UR6]` is variable-latency and has no write scoreboard; also at 0x3590 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that holds at the gb3...", "contract: SCOREBOARD: R29 read at sass:0x34f0 `SHFL.BFLY PT, R30, R29, 0x4, 0x1f`, but its producer sass:0x32d0 `LDS R29, [R3+UR6]` is variable-latency and has no write scoreboard; also at 0x35a0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that holds at the gb3..."], "gb300_findings": ["contract: SCOREBOARD WAR: R27 overwritten at sass:0x05a0 `LDG.E.128 R24, desc[UR10][R46.64+0x200]` while sass:0x48c0 `STSM.16.M88 [R4], R27` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies o...", "contract: SCOREBOARD WAR: R25 overwritten at sass:0x3210 `LDS R25, [R3+UR6]` while sass:0x30b0 `STSM.16.M88 [R4], R25` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB300 probe ..."]},
+     {"name": "_grad_states_kernel", "grid": [65, 5, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 2600, "findings": []},
+     {"name": "_query_grad_partial_kernel", "grid": [36, 1, 9], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 23004, "findings": ["contract: SCOREBOARD WAR: R10 overwritten at sass:0x1ef0 `LDS.128 R8, [R6+UR4]` while sass:0x1e90 `STS.128 [R17], R8` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x1f10 (cleared by GB300's queue rules only, E-HW-SB-QUEUE...", "contract: SCOREBOARD WAR: R13 overwritten at sass:0x1f90 `LDS.128 R12, [R19+UR4]` while sass:0x1ed0 `STS.128 [R7+UR4], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured...", "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2030 `LDSM.16.M88 R7, [R4]` while the read by sass:0x1ed0 `STS.128 [R7+UR4], R12` (SB0) may be outstanding: no wait on SB0 on some path (stall=1 wr=SB1 rd=SB0 wait=[]) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a boun..."], "gb300_findings": []},
+     {"name": "column_sum_final_kernel", "grid": [576, 9, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 20736, "findings": []},
+     {"name": "_query_grad_final_kernel", "grid": [5, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 40, "findings": []}
+    ]},
+    {"case": "Inkling 2 2-small @ 2049 tokens", "pass": "forward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [608, 1, 1], "block": [256, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 722780, "findings": ["contract: SCOREBOARD: R19 read at sass:0x38d0 `SHFL.BFLY PT, R26, R19, 0x4, 0x1f`, but its producer sass:0x3890 `LDS R19, [R10+UR4]` is variable-latency and has no write scoreboard; also at 0x38f0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that holds at the gb...", "contract: SCOREBOARD WAR: R24 overwritten at sass:0x39d0 `SHFL.BFLY PT, R24, R19, 0x4, 0x1f` while sass:0x3860 `STS [R9], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measu...", "contract: SCOREBOARD WAR: R28 overwritten at sass:0x3a90 `SHFL.BFLY PT, R28, R19, 0x4, 0x1f` while sass:0x39a0 `STS [R9], R28` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measu..."], "gb300_findings": ["contract: SCOREBOARD WAR: R19 overwritten at sass:0x0c50 `SHFL.BFLY PT, R19, R20, 0x1, 0x1f` while sass:0x0ac0 `STSM.16.M88 [R12], R19` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on tha...", "contract: SCOREBOARD WAR: R19 overwritten at sass:0x3890 `LDS R19, [R10+UR4]` while sass:0x37d0 `STSM.16.M88 [R12], R19` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB300 prob..."]}
+    ]},
+    {"case": "Inkling 2 2-small @ 2049 tokens", "pass": "backward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "column_sum_final_kernel", "grid": [576, 9, 1], "block": [32, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 108864, "findings": ["contract: SCOREBOARD WAR: R22 overwritten at sass:0x0700 `LDSM.16.M88.4 R20, [R57]` while sass:0x06b0 `STS.128 [R57], R20` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured ...", "contract: SCOREBOARD WAR: R13 overwritten at sass:0x0950 `LDSM.16.M88.4 R12, [R57]` while sass:0x08f0 `STS.128 [R57], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured ...", "contract: SCOREBOARD WAR: R25 overwritten at sass:0x0ab0 `LDSM.16.M88.4 R24, [R57]` while sass:0x0a60 `STS.128 [R57], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured ..."], "gb300_findings": []},
+     {"name": "_query_grad_final_kernel", "grid": [5, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 40, "findings": []}
+    ]}
    ],
    "uncovered": [],
-   "safety": {
-    "memory_safe": true,
-    "race_free": true,
-    "terminates": true,
-    "initialized": true,
-    "schedule_deterministic": true
-   },
+   "safety": {"memory_safe": true, "race_free": true, "terminates": true, "initialized": true, "schedule_deterministic": true},
    "reasons": {}
   }
  }

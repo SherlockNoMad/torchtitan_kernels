@@ -3,454 +3,56 @@
  "backends": {
   "triton": {
    "fingerprint": "8574e5cce3676b9b7c60b45f505bc5ed0d7634c6f4e77557275b1bc48fbb2857",
-   "sources": [
-    "torchtitan_kernels/kernels/triton/column_sum_order.py",
-    "torchtitan_kernels/kernels/triton/grouped_offset_rmsnorm/__init__.py",
-    "torchtitan_kernels/kernels/triton/grouped_offset_rmsnorm/kernels.py",
-    "torchtitan_kernels/kernels/triton/rmsnorm_order.py"
-   ],
-   "toolchain": {
-    "torch": "2.17.0.dev20261215+cu132",
-    "triton": "3.9.0",
-    "gpu": "NVIDIA GB300",
-    "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"
-   },
+   "sources": ["torchtitan_kernels/kernels/triton/column_sum_order.py", "torchtitan_kernels/kernels/triton/grouped_offset_rmsnorm/__init__.py", "torchtitan_kernels/kernels/triton/grouped_offset_rmsnorm/kernels.py", "torchtitan_kernels/kernels/triton/rmsnorm_order.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
    "checks": [
-    {
-     "case": "Qwen3.8 Flash Next 125B-A6B hc_norm/norm_key/norm_query/norm_conv @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [2, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 18,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.8 Flash Next 125B-A6B hc_norm/norm_key/norm_query/norm_conv @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [4, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "clean"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 132,
-       "findings": [
-        "contract: SCOREBOARD WAR: R49 overwritten at sass:0x0e70 `IMAD.MOV.U32 R49, RZ, RZ, 0x45200000` while sass:0x0da0 `STS [R0+UR7], R49` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0ed0 (cleared by GB300's queue rules onl...",
-        "contract: SCOREBOARD WAR: R48 overwritten at sass:0x0ef0 `FFMA R48, R0, R47, RZ` while sass:0x0e30 `STS [UR5], R48` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": []
-      },
-      {
-       "name": "_weight_grad_partial_kernel",
-       "grid": [80, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 640,
-       "findings": []
-      },
-      {
-       "name": "column_sum_final_kernel",
-       "grid": [320, 1, 1],
-       "block": [32, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 640,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.8 Flash Next 125B-A6B hc_norm/norm_key/norm_query/norm_conv @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [258, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 2322,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.8 Flash Next 125B-A6B hc_norm/norm_key/norm_query/norm_conv @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [516, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "clean"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 17028,
-       "findings": [
-        "contract: SCOREBOARD WAR: R49 overwritten at sass:0x0e70 `IMAD.MOV.U32 R49, RZ, RZ, 0x45200000` while sass:0x0da0 `STS [R0+UR7], R49` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0ed0 (cleared by GB300's queue rules onl...",
-        "contract: SCOREBOARD WAR: R48 overwritten at sass:0x0ef0 `FFMA R48, R0, R47, RZ` while sass:0x0e30 `STS [UR5], R48` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": []
-      },
-      {
-       "name": "_weight_grad_partial_kernel",
-       "grid": [80, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "clean"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 5680,
-       "findings": [
-        "contract: SCOREBOARD WAR: R13 overwritten at sass:0x14a0 `LDS.128 R12, [R11+UR4]` while sass:0x13c0 `STS.128 [R17+UR4], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...",
-        "contract: SCOREBOARD WAR: R5 overwritten at sass:0x1510 `LDSM.16.M88 R5, [R10]` while the read by sass:0x1480 `STS.128 [R19], R4` (SB0) may be outstanding: no wait on SB0 on some path (stall=1 wr=SB1 rd=SB0 wait=[]) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound t..."
-       ],
-       "gb300_findings": []
-      },
-      {
-       "name": "column_sum_final_kernel",
-       "grid": [1280, 1, 1],
-       "block": [32, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 5120,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.8 Flash Next 125B-A6B hc_norm/norm_key/norm_query/norm_conv @ 2049 tokens",
-     "pass": "backward",
-     "tokens": 2049,
-     "error": null,
-     "kernels": [
-      {
-       "name": "column_sum_final_kernel",
-       "grid": [1280, 1, 1],
-       "block": [32, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "clean"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 26880,
-       "findings": [
-        "contract: SCOREBOARD WAR: R22 overwritten at sass:0x0700 `LDSM.16.M88.4 R20, [R57]` while sass:0x06b0 `STS.128 [R57], R20` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured ...",
-        "contract: SCOREBOARD WAR: R13 overwritten at sass:0x0950 `LDSM.16.M88.4 R12, [R57]` while sass:0x08f0 `STS.128 [R57], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured ...",
-        "contract: SCOREBOARD WAR: R25 overwritten at sass:0x0ab0 `LDSM.16.M88.4 R24, [R57]` while sass:0x0a60 `STS.128 [R57], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured ..."
-       ],
-       "gb300_findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.8 Flash Next 125B-A6B hc_norm/norm_key/norm_query/norm_conv @ 65537 tokens",
-     "pass": "backward",
-     "tokens": 65537,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_ZN2at6native29vectorized_elementwise_kernelILi8EZNS0_27converting_copy_kernel_cudaIfN3c108BFloat16EEEvRNS_18TensorIteratorBaseEEUlfE_St5arrayIPcLm2EELb0EEEviT0_T1_",
-       "grid": [10, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 80,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen4 35B-A3B hc_norm/norm_key/norm_query/norm_conv @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [2, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 18,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen4 35B-A3B hc_norm/norm_key/norm_query/norm_conv @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [4, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "clean"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 132,
-       "findings": [
-        "contract: SCOREBOARD WAR: R30 overwritten at sass:0x0c00 `LDC.64 R30, c[0x0][0x3a0]` while sass:0x0b80 `STS [R30+UR7], R41` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0c50 (cleared by GB300's queue rules only, E-HW-SB...",
-        "contract: SCOREBOARD WAR: R39 overwritten at sass:0x0fa0 `VIADD R39, R38, 0xffffffff` while sass:0x0c10 `STS [UR5], R39` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on..."
-       ],
-       "gb300_findings": []
-      },
-      {
-       "name": "_weight_grad_partial_kernel",
-       "grid": [64, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 512,
-       "findings": []
-      },
-      {
-       "name": "column_sum_final_kernel",
-       "grid": [256, 1, 1],
-       "block": [32, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 512,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen4 35B-A3B hc_norm/norm_key/norm_query/norm_conv @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [258, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 2322,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen4 35B-A3B hc_norm/norm_key/norm_query/norm_conv @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [516, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "clean"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 17028,
-       "findings": [
-        "contract: SCOREBOARD WAR: R30 overwritten at sass:0x0c00 `LDC.64 R30, c[0x0][0x3a0]` while sass:0x0b80 `STS [R30+UR7], R41` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0c50 (cleared by GB300's queue rules only, E-HW-SB...",
-        "contract: SCOREBOARD WAR: R39 overwritten at sass:0x0fa0 `VIADD R39, R38, 0xffffffff` while sass:0x0c10 `STS [UR5], R39` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on..."
-       ],
-       "gb300_findings": []
-      },
-      {
-       "name": "_weight_grad_partial_kernel",
-       "grid": [64, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "clean"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 4544,
-       "findings": [
-        "contract: SCOREBOARD WAR: R15 overwritten at sass:0x1460 `LDS.128 R12, [R11+UR4]` while sass:0x1380 `STS.128 [R17+UR4], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...",
-        "contract: SCOREBOARD WAR: R5 overwritten at sass:0x14d0 `LDSM.16.M88 R5, [R10]` while the read by sass:0x1440 `STS.128 [R19], R4` (SB0) may be outstanding: no wait on SB0 on some path (stall=1 wr=SB1 rd=SB0 wait=[]) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound t..."
-       ],
-       "gb300_findings": []
-      },
-      {
-       "name": "column_sum_final_kernel",
-       "grid": [1024, 1, 1],
-       "block": [32, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 4096,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen4 35B-A3B hc_norm/norm_key/norm_query/norm_conv @ 2049 tokens",
-     "pass": "backward",
-     "tokens": 2049,
-     "error": null,
-     "kernels": [
-      {
-       "name": "column_sum_final_kernel",
-       "grid": [1024, 1, 1],
-       "block": [32, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "clean"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 21504,
-       "findings": [
-        "contract: SCOREBOARD WAR: R23 overwritten at sass:0x0700 `LDSM.16.M88.4 R20, [R57]` while sass:0x06b0 `STS.128 [R57], R20` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured ...",
-        "contract: SCOREBOARD WAR: R14 overwritten at sass:0x0950 `LDSM.16.M88.4 R12, [R57]` while sass:0x08f0 `STS.128 [R57], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured ...",
-        "contract: SCOREBOARD WAR: R26 overwritten at sass:0x0ab0 `LDSM.16.M88.4 R24, [R57]` while sass:0x0a60 `STS.128 [R57], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured ..."
-       ],
-       "gb300_findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen4 35B-A3B hc_norm/norm_key/norm_query/norm_conv @ 65537 tokens",
-     "pass": "backward",
-     "tokens": 65537,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_ZN2at6native29vectorized_elementwise_kernelILi8EZNS0_27converting_copy_kernel_cudaIfN3c108BFloat16EEEvRNS_18TensorIteratorBaseEEUlfE_St5arrayIPcLm2EELb0EEEviT0_T1_",
-       "grid": [8, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 64,
-       "findings": []
-      }
-     ]
-    }
+    {"case": "Qwen3.8 Flash Next 125B-A6B hc_norm/norm_key/norm_query/norm_conv @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [2, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 18, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B hc_norm/norm_key/norm_query/norm_conv @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [4, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 132, "findings": ["contract: SCOREBOARD WAR: R49 overwritten at sass:0x0e70 `IMAD.MOV.U32 R49, RZ, RZ, 0x45200000` while sass:0x0da0 `STS [R0+UR7], R49` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0ed0 (cleared by GB300's queue rules onl...", "contract: SCOREBOARD WAR: R48 overwritten at sass:0x0ef0 `FFMA R48, R0, R47, RZ` while sass:0x0e30 `STS [UR5], R48` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": []},
+     {"name": "_weight_grad_partial_kernel", "grid": [80, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 640, "findings": []},
+     {"name": "column_sum_final_kernel", "grid": [320, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 640, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B hc_norm/norm_key/norm_query/norm_conv @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [258, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 2322, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B hc_norm/norm_key/norm_query/norm_conv @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [516, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 17028, "findings": ["contract: SCOREBOARD WAR: R49 overwritten at sass:0x0e70 `IMAD.MOV.U32 R49, RZ, RZ, 0x45200000` while sass:0x0da0 `STS [R0+UR7], R49` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0ed0 (cleared by GB300's queue rules onl...", "contract: SCOREBOARD WAR: R48 overwritten at sass:0x0ef0 `FFMA R48, R0, R47, RZ` while sass:0x0e30 `STS [UR5], R48` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": []},
+     {"name": "_weight_grad_partial_kernel", "grid": [80, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 5680, "findings": ["contract: SCOREBOARD WAR: R13 overwritten at sass:0x14a0 `LDS.128 R12, [R11+UR4]` while sass:0x13c0 `STS.128 [R17+UR4], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...", "contract: SCOREBOARD WAR: R5 overwritten at sass:0x1510 `LDSM.16.M88 R5, [R10]` while the read by sass:0x1480 `STS.128 [R19], R4` (SB0) may be outstanding: no wait on SB0 on some path (stall=1 wr=SB1 rd=SB0 wait=[]) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound t..."], "gb300_findings": []},
+     {"name": "column_sum_final_kernel", "grid": [1280, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 5120, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B hc_norm/norm_key/norm_query/norm_conv @ 2049 tokens", "pass": "backward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "column_sum_final_kernel", "grid": [1280, 1, 1], "block": [32, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 26880, "findings": ["contract: SCOREBOARD WAR: R22 overwritten at sass:0x0700 `LDSM.16.M88.4 R20, [R57]` while sass:0x06b0 `STS.128 [R57], R20` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured ...", "contract: SCOREBOARD WAR: R13 overwritten at sass:0x0950 `LDSM.16.M88.4 R12, [R57]` while sass:0x08f0 `STS.128 [R57], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured ...", "contract: SCOREBOARD WAR: R25 overwritten at sass:0x0ab0 `LDSM.16.M88.4 R24, [R57]` while sass:0x0a60 `STS.128 [R57], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured ..."], "gb300_findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B hc_norm/norm_key/norm_query/norm_conv @ 65537 tokens", "pass": "backward", "tokens": 65537, "error": null, "kernels": [
+     {"name": "_ZN2at6native29vectorized_elementwise_kernelILi8EZNS0_27converting_copy_kernel_cudaIfN3c108BFloat16EEEvRNS_18TensorIteratorBaseEEUlfE_St5arrayIPcLm2EELb0EEEviT0_T1_", "grid": [10, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 80, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B hc_norm/norm_key/norm_query/norm_conv @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [2, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 18, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B hc_norm/norm_key/norm_query/norm_conv @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [4, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 132, "findings": ["contract: SCOREBOARD WAR: R30 overwritten at sass:0x0c00 `LDC.64 R30, c[0x0][0x3a0]` while sass:0x0b80 `STS [R30+UR7], R41` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0c50 (cleared by GB300's queue rules only, E-HW-SB...", "contract: SCOREBOARD WAR: R39 overwritten at sass:0x0fa0 `VIADD R39, R38, 0xffffffff` while sass:0x0c10 `STS [UR5], R39` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on..."], "gb300_findings": []},
+     {"name": "_weight_grad_partial_kernel", "grid": [64, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 512, "findings": []},
+     {"name": "column_sum_final_kernel", "grid": [256, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 512, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B hc_norm/norm_key/norm_query/norm_conv @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [258, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 2322, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B hc_norm/norm_key/norm_query/norm_conv @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [516, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 17028, "findings": ["contract: SCOREBOARD WAR: R30 overwritten at sass:0x0c00 `LDC.64 R30, c[0x0][0x3a0]` while sass:0x0b80 `STS [R30+UR7], R41` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0c50 (cleared by GB300's queue rules only, E-HW-SB...", "contract: SCOREBOARD WAR: R39 overwritten at sass:0x0fa0 `VIADD R39, R38, 0xffffffff` while sass:0x0c10 `STS [UR5], R39` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on..."], "gb300_findings": []},
+     {"name": "_weight_grad_partial_kernel", "grid": [64, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 4544, "findings": ["contract: SCOREBOARD WAR: R15 overwritten at sass:0x1460 `LDS.128 R12, [R11+UR4]` while sass:0x1380 `STS.128 [R17+UR4], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...", "contract: SCOREBOARD WAR: R5 overwritten at sass:0x14d0 `LDSM.16.M88 R5, [R10]` while the read by sass:0x1440 `STS.128 [R19], R4` (SB0) may be outstanding: no wait on SB0 on some path (stall=1 wr=SB1 rd=SB0 wait=[]) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound t..."], "gb300_findings": []},
+     {"name": "column_sum_final_kernel", "grid": [1024, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 4096, "findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B hc_norm/norm_key/norm_query/norm_conv @ 2049 tokens", "pass": "backward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "column_sum_final_kernel", "grid": [1024, 1, 1], "block": [32, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 21504, "findings": ["contract: SCOREBOARD WAR: R23 overwritten at sass:0x0700 `LDSM.16.M88.4 R20, [R57]` while sass:0x06b0 `STS.128 [R57], R20` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured ...", "contract: SCOREBOARD WAR: R14 overwritten at sass:0x0950 `LDSM.16.M88.4 R12, [R57]` while sass:0x08f0 `STS.128 [R57], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured ...", "contract: SCOREBOARD WAR: R26 overwritten at sass:0x0ab0 `LDSM.16.M88.4 R24, [R57]` while sass:0x0a60 `STS.128 [R57], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured ..."], "gb300_findings": []}
+    ]},
+    {"case": "Qwen4 35B-A3B hc_norm/norm_key/norm_query/norm_conv @ 65537 tokens", "pass": "backward", "tokens": 65537, "error": null, "kernels": [
+     {"name": "_ZN2at6native29vectorized_elementwise_kernelILi8EZNS0_27converting_copy_kernel_cudaIfN3c108BFloat16EEEvRNS_18TensorIteratorBaseEEUlfE_St5arrayIPcLm2EELb0EEEviT0_T1_", "grid": [8, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 64, "findings": []}
+    ]}
    ],
    "uncovered": [],
-   "safety": {
-    "memory_safe": true,
-    "race_free": true,
-    "terminates": true,
-    "initialized": true,
-    "schedule_deterministic": true
-   },
+   "safety": {"memory_safe": true, "race_free": true, "terminates": true, "initialized": true, "schedule_deterministic": true},
    "reasons": {}
   }
  }

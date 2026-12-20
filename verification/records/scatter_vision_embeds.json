@@ -3,202 +3,36 @@
  "backends": {
   "triton": {
    "fingerprint": "806dc636e740b15176b00627d6f06b536f96fe1182ef7397b215fd34fb4ca3b6",
-   "sources": [
-    "torchtitan_kernels/kernels/triton/scatter_vision_embeds/__init__.py",
-    "torchtitan_kernels/kernels/triton/scatter_vision_embeds/kernels.py"
-   ],
-   "toolchain": {
-    "torch": "2.17.0.dev20261215+cu132",
-    "triton": "3.9.0",
-    "gpu": "NVIDIA GB300",
-    "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"
-   },
+   "sources": ["torchtitan_kernels/kernels/triton/scatter_vision_embeds/__init__.py", "torchtitan_kernels/kernels/triton/scatter_vision_embeds/kernels.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
    "checks": [
-    {
-     "case": "Qwen3.6 27B @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [1, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 8,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.6 27B @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [1, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 8,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.6 27B @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [33, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 264,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.6 27B @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [33, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 264,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.6 35B-A3B @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [1, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 8,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.6 35B-A3B @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [1, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 8,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.6 35B-A3B @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [33, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 264,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.6 35B-A3B @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [33, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 264,
-       "findings": []
-      }
-     ]
-    }
+    {"case": "Qwen3.6 27B @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [1, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 8, "findings": []}
+    ]},
+    {"case": "Qwen3.6 27B @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [1, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 8, "findings": []}
+    ]},
+    {"case": "Qwen3.6 27B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [33, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 264, "findings": []}
+    ]},
+    {"case": "Qwen3.6 27B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [33, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 264, "findings": []}
+    ]},
+    {"case": "Qwen3.6 35B-A3B @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [1, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 8, "findings": []}
+    ]},
+    {"case": "Qwen3.6 35B-A3B @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [1, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 8, "findings": []}
+    ]},
+    {"case": "Qwen3.6 35B-A3B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [33, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 264, "findings": []}
+    ]},
+    {"case": "Qwen3.6 35B-A3B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [33, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 264, "findings": []}
+    ]}
    ],
    "uncovered": [],
-   "safety": {
-    "memory_safe": true,
-    "race_free": true,
-    "terminates": true,
-    "initialized": true,
-    "schedule_deterministic": true
-   },
+   "safety": {"memory_safe": true, "race_free": true, "terminates": true, "initialized": true, "schedule_deterministic": true},
    "reasons": {}
   }
  }

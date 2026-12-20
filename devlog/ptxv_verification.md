@@ -35,6 +35,11 @@ bugs and on every merged Triton kernel, and which properties we could adopt.
   doesn't yet track bf16 outputs that combine several inputs. It also refuses
   kernels whose control flow depends on the data, and `exp`, `sigmoid` and
   division all branch on their input. No merged op got a proof (section 6).
+- **Declared per backend** (section 7). Each kernel backend now declares the
+  five claims, backed by a ptxv record that a cheap test keeps current. 28 of
+  the 49 triton backends earn all five. The other 21 earn none because ptxv
+  couldn't check one of their kernels (17 of them hit the `.NP` gap), not
+  because it found a bug.
 - **Proposal** (section 7): adopt five execution properties now, measured per
   kernel at a model shape and reported, not gated. Make it a gate once the
   scoreboard findings are triaged. Track equivalence and NaN/Inf as opt-in.
@@ -471,6 +476,29 @@ ptxv authors.
 **Not available:** memory safety for every input or every shape, and any
 property at a shape we didn't capture.
 
+### What the records say
+
+Triton backends (49), recorded on main at 76e3f3e:
+- **28 earn all five claims.**
+- **21 earn none**, each because ptxv couldn't verify a kernel, never because
+  it found a fault, race, deadlock or nondeterminism in ours:
+
+| Blocker | Backends |
+|---|---|
+| `.NP` lift gap only | 14 |
+| `.NP`, plus another blocker (simulation ≠ GPU, a GB300 S-INIT finding, a kernel over the thread cap) | 3 |
+| simulation ≠ GPU (`I2F.U16` latency) | 1 |
+| `bad f32 operand` lift gap | 1 |
+| a fault in PyTorch's `reduce_kernel`, plus a kernel over the thread cap | 1 |
+| a check timeout and an inconclusive check, plus a kernel over the thread cap | 1 |
+
+No backend earns some claims but not others: every blocker so far is a check
+that couldn't be completed, and those make all five false.
+
+Recording a backend took from minutes to a few hours, with 4 to 6 ptxv
+checks running at a time on the CPU. The GPU is needed only for the captures,
+which take a few minutes.
+
 ## 8. To raise with the ptxv authors
 
 - The scoreboard findings in section 5, with the kernels' SASS and the GB300
@@ -484,6 +512,10 @@ property at a shape we didn't capture.
   In one row sum, it reads as a sign on lane 0 only, which ptxas uses to make
   -0, the exact additive identity, in an unused lane. The `FMUL2` form, with no
   `-`, isn't explained by that.
+- `I2F.U16` treated as variable-latency: ptxv reports a scoreboard violation
+  where ptxas gave it no write scoreboard (ple_conv's backward). In
+  `_tail_kernel` the simulation then differs from the GPU, whose output is
+  bitwise equal to native, so ple_conv's claims are false.
 - The ATen `reduce_kernel` fault at a 16-thread launch: a real undefined read,
   or a lane CUB discards?
 - `--residency auto` missing a spin-wait on an atomic.

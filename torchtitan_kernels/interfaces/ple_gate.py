@@ -44,6 +44,7 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.interfaces.safety import Safety
 from torchtitan_kernels.kernels.triton.ple_gate import (
     covers as _triton_covers,
     ple_gate as _triton_ple_gate,
@@ -79,6 +80,29 @@ _NUMERICS: dict[str, Numerics] = {
 def get_numerics(backend: str) -> Numerics:
     """The numerics ``backend`` declares; its tests check each claim."""
     return _NUMERICS[backend]
+
+
+# What ptxv checked about each kernel backend's launches; tests/test_safety.py
+# keeps it equal to the op's record, verification/records/ple_gate.json.
+_SAFETY: dict[str, Safety] = {
+    # False claims: see the record's reasons. First: _forward_kernel (forward at Qwen3.8
+    # Flash Next 125B-A6B-text @ 1 tokens): ptxv can't check it: error: Error: sass
+    # 0x6440: FFMA2 operand R18.F32x2.HI_LO.NP not modeled `FADD2 R12, R12.F32x2.HI_LO,
+    # -R18.F32x2.HI_LO.NP`
+    Backend.TRITON.value: Safety(
+        memory_safe=False,
+        race_free=False,
+        terminates=False,
+        initialized=False,
+        schedule_deterministic=False,
+    ),
+}
+
+
+def get_safety(backend: str) -> Safety | None:
+    """What ``backend``'s kernels guarantee about how they execute, as ptxv
+    checked them; None for native, which is PyTorch's own code."""
+    return _SAFETY.get(backend)
 
 
 def _grouped_offset_rms_norm(

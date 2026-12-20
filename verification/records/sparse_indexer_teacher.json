@@ -3,225 +3,39 @@
  "backends": {
   "triton": {
    "fingerprint": "d688baadafff87895c9786f3c3a6e117105f66794ae659b4b5d06233b7519005",
-   "sources": [
-    "torchtitan_kernels/kernels/triton/column_sum_order.py",
-    "torchtitan_kernels/kernels/triton/sparse_indexer_teacher/__init__.py",
-    "torchtitan_kernels/kernels/triton/sparse_indexer_teacher/kernels.py"
-   ],
-   "toolchain": {
-    "torch": "2.17.0.dev20261215+cu132",
-    "triton": "3.9.0",
-    "gpu": "NVIDIA GB300",
-    "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"
-   },
+   "sources": ["torchtitan_kernels/kernels/triton/column_sum_order.py", "torchtitan_kernels/kernels/triton/sparse_indexer_teacher/__init__.py", "torchtitan_kernels/kernels/triton/sparse_indexer_teacher/kernels.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
    "checks": [
-    {
-     "case": "DeepSeek-V4 deepseek_v4_flash @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_teacher_kernel",
-       "grid": [1, 4, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 184,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "DeepSeek-V4 deepseek_v4_flash @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_teacher_kernel",
-       "grid": [128, 4, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 23552,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "DeepSeek-V4 deepseek_v4_flash @ 2049 tokens",
-     "pass": "forward",
-     "tokens": 2049,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_teacher_kernel",
-       "grid": [128, 4, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 23552,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "DeepSeek-V4 deepseek_v4_pro @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_teacher_kernel",
-       "grid": [1, 8, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 560,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "DeepSeek-V4 deepseek_v4_pro @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_teacher_kernel",
-       "grid": [128, 8, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 71680,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "DeepSeek-V4 deepseek_v4_pro @ 2049 tokens",
-     "pass": "forward",
-     "tokens": 2049,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_teacher_kernel",
-       "grid": [128, 8, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 71680,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Kimi K3.1 Kimi-K3.1-Pro @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_teacher_kernel",
-       "grid": [1, 16, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 928,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Kimi K3.1 Kimi-K3.1-Pro @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_teacher_kernel",
-       "grid": [128, 16, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 118784,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Kimi K3.1 Kimi-K3.1-Pro @ 2049 tokens",
-     "pass": "forward",
-     "tokens": 2049,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_teacher_kernel",
-       "grid": [128, 16, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 118784,
-       "findings": []
-      }
-     ]
-    }
+    {"case": "DeepSeek-V4 deepseek_v4_flash @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_teacher_kernel", "grid": [1, 4, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 184, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_flash @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_teacher_kernel", "grid": [128, 4, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 23552, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_flash @ 2049 tokens", "pass": "forward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "_teacher_kernel", "grid": [128, 4, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 23552, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_pro @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_teacher_kernel", "grid": [1, 8, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 560, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_pro @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_teacher_kernel", "grid": [128, 8, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 71680, "findings": []}
+    ]},
+    {"case": "DeepSeek-V4 deepseek_v4_pro @ 2049 tokens", "pass": "forward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "_teacher_kernel", "grid": [128, 8, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 71680, "findings": []}
+    ]},
+    {"case": "Kimi K3.1 Kimi-K3.1-Pro @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_teacher_kernel", "grid": [1, 16, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 928, "findings": []}
+    ]},
+    {"case": "Kimi K3.1 Kimi-K3.1-Pro @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_teacher_kernel", "grid": [128, 16, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 118784, "findings": []}
+    ]},
+    {"case": "Kimi K3.1 Kimi-K3.1-Pro @ 2049 tokens", "pass": "forward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "_teacher_kernel", "grid": [128, 16, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 118784, "findings": []}
+    ]}
    ],
    "uncovered": [],
-   "safety": {
-    "memory_safe": true,
-    "race_free": true,
-    "terminates": true,
-    "initialized": true,
-    "schedule_deterministic": true
-   },
+   "safety": {"memory_safe": true, "race_free": true, "terminates": true, "initialized": true, "schedule_deterministic": true},
    "reasons": {}
   }
  }

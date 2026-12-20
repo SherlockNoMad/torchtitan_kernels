@@ -3,291 +3,48 @@
  "backends": {
   "triton": {
    "fingerprint": "3a12a1a26595dd35a534d4a51006e3a86b8183d7f7166861bfb11682fec7a412",
-   "sources": [
-    "torchtitan_kernels/kernels/triton/muse_spark_attention_output/__init__.py",
-    "torchtitan_kernels/kernels/triton/muse_spark_attention_output/kernels.py",
-    "torchtitan_kernels/kernels/triton/rmsnorm_order.py"
-   ],
-   "toolchain": {
-    "torch": "2.17.0.dev20261215+cu132",
-    "triton": "3.9.0",
-    "gpu": "NVIDIA GB300",
-    "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"
-   },
+   "sources": ["torchtitan_kernels/kernels/triton/muse_spark_attention_output/__init__.py", "torchtitan_kernels/kernels/triton/muse_spark_attention_output/kernels.py", "torchtitan_kernels/kernels/triton/rmsnorm_order.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
    "checks": [
-    {
-     "case": "Muse Spark 816B-A42B @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [8, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 88,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Muse Spark 816B-A42B @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [16, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 96,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Muse Spark 816B-A42B @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [1032, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 11352,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Muse Spark 816B-A42B @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [2064, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 12384,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Muse Spark 816B-A42B (TP4) @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [2, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 22,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Muse Spark 816B-A42B (TP4) @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [4, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 24,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Muse Spark 816B-A42B (TP4) @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [258, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 2838,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Muse Spark 816B-A42B (TP4) @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [516, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 3096,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Muse Spark 816B-A42B (TP8) @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [1, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 11,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Muse Spark 816B-A42B (TP8) @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [2, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 12,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Muse Spark 816B-A42B (TP8) @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [129, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 1419,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Muse Spark 816B-A42B (TP8) @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [258, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 1548,
-       "findings": []
-      }
-     ]
-    }
+    {"case": "Muse Spark 816B-A42B @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [8, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 88, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [16, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 96, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [1032, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 11352, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [2064, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 12384, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B (TP4) @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [2, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 22, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B (TP4) @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [4, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 24, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B (TP4) @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [258, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 2838, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B (TP4) @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [516, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 3096, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B (TP8) @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [1, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 11, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B (TP8) @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [2, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 12, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B (TP8) @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [129, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1419, "findings": []}
+    ]},
+    {"case": "Muse Spark 816B-A42B (TP8) @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [258, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1548, "findings": []}
+    ]}
    ],
    "uncovered": [],
-   "safety": {
-    "memory_safe": true,
-    "race_free": true,
-    "terminates": true,
-    "initialized": true,
-    "schedule_deterministic": true
-   },
+   "safety": {"memory_safe": true, "race_free": true, "terminates": true, "initialized": true, "schedule_deterministic": true},
    "reasons": {}
   }
  }

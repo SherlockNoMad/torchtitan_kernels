@@ -3,1087 +3,132 @@
  "backends": {
   "triton": {
    "fingerprint": "9a2d7001858854e776135258b492692f409183d27078b9bc3102ad45a5c8d4b8",
-   "sources": [
-    "torchtitan_kernels/kernels/triton/column_sum_order.py",
-    "torchtitan_kernels/kernels/triton/flux_gated_residual/__init__.py",
-    "torchtitan_kernels/kernels/triton/flux_gated_residual/kernels.py"
-   ],
-   "toolchain": {
-    "torch": "2.17.0.dev20261215+cu132",
-    "triton": "3.9.0",
-    "gpu": "NVIDIA GB300",
-    "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"
-   },
+   "sources": ["torchtitan_kernels/kernels/triton/column_sum_order.py", "torchtitan_kernels/kernels/triton/flux_gated_residual/__init__.py", "torchtitan_kernels/kernels/triton/flux_gated_residual/kernels.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
    "checks": [
-    {
-     "case": "Flux flux-dev double block image @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [192, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 11712,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-dev double block image @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [48, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 11424,
-       "findings": [
-        "contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R14 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R17 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-dev double block image @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [192, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 11712,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-dev double block image @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [48, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 11424,
-       "findings": [
-        "contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R14 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R17 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-dev double block text @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [384, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 23424,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-dev double block text @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [48, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 11424,
-       "findings": [
-        "contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R13 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R16 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-dev double block text @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [384, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 23424,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-dev double block text @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [48, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 11424,
-       "findings": [
-        "contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R13 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R16 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-dev double block text @ 2049 tokens",
-     "pass": "forward",
-     "tokens": 2049,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [1536, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 93696,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-dev double block text @ 2049 tokens",
-     "pass": "backward",
-     "tokens": 2049,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [192, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 45696,
-       "findings": [
-        "contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R13 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R16 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-dev single block @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [576, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 35136,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-dev single block @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [48, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 11424,
-       "findings": [
-        "contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R12 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R17 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-dev single block @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [576, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 35136,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-dev single block @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [48, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 11424,
-       "findings": [
-        "contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R12 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R17 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-dev single block @ 2049 tokens",
-     "pass": "forward",
-     "tokens": 2049,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [1152, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 70272,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-dev single block @ 2049 tokens",
-     "pass": "backward",
-     "tokens": 2049,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [96, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 22848,
-       "findings": [
-        "contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R14 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R17 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-schnell single block @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [384, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 23424,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-schnell single block @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [48, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 11424,
-       "findings": [
-        "contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R12 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R18 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-schnell single block @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [384, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 23424,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-schnell single block @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [48, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 11424,
-       "findings": [
-        "contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R15 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R19 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-schnell single block @ 2049 tokens",
-     "pass": "forward",
-     "tokens": 2049,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [1536, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 93696,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-schnell single block @ 2049 tokens",
-     "pass": "backward",
-     "tokens": 2049,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [192, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 45696,
-       "findings": [
-        "contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R14 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R16 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-debug double block image @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [96, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 5856,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-debug double block image @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [24, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 5712,
-       "findings": [
-        "contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R15 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R16 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-debug double block image @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [96, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 5856,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-debug double block image @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [24, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 5712,
-       "findings": [
-        "contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R15 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R19 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-debug single block @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [192, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 11712,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-debug single block @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [24, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 5712,
-       "findings": [
-        "contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R12 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R16 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-debug single block @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [192, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 11712,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-debug single block @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [24, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 5712,
-       "findings": [
-        "contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R12 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R17 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-debug single block @ 2049 tokens",
-     "pass": "forward",
-     "tokens": 2049,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [768, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 46848,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-debug single block @ 2049 tokens",
-     "pass": "backward",
-     "tokens": 2049,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [96, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 22848,
-       "findings": [
-        "contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R13 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R16 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-debug CP2 double block image @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [48, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 2928,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-debug CP2 double block image @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [24, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 5712,
-       "findings": [
-        "contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R12 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R18 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-debug CP2 double block image @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [48, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 2928,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-debug CP2 double block image @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [24, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 5712,
-       "findings": [
-        "contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R12 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R18 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-debug CP2 single block @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [96, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 5856,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-debug CP2 single block @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [24, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 5712,
-       "findings": [
-        "contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R12 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R19 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-debug CP2 single block @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [96, 1, 1],
-       "block": [256, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 5856,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Flux flux-debug CP2 single block @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [24, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 5712,
-       "findings": [
-        "contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...",
-        "contract: SCOREBOARD WAR: R12 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...",
-        "contract: SCOREBOARD WAR: R19 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."
-       ]
-      }
-     ]
-    }
+    {"case": "Flux flux-dev double block image @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [192, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 11712, "findings": []}
+    ]},
+    {"case": "Flux flux-dev double block image @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [48, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 11424, "findings": ["contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R14 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R17 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]},
+    {"case": "Flux flux-dev double block image @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [192, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 11712, "findings": []}
+    ]},
+    {"case": "Flux flux-dev double block image @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [48, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 11424, "findings": ["contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R14 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R17 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]},
+    {"case": "Flux flux-dev double block text @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [384, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 23424, "findings": []}
+    ]},
+    {"case": "Flux flux-dev double block text @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [48, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 11424, "findings": ["contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R13 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R16 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]},
+    {"case": "Flux flux-dev double block text @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [384, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 23424, "findings": []}
+    ]},
+    {"case": "Flux flux-dev double block text @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [48, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 11424, "findings": ["contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R13 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R16 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]},
+    {"case": "Flux flux-dev double block text @ 2049 tokens", "pass": "forward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [1536, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 93696, "findings": []}
+    ]},
+    {"case": "Flux flux-dev double block text @ 2049 tokens", "pass": "backward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [192, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 45696, "findings": ["contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R13 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R16 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]},
+    {"case": "Flux flux-dev single block @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [576, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 35136, "findings": []}
+    ]},
+    {"case": "Flux flux-dev single block @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [48, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 11424, "findings": ["contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R12 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R17 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]},
+    {"case": "Flux flux-dev single block @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [576, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 35136, "findings": []}
+    ]},
+    {"case": "Flux flux-dev single block @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [48, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 11424, "findings": ["contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R12 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R17 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]},
+    {"case": "Flux flux-dev single block @ 2049 tokens", "pass": "forward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [1152, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 70272, "findings": []}
+    ]},
+    {"case": "Flux flux-dev single block @ 2049 tokens", "pass": "backward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [96, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 22848, "findings": ["contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R14 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R17 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]},
+    {"case": "Flux flux-schnell single block @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [384, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 23424, "findings": []}
+    ]},
+    {"case": "Flux flux-schnell single block @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [48, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 11424, "findings": ["contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R12 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R18 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]},
+    {"case": "Flux flux-schnell single block @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [384, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 23424, "findings": []}
+    ]},
+    {"case": "Flux flux-schnell single block @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [48, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 11424, "findings": ["contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R15 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R19 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]},
+    {"case": "Flux flux-schnell single block @ 2049 tokens", "pass": "forward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [1536, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 93696, "findings": []}
+    ]},
+    {"case": "Flux flux-schnell single block @ 2049 tokens", "pass": "backward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [192, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 45696, "findings": ["contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R14 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R16 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]},
+    {"case": "Flux flux-debug double block image @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [96, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 5856, "findings": []}
+    ]},
+    {"case": "Flux flux-debug double block image @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [24, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 5712, "findings": ["contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R15 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R16 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]},
+    {"case": "Flux flux-debug double block image @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [96, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 5856, "findings": []}
+    ]},
+    {"case": "Flux flux-debug double block image @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [24, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 5712, "findings": ["contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R15 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R19 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]},
+    {"case": "Flux flux-debug single block @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [192, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 11712, "findings": []}
+    ]},
+    {"case": "Flux flux-debug single block @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [24, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 5712, "findings": ["contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R12 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R16 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]},
+    {"case": "Flux flux-debug single block @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [192, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 11712, "findings": []}
+    ]},
+    {"case": "Flux flux-debug single block @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [24, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 5712, "findings": ["contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R12 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R17 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]},
+    {"case": "Flux flux-debug single block @ 2049 tokens", "pass": "forward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [768, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 46848, "findings": []}
+    ]},
+    {"case": "Flux flux-debug single block @ 2049 tokens", "pass": "backward", "tokens": 2049, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [96, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 22848, "findings": ["contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R13 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R16 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]},
+    {"case": "Flux flux-debug CP2 double block image @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [48, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 2928, "findings": []}
+    ]},
+    {"case": "Flux flux-debug CP2 double block image @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [24, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 5712, "findings": ["contract: SCOREBOARD: R44 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R12 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R18 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]},
+    {"case": "Flux flux-debug CP2 double block image @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [48, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 2928, "findings": []}
+    ]},
+    {"case": "Flux flux-debug CP2 double block image @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [24, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 5712, "findings": ["contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R12 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R18 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]},
+    {"case": "Flux flux-debug CP2 single block @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [96, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 5856, "findings": []}
+    ]},
+    {"case": "Flux flux-debug CP2 single block @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [24, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 5712, "findings": ["contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R12 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R19 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]},
+    {"case": "Flux flux-debug CP2 single block @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [96, 1, 1], "block": [256, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 5856, "findings": []}
+    ]},
+    {"case": "Flux flux-debug CP2 single block @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [24, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 5712, "findings": ["contract: SCOREBOARD: R45 read at sass:0x3150 `FADD2 R12, R12.F32x2.HI_LO, R44.F32x2.HI_LO`, but its producer sass:0x30a0 `LDS.128 R44, [R4+UR4]` is variable-latency and has no write scoreboard; also at 0x3160 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bound that ho...", "contract: SCOREBOARD WAR: R12 overwritten at sass:0x2630 `LDS.128 R12, [R4+UR4]` while sass:0x2540 `STS.128 [R24], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on ...", "contract: SCOREBOARD WAR: R19 overwritten at sass:0x26f0 `LDS.128 R16, [R7]` while sass:0x2610 `STS.128 [R24], R16` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB30..."], "gb300_findings": ["contract: SCOREBOARD WAR: R7 overwritten at sass:0x2e40 `SHFL.BFLY PT, R7, R27, 0x1, 0x1f` while sass:0x2e10 `LDS.128 R36, [R7]` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on that no GB..."]}
+    ]}
    ],
    "uncovered": [],
-   "safety": {
-    "memory_safe": true,
-    "race_free": true,
-    "terminates": true,
-    "initialized": true,
-    "schedule_deterministic": true
-   },
+   "safety": {"memory_safe": true, "race_free": true, "terminates": true, "initialized": true, "schedule_deterministic": true},
    "reasons": {}
   }
  }

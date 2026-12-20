@@ -3,506 +3,72 @@
  "backends": {
   "triton": {
    "fingerprint": "90b0aa49b782f99c653bfc994370f9eee80c30d520289329b5a720fae05247dd",
-   "sources": [
-    "torchtitan_kernels/kernels/triton/rmsnorm_order.py",
-    "torchtitan_kernels/kernels/triton/row_sum_order.py",
-    "torchtitan_kernels/kernels/triton/shared_expert_gate/__init__.py",
-    "torchtitan_kernels/kernels/triton/shared_expert_gate/kernels.py"
-   ],
-   "toolchain": {
-    "torch": "2.17.0.dev20261215+cu132",
-    "triton": "3.9.0",
-    "gpu": "NVIDIA GB300",
-    "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"
-   },
+   "sources": ["torchtitan_kernels/kernels/triton/rmsnorm_order.py", "torchtitan_kernels/kernels/triton/row_sum_order.py", "torchtitan_kernels/kernels/triton/shared_expert_gate/__init__.py", "torchtitan_kernels/kernels/triton/shared_expert_gate/kernels.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
    "checks": [
-    {
-     "case": "Qwen3.5 35B-A3B @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [8, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 160,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.5 35B-A3B @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [1, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 59,
-       "findings": [
-        "contract: SCOREBOARD WAR: R11 overwritten at sass:0x0bc0 `SHFL.BFLY PT, R11, R8, 0x1, 0x1f` while sass:0x0b50 `STS [R16], R11` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measu...",
-        "contract: SCOREBOARD WAR: R12 overwritten at sass:0x0cb0 `FADD R12, R10, R7` while sass:0x0980 `STG.E.128 desc[UR6][R20.64+0x800], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on tha..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R12 overwritten at sass:0x0cb0 `FADD R12, R10, R7` while sass:0x0980 `STG.E.128 desc[UR6][R20.64+0x800], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on tha..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.5 35B-A3B @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [72, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 1440,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.5 35B-A3B @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [129, 1, 1],
-       "block": [32, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 516,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.5 122B-A10B @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [12, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 240,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.5 122B-A10B @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [1, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "clean"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 59,
-       "findings": [
-        "contract: SCOREBOARD WAR: R11 overwritten at sass:0x0db0 `SHFL.BFLY PT, R11, R8, 0x1, 0x1f` while sass:0x0d40 `STS [R12], R11` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measu...",
-        "contract: SCOREBOARD WAR: R4 overwritten at sass:0x0e10 `SHFL.BFLY PT, R4, R3, 0x10, 0x1f` while sass:0x0d80 `STS [R4+UR4], R7` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0e40 (cleared by GB300's queue rules only, E-H...",
-        "contract: SCOREBOARD WAR: R11 overwritten at sass:0x0eb0 `FADD R11, R10, R7` while sass:0x0de0 `STS [R6], R11` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0ec0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measu..."
-       ],
-       "gb300_findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.5 122B-A10B @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [108, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 2160,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.5 122B-A10B @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [129, 1, 1],
-       "block": [32, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 516,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.5 397B-A17B @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [16, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 128,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.5 397B-A17B @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [1, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 59,
-       "findings": [
-        "contract: SCOREBOARD WAR: R5 overwritten at sass:0x1190 `SHFL.BFLY PT, R5, R4, 0x10, 0x1f` while sass:0x1100 `STS [R6+UR4], R5` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x11a0 (cleared by GB300's queue rules only, E-H...",
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x1220 `FADD R7, R12, R5` while sass:0x1160 `STS [R7], R10` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bo...",
-        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x0fd0 `SHF.R.U32.HI R8, RZ, 0x3, R6` while sass:0x0e80 `STG.E.128 desc[UR6][R8.64+0x1000], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0ff0 (cleared only by queue ..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x0fd0 `SHF.R.U32.HI R8, RZ, 0x3, R6` while sass:0x0e80 `STG.E.128 desc[UR6][R8.64+0x1000], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0ff0 (cleared only by queue ...",
-        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x0fd0 `SHF.R.U32.HI R8, RZ, 0x3, R6` while sass:0x0ee0 `STG.E.128 desc[UR6][R8.64+0x1800], R20` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0ff0 (cleared only by queue ..."
-       ]
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.5 397B-A17B @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [144, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 2880,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.5 397B-A17B @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [129, 1, 1],
-       "block": [32, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 516,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.8 2.4T-A95B @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [32, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 256,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.8 2.4T-A95B @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [1, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "clean"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 59,
-       "findings": [
-        "contract: SCOREBOARD WAR: R5 overwritten at sass:0x1850 `SHFL.BFLY PT, R5, R2, 0x10, 0x1f` while sass:0x17c0 `STS [R5+UR4], R14` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: mea...",
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x18e0 `FADD R7, R10, R5` while sass:0x1820 `STS [R4], R7` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x18f0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured..."
-       ],
-       "gb300_findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.8 2.4T-A95B @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [288, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 5760,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.8 2.4T-A95B @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [129, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 3999,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.8 Flash Next 125B-A6B @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [10, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 200,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.8 Flash Next 125B-A6B @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [1, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "clean"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 59,
-       "findings": [
-        "contract: SCOREBOARD WAR: R11 overwritten at sass:0x0e00 `SHFL.BFLY PT, R11, R8, 0x1, 0x1f` while sass:0x0d90 `STS [R12], R11` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measu...",
-        "contract: SCOREBOARD WAR: R4 overwritten at sass:0x0e60 `SHFL.BFLY PT, R4, R3, 0x10, 0x1f` while sass:0x0dd0 `STS [R4+UR4], R7` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0e90 (cleared by GB300's queue rules only, E-H...",
-        "contract: SCOREBOARD WAR: R11 overwritten at sass:0x0f00 `FADD R11, R10, R7` while sass:0x0e30 `STS [R6], R11` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0f10 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measu..."
-       ],
-       "gb300_findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.8 Flash Next 125B-A6B @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_forward_kernel",
-       "grid": [90, 1, 1],
-       "block": [64, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 1800,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "Qwen3.8 Flash Next 125B-A6B @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_backward_kernel",
-       "grid": [129, 1, 1],
-       "block": [32, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 516,
-       "findings": []
-      }
-     ]
-    }
+    {"case": "Qwen3.5 35B-A3B @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [8, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 160, "findings": []}
+    ]},
+    {"case": "Qwen3.5 35B-A3B @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [1, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 59, "findings": ["contract: SCOREBOARD WAR: R11 overwritten at sass:0x0bc0 `SHFL.BFLY PT, R11, R8, 0x1, 0x1f` while sass:0x0b50 `STS [R16], R11` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measu...", "contract: SCOREBOARD WAR: R12 overwritten at sass:0x0cb0 `FADD R12, R10, R7` while sass:0x0980 `STG.E.128 desc[UR6][R20.64+0x800], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on tha..."], "gb300_findings": ["contract: SCOREBOARD WAR: R12 overwritten at sass:0x0cb0 `FADD R12, R10, R7` while sass:0x0980 `STG.E.128 desc[UR6][R20.64+0x800], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies on tha..."]}
+    ]},
+    {"case": "Qwen3.5 35B-A3B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [72, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1440, "findings": []}
+    ]},
+    {"case": "Qwen3.5 35B-A3B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [129, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 516, "findings": []}
+    ]},
+    {"case": "Qwen3.5 122B-A10B @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [12, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 240, "findings": []}
+    ]},
+    {"case": "Qwen3.5 122B-A10B @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [1, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 59, "findings": ["contract: SCOREBOARD WAR: R11 overwritten at sass:0x0db0 `SHFL.BFLY PT, R11, R8, 0x1, 0x1f` while sass:0x0d40 `STS [R12], R11` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measu...", "contract: SCOREBOARD WAR: R4 overwritten at sass:0x0e10 `SHFL.BFLY PT, R4, R3, 0x10, 0x1f` while sass:0x0d80 `STS [R4+UR4], R7` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0e40 (cleared by GB300's queue rules only, E-H...", "contract: SCOREBOARD WAR: R11 overwritten at sass:0x0eb0 `FADD R11, R10, R7` while sass:0x0de0 `STS [R6], R11` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0ec0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measu..."], "gb300_findings": []}
+    ]},
+    {"case": "Qwen3.5 122B-A10B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [108, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 2160, "findings": []}
+    ]},
+    {"case": "Qwen3.5 122B-A10B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [129, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 516, "findings": []}
+    ]},
+    {"case": "Qwen3.5 397B-A17B @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [16, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 128, "findings": []}
+    ]},
+    {"case": "Qwen3.5 397B-A17B @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [1, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["contract"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 59, "findings": ["contract: SCOREBOARD WAR: R5 overwritten at sass:0x1190 `SHFL.BFLY PT, R5, R4, 0x10, 0x1f` while sass:0x1100 `STS [R6+UR4], R5` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x11a0 (cleared by GB300's queue rules only, E-H...", "contract: SCOREBOARD WAR: R7 overwritten at sass:0x1220 `FADD R7, R12, R5` while sass:0x1160 `STS [R7], R10` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bo...", "contract: SCOREBOARD WAR: R8 overwritten at sass:0x0fd0 `SHF.R.U32.HI R8, RZ, 0x3, R6` while sass:0x0e80 `STG.E.128 desc[UR6][R8.64+0x1000], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0ff0 (cleared only by queue ..."], "gb300_findings": ["contract: SCOREBOARD WAR: R8 overwritten at sass:0x0fd0 `SHF.R.U32.HI R8, RZ, 0x3, R6` while sass:0x0e80 `STG.E.128 desc[UR6][R8.64+0x1000], R24` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0ff0 (cleared only by queue ...", "contract: SCOREBOARD WAR: R8 overwritten at sass:0x0fd0 `SHF.R.U32.HI R8, RZ, 0x3, R6` while sass:0x0ee0 `STG.E.128 desc[UR6][R8.64+0x1800], R20` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0ff0 (cleared only by queue ..."]}
+    ]},
+    {"case": "Qwen3.5 397B-A17B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [144, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 2880, "findings": []}
+    ]},
+    {"case": "Qwen3.5 397B-A17B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [129, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 516, "findings": []}
+    ]},
+    {"case": "Qwen3.8 2.4T-A95B @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [32, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 256, "findings": []}
+    ]},
+    {"case": "Qwen3.8 2.4T-A95B @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [1, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 59, "findings": ["contract: SCOREBOARD WAR: R5 overwritten at sass:0x1850 `SHFL.BFLY PT, R5, R2, 0x10, 0x1f` while sass:0x17c0 `STS [R5+UR4], R14` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: mea...", "contract: SCOREBOARD WAR: R7 overwritten at sass:0x18e0 `FADD R7, R10, R5` while sass:0x1820 `STS [R4], R7` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x18f0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured..."], "gb300_findings": []}
+    ]},
+    {"case": "Qwen3.8 2.4T-A95B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [288, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 5760, "findings": []}
+    ]},
+    {"case": "Qwen3.8 2.4T-A95B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [129, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 3999, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [10, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 200, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [1, 1, 1], "block": [128, 1, 1], "classes": ["contract"], "gb300_classes": ["clean"], "certified": true, "complete": true, "sim_equals_gpu": true, "states": 59, "findings": ["contract: SCOREBOARD WAR: R11 overwritten at sass:0x0e00 `SHFL.BFLY PT, R11, R8, 0x1, 0x1f` while sass:0x0d90 `STS [R12], R11` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measu...", "contract: SCOREBOARD WAR: R4 overwritten at sass:0x0e60 `SHFL.BFLY PT, R4, R3, 0x10, 0x1f` while sass:0x0dd0 `STS [R4+UR4], R7` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0e90 (cleared by GB300's queue rules only, E-H...", "contract: SCOREBOARD WAR: R11 overwritten at sass:0x0f00 `FADD R11, R10, R7` while sass:0x0e30 `STS [R6], R11` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x0f10 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measu..."], "gb300_findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_forward_kernel", "grid": [90, 1, 1], "block": [64, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 1800, "findings": []}
+    ]},
+    {"case": "Qwen3.8 Flash Next 125B-A6B @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_backward_kernel", "grid": [129, 1, 1], "block": [32, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 516, "findings": []}
+    ]}
    ],
    "uncovered": [],
-   "safety": {
-    "memory_safe": true,
-    "race_free": true,
-    "terminates": true,
-    "initialized": true,
-    "schedule_deterministic": true
-   },
+   "safety": {"memory_safe": true, "race_free": true, "terminates": true, "initialized": true, "schedule_deterministic": true},
    "reasons": {}
   }
  }

@@ -47,6 +47,7 @@ import torch
 
 from torchtitan_kernels.interfaces.complex_rope import native_complex_rope
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.interfaces.safety import Safety
 from torchtitan_kernels.kernels.triton.muse_spark_attention_qk import (
     covers as _triton_covers,
     muse_spark_attention_qk as _triton_muse_spark_attention_qk,
@@ -83,6 +84,29 @@ _NUMERICS: dict[str, Numerics] = {
 def get_numerics(backend: str) -> Numerics:
     """The numerics ``backend`` declares; its tests check each claim."""
     return _NUMERICS[backend]
+
+
+# What ptxv checked about each kernel backend's launches; tests/test_safety.py
+# keeps it equal to the op's record, verification/records/muse_spark_attention_qk.json.
+_SAFETY: dict[str, Safety] = {
+    # False claims: see the record's reasons. First: _backward_kernel (backward at Muse
+    # Spark 816B-A42B (TP4) @ 1 tokens): ptxv can't check it: error: Error: sass 0x03c0:
+    # FFMA2 operand R30.F32x2.HI_LO.NP not modeled `FMUL2 R30, R30.F32x2.HI_LO.NP,
+    # R28.F32x2.HI_LO`
+    Backend.TRITON.value: Safety(
+        memory_safe=False,
+        race_free=False,
+        terminates=False,
+        initialized=False,
+        schedule_deterministic=False,
+    ),
+}
+
+
+def get_safety(backend: str) -> Safety | None:
+    """What ``backend``'s kernels guarantee about how they execute, as ptxv
+    checked them; None for native, which is PyTorch's own code."""
+    return _SAFETY.get(backend)
 
 
 def native_muse_spark_attention_qk(

@@ -3,202 +3,36 @@
  "backends": {
   "triton": {
    "fingerprint": "60ba40270c15e2afc599c6a88e16580c282f55d44caed6543312b87b43e784d9",
-   "sources": [
-    "torchtitan_kernels/kernels/triton/moe_permute_and_pad/kernels.py",
-    "torchtitan_kernels/kernels/triton/moe_unpermute_and_unpad/__init__.py"
-   ],
-   "toolchain": {
-    "torch": "2.17.0.dev20261215+cu132",
-    "triton": "3.9.0",
-    "gpu": "NVIDIA GB300",
-    "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"
-   },
+   "sources": ["torchtitan_kernels/kernels/triton/moe_permute_and_pad/kernels.py", "torchtitan_kernels/kernels/triton/moe_unpermute_and_unpad/__init__.py"],
+   "toolchain": {"torch": "2.17.0.dev20261215+cu132", "triton": "3.9.0", "gpu": "NVIDIA GB300", "ptxv": "ptxv 0.1.0 (rev 87630cb527de)"},
    "checks": [
-    {
-     "case": "DeepSeek V3 671B NVFP4 (EP64) @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_scatter_kernel",
-       "grid": [2240, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 17920,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "DeepSeek V3 671B NVFP4 (EP64) @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_gather_kernel",
-       "grid": [2240, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 17920,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "DeepSeek V3 671B NVFP4 (EP64) @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_scatter_kernel",
-       "grid": [5824, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 46592,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "DeepSeek V3 671B NVFP4 (EP64) @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_gather_kernel",
-       "grid": [5824, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 46592,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "DeepSeek V3 671B MXFP8 (EP64) @ 1 tokens",
-     "pass": "forward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_scatter_kernel",
-       "grid": [560, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 4480,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "DeepSeek V3 671B MXFP8 (EP64) @ 1 tokens",
-     "pass": "backward",
-     "tokens": 1,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_gather_kernel",
-       "grid": [560, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 4480,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "DeepSeek V3 671B MXFP8 (EP64) @ 129 tokens",
-     "pass": "forward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_scatter_kernel",
-       "grid": [4144, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 33152,
-       "findings": []
-      }
-     ]
-    },
-    {
-     "case": "DeepSeek V3 671B MXFP8 (EP64) @ 129 tokens",
-     "pass": "backward",
-     "tokens": 129,
-     "error": null,
-     "kernels": [
-      {
-       "name": "_gather_kernel",
-       "grid": [4144, 1, 1],
-       "block": [128, 1, 1],
-       "classes": [
-        "clean"
-       ],
-       "gb300_classes": null,
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 33152,
-       "findings": []
-      }
-     ]
-    }
+    {"case": "DeepSeek V3 671B NVFP4 (EP64) @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_scatter_kernel", "grid": [2240, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 17920, "findings": []}
+    ]},
+    {"case": "DeepSeek V3 671B NVFP4 (EP64) @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_gather_kernel", "grid": [2240, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 17920, "findings": []}
+    ]},
+    {"case": "DeepSeek V3 671B NVFP4 (EP64) @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_scatter_kernel", "grid": [5824, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 46592, "findings": []}
+    ]},
+    {"case": "DeepSeek V3 671B NVFP4 (EP64) @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_gather_kernel", "grid": [5824, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 46592, "findings": []}
+    ]},
+    {"case": "DeepSeek V3 671B MXFP8 (EP64) @ 1 tokens", "pass": "forward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_scatter_kernel", "grid": [560, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 4480, "findings": []}
+    ]},
+    {"case": "DeepSeek V3 671B MXFP8 (EP64) @ 1 tokens", "pass": "backward", "tokens": 1, "error": null, "kernels": [
+     {"name": "_gather_kernel", "grid": [560, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 4480, "findings": []}
+    ]},
+    {"case": "DeepSeek V3 671B MXFP8 (EP64) @ 129 tokens", "pass": "forward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_scatter_kernel", "grid": [4144, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 33152, "findings": []}
+    ]},
+    {"case": "DeepSeek V3 671B MXFP8 (EP64) @ 129 tokens", "pass": "backward", "tokens": 129, "error": null, "kernels": [
+     {"name": "_gather_kernel", "grid": [4144, 1, 1], "block": [128, 1, 1], "classes": ["clean"], "gb300_classes": null, "certified": true, "complete": true, "sim_equals_gpu": true, "states": 33152, "findings": []}
+    ]}
    ],
    "uncovered": [],
-   "safety": {
-    "memory_safe": true,
-    "race_free": true,
-    "terminates": true,
-    "initialized": true,
-    "schedule_deterministic": true
-   },
+   "safety": {"memory_safe": true, "race_free": true, "terminates": true, "initialized": true, "schedule_deterministic": true},
    "reasons": {}
   }
  }
