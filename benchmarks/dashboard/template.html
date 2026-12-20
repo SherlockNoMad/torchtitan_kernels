@@ -467,6 +467,12 @@ function e2eAttribution(E, c) {
 }
 // Every override, and declared point without a kernel, the cases call: its
 // op and each case's use (calls per step, attribution row or null).
+// The models in collection order (each model's first case), with their cases.
+function e2eModels(cases) {
+  const out = new Map();
+  for (const c of cases) { if (!out.has(c.model)) out.set(c.model, []); out.get(c.model).push(c); }
+  return out;
+}
 function e2eOverrides(E) {
   const out = new Map(), noKernel = new Set(E.no_kernel || []);
   const entry = name => {
@@ -517,6 +523,7 @@ function sharedTag(t) {
   if (!t || !t.shared_gpu) return null;
   return el("span", { class: "bad", title: `Another job's process was on this GPU in ${t.shared_steps} of the timed steps: this time may be skewed` }, " \u26a0");
 }
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 // A case's name: the model, and what sets the config apart from its others.
 function caseLabel(c) { return c.model + (c.note ? " \u00b7 " + c.note : ""); }
 function e2eNoOverride(c) {
@@ -526,7 +533,7 @@ function e2eNoOverride(c) {
 
 if (typeof module !== "undefined") {
   module.exports = { makeModel, fmtTokens, fmtX, fmtUs, geomean, STD_TOKENS,
-    fmtMs, fmtGain, fmtDelta, e2eBitwise, e2eBitwisePair, e2eAttribution, e2eOverrides, e2eSizeFields, e2eTimed, e2eSpread, e2eCallsKnown, e2eNoOverride };
+    fmtMs, fmtGain, fmtDelta, e2eBitwise, e2eBitwisePair, e2eAttribution, e2eOverrides, e2eSizeFields, e2eTimed, e2eSpread, e2eCallsKnown, e2eNoOverride, e2eModels };
 }
 
 // ===========================================================================
@@ -544,7 +551,7 @@ const E = D.e2e || null;
 if (E) for (const c of E.cases) { c.native = c.native || {}; c.kernels = c.kernels || {}; }
 const WARMUP = E && E.warmup_steps != null ? E.warmup_steps : E2E_WARMUP;
 
-const state = { pass: "fwd", base: "compile", tokens: 16384, q: "", family: "", model: "" };
+const state = { pass: "fwd", base: "compile", tokens: 16384, q: "", family: "", model: "", e2eModel: "" };
 const sel = () => ({ family: state.family, model: state.model });
 const filtFor = op => ({ q: state.q, keys: M.selKeys(op, sel()) });
 const selLabel = () => state.model || state.family;
@@ -674,6 +681,8 @@ function parseHash() {
   state.family = qs.get("family") || "";
   state.model = qs.get("model") || "";
   if (state.family && !M.families[state.family]) { state.family = ""; state.model = ""; }
+  state.e2eModel = qs.get("e2e_model") || "";
+  if (state.e2eModel && !(D.e2e && D.e2e.cases.some(c => c.model === state.e2eModel))) state.e2eModel = "";
   const parts = (path || "").split("/").map(decodeURIComponent);
   // #/e2e, #/e2e/case/<case>, #/e2e/override/<name>: only on a page with e2e data.
   if (parts[0] === "e2e" && D.e2e) {
@@ -694,6 +703,7 @@ function hashFor(route) {
   if (state.family) qs.set("family", state.family);
   if (state.model) qs.set("model", state.model);
   if (route.page === "op" && route.kernel) qs.set("kernel", route.kernel);
+  if (route.page === "e2e" && state.e2eModel) qs.set("e2e_model", state.e2eModel);
   const path = route.page === "op" ? "/op/" + encodeURIComponent(route.op)
     : route.page === "e2e" ? "/e2e" + (route.case ? "/case/" + encodeURIComponent(route.case)
       : route.override ? "/override/" + encodeURIComponent(route.override) : "")
@@ -724,9 +734,14 @@ function seg(label, key, options) {
 let searchTimer = null;
 function renderFilters() {
   const f = document.getElementById("filters");
-  // The filters are the kernels'; the end-to-end page has none.
-  f.hidden = route.page === "e2e";
-  if (f.hidden) { f.replaceChildren(); return null; }
+  // The end-to-end list has its own filter (the model); its case and override
+  // pages have none.
+  if (route.page === "e2e") {
+    f.hidden = !!(route.case || route.override);
+    f.replaceChildren(...(f.hidden ? [] : [e2eModelFilter()]));
+    return null;
+  }
+  f.hidden = false;
   const search = el("input", { type: "search", placeholder: "Search op or case label", value: state.q,
     "aria-label": "Search op or case label" });
   search.addEventListener("input", () => {
@@ -1421,7 +1436,20 @@ const NO_OVERRIDE_WHY = "No kernel_override point is hit by this model: the kern
 function renderE2E(r) {
   if (r.case) view.replaceChildren(...e2eCasePage(E.cases.find(c => c.case === r.case)));
   else if (r.override) view.replaceChildren(...e2eOverridePage(r.override));
-  else view.replaceChildren(e2eHeader(), e2eKpis(), e2eCasesCard(), e2eOverridesCard());
+  else { const V = e2eView(); view.replaceChildren(e2eHeader(), e2eKpis(V), e2eCasesCard(V), e2eOverridesCard(V)); }
+}
+// The e2e data the list shows: every case, or one model's (state.e2eModel).
+function e2eView() {
+  return state.e2eModel ? Object.assign({}, E, { cases: E.cases.filter(c => c.model === state.e2eModel) }) : E;
+}
+function e2eModelFilter() {
+  const models = [...e2eModels(E.cases)].sort(([a], [b]) => a.localeCompare(b));
+  const sel = el("select", { "aria-label": "Model", class: "modelsel" },
+    el("option", { value: "" }, `All models (${models.length})`),
+    models.map(([m, cs]) => el("option", { value: m }, `${m} (${cs.length} config${cs.length > 1 ? "s" : ""})`)));
+  sel.value = state.e2eModel;
+  sel.addEventListener("change", () => setState("e2eModel", sel.value));
+  return el("div", { class: "filter" }, el("span", {}, "Model"), sel);
 }
 const e2eBack = () => el("div", { class: "small", style: "margin-bottom:8px" }, routeLink({ page: "e2e" }, "← All end-to-end cases"));
 
@@ -1452,8 +1480,8 @@ function e2eHeader() {
       `${nk} kernel override${nk === 1 ? "" : "s"}, ${nn} declared point${nn === 1 ? "" : "s"} without a kernel`], " · ")));
 }
 
-function e2eKpis() {
-  const cases = E.cases, timed = cases.filter(c => c.speedup != null);
+function e2eKpis(V) {
+  const cases = V.cases, timed = cases.filter(c => c.speedup != null);
   const noOv = timed.filter(e2eNoOverride).length;
   // The geomean weighs each model variant once: tier 1 (one config per variant);
   // the other configs get their own figure in the note.
@@ -1466,7 +1494,7 @@ function e2eKpis() {
   const tile = (label, value, note, cls) => el("div", { class: "kpi" }, el("div", { class: "label" }, label),
     el("div", { class: "value" + (cls ? " " + cls : "") }, value), el("div", { class: "note" }, note));
   return el("div", { class: "kpis" },
-    tile("Cases", String(cases.length), `${timed.length} with both step times`),
+    tile("Cases", String(cases.length), `${plural(e2eModels(cases).size, "model")} · ${timed.length} with both step times`),
     tile("Geomean end-to-end speedup", sp.length ? fmtX(geomean(sp)) : "–",
       joined([!sp.length ? "no case calls an override and has both step times"
         : `kernel overrides vs native eager, ${sp.length} case${sp.length > 1 ? "s" : ""}` + (spAll.length > sp.length ? " (tier 1)" : "")
@@ -1479,13 +1507,13 @@ function e2eKpis() {
       `${missing.size} declared point${missing.size === 1 ? "" : "s"} they call ha${missing.size === 1 ? "s" : "ve"} no kernel yet`));
 }
 
-function e2eCasesCard() {
-  const cases = E.cases;
+function e2eCasesCard(V) {
+  const cases = V.cases;
   const card = el("section", { class: "card" },
     el("div", { class: "card-head" }, el("h2", {}, "Cases"),
-      el("span", { class: "muted small" }, `${new Set(cases.map(c => c.model)).size} model variants, ${cases.length} production configs`
+      el("span", { class: "muted small" }, `${plural(new Set(cases.map(c => c.model)).size, "model variant")}, ${plural(cases.length, "production config")}`
         + (cases.some(c => (c.tier || 1) > 1) ? " (tier 1: one per variant; tier 2: the other configs)" : "")
-        + " · click a case for its config, every step, the bitwise check and the attribution")));
+        + " · grouped by model (click a column to sort instead) · click a case for its config, every step, the bitwise check and the attribution")));
   if (!cases.length) { card.appendChild(el("div", { class: "empty-note" }, "No cases.")); return card; }
   const maxGain = Math.max(0, ...cases.filter(c => !e2eNoOverride(c)).map(c => Math.abs(c.gain_pct || 0)));
   const speedupOf = c => (e2eNoOverride(c) ? null : c.speedup), gainOf = c => (e2eNoOverride(c) ? null : c.gain_pct);
@@ -1493,8 +1521,10 @@ function e2eCasesCard() {
   const nOver = c => Object.keys(c.overrides_called || {}).length;
   // [header, sort key, cell, class, title]
   const cols = [
-    ["Model · layout", c => caseLabel(c), c => [routeLink(caseRoute(c), c.model, "opname"),
-      c.note ? el("div", { class: "small" }, c.note) : null,
+    // Grouped by model, a row names its config (the model heads the group).
+    ["Model · layout", c => caseLabel(c), c => [grouped()
+      ? routeLink(caseRoute(c), c.note || "tier-1 config", "opname")
+      : [routeLink(caseRoute(c), c.model, "opname"), c.note ? el("div", { class: "small" }, c.note) : null],
       el("div", { class: "small muted" }, `${c.layout} · world ${c.world}`), runErrors(c)]],
     ["Tokens / step", tokensOf, c => [fmtInt(tokensOf(c)),
       c.seq_len != null ? el("div", { class: "small muted" }, `seq ${fmtInt(c.seq_len)}`) : null], "num", "Tokens this rank trains per step; below, the sequence length"],
@@ -1516,18 +1546,29 @@ function e2eCasesCard() {
     }, "num", "Kernel overrides the model calls; below, declared points it calls that have no kernel yet"],
   ];
   let sortState = { i: -1, dir: 1 };
+  const grouped = () => sortState.i < 0;
   const tbody = el("tbody");
   const draw = () => {
-    const rows = cases.slice();
+    let rows = cases.slice();
     if (sortState.i >= 0) {
       const f = cols[sortState.i][1];
       rows.sort((a, b) => { const x = f(a), y = f(b); return (x == null) - (y == null) || (x < y ? -1 : x > y ? 1 : 0) * sortState.dir; });
+    } else {
+      // By model (alphabetical), the tier-1 config first.
+      rows = [...e2eModels(rows)].sort(([a], [b]) => a.localeCompare(b))
+        .flatMap(([, cs]) => cs.slice().sort((a, b) => (a.tier || 1) - (b.tier || 1)));
     }
-    const tierRow = t => el("tr", {}, el("td", { colspan: cols.length, class: "small muted", style: "font-weight:600;padding-top:14px" },
-      t === 1 ? "Tier 1: one config per model variant" : `Tier ${t}: the other production configs`));
-    const tiered = sortState.i < 0 && rows.some(c => (c.tier || 1) > 1);
+    const groups = e2eModels(rows);
+    const modelRow = m => {
+      const cs = groups.get(m), sp = cs.filter(c => c.speedup != null && !e2eNoOverride(c)).map(c => c.speedup);
+      return el("tr", { class: "group" }, el("td", { colspan: cols.length, style: "font-weight:600;padding-top:14px" }, m,
+        el("span", { class: "small muted", style: "font-weight:400" }, ` · ${cs.length} config${cs.length > 1 ? "s" : ""}`
+          + (sp.length ? ` · speedup ${sp.length > 1 ? fmtX(Math.min(...sp)) + "–" + fmtX(Math.max(...sp)) : fmtX(sp[0])}` : "")),
+        state.e2eModel ? null : el("span", { class: "small", style: "font-weight:400;margin-left:8px" },
+          el("a", { href: "#", onclick: e => { e.preventDefault(); setState("e2eModel", m); } }, "only this model"))));
+    };
     tbody.replaceChildren(...rows.flatMap((c, i) => [
-      tiered && (i === 0 || (rows[i - 1].tier || 1) !== (c.tier || 1)) ? tierRow(c.tier || 1) : null,
+      grouped() && (i === 0 || rows[i - 1].model !== c.model) ? modelRow(c.model) : null,
       el("tr", { class: "clickable", onclick: () => { go(caseRoute(c)); window.scrollTo(0, 0); } },
       cols.flatMap(([h, , cell, cls]) => {
         // No override called: the step times differ by noise; no speedup or gain.
@@ -1538,10 +1579,14 @@ function e2eCasesCard() {
   };
   const thead = el("thead", {}, el("tr", {}, cols.map(([h, , , cls, title], i) => el("th", {
     class: "sortable" + (cls ? " " + cls : ""), title: (title ? title + " · " : "") + "sort",
-    onclick: () => { sortState = { i, dir: sortState.i === i ? -sortState.dir : (i ? -1 : 1) }; draw(); } }, h))));
+    onclick: () => {
+      const d0 = i ? -1 : 1;  // a third click on a column goes back to the model groups
+      sortState = sortState.i === i && sortState.dir === -d0 ? { i: -1, dir: 1 } : { i, dir: sortState.i === i ? -sortState.dir : d0 };
+      draw();
+    } }, h))));
   draw();
   card.appendChild(el("table", {}, thead, tbody));
-  card.appendChild(el("div", { class: "src" }, "In the order collected; click a column to sort."));
+  card.appendChild(el("div", { class: "src" }, "Grouped by model; click a column to sort across models, again to reverse, a third time to regroup."));
   return card;
 }
 
@@ -1554,12 +1599,12 @@ function useChip(u) {
       + (u.calls != null ? `; ${u.calls} calls per step` : "") },
     label, " ", el("strong", {}, gainText(`${fmtMs(r.gain_ms)} ms · ${fmtGain(r.gain_pct)}`, r.gain_ms)));
 }
-function e2eOverridesCard() {
-  const all = [...e2eOverrides(E).values()];
+function e2eOverridesCard(V) {
+  const all = [...e2eOverrides(V).values()];
   const best = o => Math.max(-Infinity, ...o.uses.map(u => (u.row && u.row.gain_pct != null ? u.row.gain_pct : -Infinity)));
   const kern = all.filter(o => !o.noKernel).sort((a, b) => best(b) - best(a) || b.uses.length - a.uses.length || a.name.localeCompare(b.name));
   const nok = all.filter(o => o.noKernel).sort((a, b) => b.uses.length - a.uses.length || a.name.localeCompare(b.name));
-  const unused = Object.keys(E.kernels || {}).filter(n => !all.some(o => o.name === n)).sort();
+  const unused = Object.keys(V.kernels || {}).filter(n => !all.some(o => o.name === n)).sort();
   const card = el("section", { class: "card" },
     el("div", { class: "card-head" }, el("h2", {}, "By override"),
       el("span", { class: "muted small" }, "each kernel override the models call, its op, and its gain alone in each case (ms and share of the native step saved)")));

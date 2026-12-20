@@ -511,6 +511,8 @@ class TestTemplateScript(unittest.TestCase):
             " overrides: [...ov.values()].map(o => [o.name, o.op, o.noKernel, o.uses.map(u => [u.case.case, !!u.row])]),"
             " known: E.cases.map(P.e2eCallsKnown),"
             " noOverride: E.cases.map(P.e2eNoOverride),"
+            " models: [...P.e2eModels([...E.cases, Object.assign({}, E.cases[0], { case: 'qwen3_6_35b_a3b_t2' })])]"
+            ".map(([m, cs]) => [m, cs.map(c => c.case)]),"
             " noOverrideOld: [P.e2eNoOverride(old({}, 8)), P.e2eNoOverride(old({}, 0)), P.e2eNoOverride(old({ a: 1 }, 8))],"
             " size: P.e2eSizeFields(E.cases[0].training),"
             " spread: E.cases.map(c => P.e2eSpread(c.native, E.warmup_steps)),"
@@ -609,6 +611,15 @@ class TestTemplateScript(unittest.TestCase):
         # same from the calls, only when they were counted.
         self.assertEqual(got["known"], [True, False, True])
         self.assertEqual(got["noOverride"], [False, False, True])
+        # Grouped by model in collection order (the page's case table).
+        self.assertEqual(
+            got["models"],
+            [
+                ["Qwen3.6 35B-A3B", ["qwen3_6_35b_a3b", "qwen3_6_35b_a3b_t2"]],
+                ["Llama 3 8B", ["llama3_8b"]],
+                ["Qwen3 14B", ["qwen3_14b"]],
+            ],
+        )
         self.assertEqual(got["noOverrideOld"], [True, False, False])
         self.assertEqual(
             got["size"], [["num_tokens_per_microbatch_per_dp_rank", 16384]]
