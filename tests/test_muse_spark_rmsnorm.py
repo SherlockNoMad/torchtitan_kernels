@@ -15,8 +15,12 @@ import torch
 from contract import OpContract
 from torchtitan_kernels.interfaces import muse_spark_rmsnorm as op
 
-# (num_tokens, use): every use's dims at a few token counts.
-CASES = [(t, use) for use in op.MODEL_DIMS for t in (256, 129, 2)]
+# (num_tokens, use[, weight dtype]): every use's dims at a few token counts,
+# and the weighted uses with an fp32 weight (a norm FSDP doesn't cast).
+CASES = [(t, use) for use in op.MODEL_DIMS for t in (256, 129, 2)] + [
+    (129, "Muse Spark 816B-A42B attention_norm/ffn_norm", torch.float32),
+    (129, "Muse Spark 816B-A42B norm", torch.float32),
+]
 
 # Each use's input dtype, whether it has a weight, its gain_center and its eps, as
 # torchtitan builds them: attention_norm and ffn_norm read the fp32 residual
@@ -42,7 +46,7 @@ class TestMuseSparkRMSNorm(OpContract, unittest.TestCase):
         return (num_tokens, model)
 
     def make_inputs(self, case, seed=0):
-        num_tokens, use = case
+        num_tokens, use, weight_dtype = (*case, torch.bfloat16)[:3]
         dim = op.MODEL_DIMS[use]["D"]
         dtype, has_weight, gain_center, _ = _USES[use]
         torch.manual_seed(seed)
@@ -53,7 +57,7 @@ class TestMuseSparkRMSNorm(OpContract, unittest.TestCase):
             # FSDP mixed precision hands the fp32 weight to forward in bf16. The
             # effective weight, weight + gain_center, starts at one.
             weight_D = (1.0 - gain_center) + 0.1 * torch.randn(
-                dim, device="cuda", dtype=torch.bfloat16
+                dim, device="cuda", dtype=weight_dtype
             )
             weight_D.requires_grad_(True)
         tangent_TD = torch.randn(num_tokens, dim, device="cuda", dtype=dtype)
@@ -62,6 +66,17 @@ class TestMuseSparkRMSNorm(OpContract, unittest.TestCase):
     def scalars(self, case):
         _, _, gain_center, eps = _USES[case[1]]
         return {"gain_center": gain_center, "eps": eps}
+
+    def unsupported_inputs(self, backend):
+        # Layouts native's fused RMSNorm doesn't run as these kernels do.
+        (x_TD, weight_D), _ = self.make_inputs(CASES[-1])
+        num_tokens, dim = x_TD.shape
+        offset_TD = x_TD.detach().flatten()[4 : 4 + (num_tokens - 1) * dim]
+        return [
+            [x_TD.t().contiguous().t(), weight_D],  # column-major
+            [x_TD[:, :-4].contiguous(), weight_D[:-4]],  # D % 8 != 0
+            [offset_TD.view(num_tokens - 1, dim), weight_D],  # 8-byte offset
+        ]
 
     def torchtitan_reference(self):
         from torchtitan.models.muse_spark.model import MuseSparkRMSNorm

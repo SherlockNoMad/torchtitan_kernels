@@ -33,6 +33,15 @@ Backends:
     - NATIVE: TorchAO's CUDA cast and Triton scale swizzle, the reference.
       Reproduces torchtitan's function. Needs TorchAO and a GPU of compute
       capability 10.0 or later.
+    - TRITON: one hand-written Triton kernel
+      (``kernels/triton/mxfp8_linear_quantize_1x32``) that casts both
+      orientations and writes the swizzled scales in one pass over ``x``,
+      reading ``x`` in place (any strides, no padded copy). Bitwise with
+      native on GB300 (sm_103) with torch 2.17.0.dev20261215+cu132, Triton
+      3.9.0 and TorchAO 0.19.0.dev; nothing checks the target at run time.
+      Doesn't need TorchAO. Inputs the kernel doesn't take raise
+      ``ValueError``. Default: torchtitan's kernel override passes no
+      ``backend``.
 """
 
 import enum
@@ -41,6 +50,9 @@ import torch
 import torch.nn.functional as F
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.mxfp8_linear_quantize_1x32 import (
+    mxfp8_linear_quantize_1x32 as _triton_mxfp8_linear_quantize_1x32,
+)
 
 # Its @kernel_override point is declared by SherlockNoMad/torchtitan#20,
 # not yet in upstream torchtitan (see README.md).
@@ -95,14 +107,19 @@ _SCALING_MODE = "rceil"
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     # Not batch invariant: a colwise block spans 32 rows (tokens), so a token's
     # colwise cast depends on its neighbors.
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
@@ -154,7 +171,7 @@ def mxfp8_linear_quantize_1x32(
         x_MK: ``[M, K]`` bf16, any strides; ``K`` is a multiple of 32.
         rowwise: Produce the rowwise operand.
         colwise: Produce the colwise operand. At least one of the two is set.
-        backend: ``"native"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         ``(qdata_row_MK, qdata_col_MK, scale_row, scale_col)``, with the
@@ -178,4 +195,7 @@ def mxfp8_linear_quantize_1x32(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_mxfp8_linear_quantize_1x32(x_MK, rowwise=rowwise, colwise=colwise)
+    if backend == Backend.NATIVE.value:
+        return native_mxfp8_linear_quantize_1x32(x_MK, rowwise=rowwise, colwise=colwise)
+    _NUMERICS[backend].check()
+    return _triton_mxfp8_linear_quantize_1x32(x_MK, rowwise=rowwise, colwise=colwise)
