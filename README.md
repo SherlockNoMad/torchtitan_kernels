@@ -79,7 +79,7 @@ asked for.
 | [`inkling2_dynamic_convolution`](torchtitan_kernels/interfaces/inkling2_dynamic_convolution.py) | `inkling2_dynamic_convolution` (`inkling2.attention._local_dynamic_convolution`, SherlockNoMad/torchtitan#24) | `native` |
 | [`inkling2_short_convolution`](torchtitan_kernels/interfaces/inkling2_short_convolution.py) | `inkling2_short_convolution` (`inkling2.attention._local_short_convolution`, SherlockNoMad/torchtitan#9) | `native` |
 | [`deepseek_v4_q_rms_rescale`](torchtitan_kernels/interfaces/deepseek_v4_q_rms_rescale.py) | `deepseek_v4_q_rms_rescale` (`deepseek_v4.attention._q_rms_rescale`) | `native` |
-| [`complex_vision_rope`](torchtitan_kernels/interfaces/complex_vision_rope.py) | `complex_vision_rope` (`ComplexVisionRoPE.apply_rotary_emb`, SherlockNoMad/torchtitan#39) | `native` |
+| [`complex_vision_rope`](torchtitan_kernels/interfaces/complex_vision_rope.py) | `complex_vision_rope` (`ComplexVisionRoPE.apply_rotary_emb`, SherlockNoMad/torchtitan#39) | `inductor_triton`, `native` |
 
 ## Use
 

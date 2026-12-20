@@ -45,7 +45,19 @@ lists each model's fixed dims.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
+    - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
+      frozen (``kernels/inductor_triton/complex_vision_rope``): one kernel
+      forward and one backward, each rotating the query and the key and
+      reading ``rope_cache`` once. Bitwise with native. Default: a kernel
+      override calls the op without ``backend=``. Takes what every caller
+      passes: a contiguous bf16 query and key of one shape, ``inverse=False``
+      and a contiguous complex64 ``rope_cache`` that takes no gradient; other
+      inputs raise ``ValueError``.
+
+Example:
+    >>> q_out, k_out = complex_vision_rope(query, key, rope_cache)
+    >>> ref_q, ref_k = complex_vision_rope(query, key, rope_cache, backend="native")
+    >>> assert torch.equal(q_out, ref_q)  # INDUCTOR_TRITON declares is_bitwise
 """
 
 import enum
@@ -53,6 +65,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.inductor_triton.complex_vision_rope import (
+    REGION as _INDUCTOR_TRITON_REGION,
+)
 
 # Its @kernel_override point is declared by SherlockNoMad/torchtitan#39,
 # not yet in upstream torchtitan (see README.md).
@@ -86,12 +101,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    INDUCTOR_TRITON = "inductor_triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.INDUCTOR_TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.INDUCTOR_TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -141,7 +160,7 @@ def complex_vision_rope(
         rope_cache: Each token's rotation per pair, complex64 ``[T, 1, D / 2]``
             (``ComplexVisionRoPE._reshape_cache``); no gradient.
         inverse: Rotate by the opposite angles (the conjugate rotation).
-        backend: ``"native"``.
+        backend: ``"inductor_triton"`` (default) or ``"native"``.
 
     Returns:
         The rotated query ``[T, H, D]`` if ``key`` is ``None``, else the
@@ -149,8 +168,15 @@ def complex_vision_rope(
         with the numerics ``get_numerics(backend)`` declares.
 
     Raises:
-        ValueError: An unknown backend.
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_complex_vision_rope(query, key, rope_cache, inverse=inverse)
+    if backend == Backend.NATIVE.value:
+        return native_complex_vision_rope(query, key, rope_cache, inverse=inverse)
+    _NUMERICS[backend].check()
+    query_out, key_out = _INDUCTOR_TRITON_REGION(
+        query, key, rope_cache, inverse=inverse
+    )
+    return query_out, key_out

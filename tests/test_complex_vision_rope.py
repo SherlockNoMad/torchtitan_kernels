@@ -8,11 +8,15 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
 from contract import forward_backward, HAS_TORCHTITAN, OpContract
 from torchtitan_kernels.interfaces import complex_vision_rope as op
+from torchtitan_kernels.kernels.inductor_triton.complex_vision_rope import REGION
+
+KERNEL = "torchtitan_kernels.interfaces.complex_vision_rope.complex_vision_rope"
 
 # (num_tokens, num_heads, head_dim, pair layout): every model's dims at a few
 # patch counts, in its pair layout, then dims no model uses.
@@ -68,7 +72,12 @@ class TestComplexVisionRoPE(OpContract, unittest.TestCase):
     NATIVE = staticmethod(op.native_complex_vision_rope)
     BACKEND = op.Backend
     get_numerics = staticmethod(op.get_numerics)
+    REGION = REGION
     CASES = CASES
+
+    def scalars(self, case):
+        # Every caller passes inverse=False (RoPE.forward's default).
+        return {"inverse": False}
 
     def model_case(self, model, dims, num_tokens):
         layout = "interleaved" if model.startswith("Kimi") else "concatenated"
@@ -98,6 +107,80 @@ class TestComplexVisionRoPE(OpContract, unittest.TestCase):
         except ImportError:
             return None
         return inspect.unwrap(ComplexVisionRoPE.apply_rotary_emb)
+
+    def unsupported_inputs(self, backend):
+        (query, key, rope_cache), _ = self.make_inputs(CASES[0])
+        return [
+            [query, None, rope_cache],  # no key
+            [query, key[:, 1:].contiguous(), rope_cache],  # query and key differ
+            [query.half(), key.half(), rope_cache],
+            [query.float(), key.float(), rope_cache],
+            [query, key, rope_cache.to(torch.complex128)],
+            [query.transpose(0, 1).contiguous().transpose(0, 1), key, rope_cache],
+            # A gradient the kernels would drop.
+            [query, key, rope_cache.detach().requires_grad_(True)],
+            # Inductor compiles each symbolic size as >= 2.
+            [query[:1], key[:1], rope_cache[:1]],
+        ]
+
+    def test_inverse_unsupported(self):
+        # Every caller rotates forward; the kernels don't take inverse=True.
+        (query, key, rope_cache), _ = self.make_inputs(CASES[0])
+        with self.assertRaises(ValueError):
+            op.complex_vision_rope(query, key, rope_cache, inverse=True)
+
+    def test_int64_indexing(self):
+        # Shapes only: meta tensors. Muse Glimmer 1.5's NaViT at 2^21 patches
+        # is past 2^31 elements per tensor; the specialization indexes with
+        # int64 and runs it.
+        num_tokens = 2**21
+        shape = (num_tokens, 16, 96)
+        query = torch.empty(shape, device="meta", dtype=torch.bfloat16)
+        rope_cache = torch.empty(
+            num_tokens, 1, 48, device="meta", dtype=torch.complex64
+        )
+        self.assertEqual(
+            REGION.specialization([query, query, rope_cache], inverse=False), "bf16"
+        )
+
+    @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's ComplexVisionRoPE, called as VisionAttention calls it,
+        # runs the default backend (inductor_triton) inside override_kernels,
+        # with the arguments RoPE.forward passes, and its own body outside it.
+        from torchtitan.distributed import kernel_override
+        from torchtitan.models.common.rope import ComplexVisionRoPE
+
+        if "complex_vision_rope" not in kernel_override._DECLARED:
+            self.skipTest("torchtitan without SherlockNoMad/torchtitan#39")
+        for pair_layout, num_heads, head_dim in [
+            ("concatenated", 16, 96),
+            ("interleaved", 16, 72),
+        ]:
+            with self.subTest(pair_layout=pair_layout):
+                rope = ComplexVisionRoPE.Config(
+                    dim=head_dim, max_context_length=64, pair_layout=pair_layout
+                ).build()
+                rope.cache = rope._precompute_cache().cuda()
+                (query, key, _), tangents = self.make_inputs(
+                    (300, num_heads, head_dim, pair_layout)
+                )
+                patch_T = torch.arange(300, device="cuda")
+                positions_T2 = torch.stack([patch_T // 20, patch_T % 20], dim=-1)
+
+                def rotate(query, key):
+                    return rope(query, key, positions=positions_T2)
+
+                with mock.patch.object(
+                    REGION, "specialization", wraps=REGION.specialization
+                ) as specialization:
+                    with kernel_override.override_kernels(
+                        {"complex_vision_rope": KERNEL}
+                    ):
+                        got = forward_backward(rotate, [query, key], tangents)
+                    want = forward_backward(rotate, [query, key], tangents)
+                specialization.assert_called_once()
+                self.assert_bitwise(got, want)
 
     @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
     def test_native_matches_torchtitan_query_only_and_inverse(self):
