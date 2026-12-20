@@ -11,7 +11,7 @@ import unittest
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import clamped_swiglu as op
 from torchtitan_kernels.kernels.inductor_triton.clamped_swiglu import REGION
 
@@ -47,12 +47,15 @@ class TestClampedSwiglu(OpContract, unittest.TestCase):
 
     def unsupported_inputs(self, backend):
         kw = dict(device="cuda", dtype=torch.bfloat16)
-        return [
+        bad = [
             [torch.randn(64, 2, 128, **kw).half()],
             [torch.randn(64, 128, 2, **kw).transpose(1, 2)],  # gate and up interleaved
-            # Inductor compiles each symbolic size as >= 2.
-            [torch.randn(1, 2, 128, **kw)],
+            [torch.randn(128, 2, 128, **kw)[::2]],  # rows not contiguous
         ]
+        if backend == "inductor_triton":
+            # Inductor compiles each symbolic size as >= 2.
+            bad.append([torch.randn(1, 2, 128, **kw)])
+        return bad
 
     def test_other_scalars_raise(self):
         # The kernel holds gpt-oss's alpha and limit as constants: another
@@ -64,6 +67,26 @@ class TestClampedSwiglu(OpContract, unittest.TestCase):
                     op.clamped_swiglu(
                         *primals, alpha=alpha, limit=limit, backend="inductor_triton"
                     )
+
+    def test_triton_any_scalars_and_sizes(self):
+        # The triton kernels take any alpha and limit (one compile per value)
+        # and any T and F (T = 1 and F = 1 too): bitwise with native.
+        for (num_tokens, hidden_dim), alpha, limit in [
+            ((256, 2880), 1.0, 3.5),
+            ((129, 2880), ALPHA, 7),
+            ((1, 2880), ALPHA, LIMIT),
+            ((7, 1), ALPHA, LIMIT),
+            ((33, 1000), ALPHA, LIMIT),
+        ]:
+            with self.subTest(shape=(num_tokens, hidden_dim), alpha=alpha, limit=limit):
+                primals, tangents = self.make_inputs((num_tokens, {"F": hidden_dim}))
+                kw = dict(alpha=alpha, limit=limit)
+                self.assert_bitwise(
+                    forward_backward(
+                        op.clamped_swiglu, primals, tangents, backend="triton", **kw
+                    ),
+                    forward_backward(op.native_clamped_swiglu, primals, tangents, **kw),
+                )
 
     def torchtitan_reference(self):
         from torchtitan.models.common.activation import (
