@@ -79,6 +79,10 @@ def _error(run: dict) -> str:
     return err
 
 
+#: torchtitan's stop on a non-finite loss or grad norm ("... is not finite"), or NaN/Inf errors.
+_NONFINITE = re.compile(r"not finite|non-finite|\bnan\b|\binf\b", re.IGNORECASE)
+
+
 def _bitwise(a: dict | None, b: dict | None, loss_recorded: bool = True) -> dict:
     """Compare two runs' loss and grad norm bits step by step. A pipeline stage
     other than the last records a sentinel loss (-1), not a loss: loss_recorded
@@ -89,14 +93,16 @@ def _bitwise(a: dict | None, b: dict | None, loss_recorded: bool = True) -> dict
     if a.get("error") and b.get("error"):
         return {"checked": False, "reason": _error(a)}
     if a.get("error") or b.get("error"):
-        # One run stopped (e.g. a non-finite loss) where the other went on:
-        # a divergence if the steps before agree, else a plain mismatch below.
+        # One run stopped where the other went on. A numerical stop (a
+        # non-finite loss or grad norm) after identical steps is a divergence;
+        # any other stop (out of memory, ...) says nothing about the numbers:
+        # the steps both runs have are compared, else a plain mismatch below.
         failed, other, who = (b, a, "kernels") if b.get("error") else (a, b, "native")
         if len(other["steps"]) > len(failed["steps"]):
             n = len(failed["steps"])
             same = all(sa[i]["loss_hex"] == sb[i]["loss_hex"] and sa[i]["grad_norm_hex"] == sb[i]["grad_norm_hex"]
                        for i in range(n))
-            if same:
+            if same and _NONFINITE.search(failed["error"]):
                 return {"checked": True, "steps": n + 1, "loss": False, "grad_norm": False,
                         "loss_available": loss_recorded, "grad_norm_available": True,
                         "diverged": {"step": n + 1, "run": who, "error": _error(failed)[:300]}}
@@ -107,7 +113,7 @@ def _bitwise(a: dict | None, b: dict | None, loss_recorded: bool = True) -> dict
         stopped = None
     n = min(len(sa), len(sb))
     if n == 0:
-        return {"checked": False, "reason": "no completed steps"}
+        return {"checked": False, "reason": stopped["error"] if stopped else "no completed steps"}
     out = {"checked": True, "steps": n, "loss": True, "grad_norm": True}
     if stopped:
         out["stopped"] = stopped  # one run ended early; the steps both have are compared
