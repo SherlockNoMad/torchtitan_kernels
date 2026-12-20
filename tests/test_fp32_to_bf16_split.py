@@ -81,7 +81,7 @@ class TestFp32ToBf16Split(OpContract, unittest.TestCase):
         for (num_tokens, num_features, num_pieces), name in [
             ((2**14, 202048, 2), "hi_mid_rows"),
             ((2**20, 202048, 2), "hi_mid_columns"),
-            ((2**20, 25256, 2), "hi_mid_columns"),
+            ((2**20, 25256, 2), "hi_mid_columns_o25256"),
             ((2**20, 896, 3), "hi_mid_lo_columns"),
             ((2**20, 512, 3), "hi_mid_lo_columns"),
         ]:

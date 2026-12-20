@@ -101,7 +101,7 @@ class TestQwen38FlashNextPartialRoPE(OpContract, unittest.TestCase):
         key_TKD = torch.empty(num_tokens, 2, 256, **kw)
         cache_PC = torch.empty(4096, 128, device="meta")
         for positions_shape, name in [
-            ((num_tokens,), "bf16_text"),
+            ((num_tokens,), "bf16_text_h16_kv2"),
             ((num_tokens, 3), "bf16_multimodal"),
         ]:
             positions = torch.empty(positions_shape, device="meta", dtype=torch.int64)
