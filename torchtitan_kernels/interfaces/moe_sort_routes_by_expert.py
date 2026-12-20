@@ -31,6 +31,10 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#4,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
 # Fixed dims per model flavor: the MoE layers' input dim, top-k and routed
 # experts. A multimodal flavor's MoE layers have its text flavor's dims.
 MODEL_DIMS: dict[str, dict[str, int]] = {

@@ -65,6 +65,10 @@ from torchtitan_kernels.kernels.triton.inkling2_dynamic_convolution.kernels impo
     covers as _triton_covers,
 )
 
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#24,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
 # Fixed dims per model flavor, unsharded (Inkling 2 bans TP and CP).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Inkling 2 2-small": {"D": 1024, "J": 8, "K": 4},

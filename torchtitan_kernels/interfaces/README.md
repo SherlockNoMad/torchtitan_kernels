@@ -9,6 +9,12 @@ One module per op. Each defines:
 - `get_numerics(backend)` -- the [`Numerics`](numerics.py) each backend
   declares: `is_deterministic`, `is_bitwise` (with native), and
   `is_batch_invariant`. The op's tests check every claim;
+- `IN_UPSTREAM_TORCHTITAN` -- whether upstream torchtitan already has the
+  point this op replaces. `True` for the `local_compile` regions torchtitan
+  already has. `False` for a `@kernel_override` point declared only in an open
+  torchtitan PR (named next to the flag): its reference check runs against that
+  PR's head, and the op is promoted to `True` once the PR lands upstream. The
+  contract fails an op marked `True` whose torchtitan function is missing;
 - `<op>(..., backend=...)` -- runs forward and backward on that backend. It
   raises `ValueError` for an unknown backend, for a mode the backend doesn't
   support (deterministic, batch invariant), and for inputs the backend doesn't
