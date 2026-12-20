@@ -1569,10 +1569,11 @@ function e2eCasesCard(V) {
     const groups = e2eModels(rows);
     const modelRow = m => {
       const cs = groups.get(m), sp = cs.filter(c => c.speedup != null && !e2eNoOverride(c)).map(c => c.speedup);
-      return el("tr", { class: "group" }, el("td", { colspan: cols.length, style: "font-weight:600;padding-top:14px" }, m,
-        el("span", { class: "small muted", style: "font-weight:400" }, ` · ${cs.length} config${cs.length > 1 ? "s" : ""}`
+      return el("tr", { class: "group" }, el("td", { colspan: cols.length, style: "padding-top:16px" },
+        el("span", { style: "font-size:1.25em;font-weight:600" }, m),
+        el("span", { class: "small muted" }, ` · ${cs.length} config${cs.length > 1 ? "s" : ""}`
           + (sp.length ? ` · speedup ${sp.length > 1 ? fmtX(Math.min(...sp)) + "–" + fmtX(Math.max(...sp)) : fmtX(sp[0])}` : "")),
-        state.e2eModel ? null : el("span", { class: "small", style: "font-weight:400;margin-left:8px" },
+        state.e2eModel ? null : el("span", { class: "small" }, " · ",
           el("a", { href: "#", onclick: e => { e.preventDefault(); setState("e2eModel", m); } }, "only this model"))));
     };
     tbody.replaceChildren(...rows.flatMap((c, i) => [
