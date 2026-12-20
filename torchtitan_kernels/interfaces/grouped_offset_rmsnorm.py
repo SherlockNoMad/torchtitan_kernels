@@ -38,6 +38,8 @@ from torchtitan_kernels.kernels.triton.grouped_offset_rmsnorm import (
     grouped_offset_rmsnorm as _triton_grouped_offset_rmsnorm,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1). Every use has the same dims: the
 # gated residuals' hc_norm and the PLE layer's norm_key, norm_query and
 # norm_conv. The flavors are those of the text decoder, which the multimodal

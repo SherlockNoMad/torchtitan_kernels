@@ -45,6 +45,8 @@ from torchtitan_kernels.kernels.triton.mse_loss import (
     mse_loss as _triton_mse_loss,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Flux flux-dev": {"C": 64},

@@ -44,6 +44,10 @@ from torchtitan_kernels.kernels.triton.deepseek_v4_hc_post import (
     deepseek_v4_hc_post as _triton_deepseek_v4_hc_post,
 )
 
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#7,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
 # Fixed dims per model flavor. The residual stream isn't tensor-parallel: TP
 # (with sequence parallelism) shards T only.
 MODEL_DIMS: dict[str, dict[str, int]] = {
