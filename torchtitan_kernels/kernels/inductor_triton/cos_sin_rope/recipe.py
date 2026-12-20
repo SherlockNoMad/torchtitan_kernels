@@ -123,6 +123,28 @@ SPECIALIZATION_STATIC_DIMS = {
     **{name: [(0, 2), (1, 2), (3, 1)] for name in _DYNAMIC_HEADS},
     **{name: [(0, 1), (0, 2), (1, 1), (1, 2), (3, 1)] for name in _STATIC_HEADS},
 }
+# 1D kernels (no 2D tiling) for the specializations whose models ran no
+# slower with them, forward or backward, at any token count from 4k to 256k.
+# A 1D kernel finds each element's token by one division by a constant
+# (N * R), as torch.compile's static kernels do; 2D tiles of a 64-wide head
+# took up to 1.22x torch.compile's time (backward, 6 heads, one key head,
+# 256k tokens). The others keep 2D tiles, whose backward ran up to 1.09x
+# faster than 1D for Qwen3's 16 heads with 8 key heads (R = 128) and 1.03x
+# for 32 heads with 2 key heads.
+SPECIALIZATION_INDUCTOR_CONFIG = {
+    name: {"triton.prefer_nd_tiling": False}
+    for name in (
+        "bf16_partial_r64_h8_kv2",
+        "bf16_partial_r64_h24_kv4",
+        "bf16_partial_r64_h64_kv4",
+        "bf16_partial_r64_one_kv_head_h6",
+        "bf16_partial_r64_one_kv_head_h8",
+        "bf16_r64_h64_kv8",
+        "bf16_r128_h32_kv4",
+        "bf16_r128_h64_kv4",
+        "bf16_r128_h64_kv8",
+    )
+}
 
 # Shapes the launch configs are tuned at, at 4k to 256k tokens, up to 2^31
 # elements per tensor (tuning holds copies of every launch's arguments and

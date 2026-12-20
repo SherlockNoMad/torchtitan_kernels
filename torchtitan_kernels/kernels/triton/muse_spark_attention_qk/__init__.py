@@ -119,6 +119,7 @@ _OPS = {
         backward_fake=_backward_fake,
         num_outputs=3,
         grads=(0,) + (None,) * (num_primals - 1),
+        saved_results=(),  # not the query, key or value
     )
     for num_primals in (1, 2, 3)
 }

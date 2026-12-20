@@ -1,0 +1,28 @@
+{
+  "reference": "torchtitan_kernels.kernels.inductor_triton.complex_vision_rope.recipe._reference",
+  "inductor_config": {
+    "strict_pointwise": true,
+    "triton.prefer_nd_tiling": true,
+    "realize_opcount_threshold": 1000,
+    "avoid_32bit_indexing_guards": true
+  },
+  "decompositions": [
+    "aten._conj.default"
+  ],
+  "target": {
+    "gpu": "NVIDIA GB300",
+    "compute_capability": [
+      10,
+      3
+    ],
+    "triton": "3.9.0",
+    "torch": "2.17.0.dev20261215+cu132"
+  },
+  "specializations": {
+    "bf16": {
+      "file": "generated/bf16.py",
+      "sha256": "5c8501ec0ae7a71d0bf123465e11e0d69902bd3a1b00f51a4e3d6c31f3ea78ba"
+    }
+  },
+  "tune_cases_sha256": "7157f8aec9e3f7ca7ff0f2c4d90e6a886dd0dea5cc9666aefb3a2b9a17a616d3"
+}

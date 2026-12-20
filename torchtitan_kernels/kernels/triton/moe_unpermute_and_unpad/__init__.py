@@ -35,7 +35,8 @@ def _backward(
 ) -> list[torch.Tensor]:
     """The routed output's gradient: the output gradient's rows, zero rows
     for padding."""
-    return [kernels.gather(tangents[0], primals[1])]
+    (perm_P,) = primals
+    return [kernels.gather(tangents[0], perm_P)]
 
 
 def _backward_fake(
@@ -44,7 +45,8 @@ def _backward_fake(
     tangents: list[torch.Tensor],
     num_rows: int,
 ) -> list[torch.Tensor]:
-    return [primals[0].new_empty(primals[0].shape)]
+    grad_RD = tangents[0]
+    return [grad_RD.new_empty(primals[0].shape[0], grad_RD.shape[1])]
 
 
 _OP = TritonOp(
@@ -55,6 +57,10 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(0, None),
+    # The permuted indices, not the routed output (whose gradient's shape
+    # they and the tangent give) or the output.
+    saved_primals=(1,),
+    saved_results=(),
 )
 
 

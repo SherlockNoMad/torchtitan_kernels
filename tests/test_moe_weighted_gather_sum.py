@@ -126,6 +126,13 @@ class TestMoEWeightedGatherSum(OpContract, unittest.TestCase):
         from torchtitan.distributed.kernel_override import override_kernels
         from torchtitan.models.common.moe.token_dispatcher import _weighted_gather_sum
 
+        # Some torchtitan trees have _weighted_gather_sum without
+        # SherlockNoMad/torchtitan#2, so a reference alone doesn't mean the
+        # override point is declared: @kernel_override wraps it
+        # (functools.wraps sets __wrapped__).
+        if not hasattr(_weighted_gather_sum, "__wrapped__"):
+            self.skipTest("moe_weighted_gather_sum is not declared in this torchtitan")
+
         case = (256, 2048, 8, torch.bfloat16)
         primals, tangents = self.make_inputs(case)
         kw = self.scalars(case)

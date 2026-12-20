@@ -47,7 +47,7 @@ def _backward_scaled(
     x, scale = primals
     grad = tangents[0].contiguous()
     return list(
-        kernels.backward_scaled(grad, x, scale, results[1], threshold=threshold)
+        kernels.backward_scaled(grad, x, scale, results[0], threshold=threshold)
     )
 
 
@@ -71,7 +71,7 @@ def _backward_unscaled(
     """The gradient of ``x``."""
     grad = tangents[0].contiguous()
     return [
-        kernels.backward_unscaled(grad, primals[0], results[1], threshold=threshold)
+        kernels.backward_unscaled(grad, primals[0], results[0], threshold=threshold)
     ]
 
 
@@ -84,6 +84,8 @@ _SCALED = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(0, 1),
+    # x, the scale and the norms, not the output.
+    saved_results=(1,),
 )
 _UNSCALED = TritonOp(
     "inkling2_l2_clip_unscaled",
@@ -93,6 +95,8 @@ _UNSCALED = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(0,),
+    # x and the norms, not the output.
+    saved_results=(1,),
 )
 
 

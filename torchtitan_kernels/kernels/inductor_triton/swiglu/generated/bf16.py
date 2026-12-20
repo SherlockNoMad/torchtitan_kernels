@@ -29,23 +29,21 @@ SCALARS = {}
 
 
 # Topologically Sorted Source Nodes: [unbind, silu, mul], Original ATen: [aten.unbind, aten.silu, aten.mul]
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128, YBLOCK=8)
+@frozen_kernel(grid='Grid1D', num_warps=1, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512)
 @triton.jit
-def triton_poi_fused_mul_silu_unbind_0(in_ptr0, out_ptr0, ks0: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
-    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
-    yindex = yoffset + tl.arange(0, YBLOCK)[:, None].to(tl.int64)
-    ymask = yindex < ynumel
+def triton_poi_fused_mul_silu_unbind_0(in_ptr0, out_ptr0, ks0: tl.int64, xnumel: tl.int64, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[None, :].to(tl.int64)
+    xindex = xoffset + tl.arange(0, XBLOCK)[:].to(tl.int64)
     xmask = xindex < xnumel
-    x1 = xindex
-    y0 = yindex
-    tmp0 = tl.load(in_ptr0 + (x1 + 2*ks0*y0), xmask & ymask).to(tl.float32)
-    tmp9 = tl.load(in_ptr0 + (ks0 + x1 + 2*ks0*y0), xmask & ymask).to(tl.float32)
+    x0 = (xindex % ks0)
+    x1 = xindex // ks0
+    x2 = xindex
+    tmp0 = tl.load(in_ptr0 + (x0 + 2*ks0*x1), xmask, eviction_policy='evict_last').to(tl.float32)
+    tmp9 = tl.load(in_ptr0 + (ks0 + x0 + 2*ks0*x1), xmask, eviction_policy='evict_last').to(tl.float32)
     tmp1 = tmp0.to(tl.float32)
     tmp2 = -tmp1
     tmp3 = libdevice.exp(tmp2)
-    tmp4 = tl.full([1, 1], 1.0, tl.float32)
+    tmp4 = tl.full([1], 1.0, tl.float32)
     tmp5 = tmp3 + tmp4
     tmp6 = triton.language.div_rn(tmp1, tmp5)
     tmp7 = tmp6.to(tl.bfloat16)
@@ -55,23 +53,21 @@ def triton_poi_fused_mul_silu_unbind_0(in_ptr0, out_ptr0, ks0: tl.int64, ynumel:
     tmp12 = tmp8 * tmp11
     tmp13 = tmp12.to(tl.bfloat16)
     tmp14 = tmp13.to(tl.float32)
-    tl.store(out_ptr0 + (x1 + ks0*y0), tmp14, xmask & ymask)
+    tl.store(out_ptr0 + (x2), tmp14, xmask)
 
 
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128, YBLOCK=4)
+@frozen_kernel(grid='Grid1D', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512)
 @triton.jit
-def triton_poi_fused_mul_silu_silu_backward_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, out_ptr1, ks0: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
-    yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
-    yindex = yoffset + tl.arange(0, YBLOCK)[:, None].to(tl.int64)
-    ymask = yindex < ynumel
+def triton_poi_fused_mul_silu_silu_backward_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, out_ptr1, ks0: tl.int64, xnumel: tl.int64, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
-    xindex = xoffset + tl.arange(0, XBLOCK)[None, :].to(tl.int64)
+    xindex = xoffset + tl.arange(0, XBLOCK)[:].to(tl.int64)
     xmask = xindex < xnumel
-    x1 = xindex
-    y0 = yindex
-    tmp0 = tl.load(in_ptr0 + (x1 + ks0*y0), xmask & ymask).to(tl.float32)
-    tmp3 = tl.load(in_ptr1 + (x1 + 2*ks0*y0), xmask & ymask).to(tl.float32)
-    tmp10 = tl.load(in_ptr2 + (x1 + 2*ks0*y0), xmask & ymask).to(tl.float32)
+    x2 = xindex
+    x0 = (xindex % ks0)
+    x1 = xindex // ks0
+    tmp0 = tl.load(in_ptr0 + (x2), xmask, eviction_policy='evict_last').to(tl.float32)
+    tmp3 = tl.load(in_ptr1 + (x0 + 2*ks0*x1), xmask, eviction_policy='evict_last').to(tl.float32)
+    tmp10 = tl.load(in_ptr2 + (x0 + 2*ks0*x1), xmask, eviction_policy='evict_last').to(tl.float32)
     tmp1 = tmp0.to(tl.bfloat16)
     tmp2 = tmp1.to(tl.float32)
     tmp4 = tmp3.to(tl.bfloat16)
@@ -83,7 +79,7 @@ def triton_poi_fused_mul_silu_silu_backward_0(in_ptr0, in_ptr1, in_ptr2, out_ptr
     tmp11 = tmp10.to(tl.float32)
     tmp12 = libdevice.rcp_rn(1.0 + libdevice.exp(-(tmp11)))
     tmp13 = tmp9 * tmp12
-    tmp14 = tl.full([1, 1], 1.0, tl.float32)
+    tmp14 = tl.full([1], 1.0, tl.float32)
     tmp15 = tmp14 - tmp12
     tmp16 = tmp11 * tmp15
     tmp17 = tmp16 + tmp14
@@ -99,8 +95,8 @@ def triton_poi_fused_mul_silu_silu_backward_0(in_ptr0, in_ptr1, in_ptr2, out_ptr
     tmp27 = tmp2 * tmp26
     tmp28 = tmp27.to(tl.bfloat16)
     tmp29 = tmp28.to(tl.float32)
-    tl.store(out_ptr0 + (x1 + 2*ks0*y0), tmp20, xmask & ymask)
-    tl.store(out_ptr1 + (x1 + 2*ks0*y0), tmp29, xmask & ymask)
+    tl.store(out_ptr0 + (x0 + 2*ks0*x1), tmp20, xmask)
+    tl.store(out_ptr1 + (x0 + 2*ks0*x1), tmp29, xmask)
 
 
 def forward(primals):
@@ -109,7 +105,8 @@ def forward(primals):
     s6 = primals_3.size(2)
     assert_size_stride(primals_3, (s39, 2, s6), (2 * s6, s6, 1), 'input')
     buf0 = empty_strided_cuda((s39, s6), (s6, 1), torch.bfloat16)
-    triton_poi_fused_mul_silu_unbind_0.run(primals_3, buf0, s6, s39, s6)
+    triton_poi_fused_mul_silu_unbind_0_xnumel = s39 * s6
+    triton_poi_fused_mul_silu_unbind_0.run(primals_3, buf0, s6, triton_poi_fused_mul_silu_unbind_0_xnumel)
     return [buf0]
 
 
@@ -126,7 +123,8 @@ def backward(primals, forward_outputs, tangents):
     buf2 = empty_strided_cuda((s39, 2 * s6), (2 * s6, 1), torch.bfloat16)
     buf0 = reinterpret_tensor(buf2, (s39, s6), (2 * s6, 1), 0)
     buf1 = reinterpret_tensor(buf2, (s39, s6), (2 * s6, 1), s6)
-    triton_poi_fused_mul_silu_silu_backward_0.run(tangents_1, getitem_1, getitem, buf0, buf1, s6, s39, s6)
+    triton_poi_fused_mul_silu_silu_backward_0_xnumel = s39 * s6
+    triton_poi_fused_mul_silu_silu_backward_0.run(tangents_1, getitem_1, getitem, buf0, buf1, s6, triton_poi_fused_mul_silu_silu_backward_0_xnumel)
     del getitem
     del getitem_1
     del tangents_1
