@@ -8,11 +8,14 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
 from contract import OpContract, forward_backward
 from torchtitan_kernels.interfaces import moe_unpermute_and_unpad as op
+
+KERNEL = "torchtitan_kernels.interfaces.moe_unpermute_and_unpad.moe_unpermute_and_unpad"
 
 # (rows R, dims, counts): every layout at a few row counts, with random
 # segment sizes or with half the experts empty; then moe_permute_and_pad's
@@ -160,12 +163,48 @@ class TestMoeUnpermuteAndUnpad(OpContract, unittest.TestCase):
             {k for k in (2, num_rows // 3, num_rows - 1) if 2 <= k < num_rows}
         )
 
+    def unsupported_inputs(self, backend):
+        (y_PD, perm_P), _ = self.make_inputs(self.CASES[0])
+        return [
+            [y_PD.double(), perm_P],
+            [y_PD.t().contiguous().t(), perm_P],
+            [y_PD, perm_P.long()],
+        ]
+
     def torchtitan_reference(self):
         from torchtitan.models.common.moe import token_dispatcher
 
         if not hasattr(token_dispatcher, "_unpermute_and_unpad"):
             return None  # torchtitan without the kernel override point
         return inspect.unwrap(token_dispatcher._unpermute_and_unpad)
+
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's _unpermute_and_unpad runs the default backend (triton)
+        # inside override_kernels, with the arguments it passes.
+        try:
+            from torchtitan.models.common.moe.token_dispatcher import (
+                _unpermute_and_unpad,
+            )
+        except ImportError:
+            self.skipTest("no torchtitan override point")
+        from torchtitan.distributed.kernel_override import override_kernels
+
+        case = self.CASES[0]
+        primals, tangents = self.make_inputs(case)
+        kw = self.scalars(case)
+        triton = op._triton_moe_unpermute_and_unpad
+        with mock.patch.object(
+            op, "_triton_moe_unpermute_and_unpad", wraps=triton
+        ) as spy:
+            with override_kernels({"moe_unpermute_and_unpad": KERNEL}):
+                got = forward_backward(_unpermute_and_unpad, primals, tangents, **kw)
+        spy.assert_called_once()
+        self.assert_bitwise(
+            got,
+            forward_backward(
+                inspect.unwrap(_unpermute_and_unpad), primals, tangents, **kw
+            ),
+        )
 
     def test_layout(self):
         # out[perm[p]] = y[p]; the gradient gathers, zero on padding rows.
