@@ -1,0 +1,122 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Inkling 2 L2 clip: scale each head's row, then clip its L2 norm.
+
+Implements torchtitan's ``inkling2_l2_clip`` kernel override
+(``inkling2.attention._clip``, for Inkling 2 attention's queries, relative
+states and keys)::
+
+    --override inkling2_l2_clip:torchtitan_kernels.interfaces.inkling2_l2_clip.inkling2_l2_clip
+
+With ``y = x.float() * scale.float()``, or ``y = x.float()`` without a
+scale, over the last dim::
+
+    out = y * min(1, threshold * reciprocal(norm(y) + 1e-6))
+
+in fp32, rounded once to ``x``'s dtype. Eager CUDA computes the norm with
+``torch.linalg.vector_norm`` (ATen's row reduction of ``acc + y * y``, then
+``sqrt``) and ``threshold / t`` as ``reciprocal(t) * threshold``. Its
+backward sums ``grad * y`` over each row for the clip factor's gradient,
+passes it where the factor is below 1, and adds ``grad * factor`` and the
+norm's gradient ``g_norm * (y / norm)`` (0 where the norm is 0); ``scale``'s
+gradient sums ``grad_y * x.float()`` over T (ATen's column sum), cast to
+``scale``'s dtype.
+
+Call sites, every layer of both flavors: the queries ``[T, H, 128]`` with
+``q_scale`` ``[H, 128]`` and threshold ``sqrt(512)``; the relative states
+``[T, H, 16]`` with ``rel_scale`` ``[H, 16]`` and threshold 8; the keys
+``[T, 8, 128]`` without a scale and threshold ``sqrt(512)``. ``x`` is a
+contiguous projection, bf16 (or fp32 with fp32 compute). The scales are
+parameters: bf16 under FSDP's mixed precision, fp32 when autocast casts
+instead (one device or DDP). Inkling 2 bans tensor and context parallelism.
+
+Dims: T tokens (dynamic), H heads, W row width. ``MODEL_DIMS`` lists the
+fixed dims of each call site of each model that runs the op.
+
+Backends:
+    - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+"""
+
+import enum
+
+import torch
+
+from torchtitan_kernels.interfaces.numerics import Numerics
+
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#11,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
+# Fixed dims per model flavor and call site, unsharded (Inkling 2 bans TP and
+# CP; EP doesn't shard attention).
+MODEL_DIMS: dict[str, dict[str, int]] = {
+    "Inkling 2 2-small queries": {"H": 48, "W": 128},
+    "Inkling 2 2-small relative states": {"H": 48, "W": 16},
+    "Inkling 2 2-small keys": {"H": 8, "W": 128},
+    "Inkling 2 2-mini queries": {"H": 24, "W": 128},
+    "Inkling 2 2-mini relative states": {"H": 24, "W": 16},
+    "Inkling 2 2-mini keys": {"H": 8, "W": 128},
+}
+
+
+class Backend(enum.Enum):
+    NATIVE = "native"
+
+
+_DEFAULT_BACKEND: str = Backend.NATIVE.value
+
+# ATen's row reduction gives each row of 128 or 16 the same lanes at any row
+# count, so a token's rows don't depend on the batch; the scale's gradient sums
+# over tokens.
+_NUMERICS: dict[str, Numerics] = {
+    Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+}
+
+
+def get_numerics(backend: str) -> Numerics:
+    """The numerics ``backend`` declares; its tests check each claim."""
+    return _NUMERICS[backend]
+
+
+def native_inkling2_l2_clip(
+    x: torch.Tensor, threshold: float, *, scale: torch.Tensor | None = None
+) -> torch.Tensor:
+    """Reference implementation: the same ops as torchtitan's ``_clip``."""
+    y = x.float() if scale is None else x.float() * scale.float()
+    norm = torch.linalg.vector_norm(y, dim=-1, keepdim=True)
+    return (y * (threshold / (norm + 1e-6)).clamp(max=1.0)).to(x.dtype)
+
+
+def inkling2_l2_clip(
+    x: torch.Tensor,
+    threshold: float,
+    *,
+    scale: torch.Tensor | None = None,
+    backend: str = _DEFAULT_BACKEND,
+) -> torch.Tensor:
+    """Scale ``x``, then clip the L2 norm over its last dim to ``threshold``.
+
+    Args:
+        x: The rows to clip, ``[T, H, W]``; its dtype is the output's.
+        threshold: The largest L2 norm a row keeps.
+        scale: Per-head scales, ``[H, W]``, or None.
+        backend: ``"native"``.
+
+    Returns:
+        ``y * min(1, threshold / (norm(y) + 1e-6))`` with ``y = x * scale``,
+        ``[T, H, W]`` in ``x``'s dtype, forward and backward, with the
+        numerics ``get_numerics(backend)`` declares.
+
+    Raises:
+        ValueError: An unknown backend.
+    """
+    if backend not in _NUMERICS:
+        raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
+    return native_inkling2_l2_clip(x, threshold, scale=scale)
