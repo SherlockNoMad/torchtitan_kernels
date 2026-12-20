@@ -45,7 +45,7 @@ def _backward(
         kernels.backward(
             tangents[0],
             blocks_QB,
-            results[1],
+            results[0],
             num_candidates=scores_QHG.shape[2],
             scale=scale,
         )
@@ -70,6 +70,7 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(0, None),
+    saved_results=(1,),  # not scores_QB
 )
 
 

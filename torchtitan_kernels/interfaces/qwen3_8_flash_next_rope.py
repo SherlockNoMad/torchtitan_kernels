@@ -56,6 +56,8 @@ from torchtitan_kernels.kernels.inductor_triton.qwen3_8_flash_next_rope import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor and call site, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     # Inside partial_rope: the first R of 256 channels per head.

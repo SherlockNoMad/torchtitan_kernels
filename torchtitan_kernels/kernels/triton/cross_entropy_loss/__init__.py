@@ -40,7 +40,7 @@ def _backward(
 ) -> list[torch.Tensor]:
     """``pred_TV``'s gradient."""
     pred_TV, labels_T = primals
-    _, max_T, log_sum_T = results
+    max_T, log_sum_T = results
     return [
         kernels.backward(
             tangents[0], pred_TV, labels_T, max_T, log_sum_T, ignore_index=ignore_index
@@ -65,6 +65,7 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(0, None),
+    saved_results=(1, 2),  # not the loss
 )
 
 

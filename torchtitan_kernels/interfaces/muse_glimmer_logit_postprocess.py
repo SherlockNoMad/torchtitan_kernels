@@ -32,6 +32,8 @@ from torchtitan_kernels.kernels.inductor_triton.muse_glimmer_logit_postprocess i
     REGION as _INDUCTOR_TRITON_REGION,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Muse Glimmer 30B": {"V": 202048},

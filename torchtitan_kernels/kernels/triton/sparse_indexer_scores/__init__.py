@@ -51,6 +51,7 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(0, 1, None),
+    saved_results=(),  # not scores_TK
 )
 
 

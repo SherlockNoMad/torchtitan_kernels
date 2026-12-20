@@ -13,11 +13,12 @@ gradient) are ATen's row reductions. Its weight gradient sums the fp32
 product `grad * x_normed` over T with ATen's column reduction, then casts it
 to bf16. These kernels hold each row in registers:
 
-- Forward: one pass per row writes `h`, the output and each row's `rstd`,
-  which the custom op saves with the inputs. Each thread holds the columns
-  of its lane of ATen's row order and adds their squares chunk by chunk
-  with an in-thread `tl.cumsum`. A long row's chunks split over warps (at
-  most 24 each), each warp's sums continuing from the previous warp's.
+- Forward: one pass per row writes `h`, the output and each row's `rstd`.
+  The custom op saves `h`, `rstd` and the weight for the backward. Each
+  thread holds the columns of its lane of ATen's row order and adds their
+  squares chunk by chunk with an in-thread `tl.cumsum`. A long row's chunks
+  split over warps (at most 24 each), each warp's sums continuing from the
+  previous warp's.
 - Backward, one pass (many tokens: at least one accumulator of ATen's column
   reduction per SM, with 4 rows each or more): one program per accumulator
   (CTA, warp, accumulator) visits that accumulator's rows in its order,

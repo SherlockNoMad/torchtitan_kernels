@@ -33,7 +33,7 @@ def _backward(
     tangents: list[torch.Tensor],
 ) -> list[torch.Tensor]:
     """``scores_QB``'s gradient."""
-    return [kernels.backward(tangents[0], *primals, results[1])]
+    return [kernels.backward(tangents[0], *primals, results[0])]
 
 
 def _backward_fake(
@@ -52,6 +52,7 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(0, None),
+    saved_results=(1,),  # not the loss
 )
 
 
