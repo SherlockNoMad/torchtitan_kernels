@@ -70,3 +70,8 @@ A step that shares its GPU with another job's process (nvidia-smi, at the step's
 start and end) is left out of the step time while three timed steps remain;
 otherwise the timing is marked `shared_gpu`, and `run.py` sets the run aside
 (`<run>.shared<k>`) and runs it again, up to `E2E_SHARED_RETRIES` (2) times.
+
+CUDA graphs are on for every case unless they fail: the native run tries them
+first (whatever the recipe sets), then with a documents bound
+(`E2E_MAX_DOCS_BOUND`, 256) when varlen metadata changes shape, and only then
+runs without them, recording each failure (`graphs_fallback`).

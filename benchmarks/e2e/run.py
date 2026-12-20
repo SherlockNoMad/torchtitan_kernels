@@ -181,7 +181,13 @@ def run_one(
             (out / f"graphs_error_{len(attempts)}.json").write_text(
                 json.dumps(res, indent=1)
             )
-            if max_docs is None and "max_num_documents is unset" in text:
+            # A documents bound fixes the varlen metadata's shape: asked for by
+            # torchtitan's check, or a graph input that changed shape (document
+            # metadata that check doesn't cover, e.g. linear-attention layers').
+            shape_changed = "must keep the same shape" in text
+            if max_docs is None and (
+                "max_num_documents is unset" in text or shape_changed
+            ):
                 attempts.append((True, MAX_DOCS))
             else:
                 attempts.append((False, None))

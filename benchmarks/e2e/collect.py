@@ -90,8 +90,8 @@ _NONFINITE = re.compile(r"not finite|non-finite|\bnan\b|\binf\b", re.IGNORECASE)
 
 def _bitwise(a: dict | None, b: dict | None, loss_recorded: bool = True) -> dict:
     """Compare two runs' loss and grad norm bits step by step. A pipeline stage
-    other than the last records a sentinel loss (-1), not a loss: loss_recorded
-    False leaves the loss out."""
+    other than the last records a sentinel loss (-1), not a loss: with
+    loss_recorded False the pair is unchecked (a bitwise claim needs both)."""
     if a is None or b is None:
         return {"checked": False, "reason": "not run"}
     sa, sb = a["steps"], b["steps"]
@@ -158,9 +158,15 @@ def _bitwise(a: dict | None, b: dict | None, loss_recorded: bool = True) -> dict
         s["loss_hex"] is not None for s in sa[:n]
     )
     out["grad_norm_available"] = all(s["grad_norm_hex"] is not None for s in sa[:n])
-    for k in ("loss", "grad_norm"):
-        if not out[f"{k}_available"]:
-            out[k] = None  # not comparable
+    # A bitwise claim covers both the loss and the grad norm: a pair missing
+    # either (a pipeline stage other than the last has no loss) is unchecked.
+    missing = [k for k in ("loss", "grad_norm") if not out[f"{k}_available"]]
+    if missing:
+        return {
+            "checked": False,
+            "reason": f"this rank records no {' or '.join(m.replace('_', ' ') for m in missing)}; "
+            "a bitwise check needs both the loss and the grad norm",
+        }
     return out
 
 
