@@ -40,6 +40,8 @@ from torchtitan_kernels.kernels.triton.residual_sum_and_offset_rmsnorm import (
     residual_sum_and_offset_rmsnorm as _triton_residual_sum_and_offset_rmsnorm,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1). Qwen3.6 27B and 35B-A3B, and
 # Qwen3.8 27B, reuse Qwen3.5's 27B and 35B-A3B configs.
 MODEL_DIMS: dict[str, dict[str, int]] = {
