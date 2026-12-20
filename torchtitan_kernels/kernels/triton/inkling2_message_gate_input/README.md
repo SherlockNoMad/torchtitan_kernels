@@ -12,7 +12,10 @@ mean over D (ATen's row sum of that contiguous `[T, D]` times its mean
 factor), `+ eps`, `rsqrt`, `x * rstd`; then the concatenation and one cast.
 Its backward runs each op's backward formula: the row sum over D of
 `g * x` (the mul's `sum_to_size` onto rstd), rsqrt's and the mean's
-formulas, and the mul's and pow's input gradients added. These kernels:
+formulas, and the mul's and pow's input gradients: two terms, which autograd
+adds in that order to what the input's other uses passed before (the message
+gate's combine reads both inputs, and a sliding-window layer's q, k and v
+gates share one `x_TD`). These kernels:
 
 - Forward: one program per block of rows of one input (`x_TD` or
   `message_TD`). It adds each row's squares in the order of ATen's row sum,
@@ -20,7 +23,10 @@ formulas, and the mul's and pow's input gradients added. These kernels:
   from a second read of the rows, which stay in L2 (the first read keeps
   them, the second evicts them, and the output streams past).
 - Backward: the same layout. It adds each row's `fl(g * x)` in the same
-  order, then writes the input gradient from a second read.
+  order, then writes the input gradient's two terms from a second read, as
+  two tensors. The op takes each input twice, the second time as a view
+  (`__init__.py`), so autograd adds them as it adds native's; one summed
+  gradient would round as native only for an input with no other use.
 
 The row sums follow `kernels/triton/row_sum_order.py`: L lanes per row, lane
 l adds the 16-byte vectors l, l + L, ... into 4 accumulators from +0, then
@@ -46,7 +52,7 @@ warps (8160 from 16 rows, 7680 at one row); `dtype` bf16 or fp32; any `eps`.
 | Property | Holds | Why |
 |---|---|---|
 | Deterministic | yes | fixed launch shapes, no atomics |
-| Bitwise with native | on the target below | native's rounding op by op, and ATen's row-sum order |
+| Bitwise with native | on the target below | native's rounding op by op, ATen's row-sum order, and each input's gradient handed to autograd as native's two terms |
 | Batch invariant | no | as native: below 16 rows ATen's row sums use more lanes per row, in another order |
 
 Target: GB300 (sm_103, 152 SMs) with torch 2.17.0.dev20261215+cu132 and
@@ -66,10 +72,15 @@ from T = 4:
   and 1e15;
 - D = 2304 at T = 262144 (bf16) and 500000 (bf16 and fp32), where the
   output's offsets pass 2^31 and ATen splits its row sums for 32-bit
-  indexing.
+  indexing;
+- through torchtitan's `Inkling2MessageGate` (its combine reads both
+  inputs; one `x_TD` shared by a sliding-window layer's q, k and v gates),
+  on inputs captured from an Inkling 2 Mini training step (T = 8192): both
+  input gradients.
 
 `tests/test_inkling2_message_gate_input.py` checks each claim at the test
-cases (T = 1, 2, 129, 256, both layouts and dtypes) and at 4096 tokens.
+cases (T = 1, 2, 129, 256, both layouts and dtypes) and at 4096 tokens, and
+the gradients where another use of both inputs adds to them.
 
 ## Performance
 
@@ -79,16 +90,23 @@ sites' layout: contiguous `x_TD`, a `message_TD` slice, bf16 output):
 
 | tokens | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|
-| 4096 | 142.7 / 274.8 | 41.5 / 40.9 | 25.0 / 39.7 |
-| 16384 | 559.9 / 1046.1 | 123.7 / 121.3 | 70.4 / 120.3 |
-| 65536 | 2124.5 / 3997.7 | 442.5 / 438.8 | 259.0 / 438.8 |
-| 262144 | 8389.2 / 16695.0 | 1721.7 / 1705.2 | 1006.5 / 1712.3 |
+| 4096 | 143.9 / 274.2 | 41.5 / 41.5 | 24.1 / 82.4 |
+| 16384 | 559.5 / 1046.1 | 123.4 / 121.2 | 71.2 / 294.8 |
+| 65536 | 2124.8 / 3995.6 | 441.7 / 439.2 | 259.2 / 1122.3 |
+| 262144 | 8401.6 / 16676.4 | 1721.1 / 1708.7 | 1006.4 / 4436.1 |
 
-- Forward: 5.7x to 8.3x native's speed (geomean 7.46x), 0.585x
-  `torch.compile`'s time (geomean; 0.57x to 0.60x). From 16384 tokens it
-  reaches 81% to 91% of the DRAM roofline; `torch.compile` runs two
+- Forward: 6.0x to 8.4x native's speed (geomean 7.53x), 0.582x
+  `torch.compile`'s time (geomean; 0.58x to 0.59x). From 16384 tokens it
+  reaches 80% to 91% of the DRAM roofline; `torch.compile` runs two
   reductions and a pointwise kernel.
-- Backward: 6.9x to 9.8x native's speed (geomean 8.55x), 0.99x
-  `torch.compile`'s time (geomean; 0.97x to 1.004x, the last at 262144
-  tokens, where both read every row twice at 89% of the DRAM roofline, the
-  practical ceiling: an elementwise kernel reaches 88%).
+- Backward: 3.3x to 3.8x native's speed (geomean 3.55x), 2.38x
+  `torch.compile`'s time (geomean; 1.99x to 2.60x). It writes each input's
+  gradient as two terms, and autograd adds them (an elementwise add of two
+  fp32 `[T, D]` tensors per input, outside the kernel); the kernel alone
+  takes 86.9 us at 8192 tokens and 614.9 us at 65536 (87% of the DRAM
+  roofline, reading `g` and `x` once and writing both terms).
+  Native, in the model, materializes and adds the same two terms;
+  `torch.compile` (one fused gradient per input) rounds as native only for an
+  input with no other use. In the message gate's pattern (another use of both
+  inputs, created after the op), the whole backward takes 266.4 us against
+  native's 649.5 us at 8192 tokens (2.4x), 1963.2 against 4837.8 at 65536.

@@ -40,9 +40,12 @@ Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
     - TRITON: hand-written Triton kernels
       (``kernels/triton/inkling2_message_gate_input``) that add each row's
-      sums over D in ATen's order and round every op as native does. Bitwise
-      with native on GB300 (sm_103) with torch 2.17.0.dev20261215+cu132 and
-      Triton 3.9.0; other builds or GPUs can change native's order. Nothing
+      sums over D in ATen's order and round every op as native does, and
+      hand autograd each input's gradient as native's two terms, which it
+      adds to the input's other gradients (the gate's combine reads both
+      inputs) in native's order. Bitwise with native on GB300 (sm_103) with
+      torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs
+      can change native's order. Nothing
       checks the target at run time. Inputs the kernels don't take (other
       than fp32 [T, D] with unit stride over D, D in the range they model,
       ``dtype`` bf16 or fp32) raise ``ValueError``. Default: the kernel

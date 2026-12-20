@@ -85,6 +85,33 @@ class TestInkling2MessageGateInput(OpContract, unittest.TestCase):
             [x_TD, message_TD[:-1]],
         ]
 
+    def test_gradients_add_to_other_uses_as_native(self):
+        # Inkling2MessageGate's combine also reads x_TD and message_TD (and a
+        # sliding-window layer's q, k and v gates share one x_TD): autograd
+        # adds this op's gradients to theirs. Native's reach autograd as two
+        # terms per input, the product's and then the square's; one summed
+        # gradient rounds differently. The contract's checks give each input
+        # no other use.
+        for case in CASES[:2]:
+            primals, (tangent_TG,) = self.make_inputs(case)
+            kw = self.scalars(case)
+            torch.manual_seed(1)
+            weights = [torch.randn_like(p) for p in primals]
+            tangent_TD = torch.randn_like(primals[0])
+
+            def grads(fn, **backend):
+                x_TD, message_TD = (p.detach().requires_grad_() for p in primals)
+                out_TG = fn(x_TD, message_TD, **kw, **backend)
+                # Created after the op, as combine is: its gradients arrive first.
+                other_TD = weights[0] * x_TD + weights[1] * message_TD
+                torch.autograd.backward((out_TG, other_TD), (tangent_TG, tangent_TD))
+                return x_TD.grad, message_TD.grad
+
+            want = grads(self.NATIVE)
+            for backend in self._accelerated_backends():
+                with self.subTest(backend=backend, case=case):
+                    self.assert_bitwise(grads(self.OP, backend=backend), want)
+
     def torchtitan_reference(self):
         # SherlockNoMad/torchtitan#18 declares the override point; torchtitan
         # without it has no reference.
