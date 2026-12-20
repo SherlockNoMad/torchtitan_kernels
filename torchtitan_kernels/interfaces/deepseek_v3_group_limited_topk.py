@@ -27,6 +27,14 @@ op; DeepSeek V3 16B sets no groups and doesn't.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - TRITON: a hand-written Triton kernel
+      (``kernels/triton/deepseek_v3_group_limited_topk``): the whole selection
+      in one pass over the scores, ordering values as ATen's CUDA topk does.
+      Bitwise with native on GB300 (sm_103) with torch
+      2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
+      change native's order. Nothing checks the target at run time. Inputs
+      the kernel doesn't take raise ``ValueError``. Default: torchtitan's
+      kernel override passes no ``backend``.
 """
 
 import enum
@@ -34,6 +42,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.deepseek_v3_group_limited_topk import (
+    deepseek_v3_group_limited_topk as _triton_deepseek_v3_group_limited_topk,
+)
 
 # Its @kernel_override point is declared by SherlockNoMad/torchtitan#6,
 # not yet in upstream torchtitan (see README.md).
@@ -49,12 +60,17 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -117,7 +133,7 @@ def deepseek_v3_group_limited_topk(
             per group.
         num_limited_groups: L, the groups kept per token.
         top_k: K, the experts per token.
-        backend: ``"native"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         The expert ids, ``[T, K]`` int64, in ``torch.topk(sorted=False)``'s
@@ -130,10 +146,12 @@ def deepseek_v3_group_limited_topk(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_deepseek_v3_group_limited_topk(
-        scores_TE,
-        expert_bias_E,
+    kwargs = dict(
         num_expert_groups=num_expert_groups,
         num_limited_groups=num_limited_groups,
         top_k=top_k,
     )
+    if backend == Backend.NATIVE.value:
+        return native_deepseek_v3_group_limited_topk(scores_TE, expert_bias_E, **kwargs)
+    _NUMERICS[backend].check()
+    return _triton_deepseek_v3_group_limited_topk(scores_TE, expert_bias_E, **kwargs)
