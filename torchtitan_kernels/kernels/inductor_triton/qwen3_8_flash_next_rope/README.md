@@ -20,7 +20,7 @@ head at R // 2 with masks and offsets they can't prove aligned and load the
 halves unvectorized, up to 1.5x `torch.compile`'s time) and the 3 of
 multimodal positions. Each is compiled for
 `mrope_section=(11, 11, 10)`, every flavor's value, passed as a tuple. There
-is one per call site and positions kind (two for text, below; `text`: `[T]`, `multimodal`:
+is one per call site and positions kind (two or three for text, below; `text`: `[T]`, `multimodal`:
 `[T, 3]`):
 
 | Name | Query, key | Used by |
@@ -39,6 +39,14 @@ specializations:
 - one compiled at 64k tokens, which runs 32k tokens or more
   (`SPECIALIZATION_MIN_SIZES`);
 - `_few_tokens`, compiled at 4k tokens, below that.
+
+The indexer query (4 heads) gets a third: below 8k tokens a forward that
+saves only its inputs is one kernel instead of two, with a backward as fast
+(4k tokens: forward 11.0 -> 8.7 us, backward 8.9 -> 8.7 us). Its
+`_fewest_tokens`, compiled at 4k tokens with a 1k-row cache so that the
+partitioner saves only the inputs, runs below 8k tokens; its `_few_tokens`,
+compiled at 8k tokens with an 8k-row cache so that it still saves cos and
+sin, runs 8k to 32k.
 
 Multimodal positions have only the 64k one. Every specialization indexes with
 int64, so each runs any size. The positions are int64, and the cache is fp32
