@@ -15,6 +15,7 @@ import torch
 from contract import forward_backward, HAS_TORCHTITAN, OpContract
 from torchtitan_kernels.interfaces import complex_vision_rope as op
 from torchtitan_kernels.kernels.inductor_triton.complex_vision_rope import REGION
+from torchtitan_kernels.kernels.triton.complex_vision_rope import kernels
 
 KERNEL = "torchtitan_kernels.interfaces.complex_vision_rope.complex_vision_rope"
 
@@ -110,7 +111,7 @@ class TestComplexVisionRoPE(OpContract, unittest.TestCase):
 
     def unsupported_inputs(self, backend):
         (query, key, rope_cache), _ = self.make_inputs(CASES[0])
-        return [
+        unsupported = [
             [query, None, rope_cache],  # no key
             [query, key[:, 1:].contiguous(), rope_cache],  # query and key differ
             [query.half(), key.half(), rope_cache],
@@ -119,15 +120,45 @@ class TestComplexVisionRoPE(OpContract, unittest.TestCase):
             [query.transpose(0, 1).contiguous().transpose(0, 1), key, rope_cache],
             # A gradient the kernels would drop.
             [query, key, rope_cache.detach().requires_grad_(True)],
-            # Inductor compiles each symbolic size as >= 2.
-            [query[:1], key[:1], rope_cache[:1]],
         ]
+        if backend == "inductor_triton":
+            # Inductor compiles each symbolic size as >= 2.
+            return unsupported + [[query[:1], key[:1], rope_cache[:1]]]
+        return unsupported
 
     def test_inverse_unsupported(self):
         # Every caller rotates forward; the kernels don't take inverse=True.
         (query, key, rope_cache), _ = self.make_inputs(CASES[0])
-        with self.assertRaises(ValueError):
-            op.complex_vision_rope(query, key, rope_cache, inverse=True)
+        for backend in ("inductor_triton", "triton"):
+            with self.subTest(backend=backend), self.assertRaises(ValueError):
+                op.complex_vision_rope(
+                    query, key, rope_cache, inverse=True, backend=backend
+                )
+
+    def test_triton_misaligned_pairs(self):
+        # The triton kernel loads each bf16 pair as one int32: a query, key or
+        # output gradient one element into its storage is copied to whole
+        # pairs first, not read misaligned.
+        (query, key, rope_cache), tangents = self.make_inputs(CASES[0])
+
+        def shifted(t):
+            out = torch.empty(t.numel() + 1, dtype=t.dtype, device=t.device)
+            return out[1:].view(t.shape).copy_(t)
+
+        primals = [shifted(query.detach()).requires_grad_(True), key, rope_cache]
+        tangents = [tangents[0], shifted(tangents[1])]
+        self.assert_bitwise(
+            forward_backward(self._op, primals, tangents, backend="triton"),
+            forward_backward(self.NATIVE, primals, tangents),
+        )
+
+    def test_triton_saves_only_rope_cache(self):
+        # The backward reads only rope_cache, as native's does: the inputs
+        # and outputs must not stay alive for it.
+        (query, key, rope_cache), _ = self.make_inputs(CASES[0])
+        query_out, _ = op.complex_vision_rope(query, key, rope_cache, backend="triton")
+        saved = query_out.grad_fn.saved_tensors
+        self.assertEqual([t.data_ptr() for t in saved], [rope_cache.data_ptr()])
 
     def test_int64_indexing(self):
         # Shapes only: meta tensors. Muse Glimmer 1.5's NaViT at 2^21 patches
@@ -146,8 +177,8 @@ class TestComplexVisionRoPE(OpContract, unittest.TestCase):
     @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
     def test_override_kernels_routes_to_kernel(self):
         # torchtitan's ComplexVisionRoPE, called as VisionAttention calls it,
-        # runs the default backend (inductor_triton) inside override_kernels,
-        # with the arguments RoPE.forward passes, and its own body outside it.
+        # runs the default backend (triton) inside override_kernels, with the
+        # arguments RoPE.forward passes, and its own body outside it.
         from torchtitan.distributed import kernel_override
         from torchtitan.models.common.rope import ComplexVisionRoPE
 
@@ -172,14 +203,15 @@ class TestComplexVisionRoPE(OpContract, unittest.TestCase):
                     return rope(query, key, positions=positions_T2)
 
                 with mock.patch.object(
-                    REGION, "specialization", wraps=REGION.specialization
-                ) as specialization:
+                    kernels, "rotate", wraps=kernels.rotate
+                ) as kernel_rotate:
                     with kernel_override.override_kernels(
                         {"complex_vision_rope": KERNEL}
                     ):
                         got = forward_backward(rotate, [query, key], tangents)
                     want = forward_backward(rotate, [query, key], tangents)
-                specialization.assert_called_once()
+                # The forward and the backward.
+                self.assertEqual(kernel_rotate.call_count, 2)
                 self.assert_bitwise(got, want)
 
     @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
