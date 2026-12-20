@@ -39,6 +39,10 @@ from torchtitan_kernels.kernels.triton.deepseek_v4_q_rms_rescale import (
     deepseek_v4_q_rms_rescale as _triton_deepseek_v4_q_rms_rescale,
 )
 
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#14,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
 # Fixed dims per model flavor, unsharded (TP 1: DeepSeek-V4's recipes, its
 # DistMuon optimizer among them, run without tensor parallelism). H is the
 # local query heads, so TP divides it.

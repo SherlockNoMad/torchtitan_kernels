@@ -24,6 +24,8 @@ import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1). DeepSeek V4 and GPT-OSS are
 # absent: Dist-MoE rejects their experts (LimitedSwiGLU; non-stock projections).
 MODEL_DIMS: dict[str, dict[str, int]] = {

@@ -47,6 +47,8 @@ from torchtitan_kernels.kernels.triton.qsa_selected_block_scores import (
     qsa_selected_block_scores as _triton_qsa_selected_block_scores,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Qwen3.8 Flash Next 125B-A6B": {"H": 4, "K": 128, "B": 512},
