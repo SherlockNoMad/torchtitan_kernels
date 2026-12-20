@@ -41,6 +41,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from contract import as_tuple, OpContract  # noqa: E402
@@ -202,11 +203,22 @@ def _check_all(kernels, max_states: int) -> list[KernelResult]:
                 raise job
             results.append(_result(k, job.result(), t0))
         except Exception as e:
-            results.append(_error_result(k, e, t0))
+            results.append(_error_result(k, e, t0, getattr(job, "log", None)))
     return results
 
 
-def _error_result(kernel, e: Exception, t0: float) -> KernelResult:
+def _ptxv_error(log) -> str | None:
+    """ptxv's own error message (e.g. an instruction it can't lift), from the
+    job's stderr: the parsed result only says it produced no rows."""
+    lines = [str(line).rstrip() for line in log or []]
+    for i, line in enumerate(lines):
+        if line.startswith("Error:"):
+            return " ".join(s.strip() for s in lines[i:] if s.strip())
+    return None
+
+
+def _error_result(kernel, e: Exception, t0: float, log=None) -> KernelResult:
+    detail = _ptxv_error(log) or f"{type(e).__name__}: {e}"
     return KernelResult(
         name=kernel.name,
         grid=tuple(kernel.grid),
@@ -218,7 +230,7 @@ def _error_result(kernel, e: Exception, t0: float) -> KernelResult:
         complete=False,
         sim_equals_gpu=None,
         states=None,
-        findings=[f"error: {type(e).__name__}: {e}"],
+        findings=[f"error: {detail}"],
         seconds=time.time() - t0,
     )
 
@@ -259,25 +271,32 @@ class _OneOutput:
 def _rename(ref, cand) -> dict[str, str]:
     """Candidate buffer -> reference name, for inputs holding the same bytes
     (``ptxv compare`` pairs buffers by name). Outputs keep their names: both
-    sides return them in the same order (out0, out1, ...). Workspaces whose
-    names collide move aside."""
+    sides return them in the same order (out0, out1, ...). Every other
+    candidate buffer whose name the reference also uses (a workspace W0 on
+    both sides, say) moves aside: same-named buffers would be paired."""
     rc, cc = ref.case(), cand.case()
     ref_inputs = {n: a for n, a in rc.inputs().items() if n not in rc.outputs}
     rename: dict[str, str] = {}
+    matched, used = set(), set()  # candidate names, reference names
     for n, a in cc.inputs().items():
         if n in cc.outputs:
             continue
         for m, b in ref_inputs.items():
-            if m in rename.values():
+            if m in used:
                 continue
             if a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes():
                 if m != n:
                     rename[n] = m
+                matched.add(n)
+                used.add(m)
                 break
-    taken = set(rename.values())
+    taken = set(rename.values()) | {b["name"] for b in rc.buffers}
     for buf in cc.buffers:
-        if buf["name"] in taken and buf["name"] not in rename:
-            rename[buf["name"]] = buf["name"] + "_cand"
+        name = buf["name"]
+        if name in rename or name in matched or name in _OUTPUT_NAMES:
+            continue
+        if name in taken:
+            rename[name] = name + "_cand"
     return rename
 
 
@@ -384,11 +403,31 @@ def _call(test, backend, args, scalars):
     return test.OP(*args, backend=backend, **scalars)
 
 
+class _KeepAlive(TorchDispatchMode):
+    """Holds every tensor the ops return until the captured call ends.
+
+    Otherwise the caching allocator hands a freed temporary's memory to a
+    later tensor of the same call, and ptxv merges that block with every
+    tensor that lived in it into one untyped buffer (which can't be paired
+    with the other side's output), or sees a fill of the reused memory
+    between two launches as a change no case can express (MISS 173)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.kept: list = []
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        out = func(*args, **(kwargs or {}))
+        self.kept.append(out)
+        return out
+
+
 def _capture_forward(test, primals, scalars, backend):
     inputs = {n: t.detach() for n, t in _named_tensors(primals).items()}
 
     def fn(**kw):
-        return _call(test, backend, _rebuild(primals, kw), scalars)
+        with _KeepAlive():
+            return _call(test, backend, _rebuild(primals, kw), scalars)
 
     with torch.no_grad():
         return ptxv.capture_call(fn, inputs, write_only=_OUTPUT_NAMES)
@@ -404,13 +443,14 @@ def _capture_backward(test, primals, tangents, scalars, backend):
     inputs.update({f"grad_out{i}": t for i, (_, t) in enumerate(pairs)})
 
     def fn(**_):
-        return torch.autograd.grad(
-            [o for o, _ in pairs],
-            wrt,
-            [t for _, t in pairs],
-            retain_graph=True,
-            allow_unused=True,
-        )
+        with _KeepAlive():
+            return torch.autograd.grad(
+                [o for o, _ in pairs],
+                wrt,
+                [t for _, t in pairs],
+                retain_graph=True,
+                allow_unused=True,
+            )
 
     # Warm up here: capture_call's warm-up restores its inputs with copy_,
     # which would bump the version of tensors autograd saved.
@@ -441,24 +481,40 @@ def _verify_case(op_name, op_module, test, case, label, args) -> list[PassResult
             continue
         capture = _capture_forward if pass_ == "forward" else _capture_backward
         extra = () if pass_ == "forward" else (tangents,)
-        ref = capture(test, primals, *extra, scalars, "native")
+        ref, ref_error = None, None
+        if not args.no_compare:  # native is only needed to compare against
+            try:
+                ref = capture(test, primals, *extra, scalars, "native")
+            except Exception as e:  # e.g. a native that only copies memory
+                ref_error = f"native: {type(e).__name__}: {e}"
         for backend in backends:
             res = PassResult(
                 op=op_name,
                 backend=backend,
                 pass_=pass_,
                 case=label,
-                native_kernels=[_short(k.name) for k in ref.capture.kernels],
+                native_kernels=(
+                    [_short(k.name) for k in ref.capture.kernels]
+                    if ref is not None
+                    else []
+                ),
             )
             try:
                 cand = capture(test, primals, *extra, scalars, backend)
                 res.kernels = _check_all(cand.capture.kernels, args.max_states)
-                if any(k.classes == ["error"] for k in res.kernels):
+                if any(
+                    "no output" in f
+                    for k in res.kernels
+                    if k.classes == ["error"]
+                    for f in k.findings
+                ):
                     # A kernel alone may have no output of its own (it rewrites
                     # bytes a later kernel of the region finishes); check the
                     # backend's launches together as one case instead.
                     res.kernels += _check_all([_Region(cand)], args.max_states)
-                if not args.no_compare:
+                if not args.no_compare and ref is None:
+                    res.outputs = [OutputResult("-", "error", False, ref_error, [], 0)]
+                elif not args.no_compare:
                     res.outputs = _compare(
                         ref, cand, args.max_states, args.compare_timeout
                     )
@@ -519,23 +575,21 @@ def main() -> None:
     p.add_argument("--json", type=Path, help="write every result here")
     args = p.parse_args()
 
-    results = []
+    rows = []
     # mem_cap=None: run ptxv directly, without its systemd-run memory scope.
     with ptxv.Session(mem_cap=None, workers=args.workers):
         for op_name in args.ops:
-            results += verify_op(op_name, args)
-    if args.json:
-        rows = []
-        for r in results:
-            d = asdict(r)
-            d.update(
-                execution_clean=r.execution_clean,
-                all_schedules=r.all_schedules,
-                sim_equals_gpu=r.sim_equals_gpu,
-                equivalence=r.equivalence,
-            )
-            rows.append(d)
-        args.json.write_text(json.dumps(rows, indent=1, default=str))
+            for r in verify_op(op_name, args):
+                d = asdict(r)
+                d.update(
+                    execution_clean=r.execution_clean,
+                    all_schedules=r.all_schedules,
+                    sim_equals_gpu=r.sim_equals_gpu,
+                    equivalence=r.equivalence,
+                )
+                rows.append(d)
+            if args.json:  # after every op, so a crash keeps what ran
+                args.json.write_text(json.dumps(rows, indent=1, default=str))
 
 
 if __name__ == "__main__":
