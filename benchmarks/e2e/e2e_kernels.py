@@ -57,9 +57,14 @@ NO_KERNEL = (
     "sparse_indexer_topk_scores",  # #35
 )
 
+#: Points whose op signature differs from torchtitan's function: an adapter in
+#: e2e_adapters.py calls the op.
+_ADAPTED = {"deepseek_v4_compressor_pool"}
+
 #: name -> ``module.attribute`` path, as torchtitan's ``override.kernels`` takes it.
 KERNELS = {
-    name: f"torchtitan_kernels.interfaces.{op}.{op}" for name, op in _OPS.items()
+    name: f"e2e_adapters.{name}" if name in _ADAPTED else f"torchtitan_kernels.interfaces.{op}.{op}"
+    for name, op in _OPS.items()
 }
 
 
