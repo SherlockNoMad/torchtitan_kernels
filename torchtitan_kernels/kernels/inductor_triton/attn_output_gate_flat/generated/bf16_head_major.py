@@ -30,7 +30,7 @@ SCALARS = {}
 
 
 # Topologically Sorted Source Nodes: [flatten, sigmoid, mul], Original ATen: [aten.clone, aten._unsafe_view, aten.sigmoid, aten.mul]
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=256, YBLOCK=8)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128, YBLOCK=16)
 @triton.jit
 def triton_poi_fused__unsafe_view_clone_mul_sigmoid_0(in_ptr0, in_ptr1, out_ptr0, ks0: tl.int64, ks1: tl.int64, ks2: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
@@ -57,7 +57,7 @@ def triton_poi_fused__unsafe_view_clone_mul_sigmoid_0(in_ptr0, in_ptr1, out_ptr0
 
 
 # Topologically Sorted Source Nodes: [flatten, mul_17, sigmoid, mul_18, convert_element_type, convert_element_type_1, sub, mul_19, mul_20, convert_element_type_2], Original ATen: [aten.clone, aten._unsafe_view, aten.mul, aten.sigmoid, aten.sigmoid_backward]
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=256, YBLOCK=4)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128, YBLOCK=4)
 @triton.jit
 def triton_poi_fused__unsafe_view_clone_mul_sigmoid_sigmoid_backward_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, out_ptr1, ks0: tl.int64, ks1: tl.int64, ks2: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK

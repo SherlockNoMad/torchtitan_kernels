@@ -78,24 +78,29 @@ class TestAttnOutputGateFlat(OpContract, unittest.TestCase):
             self.make_inputs((64, 1, 64, "head_major"))[0],
         ]
 
-    def test_one_specialization_per_layout(self):
+    def test_specialization_per_layout_and_head_shape(self):
         names = {"token_major": "bf16", "head_major": "bf16_head_major"}
+        model_shapes = {(d["H"], d["V"]) for d in op.MODEL_DIMS.values()}
         for case in CASES:
             primals, _ = self.make_inputs(case)
-            self.assertEqual(REGION.specialization(primals), names[case[3]])
+            num_heads, head_dim, layout = case[1:]
+            name = names[layout]
+            if (num_heads, head_dim) in model_shapes:
+                name += f"_h{num_heads}_v{head_dim}"
+            self.assertEqual(REGION.specialization(primals), name)
 
     def test_int64_indexing(self):
-        # Shapes only: meta tensors. Each layout's specialization indexes with
-        # int64, so it runs past 2**31 elements too.
+        # Shapes only: meta tensors. Each specialization indexes with int64, so
+        # it runs past 2**31 elements too.
         kw = dict(device="meta", dtype=torch.bfloat16)
         num_tokens = 2**31 // (96 * 128) + 1
         out_THV = torch.empty(num_tokens, 96, 128, **kw)
         out_HTV = torch.empty(96, num_tokens, 128, **kw)
         gate_TD = torch.empty(num_tokens, 96 * 128, **kw)
         for primals, name in [
-            ([out_THV, gate_TD], "bf16"),
-            ([out_HTV.transpose(0, 1), gate_TD], "bf16_head_major"),
-            ([out_THV[:-1], gate_TD[:-1]], "bf16"),
+            ([out_THV, gate_TD], "bf16_h96_v128"),
+            ([out_HTV.transpose(0, 1), gate_TD], "bf16_head_major_h96_v128"),
+            ([out_THV[:-1], gate_TD[:-1]], "bf16_h96_v128"),
         ]:
             self.assertEqual(REGION.specialization(primals), name)
 
