@@ -10,11 +10,16 @@ import functools
 import inspect
 import math
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import inkling2_l2_clip as op
+from torchtitan_kernels.kernels.triton.column_sum_order import row_pieces
+from torchtitan_kernels.kernels.triton.inkling2_l2_clip import kernels
+
+KERNEL = "torchtitan_kernels.interfaces.inkling2_l2_clip.inkling2_l2_clip"
 
 # Call site -> (threshold, scaled): Inkling2Attention's clip thresholds.
 SITES = {
@@ -87,6 +92,84 @@ class TestInkling2L2Clip(OpContract, unittest.TestCase):
             scale.requires_grad_(True)
         tangent = torch.randn(num_tokens, num_heads, width, **kw).to(dtype)
         return [x.to(dtype).requires_grad_(True), scale], [tangent]
+
+    def unsupported_inputs(self, backend):
+        (x, scale), _ = self.make_inputs((64, "queries", BF16, BF16, 4, 128))
+        (x64, scale64), _ = self.make_inputs((64, "queries", BF16, BF16, 4, 64))
+        # fp32 x without a scale, off 16-byte alignment: native reads it as is
+        misaligned = torch.empty(x.numel() + 1, device="cuda")[1:].view(x.shape)
+        return [
+            [x.half(), scale],
+            [x, scale.half()],
+            [x64, scale64],  # W = 64
+            [x.transpose(0, 1).contiguous().transpose(0, 1), scale],
+            [x, scale.t().contiguous().t()],
+            [x, scale[:2]],
+            [misaligned.copy_(x), None],
+        ]
+
+    def test_triton_row_pieces(self):
+        # From 87382 tokens at H = 48, W = 128, ATen's sum of scale's
+        # gradient over the fp32 [T, 6144] products splits into row pieces
+        # whose byte offsets fit in 32 bits, adds their sums in fp32 in
+        # order, then rounds to bf16.
+        case = (87400, "queries", BF16, BF16, 48, 128)
+        self.assertEqual(len(row_pieces(87400, 48 * 128, element_size=4)), 2)
+        primals, tangents = self.make_inputs(case)
+        kw = self.scalars(case)
+        self.assert_bitwise(
+            forward_backward(self._op, primals, tangents, backend="triton", **kw),
+            forward_backward(self.NATIVE, primals, tangents, **kw),
+        )
+
+    def test_triton_edge_values(self):
+        # fp32 keys (x is y): rows whose clip factor rounds to exactly 1
+        # (native's backward masks on r < 1), rows whose squares all
+        # underflow (norm 0), small and denormal quotients y / norm (which
+        # div.rn's fast path doesn't round right or flushes), signed zeros,
+        # and -0 gradients (ATen's row sums start at +0).
+        width, heads, thr = 128, 8, SITES["keys"][0]
+        ulps = torch.arange(-512, 512, device="cuda", dtype=torch.float64)
+        base = (thr - 1e-6) / math.sqrt(width)
+        x = (base * (1 + ulps * 2.0**-24)).float()[:, None].expand(-1, width)
+        norm = torch.linalg.vector_norm(x, dim=-1)
+        self.assertTrue((thr / (norm + 1e-6) == 1.0).any(), "no row at r = 1")
+        torch.manual_seed(0)
+        tiny = torch.randn(1024, width, device="cuda")
+        tiny[0::4] *= 1e-30  # all squares underflow
+        tiny[1::4, 1:] *= 1e-25  # quotients below 2**-75
+        tiny[2::4, ::3] = -0.0
+        tiny[3::4, 1:] *= 1e-39  # denormal quotients
+        x = torch.cat([x, tiny]).reshape(-1, heads, width).contiguous()
+        tangent = torch.randn_like(x)
+        tangent[:16] = -0.0
+        primals = [x.requires_grad_(True), None]
+        self.assert_bitwise(
+            forward_backward(
+                self._op, primals, [tangent], backend="triton", threshold=thr
+            ),
+            forward_backward(self.NATIVE, primals, [tangent], threshold=thr),
+        )
+
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's _clip runs the kernel inside override_kernels and its
+        # own body outside it, with the same bits; the kernel's forward
+        # launches tell them apart.
+        reference = self.torchtitan_reference()
+        if reference is None:
+            self.skipTest("no torchtitan reference")
+        from torchtitan.distributed.kernel_override import override_kernels
+        from torchtitan.models.inkling2.attention import _clip
+
+        clip = _scale_positional(_clip)
+        primals, tangents = self.make_inputs(CASES[0])
+        kw = self.scalars(CASES[0])
+        with mock.patch.object(kernels, "forward", wraps=kernels.forward) as spy:
+            with override_kernels({"inkling2_l2_clip": KERNEL}):
+                got = forward_backward(clip, primals, tangents, **kw)
+            want = forward_backward(clip, primals, tangents, **kw)
+        spy.assert_called_once()
+        self.assert_bitwise(got, want)
 
     def torchtitan_reference(self):
         # SherlockNoMad/torchtitan#11 declares the override point. Before it,

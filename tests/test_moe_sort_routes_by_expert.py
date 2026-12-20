@@ -8,14 +8,20 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
-from contract import forward_backward, OpContract
+from contract import forward_backward, HAS_TORCHTITAN, OpContract
 from torchtitan_kernels.interfaces import moe_sort_routes_by_expert as op
 
+KERNEL = (
+    "torchtitan_kernels.interfaces.moe_sort_routes_by_expert.moe_sort_routes_by_expert"
+)
+
 # (num_tokens, dims): every model's dims at a few token counts; then D <= 32
-# (the gather's backward sums in float32 there), more experts than int16 holds
+# (the gather's backward sums in float32 there) and D = 33 (it rounds after
+# each add), more experts than int16 holds
 # (int64 sort keys), and ids with repeats within a token (ties by route).
 CASES = [
     (t, dims)
@@ -23,6 +29,7 @@ CASES = [
     for t in (256, 129, 2)
 ] + [
     (300, {"D": 32, "K": 4, "E": 8}),
+    (77, {"D": 33, "K": 3, "E": 5}),
     (64, {"D": 64, "K": 2, "E": 40000}),
     (200, {"D": 128, "K": 8, "E": 6, "repeats": True}),
 ]
@@ -51,6 +58,16 @@ class TestMoeSortRoutesByExpert(OpContract, unittest.TestCase):
         grad_ND = torch.randn(num_tokens * k, d, device="cuda", dtype=torch.bfloat16)
         return [x_TD.requires_grad_(True), ids_TK], [grad_ND, None]
 
+    def unsupported_inputs(self, backend):
+        (x_TD, ids_TK), _ = self.make_inputs(self.CASES[0])
+        return [
+            [x_TD.double(), ids_TK],
+            [x_TD, ids_TK.int()],
+            [x_TD, ids_TK.t().contiguous().t()],
+            [x_TD.t().contiguous().t(), ids_TK],
+            [x_TD[:, :1], ids_TK],  # D = 1: ATen's stride-1 index_put
+        ]
+
     def _first_tokens(self, primals, tangents, k):
         # The output gradient's rows follow the batch's expert-sorted order:
         # give the first k tokens' routes the same gradients, in their own
@@ -69,6 +86,31 @@ class TestMoeSortRoutesByExpert(OpContract, unittest.TestCase):
         routed_ND, row_of_route_N, *grads = results
         rows_TKD = routed_ND[row_of_route_N].unflatten(0, (-1, primals[1].shape[1]))
         return [rows_TKD, *grads]
+
+    @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's _sort_routes_by_expert runs the default backend (triton)
+        # inside override_kernels, with the arguments it passes.
+        if self.torchtitan_reference() is None:
+            self.skipTest("no torchtitan override point")
+        from torchtitan.distributed.kernel_override import override_kernels
+        from torchtitan.models.common.moe.token_dispatcher import _sort_routes_by_expert
+
+        primals, tangents = self.make_inputs(CASES[0])
+        kw = self.scalars(CASES[0])
+        triton = op._triton_moe_sort_routes_by_expert
+        with mock.patch.object(
+            op, "_triton_moe_sort_routes_by_expert", wraps=triton
+        ) as spy:
+            with override_kernels({"moe_sort_routes_by_expert": KERNEL}):
+                got = forward_backward(_sort_routes_by_expert, primals, tangents, **kw)
+        spy.assert_called_once()
+        self.assert_bitwise(
+            got,
+            forward_backward(
+                inspect.unwrap(_sort_routes_by_expert), primals, tangents, **kw
+            ),
+        )
 
     def torchtitan_reference(self):
         from torchtitan.models.common.moe import token_dispatcher

@@ -31,15 +31,21 @@ recipe). ``MODEL_DIMS`` lists each recipe's fixed dims, rank-local.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - TRITON: hand-written Triton kernels (``kernels/triton/flux_apply_rope``),
+      one launch forward and one backward, each reading a token's
+      ``freqs_cis`` once for its heads of both tensors. Default: a kernel
+      override calls the op without ``backend=``. Takes contiguous bf16
+      queries and keys of one shape with K = 128 (every Flux flavor) and a
+      contiguous bf16 or fp32 ``freqs_cis`` that takes no gradient; other
+      inputs raise ``ValueError``.
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
-      frozen (``kernels/inductor_triton/flux_apply_rope``). Default. Takes
-      contiguous bf16 queries and keys with K = 128 (every Flux flavor) and
-      a contiguous bf16 or fp32 ``freqs_cis``.
+      frozen (``kernels/inductor_triton/flux_apply_rope``). Takes the inputs
+      TRITON takes, with B, L and H at least 2.
 
 Example:
     >>> xq_out, xk_out = flux_apply_rope(xq, xk, freqs_cis)
     >>> ref_q, ref_k = flux_apply_rope(xq, xk, freqs_cis, backend="native")
-    >>> assert torch.equal(xq_out, ref_q)  # INDUCTOR_TRITON declares is_bitwise
+    >>> assert torch.equal(xq_out, ref_q)  # TRITON declares is_bitwise
 """
 
 import enum
@@ -49,6 +55,9 @@ import torch
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.flux_apply_rope import (
     REGION as _INDUCTOR_TRITON_REGION,
+)
+from torchtitan_kernels.kernels.triton.flux_apply_rope import (
+    flux_apply_rope as _triton_flux_apply_rope,
 )
 
 # Its @kernel_override point is declared by SherlockNoMad/torchtitan#25,
@@ -71,15 +80,19 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 class Backend(enum.Enum):
     NATIVE = "native"
     INDUCTOR_TRITON = "inductor_triton"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.INDUCTOR_TRITON.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
     Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -126,7 +139,8 @@ def flux_apply_rope(
         xk: The keys, ``[B, L, H, K]``.
         freqs_cis: One rotation matrix per token and channel pair,
             ``[B, L, 1, K / 2, 2, 2]``, float32 or bf16; no gradient.
-        backend: ``"native"`` or ``"inductor_triton"``.
+        backend: ``"triton"`` (default), ``"inductor_triton"`` or
+            ``"native"``.
 
     Returns:
         The rotated queries and keys, contiguous, in the shapes and dtypes of
@@ -142,5 +156,7 @@ def flux_apply_rope(
     if backend == Backend.NATIVE.value:
         return native_flux_apply_rope(xq, xk, freqs_cis)
     _NUMERICS[backend].check()
+    if backend == Backend.TRITON.value:
+        return _triton_flux_apply_rope(xq, xk, freqs_cis)
     xq_out, xk_out = _INDUCTOR_TRITON_REGION(xq, xk, freqs_cis)
     return xq_out, xk_out
