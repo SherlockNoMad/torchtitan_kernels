@@ -9,7 +9,10 @@ bench.py's JSON. CPU only; nothing is benchmarked."""
 
 import ast
 import json
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -184,6 +187,455 @@ class TestRenderBenchJson(unittest.TestCase):
     def test_unknown_schema_raises(self):
         with self.assertRaises(ValueError):
             render.build([dict(self.run, schema=2)])
+
+
+def _run(steps_ms, **kw):
+    """One run of an e2e case, as collect.py summarizes it (3 warm-up steps)."""
+    timed = steps_ms[3:] or steps_ms
+    return {
+        "error": None,
+        "graphs": True,
+        "steps": len(steps_ms),
+        "step_ms": sorted(timed)[len(timed) // 2],
+        "step_ms_min": min(timed),
+        "step_ms_max": max(timed),
+        "timed_steps": len(timed),
+        "step_ms_all": steps_ms,
+        "max_allocated_gib": 60.5,
+        "max_reserved_gib": 70.25,
+        "tokens_per_step": 16384,
+        "max_docs": None,
+        "recipe_graphs": True,
+        **kw,
+    }
+
+
+def _e2e():
+    """collect.py's JSON for three cases: one with every section (a loss that
+    differs, an attribution row that failed and one not run, a declared point
+    with no kernel, graphs on after a retry); one whose kernel run failed
+    (calls unknown) and whose deterministic kernel run diverged; one that calls
+    no override (its gain is noise) and whose bitwise verdict is the
+    default-mode runs', the deterministic ones unable to decide."""
+    return {
+        "schema": "e2e/1",
+        "generated": "2026-12-20T10:00:00-0800",
+        "description": "rank 0 of each config's full world on one GPU, fake process group",
+        "torchtitan_commit": "0123abcd",
+        "torchtitan_kernels_commit": "4567ef01",
+        "gpu": "NVIDIA GB300",
+        "torch": "2.17.0",
+        "triton": "3.9.0",
+        "warmup_steps": 3,
+        "kernels": {
+            "moe_router_topk": "moe_router_topk",
+            "qwen3_5_attn_output_gate": "attn_output_gate",
+            "moe_weighted_gather_sum": "moe_weighted_gather_sum",
+        },
+        "no_kernel": ["gpt_oss_attention_sink_rescale"],
+        "cases": [
+            {
+                "case": "qwen3_6_35b_a3b",
+                "model": "Qwen3.6 35B-A3B",
+                "layout": "PP 2 x FSDP 4 x EP 8 (last stage)",
+                "world": 8,
+                "fake_pp_rank": 1,
+                "host": "machine-17",  # older collect.py; render.py drops it
+                "trainer": "Trainer",
+                "model_config": "Qwen35Model.Config",
+                "parallelism": {
+                    "pipeline_parallel_degree": 2,
+                    "expert_parallel_degree": 8,
+                },
+                "training": {
+                    "num_tokens_per_microbatch_per_dp_rank": 16384,
+                    "steps": 8,
+                },
+                "seq_len": 4096,
+                "recipe_local_compile_regions": ["loss", "rope"],
+                "native": _run([5000.0, 1200.0, 1100.0, 1000.0, 1010.0, 990.0]),
+                "kernels": _run(
+                    [6000.0, 1100.0, 900.0, 800.0, 805.0, 795.0],
+                    max_docs=256,
+                    graphs_fallback=[
+                        "graphs=True docs=None: max_num_documents is unset"
+                    ],
+                ),
+                "speedup": 1000.0 / 800.0,
+                "gain_pct": 20.0,
+                "no_override_called": False,
+                "overrides_called": {
+                    "moe_router_topk": 40,
+                    "qwen3_5_attn_output_gate": 20,
+                    "moe_weighted_gather_sum": 80,
+                },
+                "declared_without_kernel_called": ["gpt_oss_attention_sink_rescale"],
+                "bitwise": {
+                    "checked": True,
+                    "steps": 4,
+                    "loss": False,
+                    "grad_norm": True,
+                    "loss_first_mismatch": {
+                        "step": 3,
+                        "native": 7.25,
+                        "kernels": 7.2500001,
+                    },
+                    "loss_available": True,
+                    "grad_norm_available": True,
+                    "mode": "deterministic",
+                    "default_mode": {
+                        "checked": True,
+                        "steps": 6,
+                        "loss": False,
+                        "grad_norm": False,
+                        "loss_first_mismatch": {
+                            "step": 2,
+                            "native": 7.5,
+                            "kernels": 7.4,
+                        },
+                        "grad_norm_first_mismatch": {
+                            "step": 1,
+                            "native": 1.5,
+                            "kernels": 1.25,
+                        },
+                        "loss_available": True,
+                        "grad_norm_available": True,
+                    },
+                },
+                "attribution": [
+                    {
+                        "name": "moe_router_topk",
+                        "op": "moe_router_topk",
+                        "step_ms": 900.0,
+                        "error": None,
+                        "gain_ms": 100.0,
+                        "gain_pct": 10.0,
+                    },
+                    {
+                        "name": "qwen3_5_attn_output_gate",
+                        "op": "attn_output_gate",
+                        "step_ms": None,
+                        "error": "RuntimeError: boom",
+                    },
+                    {
+                        "name": "moe_weighted_gather_sum",
+                        "op": "moe_weighted_gather_sum",
+                        "step_ms": None,
+                        "error": "not run",
+                    },
+                ],
+            },
+            {
+                "case": "llama3_8b",
+                "model": "Llama 3 8B",
+                "layout": "FSDP 8",
+                "world": 8,
+                "fake_pp_rank": None,
+                "trainer": "Trainer",
+                "native": _run([3000.0, 1900.0, 1836.0]),
+                "kernels": {
+                    "error": "exit 1 (see run_graphs1.log)",
+                    "graphs": True,
+                    "steps": 0,
+                    "step_ms": None,
+                    "timed_steps": 0,
+                    "step_ms_all": [],
+                },
+                "no_override_called": False,
+                "overrides_called": None,  # unknown: the kernel run ran no step
+                "declared_without_kernel_called": None,
+                "bitwise": {
+                    "checked": True,
+                    "steps": 2,
+                    "loss": False,
+                    "grad_norm": False,
+                    "loss_available": True,
+                    "grad_norm_available": True,
+                    "diverged": {
+                        "step": 2,
+                        "run": "kernels",
+                        "error": "RuntimeError: non-finite loss",
+                    },
+                    "mode": "deterministic",
+                    "default_mode": {
+                        "checked": False,
+                        "reason": "exit 1 (see run_graphs1.log)",
+                    },
+                },
+                "attribution": [],
+            },
+            {
+                "case": "qwen3_14b",
+                "model": "Qwen3 14B",
+                "layout": "FSDP 8",
+                "world": 8,
+                "fake_pp_rank": None,
+                "trainer": "Trainer",
+                "native": _run([4000.0, 2000.0, 1100.0, 1000.0, 1001.0, 999.0]),
+                "kernels": _run([4100.0, 2100.0, 1050.0, 984.0, 990.0, 980.0]),
+                "speedup": 1000.0 / 984.0,
+                "gain_pct": 1.6,
+                "no_override_called": True,
+                "overrides_called": {},
+                "declared_without_kernel_called": [],
+                "bitwise": {
+                    "checked": True,
+                    "steps": 6,
+                    "loss": None,
+                    "grad_norm": True,
+                    "loss_available": False,
+                    "grad_norm_available": True,
+                    "mode": "default",
+                    "deterministic_reason": "RuntimeError: no deterministic kernel",
+                    "default_mode": {
+                        "checked": True,
+                        "steps": 6,
+                        "loss": None,
+                        "grad_norm": True,
+                        "loss_available": False,
+                        "grad_norm_available": True,
+                    },
+                },
+                "attribution": [],
+            },
+        ],
+    }
+
+
+def _payload(html: str) -> dict:
+    return json.loads(html.split('id="data">', 1)[1].split("</script>", 1)[0])
+
+
+class TestRenderE2E(unittest.TestCase):
+    """render.py --e2e: benchmarks/e2e/collect.py's JSON on its own page."""
+
+    def test_page_data(self):
+        e2e = _e2e()
+        data, warnings = render.build([], e2e=e2e)
+        self.assertEqual(warnings, [])
+        cases = data["e2e"]["cases"]
+        self.assertEqual(
+            [c["case"] for c in cases], ["qwen3_6_35b_a3b", "llama3_8b", "qwen3_14b"]
+        )
+        # Everything collect.py wrote but the machine a case ran on.
+        for got, want in zip(cases, e2e["cases"]):
+            self.assertNotIn("host", got)
+            self.assertEqual(got, {k: v for k, v in want.items() if k != "host"})
+        self.assertEqual(data["e2e"]["kernels"], e2e["kernels"])
+        self.assertEqual(e2e["cases"][0]["host"], "machine-17")  # input untouched
+
+    def test_html_inlines_the_e2e_data(self):
+        html = render.render(render.build([], e2e=_e2e())[0])
+        parsed = _payload(html)
+        self.assertEqual(parsed["e2e"], render.e2e_data(_e2e()))
+        self.assertEqual(
+            parsed["e2e"]["cases"][0]["bitwise"]["loss_first_mismatch"]["step"], 3
+        )
+        self.assertNotIn("machine-17", html)
+        self.assertIn("End-to-end: native eager vs kernel overrides", html)
+
+    def test_without_e2e_the_data_is_unchanged(self):
+        with_e2e, _ = render.build([], e2e=_e2e())
+        without, warnings = render.build([])
+        self.assertEqual(warnings, [])
+        self.assertNotIn("e2e", without)
+        self.assertNotIn("e2e", _payload(render.render(without)))
+        del with_e2e["e2e"]
+        for d in (with_e2e, without):
+            d.pop("generated")
+        self.assertEqual(with_e2e, without)
+
+    def test_unknown_op_warns(self):
+        e2e = _e2e()
+        e2e["kernels"]["some_point"] = "no_such_op"
+        _, warnings = render.build([], e2e=e2e)
+        self.assertEqual(warnings, ["e2e: no interface for kernel ops no_such_op"])
+
+    def test_unknown_schema_raises(self):
+        with self.assertRaises(ValueError):
+            render.build([], e2e=dict(_e2e(), schema="e2e/2"))
+
+    def test_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            run = tmp / "run.json"
+            run.write_text(json.dumps({"schema": 1, "sources": {}, "records": []}))
+            (tmp / "e2e.json").write_text(json.dumps(_e2e()))
+            script = ROOT / "benchmarks" / "dashboard" / "render.py"
+            for args, want in (([], False), (["--e2e", str(tmp / "e2e.json")], True)):
+                out = tmp / "page.html"
+                subprocess.run(
+                    [sys.executable, str(script), str(run), "-o", str(out), *args],
+                    check=True,
+                    capture_output=True,
+                )
+                self.assertEqual("e2e" in _payload(out.read_text()), want, args)
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class TestTemplateScript(unittest.TestCase):
+    """The page's inline script, in node: it parses, and the e2e page's data
+    logic reads collect.py's JSON."""
+
+    def setUp(self):
+        html = (ROOT / "benchmarks" / "dashboard" / "template.html").read_text()
+        script = html.split("<script>\n", 1)[1].split("</script>", 1)[0]
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.script = Path(tmp.name) / "page.js"
+        self.script.write_text(script)
+
+    def _node(self, code: str) -> dict:
+        out = subprocess.run(
+            ["node", "-e", code, str(self.script)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return json.loads(out.stdout)
+
+    def test_parses(self):
+        subprocess.run(["node", "--check", str(self.script)], check=True)
+
+    def test_e2e_logic(self):
+        e2e = render.e2e_data(_e2e())
+        got = self._node(
+            "const P = require(process.argv[1]);"
+            f"const E = {json.dumps(e2e)};"
+            "const ov = P.e2eOverrides(E);"
+            "const old = (calls, steps) => ({ overrides_called: calls, kernels: { steps } });"
+            "console.log(JSON.stringify({"
+            " bitwise: E.cases.map(c => P.e2eBitwise(c.bitwise)),"
+            " bitwiseOld: P.e2eBitwise({ checked: false, reason: 'not run' }),"
+            " attribution: P.e2eAttribution(E, E.cases[0]).map(r => [r.name, r.op, r.calls, !!r.missing, r.error || null]),"
+            " overrides: [...ov.values()].map(o => [o.name, o.op, o.noKernel, o.uses.map(u => [u.case.case, !!u.row])]),"
+            " known: E.cases.map(P.e2eCallsKnown),"
+            " noOverride: E.cases.map(P.e2eNoOverride),"
+            " models: [...P.e2eModels([...E.cases, Object.assign({}, E.cases[0], { case: 'qwen3_6_35b_a3b_t2' })])]"
+            ".map(([m, cs]) => [m, cs.map(c => c.case)]),"
+            " noOverrideOld: [P.e2eNoOverride(old({}, 8)), P.e2eNoOverride(old({}, 0)), P.e2eNoOverride(old({ a: 1 }, 8))],"
+            " size: P.e2eSizeFields(E.cases[0].training),"
+            " spread: E.cases.map(c => P.e2eSpread(c.native, E.warmup_steps)),"
+            " spreadOld: P.e2eSpread({ step_ms_all: [9, 8, 7, 3, 1, 2] }),"
+            " fmt: [P.fmtMs(1631.6), P.fmtMs(-6.83), P.fmtGain(-2.04), P.fmtDelta(0.001, 2), P.fmtDelta(-1.31, 2)],"
+            "}));"
+        )
+        differs = lambda bad, steps, missing=(): dict(
+            kind="differs", bad=bad, missing=list(missing), steps=steps
+        )
+        self.assertEqual(
+            got["bitwise"],
+            [
+                # The deterministic pair decides; default mode differs too
+                # (which proves nothing).
+                dict(
+                    differs(["loss"], 4),
+                    mode="deterministic",
+                    **{"def": differs(["loss", "grad_norm"], 6)},
+                ),
+                # The kernel run stopped at step 2.
+                {
+                    "kind": "diverged",
+                    "diverged": {
+                        "step": 2,
+                        "run": "kernels",
+                        "error": "RuntimeError: non-finite loss",
+                    },
+                    "steps": 2,
+                    "mode": "deterministic",
+                    "def": {
+                        "kind": "unchecked",
+                        "reason": "exit 1 (see run_graphs1.log)",
+                    },
+                },
+                # This rank records no loss; the default-mode pair decides.
+                {
+                    "kind": "identical",
+                    "bad": [],
+                    "missing": ["loss"],
+                    "steps": 6,
+                    "mode": "default",
+                    "detReason": "RuntimeError: no deterministic kernel",
+                    "def": {
+                        "kind": "identical",
+                        "bad": [],
+                        "missing": ["loss"],
+                        "steps": 6,
+                    },
+                },
+            ],
+        )
+        # JSON from before "mode": the deterministic pair's.
+        self.assertEqual(
+            got["bitwiseOld"],
+            {"kind": "unchecked", "reason": "not run", "mode": "deterministic"},
+        )
+        # collect.py's rows ("not run": not measured, not a failure).
+        self.assertEqual(
+            got["attribution"],
+            [
+                ["moe_router_topk", "moe_router_topk", 40, False, None],
+                [
+                    "qwen3_5_attn_output_gate",
+                    "attn_output_gate",
+                    20,
+                    False,
+                    "RuntimeError: boom",
+                ],
+                [
+                    "moe_weighted_gather_sum",
+                    "moe_weighted_gather_sum",
+                    80,
+                    True,
+                    "not run",
+                ],
+            ],
+        )
+        q = "qwen3_6_35b_a3b"
+        self.assertEqual(
+            got["overrides"],
+            [
+                ["moe_router_topk", "moe_router_topk", False, [[q, True]]],
+                ["qwen3_5_attn_output_gate", "attn_output_gate", False, [[q, True]]],
+                [
+                    "moe_weighted_gather_sum",
+                    "moe_weighted_gather_sum",
+                    False,
+                    [[q, False]],
+                ],
+                ["gpt_oss_attention_sink_rescale", None, True, [[q, False]]],
+            ],
+        )
+        # Calls are unknown when the kernel run ran no step; a case calling no
+        # override shows no gain. JSON from before no_override_called: the
+        # same from the calls, only when they were counted.
+        self.assertEqual(got["known"], [True, False, True])
+        self.assertEqual(got["noOverride"], [False, False, True])
+        # Grouped by model in collection order (the page's case table).
+        self.assertEqual(
+            got["models"],
+            [
+                ["Qwen3.6 35B-A3B", ["qwen3_6_35b_a3b", "qwen3_6_35b_a3b_t2"]],
+                ["Llama 3 8B", ["llama3_8b"]],
+                ["Qwen3 14B", ["qwen3_14b"]],
+            ],
+        )
+        self.assertEqual(got["noOverrideOld"], [True, False, False])
+        self.assertEqual(
+            got["size"], [["num_tokens_per_microbatch_per_dp_rank", 16384]]
+        )
+        self.assertEqual(
+            got["spread"],
+            [
+                {"n": 3, "min": 990.0, "max": 1010.0},
+                {"n": 3, "min": 1836.0, "max": 3000.0},
+                {"n": 3, "min": 999.0, "max": 1001.0},
+            ],
+        )
+        self.assertEqual(got["spreadOld"], {"n": 3, "min": 1, "max": 3})
+        self.assertEqual(
+            got["fmt"], ["1,632", "\u22126.8", "\u22122.0%", "0.00", "\u22121.31"]
+        )
 
 
 if __name__ == "__main__":

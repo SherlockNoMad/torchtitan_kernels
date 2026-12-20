@@ -24,6 +24,7 @@
   --div-slower: #ec4647;
   --accent-text: #1757ac;
   --unmet: #c0262d;
+  --met: #12805c;
 }
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) .viz-root {
@@ -45,6 +46,7 @@
     --div-slower: #eb6263;
     --accent-text: #84b9f3;
     --unmet: #ff7b7b;
+    --met: #3ccf91;
   }
 }
 :root[data-theme="dark"] .viz-root {
@@ -66,6 +68,7 @@
   --div-slower: #eb6263;
   --accent-text: #84b9f3;
   --unmet: #ff7b7b;
+  --met: #3ccf91;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
@@ -193,6 +196,31 @@ details > summary::marker { color: var(--text-secondary); }
 .tag { font-size: 11px; color: var(--text-secondary); border: 1px solid var(--grid); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
 .empty-note { color: var(--text-secondary); padding: 12px 0; }
 .table-toggle { font-size: 12px; }
+/* page tabs (shown when the page has more than the kernels) */
+.tabs { display: flex; gap: 4px; margin-top: 12px; border-bottom: 1px solid var(--grid); }
+.tabs[hidden], .filters[hidden] { display: none; }
+.tabs a { padding: 6px 12px; margin-bottom: -1px; font-weight: 600; color: var(--text-secondary); border-bottom: 2px solid transparent; }
+.tabs a:hover { color: var(--text-primary); text-decoration: none; }
+.tabs a[aria-current="page"] { color: var(--text-primary); border-bottom-color: var(--text-primary); }
+/* end-to-end page */
+.prop.met { border-color: var(--met); color: var(--met); font-weight: 600; }
+.ok { color: var(--met); font-weight: 600; }
+.bad { color: var(--unmet); font-weight: 600; }
+.slower { color: var(--div-slower); }
+.gbar { display: inline-block; width: 80px; height: 8px; border-radius: 4px; background: var(--grid); vertical-align: middle; overflow: hidden; }
+.gbar > span { display: block; height: 100%; border-radius: 4px; }
+.kv { width: auto; }
+.kv th { font-weight: 400; font-size: 13px; color: var(--text-secondary); white-space: normal; vertical-align: top; min-width: 180px; }
+.kv td { vertical-align: top; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.chip { font-size: 12px; border: 1px solid var(--grid); border-radius: 6px; padding: 1px 6px; white-space: nowrap; }
+.big { font-size: 26px; font-weight: 600; }
+.trow { display: grid; grid-template-columns: 130px minmax(0, 1fr) 90px; gap: 10px; align-items: center; margin: 6px 0; font-size: 13px; }
+.ttrack { height: 14px; border-radius: 4px; background: var(--grid); overflow: hidden; }
+.ttrack > span { display: block; height: 100%; border-radius: 4px; }
+.warm { color: var(--text-secondary); }
+tr.total > td { font-weight: 600; border-top: 1px solid var(--axis); }
+.reason { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 1000px) {
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .charts2 { grid-template-columns: 1fr; }
@@ -209,6 +237,7 @@ details > summary::marker { color: var(--text-secondary); }
       <button id="theme" type="button" aria-label="Toggle light or dark theme">Theme</button>
     </div>
     <p class="sub" id="subtitle"></p>
+    <nav class="tabs" id="tabs" aria-label="Pages" hidden></nav>
   </header>
   <nav class="filters" id="filters" aria-label="Filters"></nav>
   <main id="view"></main>
@@ -374,7 +403,138 @@ function makeModel(D) {
   return M;
 }
 
-if (typeof module !== "undefined") { module.exports = { makeModel, fmtTokens, fmtX, fmtUs, geomean, STD_TOKENS }; }
+// -- end-to-end: benchmarks/e2e/collect.py's JSON (the page data's "e2e") ----
+// collect.py's WARMUP: the first steps (warm-up, accelerator-graph capture),
+// left out of the step time. The JSON's "warmup_steps" overrides it.
+const E2E_WARMUP = 3;
+const MINUS = "\u2212";
+function fmtMs(v) {
+  if (v == null || !isFinite(v)) return "";
+  const a = Math.abs(v), s = a >= 100 ? Math.round(a).toLocaleString("en-US") : a.toFixed(1);
+  return (v < 0 && Number(s.replace(/,/g, "")) !== 0 ? MINUS : "") + s;
+}
+function fmtGain(v) {
+  if (v == null || !isFinite(v)) return "";
+  const s = Math.abs(v).toFixed(1);
+  return (v < 0 && Number(s) !== 0 ? MINUS : "") + s + "%";
+}
+// A difference with its sign: "+1.31", "−0.14", "0.00".
+function fmtDelta(v, digits) {
+  if (v == null || !isFinite(v)) return "";
+  const s = Math.abs(v).toFixed(digits);
+  return (Number(s) === 0 ? "" : v > 0 ? "+" : MINUS) + s;
+}
+function fmtInt(v) { return v == null ? "" : Number(v).toLocaleString("en-US"); }
+// The bitwise check of a case's deterministic native and all-kernels runs:
+// "identical", "differs" (bad: the properties that do), or "unchecked"
+// (reason). A property the rank doesn't record (collect.py: null, or
+// "<prop>_available" false) isn't compared: "missing".
+const E2E_PROPS = ["loss", "grad_norm"];
+// "diverged": one run stopped at a step (e.g. a non-finite loss) where the
+// other went on, after identical steps.
+function e2eBitwisePair(b) {
+  if (!b || !b.checked) return { kind: "unchecked", reason: (b && b.reason) || "no steps to compare" };
+  if (b.diverged) return { kind: "diverged", diverged: b.diverged, steps: b.steps };
+  const missing = E2E_PROPS.filter(k => b[k] == null || b[k + "_available"] === false);
+  if (missing.length === E2E_PROPS.length) return { kind: "unchecked", reason: "this rank records neither loss nor grad norm" };
+  const bad = E2E_PROPS.filter(k => b[k] === false && !missing.includes(k));
+  return { kind: bad.length ? "differs" : "identical", bad, missing, steps: b.steps };
+}
+// The verdict: the deterministic pair's, or (mode "default") the timed
+// default-mode pair's when the deterministic pair couldn't decide (why:
+// detReason). def: the default-mode pair's own result, where only a match
+// means something (native eager isn't reproducible in default mode).
+function e2eBitwise(b) {
+  const s = e2eBitwisePair(b);
+  if (!b) return s;
+  s.mode = b.mode || "deterministic";
+  if (b.deterministic_reason) s.detReason = b.deterministic_reason;
+  if (b.default_mode) s.def = e2eBitwisePair(b.default_mode);
+  return s;
+}
+// A case's attribution: a row per override it calls, largest gain first (as
+// collect.py orders them); "missing" for an override with no one-override run
+// (collect.py's error "not run", or no row).
+function e2eAttribution(E, c) {
+  const called = c.overrides_called || {};
+  const rows = (c.attribution || []).map(r => Object.assign({}, r, {
+    op: r.op || (E.kernels || {})[r.name] || null, calls: called[r.name] != null ? called[r.name] : null,
+    missing: r.error === "not run" }));
+  const seen = new Set(rows.map(r => r.name));
+  for (const [name, calls] of Object.entries(called))
+    if (!seen.has(name)) rows.push({ name, op: (E.kernels || {})[name] || null, calls, missing: true });
+  return rows;
+}
+// Every override, and declared point without a kernel, the cases call: its
+// op and each case's use (calls per step, attribution row or null).
+// The models in collection order (each model's first case), with their cases.
+function e2eModels(cases) {
+  const out = new Map();
+  for (const c of cases) { if (!out.has(c.model)) out.set(c.model, []); out.get(c.model).push(c); }
+  return out;
+}
+function e2eOverrides(E) {
+  const out = new Map(), noKernel = new Set(E.no_kernel || []);
+  const entry = name => {
+    if (!out.has(name)) out.set(name, { name, op: (E.kernels || {})[name] || null, noKernel: noKernel.has(name), uses: [] });
+    return out.get(name);
+  };
+  for (const c of E.cases || []) {
+    for (const r of e2eAttribution(E, c)) entry(r.name).uses.push({ case: c, calls: r.calls, row: r.missing ? null : r });
+    // (declared_without_kernel_called is null when unknown)
+    for (const name of c.declared_without_kernel_called || []) entry(name).uses.push({ case: c, calls: null, row: null });
+  }
+  return out;
+}
+// The training settings that size a step (sequence length, batch, tokens);
+// -1 is "derived", left out.
+function e2eSizeFields(training) {
+  return Object.entries(training || {}).filter(([k, v]) => /seq|batch|token/i.test(k) && typeof v === "number" && v !== -1);
+}
+// The timed steps of a run, as collect.py takes them.
+function e2eTimed(run, warmup = E2E_WARMUP) {
+  const all = (run && run.step_ms_all) || [];
+  return all.length > warmup ? all.slice(warmup) : all;
+}
+// A run's timed-step count and fastest and slowest timed step: collect.py's
+// timed_steps, step_ms_min and step_ms_max, else from its steps.
+function e2eSpread(run, warmup = E2E_WARMUP) {
+  const t = e2eTimed(run, warmup);
+  return {
+    n: run.timed_steps != null ? run.timed_steps : t.length,
+    min: run.step_ms_min != null ? run.step_ms_min : t.length ? Math.min(...t) : null,
+    max: run.step_ms_max != null ? run.step_ms_max : t.length ? Math.max(...t) : null,
+  };
+}
+// collect.py counts the override calls in the kernel-overrides run's first
+// step: unknown (null) when that run ran no step.
+function e2eCallsKnown(c) {
+  const k = c.kernels || {};
+  return c.overrides_called != null && (k.steps || (k.step_ms_all || []).length) > 0;
+}
+// No kernel_override point is hit: the kernel-overrides run executes native's
+// code, so the two step times differ by noise only. collect.py's
+// "no_override_called" (else: no override in the calls), and only when the
+// calls were counted: a kernel run that failed before its first step says
+// nothing.
+// A timing whose GPU ran another job's process in most timed steps (collect.py:
+// shared_gpu); steps that shared it are otherwise left out of the median.
+function sharedTag(t) {
+  if (!t || !t.shared_gpu) return null;
+  return el("span", { class: "bad", title: `Another job's process was on this GPU in ${t.shared_steps} of the timed steps: this time may be skewed` }, " \u26a0");
+}
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+// A case's name: the model, and what sets the config apart from its others.
+function caseLabel(c) { return c.model + (c.note ? " \u00b7 " + c.note : ""); }
+function e2eNoOverride(c) {
+  if (!e2eCallsKnown(c)) return false;
+  return c.no_override_called != null ? !!c.no_override_called : !Object.keys(c.overrides_called || {}).length;
+}
+
+if (typeof module !== "undefined") {
+  module.exports = { makeModel, fmtTokens, fmtX, fmtUs, geomean, STD_TOKENS,
+    fmtMs, fmtGain, fmtDelta, e2eBitwise, e2eBitwisePair, e2eAttribution, e2eOverrides, e2eSizeFields, e2eTimed, e2eSpread, e2eCallsKnown, e2eNoOverride, e2eModels };
+}
 
 // ===========================================================================
 // UI
@@ -386,8 +546,12 @@ const root = document.getElementById("root");
 const view = document.getElementById("view");
 const tip = document.getElementById("tooltip");
 const GH = "https://github.com/" + D.repo;
+// The end-to-end page's data (render.py --e2e), or null: no e2e page.
+const E = D.e2e || null;
+if (E) for (const c of E.cases) { c.native = c.native || {}; c.kernels = c.kernels || {}; }
+const WARMUP = E && E.warmup_steps != null ? E.warmup_steps : E2E_WARMUP;
 
-const state = { pass: "fwd", base: "compile", tokens: 16384, q: "", family: "", model: "" };
+const state = { pass: "fwd", base: "compile", tokens: 16384, q: "", family: "", model: "", e2eModel: "" };
 const sel = () => ({ family: state.family, model: state.model });
 const filtFor = op => ({ q: state.q, keys: M.selKeys(op, sel()) });
 const selLabel = () => state.model || state.family;
@@ -517,7 +681,15 @@ function parseHash() {
   state.family = qs.get("family") || "";
   state.model = qs.get("model") || "";
   if (state.family && !M.families[state.family]) { state.family = ""; state.model = ""; }
+  state.e2eModel = qs.get("e2e_model") || "";
+  if (state.e2eModel && !(D.e2e && D.e2e.cases.some(c => c.model === state.e2eModel))) state.e2eModel = "";
   const parts = (path || "").split("/").map(decodeURIComponent);
+  // #/e2e, #/e2e/case/<case>, #/e2e/override/<name>: only on a page with e2e data.
+  if (parts[0] === "e2e" && D.e2e) {
+    const cs = parts[1] === "case" ? parts.slice(2).join("/") : null;
+    return { page: "e2e", case: cs && D.e2e.cases.some(c => c.case === cs) ? cs : null,
+      override: parts[1] === "override" && parts[2] ? parts.slice(2).join("/") : null };
+  }
   return parts[0] === "op" && D.ops[parts[1]]
     ? { page: "op", op: parts[1], kernel: qs.get("kernel") || null, open: parts[2] === "case" ? parts.slice(3).join("/") : null }
     : { page: "overview" };
@@ -531,7 +703,11 @@ function hashFor(route) {
   if (state.family) qs.set("family", state.family);
   if (state.model) qs.set("model", state.model);
   if (route.page === "op" && route.kernel) qs.set("kernel", route.kernel);
-  const path = route.page === "op" ? "/op/" + encodeURIComponent(route.op) : "/";
+  if (route.page === "e2e" && state.e2eModel) qs.set("e2e_model", state.e2eModel);
+  const path = route.page === "op" ? "/op/" + encodeURIComponent(route.op)
+    : route.page === "e2e" ? "/e2e" + (route.case ? "/case/" + encodeURIComponent(route.case)
+      : route.override ? "/override/" + encodeURIComponent(route.override) : "")
+    : "/";
   const q = qs.toString();
   return "#" + path + (q ? "?" + q : "");
 }
@@ -558,6 +734,14 @@ function seg(label, key, options) {
 let searchTimer = null;
 function renderFilters() {
   const f = document.getElementById("filters");
+  // The end-to-end list has its own filter (the model); its case and override
+  // pages have none.
+  if (route.page === "e2e") {
+    f.hidden = !!(route.case || route.override);
+    f.replaceChildren(...(f.hidden ? [] : [e2eModelFilter()]));
+    return null;
+  }
+  f.hidden = false;
   const search = el("input", { type: "search", placeholder: "Search op or case label", value: state.q,
     "aria-label": "Search op or case label" });
   search.addEventListener("input", () => {
@@ -1146,6 +1330,511 @@ function pivot(items, colOf, valOf) {
       cols.map(c => el("td", { class: "num" }, r.v[c] || ""))))));
 }
 
+// -- end-to-end page -------------------------------------------------------------
+// benchmarks/e2e: per case, torchtitan's native eager step vs the step with
+// every kernel override, the config, memory, a bitwise check of loss and grad
+// norm, and each override's gain alone.
+const E2E_TITLE = "End-to-end: native eager vs kernel overrides";
+const TORCHTITAN_GH = "https://github.com/SherlockNoMad/torchtitan";
+const PROP_NAME = { loss: "loss", grad_norm: "grad norm" };
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+function routeLink(r, text, cls) {
+  return el("a", { class: cls, href: hashFor(r),
+    onclick: e => { e.preventDefault(); e.stopPropagation(); go(r); window.scrollTo(0, 0); } }, text);
+}
+const caseRoute = c => ({ page: "e2e", case: c.case });
+const overrideRoute = name => ({ page: "e2e", override: name });
+// An op links to its page when this page has its kernel numbers.
+function opLink(op) {
+  if (!op) return el("span", { class: "muted" }, "–");
+  return M.opNames.includes(op) ? routeLink({ page: "op", op }, op, "mono")
+    : el("span", { class: "mono", title: "No kernel numbers for this op on this page" }, op);
+}
+function joined(parts, sep) {
+  const out = [];
+  for (const p of parts) { if (p == null || p === false || p === "") continue; if (out.length) out.push(sep); out.push(p); }
+  return out;
+}
+function gainBar(pct, maxPct) {
+  const w = pct != null && maxPct > 0 ? Math.min(100, Math.abs(pct) / maxPct * 100) : 0;
+  return el("span", { class: "gbar", "aria-hidden": "true" },
+    el("span", { style: `width:${w.toFixed(1)}%;background:var(${pct < 0 ? "--div-slower" : "--kernel"})` }));
+}
+// A gain (time saved), red when the override made the step slower.
+const gainText = (text, v) => el("span", { class: v < 0 ? "slower" : null }, text);
+// "diverged at step N (kernels run: <error>)", the error's first line.
+function divergedText(d, n) {
+  const err = String(d.error || "").split("\n")[0];
+  return `diverged at step ${d.step} (${d.run === "native" ? "native" : "kernels"} run: ${n ? truncate(err, n) : err})`;
+}
+// The verdict as a tag; below it "default mode ✓" when the timed
+// default-mode runs matched too.
+function bitwiseTag(b) {
+  const s = e2eBitwise(b), byDefault = s.mode === "default";
+  let tag;
+  if (s.kind === "identical") {
+    const only = E2E_PROPS.filter(k => !s.missing.includes(k)).map(k => PROP_NAME[k]);
+    tag = el("span", { class: "prop met",
+      title: `${cap(only.join(" and "))} bitwise identical to native eager at each of ${s.steps} ${byDefault ? "default-mode" : "deterministic"} steps`
+        + (s.missing.length ? `; this rank records no ${s.missing.map(k => PROP_NAME[k]).join(" or ")}, so it isn't compared` : "")
+        + (byDefault ? `; the deterministic runs couldn't decide${s.detReason ? " (" + truncate(s.detReason, 160) + ")" : ""}` : "") },
+      "\u2713 bitwise" + (s.missing.length ? ` (${only.join(", ")})` : "") + (byDefault ? " (default mode)" : ""));
+  } else if (s.kind === "diverged") {
+    tag = el("span", { class: "prop no", title: divergedText(s.diverged) }, `\u2717 diverged at step ${s.diverged.step}`);
+  } else if (s.kind === "differs") {
+    const what = s.bad.map(k => PROP_NAME[k]).join(" and ");
+    tag = el("span", { class: "prop no", title: `${cap(what)} not bitwise identical to native eager` },
+      `\u2717 ${what} differ${s.bad.length > 1 ? "" : "s"}`);
+  } else {
+    tag = el("span", { class: "prop pending", title: "Not checked: " + s.reason }, "not checked");
+  }
+  const note = !byDefault && s.def && s.def.kind === "identical"
+    ? el("div", { class: "small ok", style: "font-weight:400", title: `The timed default-mode runs give identical loss and grad norm too, at each of ${s.def.steps} steps` }, "default mode \u2713")
+    : null;
+  return note ? el("span", { style: "display:inline-block" }, tag, note) : tag;
+}
+function graphsText(run) {
+  if (!run || run.graphs == null) return "–";
+  return run.graphs ? "on" + (run.max_docs ? ` (≤ ${run.max_docs} documents)` : "") : "off";
+}
+function graphsSummary(c) {
+  const n = graphsText(c.native), k = graphsText(c.kernels);
+  return n === k ? n : `native ${n}, overrides ${k}`;
+}
+// The attempts with accelerator graphs that failed before the run that
+// counts (run.py's graphs_fallback): it then ran with a documents bound, or
+// without graphs.
+function graphsFallback(c) {
+  return [...(c.native.graphs_fallback || []).map(x => "native: " + x),
+    ...(c.kernels.graphs_fallback || []).map(x => "kernel overrides: " + x)];
+}
+// The recipe's own choice (run.py's recipe_graphs), when the runs say.
+function recipeGraphs(c) {
+  const v = [c.native.recipe_graphs, c.kernels.recipe_graphs].filter(x => x != null);
+  return v.length ? (v[0] ? "on" : "off") : null;
+}
+const fellBack = c => [c.native, c.kernels].some(r => (r.graphs_fallback || []).length && r.graphs === false);
+function graphsTag(c) {
+  const fb = graphsFallback(c);
+  return fb.length ? el("span", { class: "tag", title: fb.join("\n") }, fellBack(c) ? "fell back" : "retried") : null;
+}
+// A run's error in red; a run not made yet ("not run") in gray.
+function runErrors(c) {
+  const runs = [["native", c.native], ["kernel overrides", c.kernels]].filter(([, r]) => r.error);
+  return runs.length ? el("div", { class: "small" }, ...joined(runs.map(([n, r]) => el("span", {
+    class: r.error === "not run" ? "muted" : "bad", title: `${n}: ${r.error}` }, truncate(`${n}: ${r.error === "not run" ? "not run yet" : r.error}`, 120))), "; ")) : null;
+}
+function memCell(a, b) {
+  if (a == null && b == null) return "–";
+  return [`${a != null ? a.toFixed(1) : "–"} → ${b != null ? b.toFixed(1) : "–"}`,
+    a != null && b != null ? el("div", { class: "small muted" }, fmtDelta(b - a, 2) + " GiB") : null];
+}
+const tokensOf = c => c.kernels.tokens_per_step || c.native.tokens_per_step || null;
+const NO_OVERRIDE = "— (no override called)";
+const NO_OVERRIDE_WHY = "No kernel_override point is hit by this model: the kernel-overrides run executes native's code, so the two step times differ by run-to-run noise only.";
+
+function renderE2E(r) {
+  if (r.case) view.replaceChildren(...e2eCasePage(E.cases.find(c => c.case === r.case)));
+  else if (r.override) view.replaceChildren(...e2eOverridePage(r.override));
+  else { const V = e2eView(); view.replaceChildren(e2eHeader(), e2eKpis(V), e2eCasesCard(V), e2eOverridesCard(V)); }
+}
+// The e2e data the list shows: every case, or one model's (state.e2eModel).
+function e2eView() {
+  return state.e2eModel ? Object.assign({}, E, { cases: E.cases.filter(c => c.model === state.e2eModel) }) : E;
+}
+function e2eModelFilter() {
+  const models = [...e2eModels(E.cases)].sort(([a], [b]) => a.localeCompare(b));
+  const sel = el("select", { "aria-label": "Model", class: "modelsel" },
+    el("option", { value: "" }, `All models (${models.length})`),
+    models.map(([m, cs]) => el("option", { value: m }, `${m} (${cs.length} config${cs.length > 1 ? "s" : ""})`)));
+  sel.value = state.e2eModel;
+  sel.addEventListener("change", () => setState("e2eModel", sel.value));
+  return el("div", { class: "filter" }, el("span", {}, "Model"), sel);
+}
+const e2eBack = () => el("div", { class: "small", style: "margin-bottom:8px" }, routeLink({ page: "e2e" }, "← All end-to-end cases"));
+
+function e2eHeader() {
+  const commit = (label, sha, base) => sha ? [label + " ", el("a", { class: "mono", href: `${base}/commit/${sha}`, target: "_blank", rel: "noopener" }, sha)] : null;
+  const nk = Object.keys(E.kernels || {}).length, nn = (E.no_kernel || []).length;
+  return el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, E2E_TITLE)),
+    E.description ? el("p", { style: "margin:0 0 6px" }, cap(E.description) + ".") : null,
+    el("p", { style: "margin:0 0 6px" },
+      "Each case trains a few steps of one rank of a production config's full world on one GPU, under torchtitan's fake process group: "
+      + "the rank's real shapes, but collectives do nothing. A step is the rank's compute and host time, so the gains here are upper bounds "
+      + "for a real run, where communication also takes time."),
+    el("details", { class: "small" }, el("summary", { class: "muted" }, "How it is measured"),
+      el("ul", { style: "margin:4px 0 8px;padding-left:20px" },
+        el("li", {}, "Native: torchtitan's eager code with no local_compile region (the recipe's regions are listed per case). "
+          + "Kernel overrides: every torchtitan @kernel_override point this repo has an op for, each on its interface's default backend."),
+        el("li", {}, `Step time: the median over the timed steps, after the first ${WARMUP} (warm-up and accelerator-graph capture). Speedup is native over kernel overrides; gain is the share of the native step saved. `
+          + "A model that hits no kernel_override point runs native's code in both, so its two step times differ by noise only: no speedup is shown for it."),
+        el("li", {}, "Memory: peak allocated and reserved device memory over all steps."),
+        el("li", {}, "Bitwise: deterministic runs of native and of every override (4 steps each) give the same loss and grad norm, bit for bit, at every step."),
+        el("li", {}, "Attribution: one override at a time; its gain is the native step time minus the step time with only it, over the native step. Standalone gains need not add up to the total."),
+        el("li", {}, "Accelerator (CUDA) graphs: the native run tries them first, whatever the recipe sets; if it fails, it retries with a documents bound "
+          + "(varlen attention needs one), then without graphs, and the case's other runs use the mode it ended with. A case lists the attempts that failed."))),
+    el("div", { class: "small muted" }, ...joined([commit("torchtitan", E.torchtitan_commit, TORCHTITAN_GH),
+      commit("torchtitan_kernels", E.torchtitan_kernels_commit, GH), envText({ gpu: E.gpu, torch: E.torch, triton: E.triton }) || null,
+      E.generated ? "collected " + E.generated.slice(0, 10) : null,
+      `${nk} kernel override${nk === 1 ? "" : "s"}, ${nn} declared point${nn === 1 ? "" : "s"} without a kernel`], " · ")));
+}
+
+function e2eKpis(V) {
+  const cases = V.cases, timed = cases.filter(c => c.speedup != null);
+  const noOv = timed.filter(e2eNoOverride).length;
+  // The geomean weighs each model variant once: tier 1 (one config per variant);
+  // the other configs get their own figure in the note.
+  const spOf = cs => cs.filter(c => !e2eNoOverride(c)).map(c => c.speedup).sort((a, b) => a - b);
+  const sp = spOf(timed.filter(c => (c.tier || 1) === 1)), spAll = spOf(timed);
+  const bw = cases.map(c => e2eBitwise(c.bitwise).kind);
+  const same = bw.filter(k => k === "identical").length, diff = bw.filter(k => k === "differs" || k === "diverged").length;
+  const used = new Set(cases.flatMap(c => Object.keys(c.overrides_called || {})));
+  const missing = new Set(cases.flatMap(c => c.declared_without_kernel_called || []));
+  const tile = (label, value, note, cls) => el("div", { class: "kpi" }, el("div", { class: "label" }, label),
+    el("div", { class: "value" + (cls ? " " + cls : "") }, value), el("div", { class: "note" }, note));
+  return el("div", { class: "kpis" },
+    tile("Cases", String(cases.length), `${plural(e2eModels(cases).size, "model")} · ${timed.length} with both step times`),
+    tile("Geomean end-to-end speedup", sp.length ? fmtX(geomean(sp)) : "–",
+      joined([!sp.length ? "no case calls an override and has both step times"
+        : `kernel overrides vs native eager, ${sp.length} case${sp.length > 1 ? "s" : ""}` + (spAll.length > sp.length ? " (tier 1)" : "")
+          + (sp.length > 1 ? ` · ${fmtX(sp[0])}–${fmtX(sp[sp.length - 1])}` : ""),
+      spAll.length > sp.length ? `all ${spAll.length} configs: ${fmtX(geomean(spAll))}` : null,
+      noOv ? `${noOv} calling no override left out` : null], " · ").join("")),
+    tile("Bitwise with eager", `${same} of ${cases.length}`,
+      joined([diff ? `${diff} differ${diff > 1 ? "" : "s"}` : null, `${cases.length - same - diff} not checked`], " · ").join(""), diff ? "bad" : null),
+    tile("Overrides the models call", `${used.size} of ${Object.keys(E.kernels || {}).length}`,
+      `${missing.size} declared point${missing.size === 1 ? "" : "s"} they call ha${missing.size === 1 ? "s" : "ve"} no kernel yet`));
+}
+
+function e2eCasesCard(V) {
+  const cases = V.cases;
+  const card = el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, "Cases"),
+      el("span", { class: "muted small" }, `${plural(new Set(cases.map(c => c.model)).size, "model variant")}, ${plural(cases.length, "production config")}`
+        + (cases.some(c => (c.tier || 1) > 1) ? " (tier 1: one per variant; tier 2: the other configs)" : "")
+        + " · grouped by model (click a column to sort instead) · click a case for its config, every step, the bitwise check and the attribution")));
+  if (!cases.length) { card.appendChild(el("div", { class: "empty-note" }, "No cases.")); return card; }
+  const maxGain = Math.max(0, ...cases.filter(c => !e2eNoOverride(c)).map(c => Math.abs(c.gain_pct || 0)));
+  const speedupOf = c => (e2eNoOverride(c) ? null : c.speedup), gainOf = c => (e2eNoOverride(c) ? null : c.gain_pct);
+  const kindOrder = { identical: 0, differs: 1, diverged: 1, unchecked: 2 };
+  const nOver = c => Object.keys(c.overrides_called || {}).length;
+  // [header, sort key, cell, class, title]
+  const cols = [
+    // Grouped by model, a row names its config (the model heads the group).
+    ["Model · layout", c => caseLabel(c), c => [grouped()
+      ? routeLink(caseRoute(c), c.note || "tier-1 config", "opname")
+      : [routeLink(caseRoute(c), c.model, "opname"), c.note ? el("div", { class: "small" }, c.note) : null],
+      el("div", { class: "small muted" }, `${c.layout} · world ${c.world}`), runErrors(c)]],
+    ["Tokens / step", tokensOf, c => [fmtInt(tokensOf(c)),
+      c.seq_len != null ? el("div", { class: "small muted" }, `seq ${fmtInt(c.seq_len)}`) : null], "num", "Tokens this rank trains per step; below, the sequence length"],
+    ["Graphs", graphsSummary, c => [el("span", { title: recipeGraphs(c) ? `the recipe's setting: ${recipeGraphs(c)}` : null }, graphsSummary(c)), graphsTag(c)], "",
+      "Accelerator (CUDA) graphs; \"retried\": on after failing without a documents bound, \"fell back\": off after failing with them"],
+    ["Native ms", c => c.native.step_ms, c => [fmtMs(c.native.step_ms), sharedTag(c.native)], "num", "Median step time, native eager"],
+    ["Overrides ms", c => c.kernels.step_ms, c => [fmtMs(c.kernels.step_ms), sharedTag(c.kernels)], "num", "Median step time, every kernel override"],
+    ["Speedup", speedupOf, c => fmtX(c.speedup), "num", "Native step time over the kernel overrides'"],
+    ["Gain", gainOf, c => [gainText(fmtGain(c.gain_pct), c.gain_pct), " ", c.gain_pct != null ? gainBar(c.gain_pct, maxGain) : null],
+      "num", "Share of the native step the kernel overrides save"],
+    ["Peak allocated GiB", c => c.native.max_allocated_gib, c => memCell(c.native.max_allocated_gib, c.kernels.max_allocated_gib), "num", "Native → kernel overrides"],
+    ["Peak reserved GiB", c => c.native.max_reserved_gib, c => memCell(c.native.max_reserved_gib, c.kernels.max_reserved_gib), "num", "Native → kernel overrides"],
+    ["Bitwise", c => kindOrder[e2eBitwise(c.bitwise).kind], c => bitwiseTag(c.bitwise), "", "Loss and grad norm bitwise identical to native eager, every step"],
+    ["Overrides called", c => (e2eCallsKnown(c) ? nOver(c) : null), c => {
+      const miss = c.declared_without_kernel_called || [];
+      if (!e2eCallsKnown(c)) return el("span", { class: "muted", title: "The kernel-overrides run ran no step, and the calls are counted there" }, "–");
+      return [el("span", { title: Object.keys(c.overrides_called || {}).join(", ") }, String(nOver(c))),
+        miss.length ? el("div", { class: "small muted", title: miss.join(", ") }, `+${miss.length} without kernel`) : null];
+    }, "num", "Kernel overrides the model calls; below, declared points it calls that have no kernel yet"],
+  ];
+  let sortState = { i: -1, dir: 1 };
+  const grouped = () => sortState.i < 0;
+  const tbody = el("tbody");
+  const draw = () => {
+    let rows = cases.slice();
+    if (sortState.i >= 0) {
+      const f = cols[sortState.i][1];
+      rows.sort((a, b) => { const x = f(a), y = f(b); return (x == null) - (y == null) || (x < y ? -1 : x > y ? 1 : 0) * sortState.dir; });
+    } else {
+      // By model (alphabetical), the tier-1 config first.
+      rows = [...e2eModels(rows)].sort(([a], [b]) => a.localeCompare(b))
+        .flatMap(([, cs]) => cs.slice().sort((a, b) => (a.tier || 1) - (b.tier || 1)));
+    }
+    const groups = e2eModels(rows);
+    const modelRow = m => {
+      const cs = groups.get(m), sp = cs.filter(c => c.speedup != null && !e2eNoOverride(c)).map(c => c.speedup);
+      return el("tr", { class: "group" }, el("td", { colspan: cols.length, style: "font-weight:600;padding-top:14px" }, m,
+        el("span", { class: "small muted", style: "font-weight:400" }, ` · ${cs.length} config${cs.length > 1 ? "s" : ""}`
+          + (sp.length ? ` · speedup ${sp.length > 1 ? fmtX(Math.min(...sp)) + "–" + fmtX(Math.max(...sp)) : fmtX(sp[0])}` : "")),
+        state.e2eModel ? null : el("span", { class: "small", style: "font-weight:400;margin-left:8px" },
+          el("a", { href: "#", onclick: e => { e.preventDefault(); setState("e2eModel", m); } }, "only this model"))));
+    };
+    tbody.replaceChildren(...rows.flatMap((c, i) => [
+      grouped() && (i === 0 || rows[i - 1].model !== c.model) ? modelRow(c.model) : null,
+      el("tr", { class: "clickable", onclick: () => { go(caseRoute(c)); window.scrollTo(0, 0); } },
+      cols.flatMap(([h, , cell, cls]) => {
+        // No override called: the step times differ by noise; no speedup or gain.
+        if (e2eNoOverride(c) && h === "Gain") return [];
+        if (e2eNoOverride(c) && h === "Speedup") return [el("td", { class: "muted", colspan: 2, title: NO_OVERRIDE_WHY }, NO_OVERRIDE)];
+        return [el("td", { class: cls || null }, cell(c))];
+      }))]).filter(Boolean));
+  };
+  const thead = el("thead", {}, el("tr", {}, cols.map(([h, , , cls, title], i) => el("th", {
+    class: "sortable" + (cls ? " " + cls : ""), title: (title ? title + " · " : "") + "sort",
+    onclick: () => {
+      const d0 = i ? -1 : 1;  // a third click on a column goes back to the model groups
+      sortState = sortState.i === i && sortState.dir === -d0 ? { i: -1, dir: 1 } : { i, dir: sortState.i === i ? -sortState.dir : d0 };
+      draw();
+    } }, h))));
+  draw();
+  card.appendChild(el("table", {}, thead, tbody));
+  card.appendChild(el("div", { class: "src" }, "Grouped by model; click a column to sort across models, again to reverse, a third time to regroup."));
+  return card;
+}
+
+// One override's use in a case: its standalone gain there.
+function useChip(u) {
+  const r = u.row, label = caseLabel(u.case);
+  if (!r) return el("span", { class: "chip muted", title: `${label}: no one-override run` }, label, " · not measured");
+  if (r.error || r.gain_ms == null) return el("span", { class: "chip bad", title: r.error || "no step time" }, label, " · ", truncate(r.error || "no step time", 40));
+  return el("span", { class: "chip", title: `${label} (${u.case.layout}): native ${fmtMs(u.case.native.step_ms)} ms, with only this override ${fmtMs(r.step_ms)} ms`
+      + (u.calls != null ? `; ${u.calls} calls per step` : "") },
+    label, " ", el("strong", {}, gainText(`${fmtMs(r.gain_ms)} ms · ${fmtGain(r.gain_pct)}`, r.gain_ms)));
+}
+function e2eOverridesCard(V) {
+  const all = [...e2eOverrides(V).values()];
+  const best = o => Math.max(-Infinity, ...o.uses.map(u => (u.row && u.row.gain_pct != null ? u.row.gain_pct : -Infinity)));
+  const kern = all.filter(o => !o.noKernel).sort((a, b) => best(b) - best(a) || b.uses.length - a.uses.length || a.name.localeCompare(b.name));
+  const nok = all.filter(o => o.noKernel).sort((a, b) => b.uses.length - a.uses.length || a.name.localeCompare(b.name));
+  const unused = Object.keys(V.kernels || {}).filter(n => !all.some(o => o.name === n)).sort();
+  const card = el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, "By override"),
+      el("span", { class: "muted small" }, "each kernel override the models call, its op, and its gain alone in each case (ms and share of the native step saved)")));
+  if (kern.length) card.appendChild(el("table", {},
+    el("thead", {}, el("tr", {}, el("th", {}, "Override"), el("th", {}, "Op"), el("th", { class: "num" }, "Cases"), el("th", {}, "Gain alone, per case"))),
+    el("tbody", {}, kern.map(o => el("tr", { class: "clickable", onclick: () => { go(overrideRoute(o.name)); window.scrollTo(0, 0); } },
+      el("td", {}, routeLink(overrideRoute(o.name), o.name, "mono")), el("td", {}, opLink(o.op)),
+      el("td", { class: "num" }, String(o.uses.length)), el("td", {}, el("div", { class: "chips" }, o.uses.map(useChip))))))));
+  else card.appendChild(el("div", { class: "empty-note" }, "No case calls a kernel override."));
+  if (nok.length) card.appendChild(el("div", { style: "margin-top:16px" },
+    el("h3", {}, `Declared points the models call with no kernel yet (${nok.length})`),
+    el("table", {}, el("tbody", {}, nok.map(o => el("tr", {},
+      el("td", { class: "mono", style: "width:340px" }, o.name),
+      el("td", {}, el("div", { class: "chips" }, o.uses.map(u => routeLink(caseRoute(u.case), caseLabel(u.case), "chip"))))))))));
+  if (unused.length) card.appendChild(el("div", { class: "src" }, `Overrides no case here calls (${unused.length}): ${unused.join(", ")}.`));
+  return card;
+}
+
+// -- one case
+// The world the case simulates, and the rank it runs.
+function rankText(c) {
+  const pp = (c.parallelism || {}).pipeline_parallel_degree;
+  return `${fmtInt(c.world)} ranks; one of them runs, on one GPU`
+    + (c.fake_pp_rank != null ? `, on pipeline stage ${c.fake_pp_rank + 1}${pp ? " of " + pp : ""}`
+      + (c.last_stage === false ? " (not the last: it computes no loss, so the bitwise check is the grad norm)" : " (the last, which computes the loss)") : "");
+}
+function e2eCasePage(c) {
+  const header = el("section", { class: "card" }, e2eBack(),
+    el("div", { class: "card-head" }, el("h2", {}, caseLabel(c)), el("span", { class: "mono small muted" }, c.case),
+      el("span", { class: "spacer" }), bitwiseTag(c.bitwise)),
+    el("div", {}, `${c.layout} · ${rankText(c)}`),
+    runErrors(c));
+  return [header, e2eConfigCard(c), el("div", { class: "charts2" }, e2eStepCard(c), e2eMemoryCard(c)),
+    e2eBitwiseCard(c), e2eAttributionCard(c)];
+}
+function kvTable(rows) {
+  return el("table", { class: "kv" }, el("tbody", {}, rows.filter(Boolean).map(([k, ...v]) => el("tr", {}, el("th", {}, k), el("td", {}, ...v)))));
+}
+function e2eConfigCard(c) {
+  const t = c.training || {}, n = c.native, k = c.kernels;
+  const tok = n.tokens_per_step != null && k.tokens_per_step != null && n.tokens_per_step !== k.tokens_per_step
+    ? `native ${fmtInt(n.tokens_per_step)}, kernel overrides ${fmtInt(k.tokens_per_step)}` : fmtInt(tokensOf(c)) || "–";
+  const fallback = graphsFallback(c);
+  const timedN = Math.max(e2eSpread(n, WARMUP).n || 0, e2eSpread(k, WARMUP).n || 0);
+  const steps = t.steps != null ? t.steps : n.steps || k.steps || null;
+  const regions = c.recipe_local_compile_regions || [];
+  const commits = [["torchtitan", c.torchtitan_commit, E.torchtitan_commit], ["torchtitan_kernels", c.torchtitan_kernels_commit, E.torchtitan_kernels_commit]]
+    .filter(([, mine, page]) => mine && mine !== page).map(([name, mine]) => `${name} ${mine}`);
+  const scalars = obj => kvTable(Object.entries(obj || {}).map(([key, v]) => [el("span", { class: "mono" }, key), el("span", { class: "mono" }, v === null ? "null" : String(v))]));
+  return el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, "Config")),
+    kvTable([
+      ["Model", c.model, c.model_config ? el("span", { class: "muted mono small" }, " " + c.model_config) : null],
+      ["Layout", c.layout],
+      ["World size", rankText(c)],
+      ["Tokens per step", tok],
+      c.seq_len != null ? ["Sequence length", fmtInt(c.seq_len)] : null,
+      ...e2eSizeFields(t).map(([key, v]) => [el("span", { class: "mono" }, "training." + key), fmtInt(v)]),
+      steps != null ? ["Steps per run", `${steps}` + (timedN ? ` (the step time is the median of the last ${timedN})` : "")] : null,
+      ["Trainer", el("span", { class: "mono" }, c.trainer || "–")],
+      ["Accelerator graphs", graphsSummary(c),
+        recipeGraphs(c) ? el("span", { class: "muted" }, ` · the recipe's setting: ${recipeGraphs(c)}`) : null,
+        fallback.length ? el("div", { class: "small muted reason" },
+          (fellBack(c) ? "Off after these attempts with graphs failed:\n" : "On after these attempts failed:\n") + fallback.join("\n")) : null],
+      regions.length ? ["Recipe's local_compile regions", el("span", { class: "mono small" }, regions.join(", ")),
+        el("div", { class: "small muted" }, "the recipe compiles these; both runs here run them eagerly")] : null,
+      commits.length ? ["Commits", el("span", { class: "mono small" }, commits.join(" · "))] : null,
+    ]),
+    c.parallelism ? el("details", { class: "small" }, el("summary", { class: "muted" }, "All parallelism settings"), scalars(c.parallelism)) : null,
+    Object.keys(t).length ? el("details", { class: "small" }, el("summary", { class: "muted" }, "All training settings"), scalars(t)) : null);
+}
+function e2eStepCard(c) {
+  const n = c.native, k = c.kernels, max = Math.max(n.step_ms || 0, k.step_ms || 0);
+  const bar = (label, run, color) => el("div", { class: "trow" }, el("span", {}, label),
+    el("span", { class: "ttrack" }, el("span", { style: `width:${max ? (run.step_ms || 0) / max * 100 : 0}%;background:var(${color})` })),
+    el("span", { class: "num" + (run.error && run.error !== "not run" ? " bad" : "") },
+      run.step_ms != null ? fmtMs(run.step_ms) + " ms" : run.error === "not run" ? "not run" : run.error ? "failed" : "–"));
+  const spread = run => {
+    const sp = e2eSpread(run, WARMUP), lo = fmtMs(sp.min), hi = fmtMs(sp.max);
+    return !sp.n || sp.min == null ? "" : lo === hi ? lo : `${lo}–${hi}`;
+  };
+  const runs = [["Native", n], ["Kernel overrides", k]];
+  const nSteps = Math.max((n.step_ms_all || []).length, (k.step_ms_all || []).length);
+  const warm = i => nSteps > WARMUP && i < WARMUP;
+  return el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, "Step time")),
+    e2eNoOverride(c)
+      ? [el("div", { class: "big muted" }, NO_OVERRIDE), el("div", { class: "small muted" }, NO_OVERRIDE_WHY)]
+      : c.speedup != null
+      ? el("div", { class: "big" }, fmtX(c.speedup),
+        el("span", { class: "small muted", style: "font-weight:400;margin-left:10px" }, `kernel overrides save ${fmtGain(c.gain_pct)} of the native step`))
+      : el("div", { class: "empty-note" }, "No speedup: a run has no step time."),
+    bar("Native", n, "--native"), bar("Kernel overrides", k, "--kernel"),
+    el("table", { class: "small", style: "margin-top:8px" },
+      el("thead", {}, el("tr", {}, el("th", {}, "Run"), el("th", { class: "num" }, "Median ms"), el("th", { class: "num" }, "Timed steps"),
+        el("th", { class: "num" }, "Fastest–slowest ms"), el("th", {}, "Error"))),
+      el("tbody", {}, runs.map(([name, run]) => el("tr", {}, el("td", {}, name), el("td", { class: "num" }, fmtMs(run.step_ms)),
+        el("td", { class: "num" }, String(e2eSpread(run, WARMUP).n || 0)), el("td", { class: "num" }, spread(run)),
+        el("td", { class: !run.error ? "" : run.error === "not run" ? "muted" : "bad reason" }, run.error || ""))))),
+    nSteps ? el("details", { class: "table-toggle" }, el("summary", { class: "muted" }, "Every step (ms)"),
+      el("table", { class: "small" },
+        el("thead", {}, el("tr", {}, el("th", {}, "Step"), Array.from({ length: nSteps }, (_, i) =>
+          el("th", { class: "num" + (warm(i) ? " warm" : ""), title: warm(i) ? "warm-up: not in the step time" : null }, String(i + 1))))),
+        el("tbody", {}, runs.map(([name, run]) => el("tr", {}, el("td", {}, name), Array.from({ length: nSteps }, (_, i) => {
+          const v = (run.step_ms_all || [])[i];
+          return el("td", { class: "num" + (warm(i) ? " warm" : "") }, v != null ? fmtMs(v) : "");
+        })))))) : null);
+}
+function e2eMemoryCard(c) {
+  const rows = [["Peak allocated", "max_allocated_gib"], ["Peak reserved", "max_reserved_gib"]];
+  const f = v => (v != null ? v.toFixed(2) : "–");
+  return el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, "Memory"), el("span", { class: "muted small" }, "GiB, peak over all steps on this rank")),
+    el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}), el("th", { class: "num" }, "Native"), el("th", { class: "num" }, "Kernel overrides"), el("th", { class: "num" }, "Δ"))),
+      el("tbody", {}, rows.map(([label, key]) => {
+        const a = c.native[key], b = c.kernels[key];
+        return el("tr", {}, el("td", {}, label), el("td", { class: "num" }, f(a)), el("td", { class: "num" }, f(b)),
+          el("td", { class: "num" }, a != null && b != null ? fmtDelta(b - a, 2) : ""));
+      }))),
+    el("div", { class: "src" }, "torch.cuda.max_memory_allocated and max_memory_reserved; Δ is kernel overrides minus native."));
+}
+function e2eBitwiseCard(c) {
+  const b = c.bitwise || {}, s = e2eBitwise(b), byDefault = s.mode === "default";
+  const line = (ok, text) => el("div", { class: ok ? "ok" : "bad", style: "margin:4px 0" }, (ok ? "\u2713 " : "\u2717 ") + text);
+  const gray = text => el("div", { class: "muted", style: "margin:4px 0" }, text);
+  const detail = text => el("div", { class: "small muted reason mono", style: "margin:0 0 6px 18px" }, text);
+  const diverged = (d, prefix) => [line(false, prefix + divergedText(d, 240) + "; the steps before it are identical"), detail(d.error || "")];
+  // One pair, the deterministic one: a line per property.
+  const pairLines = (r, raw) => {
+    if (r.kind === "unchecked") return [gray("Not checked."), detail(r.reason)];
+    if (r.kind === "diverged") return diverged(r.diverged, "");
+    return E2E_PROPS.map(key => {
+      if (r.missing.includes(key)) return gray(`– ${cap(PROP_NAME[key])}: this rank records none, so it isn't compared.`);
+      if (raw[key] !== false) return line(true, `${cap(PROP_NAME[key])} bitwise identical to native eager at each of ${r.steps} steps`);
+      const m = raw[key + "_first_mismatch"];
+      return line(false, `${cap(PROP_NAME[key])} not bitwise identical` + (m ? `: first at step ${m.step}, native ${m.native} vs kernel overrides ${m.kernels}` : ""));
+    });
+  };
+  // The default-mode pair: only a match means something.
+  const defaultLines = (r, raw) => {
+    if (r.kind === "identical") {
+      const only = E2E_PROPS.filter(k => !r.missing.includes(k)).map(k => PROP_NAME[k]);
+      return [line(true, `Default mode: ${only.join(" and ")} identical for ${r.steps} steps` + (byDefault ? "; this decides, as the deterministic runs couldn't" : ""))];
+    }
+    if (r.kind === "diverged") return diverged(r.diverged, "Default mode: ");
+    if (r.kind === "differs") {
+      const first = Math.min(...r.bad.map(k => (raw[k + "_first_mismatch"] || {}).step).filter(x => x != null));
+      return [gray(`Default mode: ${r.bad.map(k => PROP_NAME[k]).join(" and ")} differ${r.bad.length > 1 ? "" : "s"}`
+        + (isFinite(first) ? ` from step ${first}` : "") + " (not meaningful: native eager isn't reproducible in default mode)")];
+    }
+    return [gray("Default mode: not checked."), detail(r.reason)];
+  };
+  return el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, "Bitwise with eager"),
+      el("span", { class: "muted small" }, "native vs every kernel override: loss and grad norm compared as exact floats at every step")),
+    el("h3", { style: "margin-top:4px" }, "Deterministic mode", el("span", { class: "muted small", style: "font-weight:400" },
+      byDefault ? " · couldn't decide" : " · decides")),
+    byDefault ? [gray("The deterministic runs couldn't decide."), s.detReason ? detail(s.detReason) : null] : pairLines(s, b),
+    s.def ? [el("h3", { style: "margin-top:12px" }, "Default mode", el("span", { class: "muted small", style: "font-weight:400" },
+      " · the timed runs" + (byDefault ? " · decides" : ""))), ...defaultLines(s.def, b.default_mode)] : null);
+}
+function e2eAttributionCard(c) {
+  const rows = e2eAttribution(E, c), ns = c.native.step_ms;
+  const maxPct = Math.max(0, ...rows.map(r => Math.abs(r.gain_pct || 0)), Math.abs(c.gain_pct || 0));
+  const miss = c.declared_without_kernel_called || [];
+  const card = el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, "Attribution: one override at a time"),
+      el("span", { class: "muted small" }, "the native step time minus the step time with only that override, and its share of the native step")));
+  if (!rows.length) card.appendChild(el("div", { class: "empty-note" }, e2eCallsKnown(c) ? "This model calls no kernel override."
+    : "Unknown: the kernel-overrides run, where the calls are counted, ran no step."));
+  else {
+    const done = rows.filter(r => r.gain_ms != null && !r.error);
+    const sum = done.reduce((a, r) => a + r.gain_ms, 0);
+    const total = c.speedup != null && !e2eNoOverride(c) ? el("tr", { class: "total" }, el("td", {}, "Every override together"), el("td"), el("td"),
+      el("td", { class: "num" }, fmtMs(c.kernels.step_ms)), el("td", { class: "num" }, gainText(fmtMs(ns - c.kernels.step_ms), c.gain_pct)),
+      el("td", { class: "num" }, gainText(fmtGain(c.gain_pct), c.gain_pct)), el("td", {}, gainBar(c.gain_pct, maxPct))) : null;
+    card.appendChild(el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Override"), el("th", {}, "Op"), el("th", { class: "num" }, "Calls / step"),
+        el("th", { class: "num" }, "Step with only it, ms"), el("th", { class: "num" }, "Gain, ms"), el("th", { class: "num" }, "% of native step"), el("th", {}))),
+      el("tbody", {}, rows.map(r => el("tr", {},
+        el("td", {}, routeLink(overrideRoute(r.name), r.name, "mono")), el("td", {}, opLink(r.op)),
+        el("td", { class: "num" }, fmtInt(r.calls)),
+        ...(r.missing ? [el("td", { class: "muted", colspan: 4 }, "not measured: no one-override run")]
+          : r.error || r.step_ms == null ? [el("td", { class: "bad reason", colspan: 4 }, r.error || "no step time")]
+          : [el("td", { class: "num" }, fmtMs(r.step_ms)), el("td", { class: "num" }, gainText(fmtMs(r.gain_ms), r.gain_ms)),
+            el("td", { class: "num" }, gainText(fmtGain(r.gain_pct), r.gain_pct)), el("td", {}, gainBar(r.gain_pct, maxPct))]))), total)));
+    if (done.length > 1 && ns) card.appendChild(el("div", { class: "src" },
+      `The ${done.length} standalone gains sum to ${fmtMs(sum)} ms (${fmtGain(100 * sum / ns)})`
+      + (c.speedup != null && !e2eNoOverride(c) ? `; every override together saves ${fmtMs(ns - c.kernels.step_ms)} ms (${fmtGain(c.gain_pct)}).` : ".")));
+  }
+  card.appendChild(el("div", { style: "margin-top:14px" }, el("h3", {}, "Declared points it calls with no kernel yet"),
+    miss.length ? el("div", { class: "chips" }, miss.map(n => el("span", { class: "chip mono" }, n)))
+      : el("div", { class: "muted small" }, e2eCallsKnown(c) ? "None." : "Unknown (see above).")));
+  return card;
+}
+
+// -- one override
+function e2eOverridePage(name) {
+  const o = e2eOverrides(E).get(name)
+    || { name, op: (E.kernels || {})[name] || null, noKernel: (E.no_kernel || []).includes(name), uses: [] };
+  const info = o.op ? D.ops[o.op] : null;
+  const header = el("section", { class: "card" }, e2eBack(),
+    el("div", { class: "card-head" }, el("h2", { class: "mono", style: "font-size:18px" }, name)),
+    o.noKernel ? el("div", {}, "A torchtitan @kernel_override point with no kernel in this repo yet.")
+      : o.op ? el("div", {}, "Kernel override with op ", opLink(o.op), info && info.doc ? el("span", { class: "muted" }, " · " + info.doc) : null)
+      : el("div", { class: "muted" }, "Not in this run's override list."));
+  const card = el("section", { class: "card" }, el("div", { class: "card-head" }, el("h2", {}, `Cases that call it (${o.uses.length})`),
+    o.noKernel ? null : el("span", { class: "muted small" }, "its gain alone: the native step time minus the step time with only this override")));
+  if (!o.uses.length) card.appendChild(el("div", { class: "empty-note" }, "No case calls it."));
+  else if (o.noKernel) card.appendChild(el("div", { class: "chips" }, o.uses.map(u => routeLink(caseRoute(u.case), caseLabel(u.case), "chip"))));
+  else {
+    const maxPct = Math.max(0, ...o.uses.map(u => Math.abs((u.row && u.row.gain_pct) || 0)));
+    card.appendChild(el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Model · layout"), el("th", { class: "num" }, "Calls / step"), el("th", { class: "num" }, "Native step, ms"),
+        el("th", { class: "num" }, "Step with only it, ms"), el("th", { class: "num" }, "Gain, ms"), el("th", { class: "num" }, "% of native step"), el("th", {}))),
+      el("tbody", {}, o.uses.map(u => {
+        const r = u.row;
+        return el("tr", { class: "clickable", onclick: () => { go(caseRoute(u.case)); window.scrollTo(0, 0); } },
+          el("td", {}, routeLink(caseRoute(u.case), caseLabel(u.case), "opname"), el("div", { class: "small muted" }, u.case.layout)),
+          el("td", { class: "num" }, fmtInt(u.calls)), el("td", { class: "num" }, fmtMs(u.case.native.step_ms)),
+          ...(!r ? [el("td", { class: "muted", colspan: 4 }, "not measured: no one-override run")]
+            : r.error || r.step_ms == null ? [el("td", { class: "bad reason", colspan: 4 }, r.error || "no step time")]
+            : [el("td", { class: "num" }, fmtMs(r.step_ms)), el("td", { class: "num" }, gainText(fmtMs(r.gain_ms), r.gain_ms)),
+              el("td", { class: "num" }, gainText(fmtGain(r.gain_pct), r.gain_pct)), el("td", {}, gainBar(r.gain_pct, maxPct))]));
+      }))));
+  }
+  return [header, card];
+}
+
 // -- header & render -----------------------------------------------------------
 function renderHeader() {
   document.getElementById("subtitle").textContent =
@@ -1153,10 +1842,23 @@ function renderHeader() {
 }
 function render(keepFocus) {
   const active = document.activeElement && document.activeElement.type === "search";
+  renderTabs();
   const search = renderFilters();
-  if (route.page === "op") renderOp(route.op); else renderOverview();
-  if (keepFocus || active) { search.focus(); search.setSelectionRange(search.value.length, search.value.length); }
+  if (route.page === "op") renderOp(route.op);
+  else if (route.page === "e2e") renderE2E(route);
+  else renderOverview();
+  if (search && (keepFocus || active)) { search.focus(); search.setSelectionRange(search.value.length, search.value.length); }
   hideTip();
+}
+// Kernels | End-to-end, on a page with e2e data; otherwise no tabs.
+function renderTabs() {
+  if (!E) return;
+  const tabs = document.getElementById("tabs");
+  tabs.hidden = false;
+  const tab = (r, text, on) => el("a", { href: hashFor(r), "aria-current": on ? "page" : null,
+    onclick: e => { e.preventDefault(); go(r); } }, text);
+  tabs.replaceChildren(tab({ page: "overview" }, "Kernels", route.page !== "e2e"),
+    tab({ page: "e2e" }, "End-to-end", route.page === "e2e"));
 }
 document.getElementById("theme").addEventListener("click", () => {
   const cur = document.documentElement.getAttribute("data-theme") ||
