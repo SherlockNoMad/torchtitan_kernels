@@ -6,14 +6,16 @@
 
 """Verify an op's backends with ptxv (prototype). See verification/README.md.
 
-    python verification/ptxv_verify.py OP [OP ...] [--backend B] [--tokens N]
-        [--model NAME | --case I] [--backward] [--json FILE]
+    python verification/ptxv_verify.py OP [OP ...] [--backend B]
+        [--tokens N ...] [--model NAME | --all-models | --case I]
+        [--backward] [--no-compare] [--json FILE]
 
 For each op and each non-native backend (or ``--backend``):
 
 1. builds the op's inputs from its test contract (``tests/test_<op>.py``): a
-   model's dims (``MODEL_DIMS``, the first model unless ``--model``) at
-   ``--tokens`` tokens, or the test's ``CASES[--case]``;
+   model's dims (``MODEL_DIMS``: the first model, ``--model`` or
+   ``--all-models``) at each of ``--tokens`` (default 16), or the test's
+   ``CASES[--case]``;
 2. captures, on the same tensors, the native reference and the backend: the
    forward, and with ``--backward`` the gradients too;
 3. checks each of the backend's kernels with ``ptxv check``: the execution
@@ -128,12 +130,20 @@ def _contract(op_name: str) -> OpContract:
     return classes[0]()
 
 
-def _case(test, op_module, model, tokens, case_index):
-    if case_index is not None:
-        return test.CASES[case_index], f"CASES[{case_index}]"
+def _cases(test, op_module, args):
+    """(case, label) pairs to verify: CASES[--case], else each model's distinct
+    case (--all-models; default: the first model, or --model) at each of
+    --tokens."""
+    if args.case is not None:
+        return [(test.CASES[args.case], f"CASES[{args.case}]")]
     dims = op_module.MODEL_DIMS
-    model = model or next(iter(dims))
-    return test.model_case(model, dims[model], tokens), f"{model} @ {tokens} tokens"
+    models = list(dims) if args.all_models else [args.model or next(iter(dims))]
+    cases: dict[str, tuple[object, str]] = {}
+    for tokens in args.tokens:
+        for model in models:
+            case = test.model_case(model, dims[model], tokens)
+            cases.setdefault(repr(case), (case, f"{model} @ {tokens} tokens"))
+    return list(cases.values())
 
 
 def _short(name: str, n: int = 70) -> str:
@@ -149,9 +159,15 @@ def _gb300_classes(v) -> list[str] | None:
     return list(classes) if classes is not None else None
 
 
-def _check(kernel, max_states: int) -> KernelResult:
+def _check_all(kernels, max_states: int) -> list[KernelResult]:
+    """``ptxv check`` of every kernel, run concurrently on the session's
+    workers (each check is one single-threaded deterministic run, mostly)."""
     t0 = time.time()
-    v = kernel.check(max_states=max_states)
+    jobs = [k.check(max_states=max_states, wait=False) for k in kernels]
+    return [_result(k, j.result(), t0) for k, j in zip(kernels, jobs)]
+
+
+def _result(kernel, v, t0: float) -> KernelResult:
     findings = [f"{f.kind}: {f.msg}" for f in (v.findings or []) if f.kind != "note"]
     return KernelResult(
         name=kernel.name,
@@ -175,20 +191,38 @@ class _OneOutput:
     candidate's buffers renamed to the reference's (``ptxv compare`` pairs
     buffers by name)."""
 
-    def __init__(self, group, outputs: list[str], rename: dict[str, str] | None) -> None:
+    def __init__(
+        self, group, outputs: list[str], rename: dict[str, str] | None
+    ) -> None:
         self.group, self.outputs, self.rename = group, outputs, rename
 
     def case_dir(self):
         return self.group.case(outputs=self.outputs, rename=self.rename).path
 
 
-def _rename(ref, cand) -> dict[str, str] | None:
-    # ptxv.compare's own alignment: inputs holding the same bytes get the
-    # reference's names.
-    from ptxv.api import _aligned
-
-    _, aligned = _aligned(ref, cand)
-    return getattr(aligned, "rename", None)
+def _rename(ref, cand) -> dict[str, str]:
+    """Candidate buffer -> reference name, for inputs holding the same bytes
+    (``ptxv compare`` pairs buffers by name). Outputs keep their names: both
+    sides return them in the same order (out0, out1, ...). Workspaces whose
+    names collide move aside."""
+    rc, cc = ref.case(), cand.case()
+    ref_inputs = {n: a for n, a in rc.inputs().items() if n not in rc.outputs}
+    rename: dict[str, str] = {}
+    for n, a in cc.inputs().items():
+        if n in cc.outputs:
+            continue
+        for m, b in ref_inputs.items():
+            if m in rename.values():
+                continue
+            if a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes():
+                if m != n:
+                    rename[n] = m
+                break
+    taken = set(rename.values())
+    for buf in cc.buffers:
+        if buf["name"] in taken and buf["name"] not in rename:
+            rename[buf["name"]] = buf["name"] + "_cand"
+    return rename
 
 
 def _blockers(eq) -> list[str]:
@@ -203,7 +237,7 @@ def _blockers(eq) -> list[str]:
 
 
 def _compare(ref, cand, max_states: int, timeout: float) -> list[OutputResult]:
-    rename = _rename(ref, cand) or {}
+    rename = _rename(ref, cand)
     ref_outputs = ref.case().outputs
     cand_outputs = cand.case().outputs
     results = []
@@ -214,18 +248,27 @@ def _compare(ref, cand, max_states: int, timeout: float) -> list[OutputResult]:
         ref_rest = [n for n in ref_outputs if n != name]
         cand_rest = [n for n in cand_outputs if n != cand_name]
         t0 = time.time()
+        job = None
         try:
-            eq = ptxv.compare(
+            job = ptxv.compare(
                 _OneOutput(ref, [name, *ref_rest], None),
                 _OneOutput(cand, [cand_name, *cand_rest], rename or None),
                 align=False,
                 max_states=max_states,
-                timeout=timeout,
+                wait=False,
             )
+            eq = job.result(timeout=timeout)
         except Exception as e:  # a timeout, or a case ptxv refuses
+            if job is not None:
+                job.cancel()  # stops the ptxv process
             results.append(
                 OutputResult(
-                    name, "error", False, f"{type(e).__name__}: {e}", [], time.time() - t0
+                    name,
+                    "error",
+                    False,
+                    f"{type(e).__name__}: {e}",
+                    [],
+                    time.time() - t0,
                 )
             )
             continue
@@ -258,9 +301,7 @@ def _capture_forward(test, primals, scalars, backend):
 
 def _capture_backward(test, primals, tangents, scalars, backend):
     primals = [
-        p.detach().requires_grad_(p.requires_grad)
-        if isinstance(p, torch.Tensor)
-        else p
+        p.detach().requires_grad_(p.requires_grad) if isinstance(p, torch.Tensor) else p
         for p in primals
     ]
     args = primals
@@ -270,7 +311,11 @@ def _capture_backward(test, primals, tangents, scalars, backend):
         outs = as_tuple(test.OP(*args, backend=backend, **scalars))
     pairs = [(o, t) for o, t in zip(outs, tangents) if t is not None]
     wrt = [p for p in primals if isinstance(p, torch.Tensor) and p.requires_grad]
-    inputs = {f"in{i}": p.detach() for i, p in enumerate(primals) if isinstance(p, torch.Tensor)}
+    inputs = {
+        f"in{i}": p.detach()
+        for i, p in enumerate(primals)
+        if isinstance(p, torch.Tensor)
+    }
     inputs.update({f"grad_out{i}": t for i, (_, t) in enumerate(pairs)})
 
     def fn(**_):
@@ -292,7 +337,13 @@ def _capture_backward(test, primals, tangents, scalars, backend):
 def verify_op(op_name, args) -> list[PassResult]:
     op_module = importlib.import_module(f"torchtitan_kernels.interfaces.{op_name}")
     test = _contract(op_name)
-    case, label = _case(test, op_module, args.model, args.tokens, args.case)
+    results = []
+    for case, label in _cases(test, op_module, args):
+        results += _verify_case(op_name, op_module, test, case, label, args)
+    return results
+
+
+def _verify_case(op_name, op_module, test, case, label, args) -> list[PassResult]:
     scalars = test.scalars(case)
     primals, tangents = test.make_inputs(case)
     backends = [b.value for b in op_module.Backend if b.value != "native"]
@@ -316,9 +367,7 @@ def verify_op(op_name, args) -> list[PassResult]:
             )
             try:
                 cand = capture(test, primals, *extra, scalars, backend)
-                res.kernels = [
-                    _check(k, args.max_states) for k in cand.capture.kernels
-                ]
+                res.kernels = _check_all(cand.capture.kernels, args.max_states)
                 if not args.no_compare:
                     res.outputs = _compare(
                         ref, cand, args.max_states, args.compare_timeout
@@ -364,8 +413,11 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("ops", nargs="+", help="interface names, e.g. shared_expert_gate")
     p.add_argument("--backend", help="one backend (default: every non-native one)")
-    p.add_argument("--tokens", type=int, default=64, help="tokens (default 64)")
+    p.add_argument(
+        "--tokens", type=int, nargs="+", default=[16], help="token counts (default 16)"
+    )
     p.add_argument("--model", help="a MODEL_DIMS model (default: the first)")
+    p.add_argument("--all-models", action="store_true", help="every MODEL_DIMS model")
     p.add_argument("--case", type=int, help="the test's CASES[i] instead of a model")
     p.add_argument("--backward", action="store_true", help="also the gradients")
     p.add_argument("--max-states", type=int, default=200_000)

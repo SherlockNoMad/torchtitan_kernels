@@ -96,7 +96,16 @@ def spin(x, out, flag, n, BLOCK: tl.constexpr):
         tl.atomic_xchg(flag, 1)
 
 
-KINDS = ["good", "oob_read", "oob_write", "race", "atomic_sum", "uninit", "overflow", "spin"]
+KINDS = [
+    "good",
+    "oob_read",
+    "oob_write",
+    "race",
+    "atomic_sum",
+    "uninit",
+    "overflow",
+    "spin",
+]
 
 
 def capture(kind: str):
@@ -106,7 +115,11 @@ def capture(kind: str):
     grid = (triton.cdiv(N, BLOCK) * (2 if kind == "race" else 1),)
 
     def run(x):
-        out = torch.zeros(1, device="cuda") if kind == "atomic_sum" else torch.empty(N, device="cuda")
+        out = (
+            torch.zeros(1, device="cuda")
+            if kind == "atomic_sum"
+            else torch.empty(N, device="cuda")
+        )
         if kind == "spin":
             flag = torch.zeros(1, device="cuda", dtype=torch.int32)
             spin[grid](x, out, flag, N, BLOCK=BLOCK)

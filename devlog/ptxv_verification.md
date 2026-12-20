@@ -112,7 +112,7 @@ away from a correct copy kernel (`x * 2`, 1000 floats, 8 programs of 128):
 | two programs write the same block | 1000 distinct outputs in 1000 runs | the determinism test fails | `race`: write-write race on `out`, with the two instructions |
 | float `atomic_add` into one sum | **1 distinct output in 1000 runs** | **the determinism test passes** | `nondeterministic` |
 | reads `out` (from `torch.empty`) before writing it | output correct unless stale bytes are Inf/NaN | pass | `violation`: the store "leaves undefined data in out" |
-| `exp(100 x)` | Inf in 181 of 1000 outputs | not checked | `--nonfinite`: 181 Inf births at `MUFU.EX2`, with the operand |
+| `exp(100 x)` | Inf in about 19% of the outputs | not checked | `--nonfinite`: every Inf birth at `MUFU.EX2`, with its operand |
 | program 0 spins until the last program sets a flag | finishes: all 8 programs are resident | pass | not caught (below) |
 
 The last one would hang if the last program couldn't be resident while program
@@ -144,7 +144,8 @@ dims and 16 tokens, forward and backward: 51 passes, 86 kernel launch shapes
   - the other is the ATen fault below.
 - **No out-of-bounds access, race, deadlock or uninitialized read in our
   kernels.**
-- **Every finding in a Triton kernel is a SASS register hazard.** Most are a
+- **Every finding in a Triton kernel is a SASS register hazard, or follows
+  from one.** Most are a
   register overwritten while an `STS` without a read scoreboard may still be
   reading it, e.g.
   `R8 overwritten at SHFL.BFLY while STS.64 [R11+UR4], R8 may not have read it yet`.
@@ -156,6 +157,32 @@ dims and 16 tokens, forward and backward: 51 passes, 86 kernel launch shapes
   - ptxv's scoreboard rules came from a mutation sweep on GB300, and its
     assumption log records earlier false positives of this kind.
   - Triage them with the ptxv authors before trusting either way.
+- **What the hazards look like.** There are 86 scoreboard findings in the 21
+  kernels, in three shapes:
+  1. **A store's source register is overwritten (64).** An `STS`, `STSM` or
+     `STG` has no read scoreboard, and a later instruction overwrites its data
+     register before ptxv can show the store has read it. The overwriter is
+     another memory-pipe instruction (`SHFL`, `LDS`, `LDG`) in 27 of them, and
+     an ALU instruction (`PRMT`, `IMAD`, `FFMA`, `SEL`, `CS2R`, ...) in 33.
+  2. **An `LDS` result is used too early (16).** A later memory-pipe
+     instruction (`SHFL`, `STG`) reads or overwrites it with no wait, and the
+     `LDS` has no write scoreboard.
+  3. **An `I2F.U16` or `MUFU.RSQ` result is read with no wait (6).** ptxv
+     counts these as variable-latency.
+
+  Memory-pipe instructions issue and read their operands in order, and ptxas
+  leaves out scoreboards that ordering implies. ptxv's rules order an
+  untracked read against later reads, but, as far as we can tell, not a later
+  memory-pipe instruction against an earlier one's result or source. That
+  would explain the first two shapes when the overwriter or consumer is in the
+  memory pipe. The ALU cases and the third shape depend on each instruction's
+  latency class on sm_103.
+
+  A register ptxv considers not yet written is undefined, and that spreads:
+  - `muse_spark_input_scaled_rmsnorm`'s forward reads an undefined predicate
+    `P1` at a branch, and its stores "leave undefined data";
+  - `ple_conv`'s `_grad_normed_kernel` is the one kernel whose simulated
+    output differs from the GPU's.
 - **ATen fault:** in PyTorch's own `reduce_kernel` (called by
   `cross_entropy_and_logsumexp`'s forward), "shfl reads lane 16, which is not
   executing it". It's undefined in the PTX model, and most likely a result
@@ -172,9 +199,21 @@ dims and 16 tokens, forward and backward: 51 passes, 86 kernel launch shapes
 
 ## 6. Equivalence with native
 
-`ptxv compare` of each backend output against native on the same tensors:
+`ptxv compare` of each backend output against native: each op's forward, at its first model's dims and 16 tokens (the gradients
+too for `shared_expert_gate`). The same inputs feed both sides, and the GPU
+outputs are bitwise equal in every pair:
 
-EQUIVALENCE_TABLE
+| op | outputs | result | first blocker ptxv names |
+|---|---|---|---|
+| shared_expert_gate | 1 (+2 gradients) | not proven | `sigmoid` branches on its input; bf16 output of two inputs |
+| gdn_gate | 2 | not proven | `softplus` branches on its input (14 guards in native, 8 in ours); bf16 outputs |
+| offset_rmsnorm | 1 | not proven | input-dependent branches |
+| microbatch_load_balance_local_stats | 2 | not proven | input-dependent addresses (counts indexed by expert id) |
+| mse_loss | 1 (f32) | not proven | "the exact forms differ, and no witness input shows the functions differ" |
+| muse_spark_residual, gated_residual_add_residuals, grouped_offset_rmsnorm | | no result in 5–10 min per output | |
+| cross_entropy_loss, muse_spark_attention_output | | not compared | the prototype couldn't line up the output buffers |
+
+No pair is proven, and none is refuted.
 
 Why they stay unproven:
 - **bf16 outputs.** The numerics normal forms express f32 outputs. A bf16
