@@ -36,9 +36,14 @@
       "file": "generated/bf16_query_rows_inverse.py",
       "sha256": "c8807fee23d3d5c32ec3378546042feef0e1aaf0c6698d1c5ed87a2932f11a47"
     },
+    "bf16_query_rows_one_head_r64": {
+      "file": "generated/bf16_query_rows_one_head_r64.py",
+      "sha256": "9b64a89fd0473240fd528acacff3098c5136ba4bdb2ae78b5b2808cbc089741a"
+    },
     "bf16_query_rows_one_head": {
       "file": "generated/bf16_query_rows_one_head.py",
-      "sha256": "cd3fe98600f253c5df06b01876321f1e4d7684706444575b19f34b0e81e76b07"
+      "sha256": "773e0a01319b13bda42b990ad2f343c57678992bd4d35be88fab9a42439d33f5",
+      "compile_case_sha256": "c234db6eda8fa012efe385871bf05df96f933defad4e8739417181793f45de01"
     }
   },
   "tune_cases_sha256": "d4ee913fda102becc8dcea7a8d6fd4341cc9e6b8a6bbda331f9dea4c3ff5d466"
