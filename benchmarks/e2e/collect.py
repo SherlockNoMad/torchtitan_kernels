@@ -16,6 +16,7 @@ with that one override, over native.
 """
 
 import json
+import re
 import statistics
 import sys
 import time
@@ -59,6 +60,18 @@ def _timing(res: dict | None) -> dict:
     return out
 
 
+def _error(run: dict) -> str:
+    """A failed run's error, led by its root cause: with chained exceptions (a
+    pipeline stage wraps its backward's error) the traceback's first exception
+    line is the original one."""
+    err = run.get("error") or ""
+    for line in (run.get("traceback") or "").splitlines():
+        if re.match(r"^[A-Za-z_][\w.]*(Error|Exception): ", line):
+            root = line.strip()
+            return err if root in err else f"{root} (raised as: {err.strip()})"
+    return err
+
+
 def _bitwise(a: dict | None, b: dict | None, loss_recorded: bool = True) -> dict:
     """Compare two runs' loss and grad norm bits step by step. A pipeline stage
     other than the last records a sentinel loss (-1), not a loss: loss_recorded
@@ -67,7 +80,7 @@ def _bitwise(a: dict | None, b: dict | None, loss_recorded: bool = True) -> dict
         return {"checked": False, "reason": "not run"}
     sa, sb = a["steps"], b["steps"]
     if a.get("error") and b.get("error"):
-        return {"checked": False, "reason": a.get("error")}
+        return {"checked": False, "reason": _error(a)}
     if a.get("error") or b.get("error"):
         # One run stopped (e.g. a non-finite loss) where the other went on:
         # a divergence if the steps before agree, else a plain mismatch below.
@@ -79,10 +92,10 @@ def _bitwise(a: dict | None, b: dict | None, loss_recorded: bool = True) -> dict
             if same:
                 return {"checked": True, "steps": n + 1, "loss": False, "grad_norm": False,
                         "loss_available": loss_recorded, "grad_norm_available": True,
-                        "diverged": {"step": n + 1, "run": who, "error": failed["error"][:300]}}
+                        "diverged": {"step": n + 1, "run": who, "error": _error(failed)[:300]}}
         else:
-            return {"checked": False, "reason": failed["error"]}
-        stopped = {"run": who, "after_steps": len(failed["steps"]), "error": failed["error"][:300]}
+            return {"checked": False, "reason": _error(failed)}
+        stopped = {"run": who, "after_steps": len(failed["steps"]), "error": _error(failed)[:300]}
     else:
         stopped = None
     n = min(len(sa), len(sb))
@@ -134,6 +147,12 @@ def _verdict(det: dict, default: dict, unreliable: str | None = None) -> dict:
     if unreliable:
         out["deterministic_unreliable"] = unreliable
     if (not det.get("checked") or unreliable) and ok(default):
+        # The deterministic pair's own findings (a divergence, a mismatch) no
+        # longer describe the verdict; its reason stays in deterministic_reason.
+        for k in ("diverged", "stopped", "reason", "loss_first_mismatch", "grad_norm_first_mismatch"):
+            out.pop(k, None)
+        if default.get("stopped"):
+            out["stopped"] = default["stopped"]
         out.update({k: default[k] for k in ("checked", "steps", "loss", "grad_norm", "loss_available", "grad_norm_available")})
         out["mode"] = "default"
         out["deterministic_reason"] = unreliable or det.get("reason")

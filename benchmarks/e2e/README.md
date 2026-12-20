@@ -1,7 +1,8 @@
 # End-to-end benchmark: native eager vs kernel overrides
 
-For one production distributed config per model variant, `run.py` trains a few
-steps of rank 0 of the config's full world on one GPU, under torchtitan's fake
+For the production distributed configs of every model variant (tier 1: one per
+variant; tier 2: the others), `run.py` trains a few
+steps of one rank of the config's full world on one GPU, under torchtitan's fake
 process group, and compares:
 
 - **native**: torchtitan's eager code, no `local_compile` region, no kernel;
@@ -26,7 +27,9 @@ communication also takes time.
 [`e2e_recipes/`](e2e_recipes) holds each case's recipe: torchtitan's verified
 recipe with the changes one GPU needs (test tokenizer and dataset, one
 microbatch per step, Dist-MoE scratch sized for the fake EP peers). With
-pipeline parallelism a case runs the last stage, which computes the loss.
+pipeline parallelism a case runs the last stage, which computes the loss, or
+the stage its `pp_rank` names; a stage other than the last records the -1
+sentinel for its loss, so its bitwise check compares the grad norm alone.
 
 ## Requirements
 
