@@ -1,0 +1,114 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Tests for ``torchtitan_kernels.interfaces.deepseek_v3_group_limited_topk``."""
+
+import inspect
+import unittest
+
+import torch
+
+from contract import OpContract
+from torchtitan_kernels.interfaces import deepseek_v3_group_limited_topk as op
+
+# (num_tokens, dims, with bias, tied scores): every model's dims at a few token
+# counts, with and without the bias; then scores on a coarse grid, so groups
+# and experts tie, and dims no model uses.
+CASES = (
+    [
+        (t, dims, bias, False)
+        for dims in op.MODEL_DIMS.values()
+        for t in (256, 129, 2)
+        for bias in (True, False)
+    ]
+    + [
+        (t, dims, bias, True)
+        for dims in op.MODEL_DIMS.values()
+        for t in (256, 7)
+        for bias in (True, False)
+    ]
+    + [
+        (300, {"E": 64, "G": 4, "L": 2, "K": 6}, True, False),
+        (300, {"E": 16, "G": 8, "L": 8, "K": 16}, False, True),
+    ]
+)
+
+
+def _expected_ids(scores_TE, expert_bias_E, dims):
+    """The documented selection and column order, from stable sorts."""
+    g, l, k = dims["G"], dims["L"], dims["K"]
+    s_TE = scores_TE if expert_bias_E is None else scores_TE + expert_bias_E
+    s_TGP = s_TE.unflatten(-1, (g, -1))
+    group_TG = s_TGP.topk(2, dim=-1).values.sum(-1)
+    # Ties toward the smaller index: a stable sort by descending score.
+    kept_TL = torch.sort(group_TG, dim=-1, descending=True, stable=True).indices[:, :l]
+    dropped_TG = torch.ones_like(group_TG, dtype=torch.bool).scatter_(
+        -1, kept_TL, False
+    )
+    s_TE = s_TGP.masked_fill(dropped_TG.unsqueeze(-1), float("-inf")).flatten(-2)
+    picked_TK = torch.sort(s_TE, dim=-1, descending=True, stable=True).indices[:, :k]
+    kth_T1 = s_TE.gather(-1, picked_TK).min(-1, keepdim=True).values
+    # Above the k-th value in ascending id, then the ids equal to it.
+    ids_TK = picked_TK.sort(dim=-1).values
+    rank_TK = torch.where(s_TE.gather(-1, ids_TK) > kth_T1, 0, 1)
+    return ids_TK.gather(-1, torch.sort(rank_TK, dim=-1, stable=True).indices)
+
+
+class TestDeepSeekV3GroupLimitedTopk(OpContract, unittest.TestCase):
+    OP = staticmethod(op.deepseek_v3_group_limited_topk)
+    NATIVE = staticmethod(op.native_deepseek_v3_group_limited_topk)
+    BACKEND = op.Backend
+    get_numerics = staticmethod(op.get_numerics)
+    CASES = CASES
+    NON_TOKEN_PRIMALS = (1,)
+
+    def model_case(self, model, dims, num_tokens):
+        return (num_tokens, dims, True, False)
+
+    def scalars(self, case):
+        dims = case[1]
+        return {
+            "num_expert_groups": dims["G"],
+            "num_limited_groups": dims["L"],
+            "top_k": dims["K"],
+        }
+
+    def make_inputs(self, case, seed=0):
+        num_tokens, dims, bias, tied = case
+        torch.manual_seed(seed)
+        if tied:
+            scores_TE = torch.randint(0, 8, (num_tokens, dims["E"]), device="cuda") / 8
+        else:
+            scores_TE = torch.randn(num_tokens, dims["E"], device="cuda").sigmoid()
+        expert_bias_E = None
+        if bias:
+            expert_bias_E = 1e-2 * torch.randn(dims["E"], device="cuda")
+            if tied:
+                expert_bias_E = expert_bias_E.round(decimals=1)
+        return [scores_TE, expert_bias_E], [None]
+
+    def torchtitan_reference(self):
+        from torchtitan.models.deepseek_v3 import moe
+
+        if not hasattr(moe, "_group_limited_topk"):
+            return None  # torchtitan without the kernel override point
+        return inspect.unwrap(moe._group_limited_topk)
+
+    def test_column_order(self):
+        # torch.topk(sorted=False) on CUDA: ties at the k-th value toward the
+        # smaller index; ids above it in ascending order, then the ties.
+        for case in self.CASES:
+            with self.subTest(case=case):
+                (scores_TE, expert_bias_E), _ = self.make_inputs(case)
+                got_TK = op.native_deepseek_v3_group_limited_topk(
+                    scores_TE, expert_bias_E, **self.scalars(case)
+                )
+                want_TK = _expected_ids(scores_TE, expert_bias_E, case[1])
+                self.assertTrue(torch.equal(got_TK, want_TK))
+
+
+if __name__ == "__main__":
+    unittest.main()
