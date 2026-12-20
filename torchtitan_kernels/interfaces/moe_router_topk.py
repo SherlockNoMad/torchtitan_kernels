@@ -44,6 +44,10 @@ from torchtitan_kernels.kernels.triton.moe_router_topk import (
     moe_router_topk as _triton_moe_router_topk,
 )
 
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#31,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
 # Fixed dims per model flavor. The router scores in float32. A multimodal
 # flavor's MoE layers have its text flavor's dims.
 MODEL_DIMS: dict[str, dict[str, int]] = {
