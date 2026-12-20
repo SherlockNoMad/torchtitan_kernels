@@ -40,6 +40,8 @@ from torchtitan_kernels.kernels.triton.gdn_gate import (
     gdn_gate as _triton_gdn_gate,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, including observed tensor-parallel cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Qwen3.5 0.8B": {"H": 16},

@@ -49,6 +49,8 @@ from torchtitan_kernels.kernels.triton.ple_gate import (
     ple_gate as _triton_ple_gate,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Qwen3.8 Flash Next 125B-A6B-text": {"S": 4, "D": 2560},

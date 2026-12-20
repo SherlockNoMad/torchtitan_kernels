@@ -1,0 +1,30 @@
+{
+  "reference": "torchtitan_kernels.interfaces.inkling2_message_combine.native_inkling2_message_combine",
+  "inductor_config": {
+    "strict_pointwise": true,
+    "triton.prefer_nd_tiling": true,
+    "avoid_32bit_indexing_guards": true
+  },
+  "decompositions": [],
+  "target": {
+    "gpu": "NVIDIA GB300",
+    "compute_capability": [
+      10,
+      3
+    ],
+    "triton": "3.9.0",
+    "torch": "2.17.0.dev20261215+cu132"
+  },
+  "specializations": {
+    "fp32": {
+      "file": "generated/fp32.py",
+      "sha256": "9efc02e5601c57439e77fed0f27d516c4341139865ae375ca3862e705f546e97",
+      "compile_case_sha256": "37cd093155440c89951c542b5dd65223ab9460c2e6d71d3c48d6a07a2a3c6d92"
+    },
+    "fp32_contiguous_x": {
+      "file": "generated/fp32_contiguous_x.py",
+      "sha256": "53ee8865444b6311b9949ca8edf4ac3c305826902accacba6d278d10394d209b"
+    }
+  },
+  "tune_cases_sha256": "066d308eb8c62d8b0d2ab6d822db0146cf4cd21479ab89a365c3622c64993532"
+}
