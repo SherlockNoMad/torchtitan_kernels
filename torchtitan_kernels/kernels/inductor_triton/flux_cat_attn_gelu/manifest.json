@@ -1,0 +1,29 @@
+{
+  "reference": "torchtitan_kernels.interfaces.flux_cat_attn_gelu.native_flux_cat_attn_gelu",
+  "inductor_config": {
+    "strict_pointwise": true,
+    "triton.prefer_nd_tiling": true,
+    "avoid_32bit_indexing_guards": true
+  },
+  "decompositions": [
+    "aten.gelu.default",
+    "aten.gelu_backward.default"
+  ],
+  "target": {
+    "gpu": "NVIDIA GB300",
+    "compute_capability": [
+      10,
+      3
+    ],
+    "triton": "3.9.0",
+    "torch": "2.17.0.dev20261215+cu132"
+  },
+  "specializations": {
+    "bf16": {
+      "file": "generated/bf16.py",
+      "sha256": "2f20ffd6dfa8cb4688a12112c8efb7b7cef7f2198282d1a7bbdd089ffe42c9c8",
+      "compile_case_sha256": "b5e5309f7e50e11758203527e359a6c116fef1bb11fe389b564201bf1aead1cd"
+    }
+  },
+  "tune_cases_sha256": "2a76d5bdcbcb0cbd9047e2e9bf34ca5d0e4b1bc599a65e0f9a80bc19c06a9f27"
+}

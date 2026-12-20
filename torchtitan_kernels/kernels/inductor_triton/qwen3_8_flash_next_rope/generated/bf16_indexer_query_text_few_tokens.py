@@ -19,18 +19,18 @@ from torchtitan_kernels.kernels.inductor_triton.runtime import (
     reinterpret_tensor,
 )
 
-INPUTS = [(('s80', 's33', 64), ('s33 * s84', 's84', 1), None, torch.bfloat16),
- (('s80',), (1,), None, torch.int64),
- (('s8', 128), (128, 1), None, torch.float32)]
+INPUTS = [(('s21', 's50', 64), ('s5 * s50', 's5', 1), None, torch.bfloat16),
+ (('s21',), (1,), None, torch.int64),
+ (('s99', 128), (128, 1), None, torch.float32)]
 OUTPUTS = [0]
 TANGENTS = [0]
 GRADS = [0, None, None]
-GUARDS = ['s84 != 64', 's84 != 32']
+GUARDS = ['s21 >= 8192', 's5 != 64', 's5 != 32']
 SCALARS = {1: None, 'mrope_section': (11, 11, 10)}
 
 
-# Topologically Sorted Source Nodes: [cache_TC, cache_T1C, getitem_9, cos_T1R, getitem_10, sin_T1R], Original ATen: [aten.index, aten.view, aten.slice, aten._to_copy]
-@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=1024)
+# Topologically Sorted Source Nodes: [cache_TC, cache_T1C, getitem_9, to, getitem_10, to_1], Original ATen: [aten.index, aten.view, aten.slice, aten._to_copy]
+@frozen_kernel(grid='Grid1D', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=2048)
 @triton.jit
 def triton_poi_fused__to_copy_index_slice_view_0(in_ptr0, in_ptr1, out_ptr0, out_ptr1, ks0: tl.int64, xnumel: tl.int64, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
@@ -56,7 +56,7 @@ def triton_poi_fused__to_copy_index_slice_view_0(in_ptr0, in_ptr1, out_ptr0, out
 
 
 # Topologically Sorted Source Nodes: [chunk, mul, neg, cat, mul_1, query_out_TNR], Original ATen: [aten.split, aten.mul, aten.neg, aten.cat, aten.add]
-@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=1024)
+@frozen_kernel(grid='Grid1D', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=2048)
 @triton.jit
 def triton_poi_fused_add_cat_mul_neg_split_1(in_ptr0, in_ptr1, in_ptr2, out_ptr0, ks0: tl.int64, ks1: tl.int64, xnumel: tl.int64, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
@@ -171,45 +171,45 @@ def triton_poi_fused_add_cat_mul_neg_slice_0(in_out_ptr0, in_ptr0, in_ptr1, in_p
 
 def forward(primals):
     primals_4, primals_6, primals_8, = primals
-    s80 = primals_6.size(0)
-    s33 = primals_4.size(1)
-    s84 = primals_4.stride(1)
-    s8 = primals_8.size(0)
-    s92 = s80
-    assert_size_stride_grouped((primals_6, primals_8), ((s80,), (s8, 128)), ((1,), (128, 1)), 'input')
-    buf0 = empty_strided_cuda((s80, 1, 64), (64, 64, 1), torch.bfloat16)
-    buf1 = empty_strided_cuda((s80, 1, 64), (64, 64, 1), torch.bfloat16)
-    triton_poi_fused__to_copy_index_slice_view_0_xnumel = 64 * s80
-    triton_poi_fused__to_copy_index_slice_view_0.run(primals_6, primals_8, buf0, buf1, s8, triton_poi_fused__to_copy_index_slice_view_0_xnumel)
+    s21 = primals_6.size(0)
+    s50 = primals_4.size(1)
+    s5 = primals_4.stride(1)
+    s99 = primals_8.size(0)
+    s33 = s21
+    assert_size_stride_grouped((primals_6, primals_8), ((s21,), (s99, 128)), ((1,), (128, 1)), 'input')
+    buf0 = empty_strided_cuda((s21, 1, 64), (64, 64, 1), torch.bfloat16)
+    buf1 = empty_strided_cuda((s21, 1, 64), (64, 64, 1), torch.bfloat16)
+    triton_poi_fused__to_copy_index_slice_view_0_xnumel = 64 * s21
+    triton_poi_fused__to_copy_index_slice_view_0.run(primals_6, primals_8, buf0, buf1, s99, triton_poi_fused__to_copy_index_slice_view_0_xnumel)
     del primals_6
     del primals_8
-    assert_size_stride(primals_4, (s80, s33, 64), (s33 * s84, s84, 1), 'input')
-    ps0 = 64 * s33
-    buf2 = empty_strided_cuda((s80, s33, 64), (64 * s33, 64, 1), torch.bfloat16)
-    triton_poi_fused_add_cat_mul_neg_split_1_xnumel = 64 * s33 * s80
-    triton_poi_fused_add_cat_mul_neg_split_1.run(primals_4, buf0, buf1, buf2, s84, ps0, triton_poi_fused_add_cat_mul_neg_split_1_xnumel)
+    assert_size_stride(primals_4, (s21, s50, 64), (s5 * s50, s5, 1), 'input')
+    ps0 = 64 * s50
+    buf2 = empty_strided_cuda((s21, s50, 64), (64 * s50, 64, 1), torch.bfloat16)
+    triton_poi_fused_add_cat_mul_neg_split_1_xnumel = 64 * s21 * s50
+    triton_poi_fused_add_cat_mul_neg_split_1.run(primals_4, buf0, buf1, buf2, s5, ps0, triton_poi_fused_add_cat_mul_neg_split_1_xnumel)
     del primals_4
     return [buf2, buf0, buf1]
 
 
 def backward(primals, forward_outputs, tangents):
     primals_4, primals_6, primals_8, = primals
-    s80 = primals_6.size(0)
-    s33 = primals_4.size(1)
-    s84 = primals_4.stride(1)
-    s8 = primals_8.size(0)
+    s21 = primals_6.size(0)
+    s50 = primals_4.size(1)
+    s5 = primals_4.stride(1)
+    s99 = primals_8.size(0)
     convert_element_type, convert_element_type_1, = [forward_outputs[1], forward_outputs[2]]
     tangents_1, = tangents
-    s80 = convert_element_type_1.size(0)
-    s33 = tangents_1.size(1)
-    tangents_1 = as_layout(tangents_1, (s80, s33, 64,), (64 * s33, 64, 1,))
-    s92 = s80
-    assert_size_stride_grouped((tangents_1, convert_element_type_1, convert_element_type), ((s80, s33, 64), (s80, 1, 64), (s80, 1, 64)), ((64 * s33, 64, 1), (64, 64, 1), (64, 64, 1)), 'input')
-    ps0 = 64 * s33
-    buf0 = empty_strided_cuda((s80, s33, 64), (64 * s33, 64, 1), torch.bfloat16)
+    s21 = convert_element_type_1.size(0)
+    s50 = tangents_1.size(1)
+    tangents_1 = as_layout(tangents_1, (s21, s50, 64,), (64 * s50, 64, 1,))
+    s33 = s21
+    assert_size_stride_grouped((tangents_1, convert_element_type_1, convert_element_type), ((s21, s50, 64), (s21, 1, 64), (s21, 1, 64)), ((64 * s50, 64, 1), (64, 64, 1), (64, 64, 1)), 'input')
+    ps0 = 64 * s50
+    buf0 = empty_strided_cuda((s21, s50, 64), (64 * s50, 64, 1), torch.bfloat16)
     buf1 = buf0
     del buf0
-    triton_poi_fused_add_cat_mul_neg_slice_0_xnumel = 64 * s33 * s80
+    triton_poi_fused_add_cat_mul_neg_slice_0_xnumel = 64 * s21 * s50
     triton_poi_fused_add_cat_mul_neg_slice_0.run(buf1, tangents_1, convert_element_type_1, convert_element_type, ps0, triton_poi_fused_add_cat_mul_neg_slice_0_xnumel)
     del convert_element_type
     del convert_element_type_1

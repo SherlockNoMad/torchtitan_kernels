@@ -341,12 +341,13 @@ def _input_grad_one_row(
     U: tl.constexpr,
     AFFINE: tl.constexpr,
     PARTIALS: tl.constexpr,
+    STAGES: tl.constexpr,
 ):
-    # Like _input_grad_rows, one row at a time (U per step, unrolled), with
-    # T covering the lanes and warps. A row is two pieces of NA and NB
-    # chunks (powers of 2, the chunks in registers): the weights are loaded
-    # once, and each row's dy and x - mean stay in registers from its sums
-    # to dx (and the partials).
+    # Like _input_grad_rows, one row at a time (U per step, unrolled, the
+    # steps' loads pipelined over STAGES), with T covering the lanes and
+    # warps. A row is two pieces of NA and NB chunks (powers of 2, the
+    # chunks in registers): the weights are loaded once, and each row's dy
+    # and x - mean stay in registers from its sums to dx (and the partials).
     NK: tl.constexpr = (D + CHUNK - 1) // CHUNK
     NA: tl.constexpr = 1 << (NK.bit_length() - 1) if NK > 0 else 1
     NB: tl.constexpr = triton.next_power_of_2(NK - NA) if NK > NA else 0
@@ -369,7 +370,7 @@ def _input_grad_one_row(
         steps = (32 // U) * tl.cdiv(rows - 32 * p, 32 * P)
     else:
         steps = 1
-    for step in tl.range(steps * U, loop_unroll_factor=U):
+    for step in tl.range(steps * U, loop_unroll_factor=U, num_stages=STAGES):
         if PARTIALS:
             r = (32 * p + 32 * P * (step // 32) + step % 32).to(tl.int64)
         else:
@@ -594,6 +595,7 @@ def _backward_kernel(
                 R,
                 AFFINE,
                 PARTIALS,
+                STAGES,
             )
         else:
             _input_grad_rows(
@@ -639,6 +641,7 @@ def _backward_kernel(
             R,
             AFFINE,
             PARTIALS,
+            STAGES,
         )
     else:
         _input_grad_rows(
@@ -861,12 +864,16 @@ def _backward_launch(D: int, *, rows: int, weight: bool, huge: bool) -> dict:
     # program (CB), its stages (WSTAGES) and steps per stage (MS); tuned on
     # GB300 at 4k to 256k rows. They don't change the bits.
     if huge:
+        if D <= 64:
+            return dict(R=2, num_warps=1, ONE_ROW=True, STAGES=3)
         if D <= 128:
             return dict(R=1, num_warps=1, STAGES=4)
         if D <= 256:
             return dict(R=4, num_warps=1, ONE_ROW=True)
+        if D <= 768:
+            return dict(R=1, num_warps=2, ONE_ROW=True, STAGES=5)
         if D <= 1024:
-            return dict(R=1, num_warps=2, ONE_ROW=True)
+            return dict(R=1, num_warps=1, ONE_ROW=True, STAGES=4)
         if D <= 1280:
             return dict(R=2, num_warps=2, ONE_ROW=True)
         return dict(R=4, num_warps=4, ONE_ROW=True)

@@ -128,7 +128,7 @@ class TestComplexRoPE(OpContract, unittest.TestCase):
             ("DeepSeek-V4 deepseek_v4_pro indexer", "bf16_query_rows"),
             ("DeepSeek-V4 deepseek_v4_pro attention output", "bf16_query_rows_inverse"),
             ("Llama 3 70B (TP8)", "bf16_one_kv_head"),
-            ("DeepSeek-V4 deepseek_v4_pro compressor", "bf16_query_rows_one_head"),
+            ("DeepSeek-V4 deepseek_v4_pro compressor", "bf16_query_rows_one_head_r64"),
         ]:
             dims = op.MODEL_DIMS[model]
             rotary_dim = dims["R"]
