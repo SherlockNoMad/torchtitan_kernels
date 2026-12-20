@@ -29,7 +29,15 @@ flavor runs ``sinkhorn_iters = 20`` and ``eps = 1e-6``.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/deepseek_v4_hc_split_sinkhorn``) that replay native's
+      ops with its rounding and ATen's summation orders, the sums over T of
+      the parameters' gradients included. Bitwise with native on GB300
+      (sm_103) with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other
+      builds or GPUs can change native's order. Nothing checks the target at
+      run time. It raises ``ValueError`` for inputs it doesn't take
+      (``covers``: other dtypes or layouts, M other than 4). Default: a
+      kernel override calls the op without ``backend``.
 """
 
 import enum
@@ -37,6 +45,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.deepseek_v4_hc_split_sinkhorn import (
+    deepseek_v4_hc_split_sinkhorn as _triton_deepseek_v4_hc_split_sinkhorn,
+)
 
 # Its @kernel_override point is declared by SherlockNoMad/torchtitan#8,
 # not yet in upstream torchtitan (see README.md).
@@ -55,12 +66,16 @@ EPS = 1e-6
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -129,7 +144,7 @@ def deepseek_v4_hc_split_sinkhorn(
             softmax, then ``sinkhorn_iters - 1`` row-then-column rounds.
         eps: Added after the sigmoid of ``pre``, after the softmax, and to
             every normalizing sum.
-        backend: ``"native"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         ``(pre [T, M], post [T, M], comb [T, M, M])`` float32, forward and
@@ -141,7 +156,17 @@ def deepseek_v4_hc_split_sinkhorn(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_deepseek_v4_hc_split_sinkhorn(
+    if backend == Backend.NATIVE.value:
+        return native_deepseek_v4_hc_split_sinkhorn(
+            mixes_TC,
+            hc_scale_3,
+            hc_base_C,
+            hc_mult=hc_mult,
+            sinkhorn_iters=sinkhorn_iters,
+            eps=eps,
+        )
+    _NUMERICS[backend].check()
+    return _triton_deepseek_v4_hc_split_sinkhorn(
         mixes_TC,
         hc_scale_3,
         hc_base_C,
