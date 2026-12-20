@@ -102,11 +102,16 @@ _OP_NAMESPACE = "torchtitan_kernels_inductor_triton"
 # ---------------------------------------------------------------------------
 
 
+# The current CUDA device, as device="cuda" means; a torch.device rather than
+# the string halves empty_strided's host time (about 1.7 us per buffer).
+_CUDA = torch.device("cuda")
+
+
 def empty_strided_cuda(
     size: Sequence[int], stride: Sequence[int], dtype: torch.dtype
 ) -> torch.Tensor:
     """Allocate on the current CUDA device."""
-    return torch.empty_strided(size, stride, dtype=dtype, device="cuda")
+    return torch.empty_strided(size, stride, dtype=dtype, device=_CUDA)
 
 
 def reinterpret_tensor(
