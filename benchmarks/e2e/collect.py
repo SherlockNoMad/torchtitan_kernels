@@ -45,12 +45,15 @@ def _timing(res: dict | None) -> dict:
         "steps": len(steps),
         "step_ms": statistics.median(timed) if timed else None,
         "step_ms_min": min(timed) if timed else None,
+        "step_ms_max": max(timed) if timed else None,
+        "timed_steps": len(timed),
         "step_ms_all": [round(s["ms"], 2) for s in steps],
         "max_allocated_gib": max((s["max_allocated_gib"] for s in steps), default=None),
         "max_reserved_gib": max((s["max_reserved_gib"] for s in steps), default=None),
         "tokens_per_step": steps[-1]["tokens"] if steps else None,
     }
     out["max_docs"] = res.get("max_docs")
+    out["recipe_graphs"] = res.get("recipe_graphs")
     if res.get("graphs_fallback"):
         out["graphs_fallback"] = res["graphs_fallback"]
     return out
@@ -63,7 +66,9 @@ def _bitwise(a: dict | None, b: dict | None) -> dict:
         return {"checked": False, "reason": a.get("error") or b.get("error")}
     sa, sb = a["steps"], b["steps"]
     n = min(len(sa), len(sb))
-    out = {"checked": n > 0, "steps": n, "loss": True, "grad_norm": True}
+    if n == 0:
+        return {"checked": False, "reason": "no completed steps"}
+    out = {"checked": True, "steps": n, "loss": True, "grad_norm": True}
     for i in range(n):
         for k in ("loss", "grad_norm"):
             if sa[i][f"{k}_hex"] != sb[i][f"{k}_hex"]:
@@ -72,6 +77,10 @@ def _bitwise(a: dict | None, b: dict | None) -> dict:
                         "step": sa[i]["step"], "native": sa[i][k], "kernels": sb[i][k]}
                 out[k] = False
     out["loss_available"] = all(s["loss_hex"] is not None for s in sa[:n])
+    out["grad_norm_available"] = all(s["grad_norm_hex"] is not None for s in sa[:n])
+    for k in ("loss", "grad_norm"):
+        if not out[f"{k}_available"]:
+            out[k] = None  # not comparable
     return out
 
 
@@ -79,27 +88,27 @@ def summarize(case_dir: Path) -> dict:
     case = BY_ID[case_dir.name]
     native, kern = _load(case_dir / "native"), _load(case_dir / "all")
     first = native or kern or {}
-    calls: dict[str, int] = {}
+    calls: dict[str, int] | None = None  # unknown until the kernels run has a step
     for s in (kern or {}).get("steps", [])[:1]:
         calls = {n: c for n, c in s["calls"].items() if c}
     nt, kt = _timing(native), _timing(kern)
     out = {
         "case": case.id, "model": case.model, "layout": case.layout, "world": case.world,
         "fake_pp_rank": case.fake_pp_rank,
-        "host": first.get("host"),
         "trainer": first.get("trainer"), "model_config": first.get("model_config"),
         "parallelism": first.get("parallelism"), "training": first.get("training"),
         "recipe_local_compile_regions": first.get("recipe_local_compile_regions"),
         "torchtitan_commit": first.get("torchtitan_commit"),
         "torchtitan_kernels_commit": first.get("torchtitan_kernels_commit"),
         "native": nt, "kernels": kt,
-        "overrides_called": {n: c for n, c in calls.items() if n in _OPS},
-        "declared_without_kernel_called": sorted(n for n in calls if n in NO_KERNEL),
+        "overrides_called": None if calls is None else {n: c for n, c in calls.items() if n in _OPS},
+        "declared_without_kernel_called": None if calls is None else sorted(n for n in calls if n in NO_KERNEL),
+        "seq_len": first.get("seq_len"),
         "bitwise": _bitwise(_load(case_dir / "native-det"), _load(case_dir / "all-det")),
     }
     # With no override called, both runs execute the same code: their difference
     # is run-to-run noise, shown as such rather than as a gain.
-    out["no_override_called"] = bool(kern) and not out["overrides_called"]
+    out["no_override_called"] = calls is not None and not out["overrides_called"]
     if nt.get("step_ms") and kt.get("step_ms"):
         out["speedup"] = nt["step_ms"] / kt["step_ms"]
         out["gain_pct"] = 100 * (nt["step_ms"] - kt["step_ms"]) / nt["step_ms"]
@@ -112,6 +121,10 @@ def summarize(case_dir: Path) -> dict:
             row["gain_ms"] = nt["step_ms"] - t["step_ms"]
             row["gain_pct"] = 100 * row["gain_ms"] / nt["step_ms"]
         attribution.append(row)
+    have = {r["name"] for r in attribution}
+    for name in sorted(out["overrides_called"] or {}):
+        if name not in have:
+            attribution.append({"name": name, "op": _OPS.get(name), "step_ms": None, "error": "not run"})
     out["attribution"] = sorted(attribution, key=lambda r: -(r.get("gain_ms") or 0))
     return out
 
@@ -127,6 +140,14 @@ def main() -> None:
             if prev is None or (s["kernels"].get("step_ms") and not prev["kernels"].get("step_ms")):
                 cases[d.name] = s
     meta = next((c for c in cases.values() if c.get("torchtitan_commit")), {})
+    env = {}
+    for root in map(Path, sys.argv[2:]):
+        for p in root.glob("*/native/e2e.json"):
+            r = json.loads(p.read_text())
+            env = {k: r.get(k) for k in ("gpu", "torch", "triton")}
+            break
+        if env:
+            break
     data = {
         "schema": "e2e/1",
         "generated": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
@@ -134,6 +155,8 @@ def main() -> None:
                        "native eager vs every torchtitan_kernels kernel override",
         "torchtitan_commit": meta.get("torchtitan_commit"),
         "torchtitan_kernels_commit": meta.get("torchtitan_kernels_commit"),
+        **env,
+        "warmup_steps": WARMUP,
         "kernels": dict(_OPS), "no_kernel": list(NO_KERNEL),
         "cases": [cases[c.id] for c in BY_ID.values() if c.id in cases],
     }

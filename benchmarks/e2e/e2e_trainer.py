@@ -190,6 +190,7 @@ def configure_e2e(
         meta,
         trainer=owner.__name__,
         model_config=type(config.model).__qualname__,
+        seq_len=getattr(config.model, "max_context_length", None),
         parallelism=scalars(config.parallelism),
         training=scalars(config.training),
         kernels=dict(kernels),
