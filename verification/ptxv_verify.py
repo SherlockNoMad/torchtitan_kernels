@@ -321,13 +321,14 @@ def _compare(ref, cand, max_states: int, timeout: float) -> list[OutputResult]:
         if cand_name not in cand_outputs or not name.startswith("out"):
             continue  # native workspaces (W0, ...) aren't the op's outputs
         ref_rest = [n for n in ref_outputs if n != name]
-        cand_rest = [n for n in cand_outputs if n != cand_name]
+        # the case's names, after the renaming
+        cand_rest = [rename.get(n, n) for n in cand_outputs if n != cand_name]
         t0 = time.time()
         job = None
         try:
             job = ptxv.compare(
                 _OneOutput(ref, [name, *ref_rest], None),
-                _OneOutput(cand, [cand_name, *cand_rest], rename or None),
+                _OneOutput(cand, [name, *cand_rest], rename or None),
                 align=False,
                 max_states=max_states,
                 wait=False,
