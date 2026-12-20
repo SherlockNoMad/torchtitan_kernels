@@ -37,7 +37,14 @@ stream (both left out for a contiguous ``[T, D]``).
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
+    - TRITON: hand-written Triton kernels (``kernels/triton/layer_norm``) with
+      ATen's LayerNorm order (``kernels/triton/layernorm_order.py``) and its
+      weight and bias gradients' order. Bitwise with native on GB300
+      (sm_103) with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other
+      builds or GPUs can change native's order. Nothing checks the target at
+      run time. Raises ``ValueError`` for inputs the kernels don't take
+      (``kernels.covers``). Default: the kernel override calls this op
+      without ``backend``.
 """
 
 import enum
@@ -45,6 +52,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.layer_norm import (
+    layer_norm as _triton_layer_norm,
+)
 
 # Its @kernel_override point is declared by SherlockNoMad/torchtitan#33,
 # not yet in upstream torchtitan (see README.md).
@@ -106,14 +116,18 @@ MODEL_DIMS: dict[str, dict[str, int | float]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 # Each row's norm runs in an order fixed by D. The weight and bias gradients
 # sum over every row, so the claim doesn't cover them.
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -153,7 +167,7 @@ def layer_norm(
         bias: The shift, ``[D]``, or None.
         normalized_shape: ``(D,)``.
         eps: Added to the variance before the reciprocal square root.
-        backend: ``"native"``.
+        backend: ``"triton"`` or ``"native"``.
 
     Returns:
         ``weight * (x - mean) * rsqrt(var + eps) + bias``, ``x``'s shape,
@@ -161,10 +175,16 @@ def layer_norm(
         declares.
 
     Raises:
-        ValueError: An unknown backend.
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_layer_norm(
+    if backend == Backend.NATIVE.value:
+        return native_layer_norm(
+            x, weight, bias, normalized_shape=normalized_shape, eps=eps
+        )
+    _NUMERICS[backend].check()
+    return _triton_layer_norm(
         x, weight, bias, normalized_shape=normalized_shape, eps=eps
     )
