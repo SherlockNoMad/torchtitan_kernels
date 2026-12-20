@@ -64,6 +64,10 @@ from torchtitan_kernels.kernels.triton.flux_qkv_split_qk_norm import (
     flux_qkv_split_qk_norm as _triton_flux_qkv_split_qk_norm,
 )
 
+# Its @kernel_override point is declared by SherlockNoMad/torchtitan#30,
+# not yet in upstream torchtitan (see README.md).
+IN_UPSTREAM_TORCHTITAN = False
+
 # Fixed dims per call site, per rank (FSDP only, except the flux-debug
 # integration test's context parallelism 2, which halves L).
 MODEL_DIMS: dict[str, dict[str, int]] = {

@@ -48,6 +48,8 @@ from torchtitan_kernels.kernels.inductor_triton.cos_sin_rope import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, including observed TP cases.
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Qwen3 0.6B": {"N": 16, "K": 8, "R": 128},
