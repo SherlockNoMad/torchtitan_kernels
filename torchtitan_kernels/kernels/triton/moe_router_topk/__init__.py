@@ -44,6 +44,9 @@ _OP = TritonOp(
     backward_fake=_backward,
     num_outputs=1,
     grads=(None, None),
+    # The backward reads nothing.
+    saved_primals=(),
+    saved_results=(),
 )
 
 
