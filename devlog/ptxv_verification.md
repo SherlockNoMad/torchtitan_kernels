@@ -19,14 +19,16 @@ bugs and on every merged Triton kernel, and which properties we could adopt.
   it checked every kernel at a 16-token model shape: median 3.4 s per kernel,
   9 minutes for everything.
 - **Merged kernels: no memory, race or deadlock finding in our code**, in the
-  triton backends or the inductor_triton ones.
+  triton backends or the inductor_triton ones. That holds at 1 and 129 tokens
+  too, and for the 19 triton backends landed since.
   - What it did report is in the SASS that ptxas generated: register
     scoreboard hazards in 21 of 71 Triton kernels. Under ptxv's GB300
     hardware profile 12 remain. Every such kernel's GPU output is bitwise
     equal to native in our tests, so these need triage with the ptxv authors
     before we treat them as bugs.
-  - 10 passes couldn't be checked: ptxv doesn't yet model an operand modifier
-    (`FADD2 ... .NP`) that Triton 3.9 emits.
+  - Some passes couldn't be checked: 10 of 51 at 16 tokens, and 21 of 100 at
+    1 and 129 tokens. ptxv doesn't yet model an operand modifier
+    (`FADD2` / `FMUL2 ... .NP`) that Triton 3.9 emits.
 - **Equivalence proofs mostly don't apply yet.** ptxv can prove that two
   kernels compute bitwise-identical outputs for *every* input of the captured
   shape. That would turn our sampled bitwise check into a proof. But it
@@ -95,8 +97,20 @@ Notes from getting it to work:
 - The backward is captured on `torch.autograd.grad` with the graph kept.
   ptxv's own warm-up restores inputs with `copy_`, which bumps the version of
   tensors autograd saved, so the script warms up itself.
+- PyTorch's caching allocator hands a freed temporary's memory to a later
+  tensor of the same call. ptxv merges such a block with every tensor that
+  lived in it into one untyped `u8` buffer. A native output then can't be
+  paired with the backend's, and a fill of the reused memory between two
+  launches is a change no case can express (ptxv's "MISS 173"). The script
+  holds every op's outputs until the captured call ends (a
+  `TorchDispatchMode`), which gives each tensor its own buffer.
+- A native that only copies memory (`cudaMemcpy`, no kernel) has nothing to
+  compare against. The backend is still checked.
 - ptxv's Python session runs each job under `systemd-run` with a memory cap
   unless `mem_cap=None`. The script passes `None`.
+- ptxv's Python job runner can deadlock on a large result: a helper thread and
+  `communicate()` both read the job's stderr. We hit it once, on a 6.6 MB
+  result full of violation traces.
 - Building ptxv needs a Rust toolchain and the CUDA 13 toolkit. Behind an
   intercepting proxy, cargo needs `CARGO_HTTP_CAINFO` and `CARGO_HTTP_PROXY`.
 
@@ -198,6 +212,73 @@ dims and 16 tokens, forward and backward: 51 passes, 86 kernel launch shapes
   (`|x| >= 2^100`), NaN handling. Our special-value tests cover some of these
   on purpose; ptxv lists exactly which ones the captured inputs missed.
 
+### At 1 and 129 tokens
+
+The same 26 ops at their first model's dims, forward and backward, check only:
+- at 1 token: one row, so most of each block is masked off;
+- at 129 tokens: a partial last block.
+
+That's 100 passes and 208 launch shapes: 141 Triton, and 67 ATen, cuBLAS or
+CUTLASS.
+
+| | Triton | ATen / cuBLAS / CUTLASS |
+|---|---|---|
+| `clean` | 80 | 63 |
+| `contract` (scoreboard) | 48 | 3 |
+| `violation`, with or without `contract` | 5 | 0 |
+| doesn't lift (`.NP`) | 8 | |
+| no output alone (checked with its region) | | 1 |
+
+- **Again no out-of-bounds access, race, deadlock or nondeterminism**, at
+  either size. Every finding in a Triton kernel is a scoreboard hazard or
+  follows from one. The three non-Triton `contract`s are cuBLAS's CUTLASS SIMT
+  GEMMs in `qsa_selected_block_scores`.
+- **198 of the 199 checked verdicts are certified.** The other one is complete
+  by search.
+- **The ATen `reduce_kernel` fault doesn't recur.** At 16 tokens that kernel
+  ran with 16 threads, and the shuffle reads lane 16. At 1 and 129 tokens it
+  runs with 1 and 32 threads. So the fault belongs to that one launch shape.
+- **One `violation` survives the GB300 profile:** `muse_spark_input_scaled_rmsnorm`'s
+  forward at 129 tokens.
+  - The profile discharges both of the kernel's scoreboard WARs.
+  - It still reports two things as undefined: the predicate of the division's
+    range check (`FCHK`) on the row's sum of squares, and every store after
+    that check.
+  - Our reading of the SASS doesn't support that. Every warp writes every
+    shared-memory byte the reduction reads, before the barrier, and the branch
+    waits on `FCHK`'s scoreboard.
+  - So the undefined value looks left over from the strict model's WAR. The
+    simulator matches the GPU, and the output is native's exact bits. It's for
+    the ptxv authors.
+- **The `.NP` lift gap is wider here.** It blocks 21 of the 100 passes, and
+  shows up in `FMUL2` as well as `FADD2`, with either lane order (`.HI_LO.NP`,
+  `.LO_HI.NP`).
+- **It costs more.** The certificate run grows with the grid: at 129 tokens a
+  pass takes minutes rather than seconds (up to 4.5 min for
+  `cross_entropy_and_logsumexp`'s forward).
+
+### Triton backends landed since
+
+These are the triton backends of 19 more ops, landed after the run above (main
+ad2b02d). Each op ran at its first model's dims and 16 tokens, forward and
+backward, check only: 37 passes and 53 launch shapes.
+
+- **No race, deadlock, fault, uninitialized read or nondeterminism in our
+  kernels.**
+- **17 passes are clean.**
+- **12 have scoreboard `contract`s only.** The GB300 profile clears 5 and keeps
+  7.
+- **2 have a `violation`:**
+  - `moe_permute_and_pad`'s forward reads the result of a `SHFL.BFLY` that has
+    no write scoreboard. It's the same question about how ptxv models shuffle
+    latency, and the GB300 profile keeps it.
+  - `moe_sort_routes_by_expert`'s forward: the violation is in ATen's
+    `warpMergeSortKVInPlace`, which the backend calls for its sort. It has
+    `MUFU.RCP` scoreboard violations and S-INIT on the sort's padding (shared
+    memory nothing wrote, feeding addresses and branches). It isn't certified.
+- **6 passes don't lift:** the `.NP` gap, and a new `bad f32 operand -UR18` in
+  `inkling2_l2_clip`'s backward.
+
 ### The inductor_triton backends
 
 Every `inductor_triton` backend on main (25d0346) went through the same check:
@@ -261,6 +342,36 @@ Where a proof isn't possible, `compare` still reports the GPU comparison on
 the captured inputs (e.g. "32768/32768 outputs bitwise equal"), which is what
 our bitwise test already checks.
 
+### The inductor_triton backends
+
+We compared the 10 inductor_triton ops that use no `exp`, `sigmoid`, `tanh` or
+division, the best candidates for a proof: `complex_rope`, `cos_sin_rope`,
+`flux_apply_rope`, `fp32_to_bf16_split`, `gdn_split_in_proj`,
+`gdn_split_projections`, `mla_kv`, `qwen3_8_flash_next_rope`, `ple_hash_ids`
+and `gated_residual_read_streams`. Forward and backward ran at 16 tokens.
+
+- **No output is proven, and none is refuted.** Wherever ptxv ran the GPU
+  comparison, every output is bitwise equal.
+- **The verifier caused some of the first failures.**
+  - Most copy and split outputs couldn't be paired: native's outputs had
+    become untyped buffers through the caching allocator's reuse (section 3).
+  - Two backwards were refused (MISS 173).
+  - With every op's outputs held until the call ends, the outputs pair, and
+    `cos_sin_rope`'s backward captures.
+- **What blocks a proof now is on ptxv's side:**
+  - bf16 outputs of several inputs (the ropes);
+  - data-dependent addresses: the `positions` gather in native (ATen's
+    `vectorized_gather_kernel`), and the index math in the backends (52 sites
+    in `complex_rope`'s);
+  - pure copies: in `gdn_split_in_proj`'s forward, most of the backend's
+    outputs have "no dataflow history over the inputs", though each is one
+    input element;
+  - lift gaps: ATen's `elementwise_kernel` in `qwen3_8_flash_next_rope`'s
+    native, and the `.NP` gap in `mla_kv`'s backward;
+  - time: many outputs don't finish in 5 to 10 minutes.
+- **`mla_kv`'s forward:** native's ATen kernel has a `MUFU.RCP` scoreboard
+  finding of the same kind as ours.
+
 ## 7. Proposed properties
 
 **Adopt now: execution properties, one row per backend kernel at a model
@@ -309,9 +420,19 @@ property at a shape we didn't capture.
 
 - The scoreboard findings in section 5, with the kernels' SASS and the GB300
   results.
-- `FADD2 ... .NP` operands (Triton 3.9).
+- The S-INIT violation the GB300 profile keeps in
+  `muse_spark_input_scaled_rmsnorm`'s forward, after it discharges the WARs.
+- Lift gaps: `FADD2` / `FMUL2` with `.NP` operands (Triton 3.9), and
+  `bad f32 operand` on a negated register in an ATen `elementwise_kernel` and in
+  one Triton kernel.
+- The ATen `reduce_kernel` fault at a 16-thread launch: a real undefined read,
+  or a lane CUB discards?
 - `--residency auto` missing a spin-wait on an atomic.
 - `compare` for bf16 outputs of several inputs. Most of our kernels are this.
+- `compare` on pure copies: in `gdn_split_in_proj`'s forward every bf16 output
+  is one input element, yet 82944 of the backend's 98304 outputs have "no
+  dataflow history over the inputs".
+- The Python job runner's deadlock on large results.
 
 ## Reproduce
 
