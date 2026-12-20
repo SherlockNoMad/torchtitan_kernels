@@ -54,7 +54,7 @@ GUARDS = ['s26 != 0',
 SCALARS = {1: None, 'inverse': False}
 
 
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=64, YBLOCK=8)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=64, YBLOCK=16)
 @triton.jit
 def triton_poi_fused__to_copy_index_mul_view_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, ks0: tl.int64, ks1: tl.int64, ks2: tl.int64, ks3: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
@@ -121,7 +121,7 @@ def triton_poi_fused__to_copy_index_mul_view_0(in_ptr0, in_ptr1, in_ptr2, out_pt
 
 
 # Topologically Sorted Source Nodes: [cache_TF, cache_T1F, select_4, select_5, neg_1, unsqueeze_2, unsqueeze_3, cat_1], Original ATen: [aten.index, aten.view, aten._conj]
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=2, YBLOCK=1024)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False, 'debug': True}, XBLOCK=2, YBLOCK=512)
 @triton.jit
 def triton_poi_fused__conj_index_view_1(in_ptr0, in_ptr1, out_ptr0, ks0: tl.int64, ks1: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     xnumel = 2
@@ -164,7 +164,7 @@ def triton_poi_fused__conj_index_view_1(in_ptr0, in_ptr1, out_ptr0, ks0: tl.int6
     tl.store(out_ptr0 + (x2 + 2*y3), tmp25, xmask & ymask)
 
 
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=64, YBLOCK=16)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=256, YBLOCK=8)
 @triton.jit
 def triton_poi_fused__to_copy_mul_view_0(in_ptr0, in_ptr1, out_ptr0, ks0: tl.int64, ks1: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
