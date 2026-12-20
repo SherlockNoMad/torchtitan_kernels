@@ -8,7 +8,7 @@
 
     python benchmarks/e2e/collect.py e2e.json OUT [OUT ...]
 
-Step time: the median over the timed steps after the first two (warm-up and
+Step time: the median over the timed steps after the first three (warm-up and
 accelerator-graph capture). Memory: the peak over all steps. Bitwise: the
 deterministic native and all-kernels runs give the same loss and grad norm,
 bit for bit, at every step. Attribution: native step time minus the step time
@@ -26,7 +26,7 @@ sys.path.insert(0, str(HERE))
 from e2e_cases import BY_ID  # noqa: E402
 from e2e_kernels import _OPS, NO_KERNEL  # noqa: E402
 
-WARMUP = 2
+WARMUP = 3
 
 
 def _load(d: Path) -> dict | None:
@@ -97,6 +97,9 @@ def summarize(case_dir: Path) -> dict:
         "declared_without_kernel_called": sorted(n for n in calls if n in NO_KERNEL),
         "bitwise": _bitwise(_load(case_dir / "native-det"), _load(case_dir / "all-det")),
     }
+    # With no override called, both runs execute the same code: their difference
+    # is run-to-run noise, shown as such rather than as a gain.
+    out["no_override_called"] = bool(kern) and not out["overrides_called"]
     if nt.get("step_ms") and kt.get("step_ms"):
         out["speedup"] = nt["step_ms"] / kt["step_ms"]
         out["gain_pct"] = 100 * (nt["step_ms"] - kt["step_ms"]) / nt["step_ms"]
