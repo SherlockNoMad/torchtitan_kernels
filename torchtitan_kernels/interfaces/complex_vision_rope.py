@@ -48,16 +48,22 @@ Backends:
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
       frozen (``kernels/inductor_triton/complex_vision_rope``): one kernel
       forward and one backward, each rotating the query and the key and
-      reading ``rope_cache`` once. Bitwise with native. Default: a kernel
-      override calls the op without ``backend=``. Takes what every caller
-      passes: a contiguous bf16 query and key of one shape, ``inverse=False``
-      and a contiguous complex64 ``rope_cache`` that takes no gradient; other
-      inputs raise ``ValueError``.
+      reading ``rope_cache`` once. Bitwise with native. Takes what every
+      caller passes: a contiguous bf16 query and key of one shape,
+      ``inverse=False`` and a contiguous complex64 ``rope_cache`` that takes
+      no gradient; other inputs raise ``ValueError``.
+    - TRITON: a hand-written Triton kernel
+      (``kernels/triton/complex_vision_rope``) with eager's FMAs, one launch
+      forward and one backward, loading and storing whole bf16 pairs. Bitwise
+      with native, and faster than INDUCTOR_TRITON at every model's dims.
+      Default: a kernel override calls the op without ``backend=``. Takes the
+      same inputs as INDUCTOR_TRITON, and any T, H and even D (1 included);
+      other inputs raise ``ValueError``.
 
 Example:
     >>> q_out, k_out = complex_vision_rope(query, key, rope_cache)
     >>> ref_q, ref_k = complex_vision_rope(query, key, rope_cache, backend="native")
-    >>> assert torch.equal(q_out, ref_q)  # INDUCTOR_TRITON declares is_bitwise
+    >>> assert torch.equal(q_out, ref_q)  # TRITON declares is_bitwise
 """
 
 import enum
@@ -67,6 +73,9 @@ import torch
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.complex_vision_rope import (
     REGION as _INDUCTOR_TRITON_REGION,
+)
+from torchtitan_kernels.kernels.triton.complex_vision_rope import (
+    complex_vision_rope as _triton_complex_vision_rope,
 )
 
 # Its @kernel_override point is declared by SherlockNoMad/torchtitan#39,
@@ -102,15 +111,19 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 class Backend(enum.Enum):
     NATIVE = "native"
     INDUCTOR_TRITON = "inductor_triton"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.INDUCTOR_TRITON.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
     Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -160,7 +173,7 @@ def complex_vision_rope(
         rope_cache: Each token's rotation per pair, complex64 ``[T, 1, D / 2]``
             (``ComplexVisionRoPE._reshape_cache``); no gradient.
         inverse: Rotate by the opposite angles (the conjugate rotation).
-        backend: ``"inductor_triton"`` (default) or ``"native"``.
+        backend: ``"triton"`` (default), ``"inductor_triton"`` or ``"native"``.
 
     Returns:
         The rotated query ``[T, H, D]`` if ``key`` is ``None``, else the
@@ -176,6 +189,10 @@ def complex_vision_rope(
     if backend == Backend.NATIVE.value:
         return native_complex_vision_rope(query, key, rope_cache, inverse=inverse)
     _NUMERICS[backend].check()
+    if backend == Backend.TRITON.value:
+        if inverse:
+            raise ValueError("complex_vision_rope (triton) takes inverse=False.")
+        return _triton_complex_vision_rope(query, key, rope_cache)
     query_out, key_out = _INDUCTOR_TRITON_REGION(
         query, key, rope_cache, inverse=inverse
     )
