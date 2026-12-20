@@ -527,7 +527,14 @@ class OpContract:
             got = forward_backward(
                 torch.compile(native, dynamic=False), primals, tangents, **kw
             )
-            if not all(torch.equal(g, w) for g, w in zip(got, want, strict=True)):
+            same_bits = all(
+                torch.equal(
+                    g.reshape(-1).contiguous().view(torch.uint8),
+                    w.reshape(-1).contiguous().view(torch.uint8),
+                )
+                for g, w in zip(got, want, strict=True)
+            )
+            if not same_bits:
                 return
         self.fail("default torch.compile is bitwise with native: drop COMPILE_OPTIONS")
 
