@@ -34,6 +34,8 @@ from torchtitan_kernels.kernels.triton.shared_expert_gate import (
     shared_expert_gate as _triton_shared_expert_gate,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Qwen3.5 35B-A3B": {"D": 2048},

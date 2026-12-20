@@ -5,8 +5,9 @@
 # LICENSE file in the root directory of this source tree.
 
 """What the repo says about each op, for the dashboard: its interface's
-summary, torchtitan region and ``MODEL_DIMS``, whether its kernel is in this
-checkout, and the model family and model of every ``MODEL_DIMS`` key.
+summary, torchtitan region and ``MODEL_DIMS``, whether its torchtitan function
+is in upstream torchtitan, whether its kernel is in this checkout, and the model
+family and model of every ``MODEL_DIMS`` key.
 """
 
 import ast
@@ -56,11 +57,26 @@ def _numerics(tree: ast.Module) -> dict[str, dict[str, bool]]:
     return numerics
 
 
+def _module_bool(tree: ast.Module, name: str) -> bool | None:
+    """A module-level ``name = True`` / ``name: bool = False``; None if the
+    module doesn't set it to a bool literal."""
+    for node in tree.body:
+        target = getattr(node, "target", None) or (
+            node.targets[0] if isinstance(node, ast.Assign) else None
+        )
+        if isinstance(target, ast.Name) and target.id == name:
+            value = getattr(node, "value", None)
+            if isinstance(value, ast.Constant) and isinstance(value.value, bool):
+                return value.value
+    return None
+
+
 def interface_ops() -> dict[str, dict]:
     """Each interface in ``interfaces/README.md``'s table: its torchtitan
     region, models, one-line summary, ``MODEL_DIMS`` and each backend's
-    declared numerics, and whether its ``inductor_triton`` kernel is in this
-    checkout."""
+    declared numerics, whether its torchtitan function is in upstream
+    torchtitan (``IN_UPSTREAM_TORCHTITAN``; None for an interface that doesn't
+    say), and whether its kernels are in this checkout."""
     ops = {}
     readme = (PACKAGE / "interfaces" / "README.md").read_text()
     for m in re.finditer(
@@ -93,6 +109,7 @@ def interface_ops() -> dict[str, dict]:
             doc=" ".join(doc.split()),
             model_dims=model_dims or {},
             numerics=_numerics(tree),
+            in_upstream=_module_bool(tree, "IN_UPSTREAM_TORCHTITAN"),
             merged=bool(kernel_dirs),
             kernel_dirs=kernel_dirs,
         )
