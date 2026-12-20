@@ -70,7 +70,9 @@ Without it the page is the kernels' alone, as before.
   in gray for the speedup, and the overall geomean leaves it out. A case's page (`#/e2e/case/<case>`) has its config (training sizes,
   trainer, graphs with the documents bound or why they fell back, the
   recipe's `local_compile` regions, every parallelism and training setting),
-  every step's time, memory, the first step where loss or grad norm differ,
+  every step's time, memory, the bitwise check (the deterministic runs' result,
+  the first step where loss or grad norm differ or where a run diverged, and
+  beneath it the timed default-mode runs', where only a match means something),
   and the attribution: each override alone, its op (linked to the op's page
   when the page has its numbers), its gain in ms and as a share of the native
   step, errors in red, and the declared points the model calls that have no

@@ -79,10 +79,15 @@ def _bitwise(a: dict | None, b: dict | None) -> dict:
                         "diverged": {"step": n + 1, "run": who, "error": failed["error"][:300]}}
         else:
             return {"checked": False, "reason": failed["error"]}
+        stopped = {"run": who, "after_steps": len(failed["steps"]), "error": failed["error"][:300]}
+    else:
+        stopped = None
     n = min(len(sa), len(sb))
     if n == 0:
         return {"checked": False, "reason": "no completed steps"}
     out = {"checked": True, "steps": n, "loss": True, "grad_norm": True}
+    if stopped:
+        out["stopped"] = stopped  # one run ended early; the steps both have are compared
     for i in range(n):
         for k in ("loss", "grad_norm"):
             if sa[i][f"{k}_hex"] != sb[i][f"{k}_hex"]:

@@ -214,7 +214,9 @@ def _e2e():
     """collect.py's JSON for three cases: one with every section (a loss that
     differs, an attribution row that failed and one not run, a declared point
     with no kernel, graphs on after a retry); one whose kernel run failed
-    (calls unknown); one that calls no override (its gain is noise)."""
+    (calls unknown) and whose deterministic kernel run diverged; one that calls
+    no override (its gain is noise) and whose bitwise verdict is the
+    default-mode runs', the deterministic ones unable to decide."""
     return {
         "schema": "e2e/1",
         "generated": "2026-12-20T10:00:00-0800",
@@ -280,6 +282,25 @@ def _e2e():
                     },
                     "loss_available": True,
                     "grad_norm_available": True,
+                    "mode": "deterministic",
+                    "default_mode": {
+                        "checked": True,
+                        "steps": 6,
+                        "loss": False,
+                        "grad_norm": False,
+                        "loss_first_mismatch": {
+                            "step": 2,
+                            "native": 7.5,
+                            "kernels": 7.4,
+                        },
+                        "grad_norm_first_mismatch": {
+                            "step": 1,
+                            "native": 1.5,
+                            "kernels": 1.25,
+                        },
+                        "loss_available": True,
+                        "grad_norm_available": True,
+                    },
                 },
                 "attribution": [
                     {
@@ -323,7 +344,24 @@ def _e2e():
                 "no_override_called": False,
                 "overrides_called": None,  # unknown: the kernel run ran no step
                 "declared_without_kernel_called": None,
-                "bitwise": {"checked": False, "reason": "not run"},
+                "bitwise": {
+                    "checked": True,
+                    "steps": 2,
+                    "loss": False,
+                    "grad_norm": False,
+                    "loss_available": True,
+                    "grad_norm_available": True,
+                    "diverged": {
+                        "step": 2,
+                        "run": "kernels",
+                        "error": "RuntimeError: non-finite loss",
+                    },
+                    "mode": "deterministic",
+                    "default_mode": {
+                        "checked": False,
+                        "reason": "exit 1 (see run_graphs1.log)",
+                    },
+                },
                 "attribution": [],
             },
             {
@@ -342,11 +380,21 @@ def _e2e():
                 "declared_without_kernel_called": [],
                 "bitwise": {
                     "checked": True,
-                    "steps": 4,
+                    "steps": 6,
                     "loss": None,
                     "grad_norm": True,
                     "loss_available": False,
                     "grad_norm_available": True,
+                    "mode": "default",
+                    "deterministic_reason": "RuntimeError: no deterministic kernel",
+                    "default_mode": {
+                        "checked": True,
+                        "steps": 6,
+                        "loss": None,
+                        "grad_norm": True,
+                        "loss_available": False,
+                        "grad_norm_available": True,
+                    },
                 },
                 "attribution": [],
             },
@@ -458,6 +506,7 @@ class TestTemplateScript(unittest.TestCase):
             "const old = (calls, steps) => ({ overrides_called: calls, kernels: { steps } });"
             "console.log(JSON.stringify({"
             " bitwise: E.cases.map(c => P.e2eBitwise(c.bitwise)),"
+            " bitwiseOld: P.e2eBitwise({ checked: false, reason: 'not run' }),"
             " attribution: P.e2eAttribution(E, E.cases[0]).map(r => [r.name, r.op, r.calls, !!r.missing, r.error || null]),"
             " overrides: [...ov.values()].map(o => [o.name, o.op, o.noKernel, o.uses.map(u => [u.case.case, !!u.row])]),"
             " known: E.cases.map(P.e2eCallsKnown),"
@@ -469,14 +518,55 @@ class TestTemplateScript(unittest.TestCase):
             " fmt: [P.fmtMs(1631.6), P.fmtMs(-6.83), P.fmtGain(-2.04), P.fmtDelta(0.001, 2), P.fmtDelta(-1.31, 2)],"
             "}));"
         )
+        differs = lambda bad, steps, missing=(): dict(
+            kind="differs", bad=bad, missing=list(missing), steps=steps
+        )
         self.assertEqual(
             got["bitwise"],
             [
-                {"kind": "differs", "bad": ["loss"], "missing": [], "steps": 4},
-                {"kind": "unchecked", "reason": "not run"},
-                # this rank records no loss: the grad norm alone
-                {"kind": "identical", "bad": [], "missing": ["loss"], "steps": 4},
+                # The deterministic pair decides; default mode differs too
+                # (which proves nothing).
+                dict(
+                    differs(["loss"], 4),
+                    mode="deterministic",
+                    **{"def": differs(["loss", "grad_norm"], 6)},
+                ),
+                # The kernel run stopped at step 2.
+                {
+                    "kind": "diverged",
+                    "diverged": {
+                        "step": 2,
+                        "run": "kernels",
+                        "error": "RuntimeError: non-finite loss",
+                    },
+                    "steps": 2,
+                    "mode": "deterministic",
+                    "def": {
+                        "kind": "unchecked",
+                        "reason": "exit 1 (see run_graphs1.log)",
+                    },
+                },
+                # This rank records no loss; the default-mode pair decides.
+                {
+                    "kind": "identical",
+                    "bad": [],
+                    "missing": ["loss"],
+                    "steps": 6,
+                    "mode": "default",
+                    "detReason": "RuntimeError: no deterministic kernel",
+                    "def": {
+                        "kind": "identical",
+                        "bad": [],
+                        "missing": ["loss"],
+                        "steps": 6,
+                    },
+                },
             ],
+        )
+        # JSON from before "mode": the deterministic pair's.
+        self.assertEqual(
+            got["bitwiseOld"],
+            {"kind": "unchecked", "reason": "not run", "mode": "deterministic"},
         )
         # collect.py's rows ("not run": not measured, not a failure).
         self.assertEqual(
