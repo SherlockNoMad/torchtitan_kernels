@@ -50,6 +50,7 @@ import torch
 import torch.nn.functional as F
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.interfaces.safety import Safety
 from torchtitan_kernels.kernels.triton.mxfp8_linear_quantize_1x32 import (
     mxfp8_linear_quantize_1x32 as _triton_mxfp8_linear_quantize_1x32,
 )
@@ -128,6 +129,26 @@ _NUMERICS: dict[str, Numerics] = {
 def get_numerics(backend: str) -> Numerics:
     """The numerics ``backend`` declares; its tests check each claim."""
     return _NUMERICS[backend]
+
+
+# What ptxv checked about each kernel backend's launches; tests/test_safety.py
+# keeps it equal to the op's record,
+# verification/records/mxfp8_linear_quantize_1x32.json.
+_SAFETY: dict[str, Safety] = {
+    Backend.TRITON.value: Safety(
+        memory_safe=True,
+        race_free=True,
+        terminates=True,
+        initialized=True,
+        schedule_deterministic=True,
+    ),
+}
+
+
+def get_safety(backend: str) -> Safety | None:
+    """What ``backend``'s kernels guarantee about how they execute, as ptxv
+    checked them; None for native, which is PyTorch's own code."""
+    return _SAFETY.get(backend)
 
 
 def _pad_rows(x_MK: torch.Tensor) -> torch.Tensor:

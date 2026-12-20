@@ -27,8 +27,9 @@ class Safety:
     Every claim holds on every schedule the hardware may pick (ptxv's verdict
     is certified or complete), on GB300 (ptxv's GB300 hardware profile), for
     the captured inputs. A launch ptxv can't check, or whose simulation doesn't
-    reproduce the GPU's output, makes every claim false. A PyTorch or cuBLAS
-    kernel the backend calls is checked too: a finding in it counts.
+    reproduce the GPU's output, makes every claim false, unless a check of the
+    backend's launches together covers it. A PyTorch or cuBLAS kernel the
+    backend calls is checked too: a finding in it counts.
 
     The native backend is PyTorch's own code and declares none.
     """
