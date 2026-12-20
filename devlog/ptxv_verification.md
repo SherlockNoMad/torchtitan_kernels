@@ -36,10 +36,10 @@ bugs and on every merged Triton kernel, and which properties we could adopt.
   kernels whose control flow depends on the data, and `exp`, `sigmoid` and
   division all branch on their input. No merged op got a proof (section 6).
 - **Declared per backend** (section 7). Each kernel backend now declares the
-  five claims, backed by a ptxv record that a cheap test keeps current. 51 of
-  the 76 kernel backends earn all five: 28 of 49 triton, 23 of 27
-  inductor_triton. The other 25 earn none because ptxv couldn't check one of
-  their kernels (18 of them hit the `.NP` gap), not because it found a bug.
+  five claims, backed by a ptxv record that a cheap test keeps current. 53 of
+  the 79 kernel backends earn all five: 30 of 52 triton, 23 of 27
+  inductor_triton. The other 26 earn none because ptxv couldn't check one of
+  their kernels (19 of them hit the `.NP` gap), not because it found a bug.
 - **Proposal** (section 7): adopt five execution properties now, measured per
   kernel at a model shape and reported, not gated. Make it a gate once the
   scoreboard findings are triaged. Track equivalence and NaN/Inf as opt-in.
@@ -480,16 +480,16 @@ property at a shape we didn't capture.
 
 ### What the records say
 
-Every kernel backend has a record on main at 76e3f3e.
+Every kernel backend has a record on main at 18d60f3.
 
-Triton backends (49):
-- **28 earn all five claims.**
-- **21 earn none**, each because ptxv couldn't verify a kernel, never because
+Triton backends (52):
+- **30 earn all five claims.**
+- **22 earn none**, each because ptxv couldn't verify a kernel, never because
   it found a fault, race, deadlock or nondeterminism in ours:
 
 | Blocker | Backends |
 |---|---|
-| `.NP` lift gap only | 14 |
+| `.NP` lift gap only | 15 |
 | `.NP`, plus another blocker (simulation ≠ GPU, a GB300 S-INIT finding, a kernel over the thread cap) | 3 |
 | simulation ≠ GPU (`I2F.U16` latency) | 1 |
 | `bad f32 operand` lift gap | 1 |
