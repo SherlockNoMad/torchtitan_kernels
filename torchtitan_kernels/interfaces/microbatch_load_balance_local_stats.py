@@ -42,6 +42,8 @@ from torchtitan_kernels.kernels.triton.microbatch_load_balance_local_stats impor
     microbatch_load_balance_local_stats as _triton_microbatch_load_balance_local_stats,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1): the flavors whose MoE layers
 # use the micro-batch-wise auxiliary loss.
 MODEL_DIMS: dict[str, dict[str, int]] = {
