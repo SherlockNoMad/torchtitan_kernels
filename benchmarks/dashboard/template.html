@@ -1438,6 +1438,13 @@ function renderE2E(r) {
   else if (r.override) view.replaceChildren(...e2eOverridePage(r.override));
   else { const V = e2eView(); view.replaceChildren(e2eHeader(), e2eKpis(V), e2eCasesCard(V), e2eOverridesCard(V)); }
 }
+// A config's name within its model: its note; the model's reference config
+// (tier 1: the one per variant the headline geomean counts) says so.
+function configName(c) {
+  const ref = (c.tier || 1) === 1;
+  return el("span", { title: ref ? "The model's reference config: the one production config per model variant that the headline geomean counts" : null },
+    ref ? "reference config" + (c.note ? " · " + c.note : "") : c.note || c.case);
+}
 // The e2e data the list shows: every case, or one model's (state.e2eModel).
 function e2eView() {
   return state.e2eModel ? Object.assign({}, E, { cases: E.cases.filter(c => c.model === state.e2eModel) }) : E;
@@ -1483,8 +1490,8 @@ function e2eHeader() {
 function e2eKpis(V) {
   const cases = V.cases, timed = cases.filter(c => c.speedup != null);
   const noOv = timed.filter(e2eNoOverride).length;
-  // The geomean weighs each model variant once: tier 1 (one config per variant);
-  // the other configs get their own figure in the note.
+  // The geomean weighs each model variant once: its reference config (tier 1 in
+  // collect.py, one per variant); the other configs get their own figure in the note.
   const spOf = cs => cs.filter(c => !e2eNoOverride(c)).map(c => c.speedup).sort((a, b) => a - b);
   const sp = spOf(timed.filter(c => (c.tier || 1) === 1)), spAll = spOf(timed);
   const bw = cases.map(c => e2eBitwise(c.bitwise).kind);
@@ -1497,7 +1504,7 @@ function e2eKpis(V) {
     tile("Cases", String(cases.length), `${plural(e2eModels(cases).size, "model")} · ${timed.length} with both step times`),
     tile("Geomean end-to-end speedup", sp.length ? fmtX(geomean(sp)) : "–",
       joined([!sp.length ? "no case calls an override and has both step times"
-        : `kernel overrides vs native eager, ${sp.length} case${sp.length > 1 ? "s" : ""}` + (spAll.length > sp.length ? " (tier 1)" : "")
+        : `kernel overrides vs native eager, ${sp.length} case${sp.length > 1 ? "s" : ""}` + (spAll.length > sp.length ? ", one reference config per model" : "")
           + (sp.length > 1 ? ` · ${fmtX(sp[0])}–${fmtX(sp[sp.length - 1])}` : ""),
       spAll.length > sp.length ? `all ${spAll.length} configs: ${fmtX(geomean(spAll))}` : null,
       noOv ? `${noOv} calling no override left out` : null], " · ").join("")),
@@ -1512,7 +1519,7 @@ function e2eCasesCard(V) {
   const card = el("section", { class: "card" },
     el("div", { class: "card-head" }, el("h2", {}, "Cases"),
       el("span", { class: "muted small" }, `${plural(new Set(cases.map(c => c.model)).size, "model variant")}, ${plural(cases.length, "production config")}`
-        + (cases.some(c => (c.tier || 1) > 1) ? " (tier 1: one per variant; tier 2: the other configs)" : "")
+        + (cases.some(c => (c.tier || 1) > 1) ? ` (a reference config per variant, ${plural(cases.filter(c => (c.tier || 1) > 1).length, "other config")})` : "")
         + " · grouped by model (click a column to sort instead) · click a case for its config, every step, the bitwise check and the attribution")));
   if (!cases.length) { card.appendChild(el("div", { class: "empty-note" }, "No cases.")); return card; }
   const maxGain = Math.max(0, ...cases.filter(c => !e2eNoOverride(c)).map(c => Math.abs(c.gain_pct || 0)));
@@ -1523,13 +1530,13 @@ function e2eCasesCard(V) {
   const cols = [
     // Grouped by model, a row names its config (the model heads the group).
     ["Model · layout", c => caseLabel(c), c => [grouped()
-      ? routeLink(caseRoute(c), c.note || "tier-1 config", "opname")
-      : [routeLink(caseRoute(c), c.model, "opname"), c.note ? el("div", { class: "small" }, c.note) : null],
+      ? routeLink(caseRoute(c), configName(c), "opname")
+      : [routeLink(caseRoute(c), c.model, "opname"), el("div", { class: "small" }, configName(c))],
       el("div", { class: "small muted" }, `${c.layout} · world ${c.world}`), runErrors(c)]],
     ["Tokens / step", tokensOf, c => [fmtInt(tokensOf(c)),
       c.seq_len != null ? el("div", { class: "small muted" }, `seq ${fmtInt(c.seq_len)}`) : null], "num", "Tokens this rank trains per step; below, the sequence length"],
-    ["Graphs", graphsSummary, c => [el("span", { title: recipeGraphs(c) ? `the recipe's setting: ${recipeGraphs(c)}` : null }, graphsSummary(c)), graphsTag(c)], "",
-      "Accelerator (CUDA) graphs; \"retried\": on after failing without a documents bound, \"fell back\": off after failing with them"],
+    ["CUDA graph", graphsSummary, c => [el("span", { title: recipeGraphs(c) ? `the recipe's setting: ${recipeGraphs(c)}` : null }, graphsSummary(c)), graphsTag(c)], "",
+      "CUDA graphs (torchtitan's accelerator graphs); \"retried\": on after failing without a documents bound, \"fell back\": off after failing with them"],
     ["Native ms", c => c.native.step_ms, c => [fmtMs(c.native.step_ms), sharedTag(c.native)], "num", "Median step time, native eager"],
     ["Overrides ms", c => c.kernels.step_ms, c => [fmtMs(c.kernels.step_ms), sharedTag(c.kernels)], "num", "Median step time, every kernel override"],
     ["Speedup", speedupOf, c => fmtX(c.speedup), "num", "Native step time over the kernel overrides'"],
@@ -1554,7 +1561,7 @@ function e2eCasesCard(V) {
       const f = cols[sortState.i][1];
       rows.sort((a, b) => { const x = f(a), y = f(b); return (x == null) - (y == null) || (x < y ? -1 : x > y ? 1 : 0) * sortState.dir; });
     } else {
-      // By model (alphabetical), the tier-1 config first.
+      // By model (alphabetical), the reference config first.
       rows = [...e2eModels(rows)].sort(([a], [b]) => a.localeCompare(b))
         .flatMap(([, cs]) => cs.slice().sort((a, b) => (a.tier || 1) - (b.tier || 1)));
     }
