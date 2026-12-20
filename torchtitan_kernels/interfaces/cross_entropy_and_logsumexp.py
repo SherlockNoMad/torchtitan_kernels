@@ -45,6 +45,8 @@ from torchtitan_kernels.kernels.triton.cross_entropy_and_logsumexp import (
 # Labels the loss skips: PyTorch's default ignore index, as in torchtitan.
 IGNORE_INDEX = -100
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1): one flavor per distinct vocab.
 MODEL_DIMS: dict[str, dict[str, int]] = {
     # Also Llama 3 1B, 3B, 70B and 405B.

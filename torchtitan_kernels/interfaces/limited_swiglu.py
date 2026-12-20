@@ -34,6 +34,8 @@ from torchtitan_kernels.kernels.inductor_triton.limited_swiglu import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "DeepSeek-V4 deepseek_v4_flash experts": {"F": 2048},
