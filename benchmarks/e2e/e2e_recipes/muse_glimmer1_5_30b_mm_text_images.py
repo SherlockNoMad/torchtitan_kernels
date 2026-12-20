@@ -2,7 +2,6 @@ from dataclasses import replace
 from typing import Any
 
 import torch
-
 from torchtitan.components.data.dataset import (
     DatasetMixConfig,
     SingleDatasetConfig,
@@ -20,7 +19,9 @@ from torchtitan.models.muse_glimmer1_5.tokenizer import MuseGlimmerTokenizer
 from torchtitan_recipes.tests.models.muse_glimmer1_5 import muse_glimmer1_5_30b_mm
 
 
-def _text_sample(sample: dict[str, Any], tokenizer, vision_processor) -> dict[str, Any] | None:
+def _text_sample(
+    sample: dict[str, Any], tokenizer, vision_processor
+) -> dict[str, Any] | None:
     tokens = tokenizer.encode(sample["text"] + tokenizer.eos_token)
     if len(tokens) < 2:
         return None

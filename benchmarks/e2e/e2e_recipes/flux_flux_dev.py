@@ -22,7 +22,9 @@ def build():
     config.tokenizer.t5_tokenizer_path = "tests/assets/tokenizer"
     config.tokenizer.clip_tokenizer_path = "tests/assets/tokenizer"
     config.encoder.random_init = True
-    config.encoder.clip_encoder = "tests/assets/flux_test_encoders/clip-vit-large-patch14/"
+    config.encoder.clip_encoder = (
+        "tests/assets/flux_test_encoders/clip-vit-large-patch14/"
+    )
     config.encoder.t5_encoder = "tests/assets/flux_test_encoders/t5-v1_1-xxl/"
     dataset = DATASETS["cc12m-test"]
     processor = dataset.processor

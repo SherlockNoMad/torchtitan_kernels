@@ -8,7 +8,6 @@ from torchtitan.models.common.attention.cp_attention import (
 )
 from torchtitan.models.common.config_utils import decoder_vocab_size
 from torchtitan.models.qwen3 import build_model_config
-
 from torchtitan_recipes.tests.models.qwen3 import qwen3_30b_a3b
 
 

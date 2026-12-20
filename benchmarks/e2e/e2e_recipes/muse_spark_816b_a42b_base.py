@@ -20,7 +20,9 @@ def build():
     # the model vocab) and the local C4 sample; no HF checkpoint load.
     config.hf_assets_path = "./tests/assets/tokenizer"
     config.tokenizer = HuggingFaceTokenizer.Config()
-    config.dataloader.dataset = ConcatThenSplitPackingConfig(dataset=DATASETS["c4_test"])
+    config.dataloader.dataset = ConcatThenSplitPackingConfig(
+        dataset=DATASETS["c4_test"]
+    )
     config.checkpointer = None
     config.training.num_tokens_per_train_step = -1
     return config

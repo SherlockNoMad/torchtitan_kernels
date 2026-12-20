@@ -3,7 +3,6 @@ from torchtitan.components.data import ConcatThenSplitPackingConfig
 from torchtitan.components.data.text_datasets import DATASETS
 from torchtitan.models.common.config_utils import decoder_vocab_size
 from torchtitan.models.llama3 import build_model_config
-
 from torchtitan_recipes.data import c4_document_capacity
 from torchtitan_recipes.models.llama3 import llama3_70b
 

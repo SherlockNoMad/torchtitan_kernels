@@ -31,6 +31,8 @@ def build():
     config.hf_assets_path = "./tests/assets/tokenizer"
     source = DATASETS["c4_test"]
     config.dataloader.dataset = ConcatThenSplitPackingConfig(
-        dataset=source if seq_len == 4096 else FixedLengthDocumentsConfig(dataset=source)
+        dataset=(
+            source if seq_len == 4096 else FixedLengthDocumentsConfig(dataset=source)
+        )
     )
     return config

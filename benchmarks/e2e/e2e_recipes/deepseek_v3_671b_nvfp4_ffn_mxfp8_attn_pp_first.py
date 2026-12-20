@@ -10,7 +10,6 @@ from torchtitan.config.transform import (
 )
 from torchtitan.models.deepseek_v3 import build_model_config, DeepSeekV3Model
 from torchtitan.quantization.nvfp4 import nvfp4_bf16_tail_fqns, nvfp4_ffn_submodules
-
 from torchtitan_recipes.models.deepseek_v3 import deepseek_v3_671b
 
 

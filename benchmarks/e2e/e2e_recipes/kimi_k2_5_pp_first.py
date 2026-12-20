@@ -1,6 +1,5 @@
 from torchtitan.components.data import ConcatThenSplitPackingConfig
 from torchtitan.components.data.text_datasets import DATASETS
-
 from torchtitan_recipes.tests.models.kimi_k2_7 import kimi_k2_5
 
 

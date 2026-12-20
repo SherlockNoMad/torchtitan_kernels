@@ -43,7 +43,9 @@ def _timing(res: dict | None) -> dict:
     # Steps with another job's process on the GPU are left out while 3 timed
     # steps remain; with fewer, the timing is marked shared_gpu.
     # A run that stopped before any timed step has no step time.
-    after_warmup = [] if res.get("error") and len(steps) <= WARMUP else (steps[WARMUP:] or steps)
+    after_warmup = (
+        [] if res.get("error") and len(steps) <= WARMUP else (steps[WARMUP:] or steps)
+    )
     clean = [s for s in after_warmup if not s.get("gpu_neighbors")]
     shared_gpu = len(clean) < min(3, len(after_warmup))
     timed = [s["ms"] for s in (after_warmup if shared_gpu else clean)]
@@ -103,31 +105,58 @@ def _bitwise(a: dict | None, b: dict | None, loss_recorded: bool = True) -> dict
         failed, other, who = (b, a, "kernels") if b.get("error") else (a, b, "native")
         if len(other["steps"]) > len(failed["steps"]):
             n = len(failed["steps"])
-            same = all(sa[i]["loss_hex"] == sb[i]["loss_hex"] and sa[i]["grad_norm_hex"] == sb[i]["grad_norm_hex"]
-                       for i in range(n))
+            same = all(
+                sa[i]["loss_hex"] == sb[i]["loss_hex"]
+                and sa[i]["grad_norm_hex"] == sb[i]["grad_norm_hex"]
+                for i in range(n)
+            )
             if same and _NONFINITE.search(failed["error"]):
-                return {"checked": True, "steps": n + 1, "loss": False, "grad_norm": False,
-                        "loss_available": loss_recorded, "grad_norm_available": True,
-                        "diverged": {"step": n + 1, "run": who, "error": _error(failed)[:300]}}
+                return {
+                    "checked": True,
+                    "steps": n + 1,
+                    "loss": False,
+                    "grad_norm": False,
+                    "loss_available": loss_recorded,
+                    "grad_norm_available": True,
+                    "diverged": {
+                        "step": n + 1,
+                        "run": who,
+                        "error": _error(failed)[:300],
+                    },
+                }
         else:
             return {"checked": False, "reason": _error(failed)}
-        stopped = {"run": who, "after_steps": len(failed["steps"]), "error": _error(failed)[:300]}
+        stopped = {
+            "run": who,
+            "after_steps": len(failed["steps"]),
+            "error": _error(failed)[:300],
+        }
     else:
         stopped = None
     n = min(len(sa), len(sb))
     if n == 0:
-        return {"checked": False, "reason": stopped["error"] if stopped else "no completed steps"}
+        return {
+            "checked": False,
+            "reason": stopped["error"] if stopped else "no completed steps",
+        }
     out = {"checked": True, "steps": n, "loss": True, "grad_norm": True}
     if stopped:
-        out["stopped"] = stopped  # one run ended early; the steps both have are compared
+        out["stopped"] = (
+            stopped  # one run ended early; the steps both have are compared
+        )
     for i in range(n):
         for k in ("loss", "grad_norm"):
             if sa[i][f"{k}_hex"] != sb[i][f"{k}_hex"]:
                 if out[k]:
                     out[f"{k}_first_mismatch"] = {
-                        "step": sa[i]["step"], "native": sa[i][k], "kernels": sb[i][k]}
+                        "step": sa[i]["step"],
+                        "native": sa[i][k],
+                        "kernels": sb[i][k],
+                    }
                 out[k] = False
-    out["loss_available"] = loss_recorded and all(s["loss_hex"] is not None for s in sa[:n])
+    out["loss_available"] = loss_recorded and all(
+        s["loss_hex"] is not None for s in sa[:n]
+    )
     out["grad_norm_available"] = all(s["grad_norm_hex"] is not None for s in sa[:n])
     for k in ("loss", "grad_norm"):
         if not out[f"{k}_available"]:
@@ -140,14 +169,21 @@ def _det_unreliable(native_det: dict | None, native: dict | None) -> str | None:
     misbehave, deterministic native no longer tracks default-mode native and its
     comparison says nothing about the overrides (e.g. a linear-attention backend
     that returns NaN at long sequences)."""
-    if not native_det or not native or not native_det.get("steps") or not native.get("steps"):
+    if (
+        not native_det
+        or not native
+        or not native_det.get("steps")
+        or not native.get("steps")
+    ):
         return None
     a, b = native_det["steps"][0].get("grad_norm"), native["steps"][0].get("grad_norm")
     if a is None or b is None or b == 0:
         return None
     if not (0.5 < a / b < 2):
-        return (f"deterministic-mode native departs from default-mode native "
-                f"(step-1 grad norm {a:.4g} vs {b:.4g})")
+        return (
+            f"deterministic-mode native departs from default-mode native "
+            f"(step-1 grad norm {a:.4g} vs {b:.4g})"
+        )
     return None
 
 
@@ -159,17 +195,39 @@ def _verdict(det: dict, default: dict, unreliable: str | None = None) -> dict:
     out = dict(det)
     out["mode"] = "deterministic"
     out["default_mode"] = default
-    ok = lambda b: b.get("checked") and b.get("loss") is not False and b.get("grad_norm") is not False
+    ok = (
+        lambda b: b.get("checked")
+        and b.get("loss") is not False
+        and b.get("grad_norm") is not False
+    )
     if unreliable:
         out["deterministic_unreliable"] = unreliable
     if (not det.get("checked") or unreliable) and ok(default):
         # The deterministic pair's own findings (a divergence, a mismatch) no
         # longer describe the verdict; its reason stays in deterministic_reason.
-        for k in ("diverged", "stopped", "reason", "loss_first_mismatch", "grad_norm_first_mismatch"):
+        for k in (
+            "diverged",
+            "stopped",
+            "reason",
+            "loss_first_mismatch",
+            "grad_norm_first_mismatch",
+        ):
             out.pop(k, None)
         if default.get("stopped"):
             out["stopped"] = default["stopped"]
-        out.update({k: default[k] for k in ("checked", "steps", "loss", "grad_norm", "loss_available", "grad_norm_available")})
+        out.update(
+            {
+                k: default[k]
+                for k in (
+                    "checked",
+                    "steps",
+                    "loss",
+                    "grad_norm",
+                    "loss_available",
+                    "grad_norm_available",
+                )
+            }
+        )
         out["mode"] = "default"
         out["deterministic_reason"] = unreliable or det.get("reason")
     return out
@@ -181,9 +239,15 @@ def _fastest(dirs: list[Path], name: str) -> dict | None:
     runs = [r for r in (_load(d / name) for d in dirs) if r is not None]
     if not runs:
         return None
+
     def key(r):
         t = _timing(r)
-        return (r.get("error") is not None, bool(t.get("shared_gpu")), t.get("step_ms") or float("inf"))
+        return (
+            r.get("error") is not None,
+            bool(t.get("shared_gpu")),
+            t.get("step_ms") or float("inf"),
+        )
+
     return dict(min(runs, key=key), repeats=sum(r.get("error") is None for r in runs))
 
 
@@ -212,17 +276,29 @@ def summarize(case_dirs: list[Path]) -> dict:
         calls = {n: c for n, c in s["calls"].items() if c}
     nt, kt = _timing(native), _timing(kern)
     out = {
-        "case": case.id, "model": case.model, "layout": case.layout, "world": case.world,
-        "fake_pp_rank": case.fake_pp_rank, "last_stage": case.last_stage,
-        "note": case.note, "tier": case.tier,
-        "trainer": first.get("trainer"), "model_config": first.get("model_config"),
-        "parallelism": first.get("parallelism"), "training": first.get("training"),
+        "case": case.id,
+        "model": case.model,
+        "layout": case.layout,
+        "world": case.world,
+        "fake_pp_rank": case.fake_pp_rank,
+        "last_stage": case.last_stage,
+        "note": case.note,
+        "tier": case.tier,
+        "trainer": first.get("trainer"),
+        "model_config": first.get("model_config"),
+        "parallelism": first.get("parallelism"),
+        "training": first.get("training"),
         "recipe_local_compile_regions": first.get("recipe_local_compile_regions"),
         "torchtitan_commit": first.get("torchtitan_commit"),
         "torchtitan_kernels_commit": first.get("torchtitan_kernels_commit"),
-        "native": nt, "kernels": kt,
-        "overrides_called": None if calls is None else {n: c for n, c in calls.items() if n in _OPS},
-        "declared_without_kernel_called": None if calls is None else sorted(n for n in calls if n in NO_KERNEL),
+        "native": nt,
+        "kernels": kt,
+        "overrides_called": (
+            None if calls is None else {n: c for n, c in calls.items() if n in _OPS}
+        ),
+        "declared_without_kernel_called": (
+            None if calls is None else sorted(n for n in calls if n in NO_KERNEL)
+        ),
         "seq_len": first.get("seq_len"),
         "bitwise": _verdict(
             _bitwise(det_n, det_k, case.last_stage),
@@ -237,12 +313,18 @@ def summarize(case_dirs: list[Path]) -> dict:
         out["speedup"] = nt["step_ms"] / kt["step_ms"]
         out["gain_pct"] = 100 * (nt["step_ms"] - kt["step_ms"]) / nt["step_ms"]
     attribution = []
-    names = sorted({d.name for cd in case_dirs for d in cd.glob("only_*")
-                    if "." not in d.name})  # not a set-aside attempt ("<run>.shared<k>")
+    names = sorted(
+        {d.name for cd in case_dirs for d in cd.glob("only_*") if "." not in d.name}
+    )  # not a set-aside attempt ("<run>.shared<k>")
     for dname in names:
         name = dname.removeprefix("only_")
         t = _timing(_fastest(case_dirs, dname))
-        row = {"name": name, "op": _OPS.get(name), "step_ms": t.get("step_ms"), "error": t.get("error")}
+        row = {
+            "name": name,
+            "op": _OPS.get(name),
+            "step_ms": t.get("step_ms"),
+            "error": t.get("error"),
+        }
         if t.get("step_ms") and nt.get("step_ms"):
             row["gain_ms"] = nt["step_ms"] - t["step_ms"]
             row["gain_pct"] = 100 * row["gain_ms"] / nt["step_ms"]
@@ -250,7 +332,14 @@ def summarize(case_dirs: list[Path]) -> dict:
     have = {r["name"] for r in attribution}
     for name in sorted(out["overrides_called"] or {}):
         if name not in have:
-            attribution.append({"name": name, "op": _OPS.get(name), "step_ms": None, "error": "not run"})
+            attribution.append(
+                {
+                    "name": name,
+                    "op": _OPS.get(name),
+                    "step_ms": None,
+                    "error": "not run",
+                }
+            )
     out["attribution"] = sorted(attribution, key=lambda r: -(r.get("gain_ms") or 0))
     return out
 
@@ -275,12 +364,13 @@ def main() -> None:
         "schema": "e2e/1",
         "generated": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
         "description": "rank 0 of each config's full world on one GPU, fake process group; "
-                       "native eager vs every torchtitan_kernels kernel override",
+        "native eager vs every torchtitan_kernels kernel override",
         "torchtitan_commit": meta.get("torchtitan_commit"),
         "torchtitan_kernels_commit": meta.get("torchtitan_kernels_commit"),
         **env,
         "warmup_steps": WARMUP,
-        "kernels": dict(_OPS), "no_kernel": list(NO_KERNEL),
+        "kernels": dict(_OPS),
+        "no_kernel": list(NO_KERNEL),
         "cases": [cases[c.id] for c in BY_ID.values() if c.id in cases],
     }
     dst.write_text(json.dumps(data, indent=1) + "\n")

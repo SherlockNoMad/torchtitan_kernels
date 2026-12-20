@@ -25,6 +25,8 @@ def build():
     # this machine; use the in-repo test tokenizer and the local C4 sample
     # (token ids stay below the 128256 vocab; documents are C4 documents).
     config.hf_assets_path = "./tests/assets/tokenizer"
-    config.dataloader.dataset = ConcatThenSplitPackingConfig(dataset=DATASETS["c4_test"])
+    config.dataloader.dataset = ConcatThenSplitPackingConfig(
+        dataset=DATASETS["c4_test"]
+    )
     config.training.num_tokens_per_train_step = -1
     return config

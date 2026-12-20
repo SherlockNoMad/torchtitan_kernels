@@ -57,8 +57,15 @@ def _git(path: Path) -> str | None:
         return None
 
 
-def run_one(case_id: str, run: str, out_root: Path, steps: int, gpu: str | None,
-            mode: tuple[bool, int | None] | None = None, timeout: int = 5400) -> dict:
+def run_one(
+    case_id: str,
+    run: str,
+    out_root: Path,
+    steps: int,
+    gpu: str | None,
+    mode: tuple[bool, int | None] | None = None,
+    timeout: int = 5400,
+) -> dict:
     """One process: case ``case_id``, run name ``run`` (variant, ``-det`` suffix
     for deterministic). Returns the e2e.json contents."""
     case = BY_ID[case_id]
@@ -68,17 +75,28 @@ def run_one(case_id: str, run: str, out_root: Path, steps: int, gpu: str | None,
     done = out / "e2e.json"
     if done.exists():
         prev = json.loads(done.read_text())
-        if prev.get("error") is None and len(prev.get("steps", [])) >= prev.get("steps_requested", 1):
+        if prev.get("error") is None and len(prev.get("steps", [])) >= prev.get(
+            "steps_requested", 1
+        ):
             return prev
     out.mkdir(parents=True, exist_ok=True)
     tt = Path(os.environ["E2E_TORCHTITAN"]).resolve()
     py = os.environ.get("E2E_PYTHON", sys.executable)
-    path = [str(HERE), str(REPO), str(tt)] + [p for p in os.environ.get("E2E_PYTHONPATH", "").split(":") if p]
+    path = [str(HERE), str(REPO), str(tt)] + [
+        p for p in os.environ.get("E2E_PYTHONPATH", "").split(":") if p
+    ]
     meta = {
-        "case": case_id, "model": case.model, "layout": case.layout, "world": case.world,
-        "fake_pp_rank": case.fake_pp_rank, "note": case.note, "tier": case.tier,
-        "run": run, "variant": variant,
-        "torchtitan_commit": _git(tt), "torchtitan_kernels_commit": _git(REPO),
+        "case": case_id,
+        "model": case.model,
+        "layout": case.layout,
+        "world": case.world,
+        "fake_pp_rank": case.fake_pp_rank,
+        "note": case.note,
+        "tier": case.tier,
+        "run": run,
+        "variant": variant,
+        "torchtitan_commit": _git(tt),
+        "torchtitan_kernels_commit": _git(REPO),
         "host": os.uname().nodename.split(".")[0],
     }
     # auto: graphs on; with a documents bound if graphs need one; then off.
@@ -91,29 +109,56 @@ def run_one(case_id: str, run: str, out_root: Path, steps: int, gpu: str | None,
         env = dict(
             os.environ,
             PYTHONPATH=":".join(path),
-            NGPU=str(case.world), LOCAL_RANK="0",
-            E2E_CASE=case_id, E2E_VARIANT=variant, E2E_OUT=str(out),
-            E2E_STEPS=str(4 if det else steps), E2E_GRAPHS="1" if g else "0",
-            E2E_DETERMINISTIC="1" if det else "0", E2E_META=json.dumps(meta),
+            NGPU=str(case.world),
+            LOCAL_RANK="0",
+            E2E_CASE=case_id,
+            E2E_VARIANT=variant,
+            E2E_OUT=str(out),
+            E2E_STEPS=str(4 if det else steps),
+            E2E_GRAPHS="1" if g else "0",
+            E2E_DETERMINISTIC="1" if det else "0",
+            E2E_META=json.dumps(meta),
             E2E_MAX_DOCS="" if max_docs is None else str(max_docs),
             PYTORCH_SKIP_CUDNN_COMPATIBILITY_CHECK="1",
         )
         if case.fake_pp_rank is not None:
             env["FAKE_PP_RANK"] = str(case.fake_pp_rank)
-        cmd = [py, "-m", "torchtitan.train", "--module", "e2e_entry", "--config", "e2e",
-               "--comm-backend", "fake"]
+        cmd = [
+            py,
+            "-m",
+            "torchtitan.train",
+            "--module",
+            "e2e_entry",
+            "--config",
+            "e2e",
+            "--comm-backend",
+            "fake",
+        ]
         prefix = os.environ.get("E2E_GPU_RUN", "").split()
         if not prefix and gpu is not None:
             env["CUDA_VISIBLE_DEVICES"] = gpu
-        log = out / f"run_graphs{int(g)}{'' if max_docs is None else f'_docs{max_docs}'}.log"
+        log = (
+            out
+            / f"run_graphs{int(g)}{'' if max_docs is None else f'_docs{max_docs}'}.log"
+        )
         t0 = time.time()
         with open(log, "w") as f:
             try:
-                rc = subprocess.run(prefix + cmd, cwd=tt, env=env, stdout=f,
-                                    stderr=subprocess.STDOUT, timeout=timeout).returncode
+                rc = subprocess.run(
+                    prefix + cmd,
+                    cwd=tt,
+                    env=env,
+                    stdout=f,
+                    stderr=subprocess.STDOUT,
+                    timeout=timeout,
+                ).returncode
             except subprocess.TimeoutExpired:
                 rc = "timeout"
-        res = json.loads(done.read_text()) if done.exists() else dict(meta, steps=[], error=None)
+        res = (
+            json.loads(done.read_text())
+            if done.exists()
+            else dict(meta, steps=[], error=None)
+        )
         if rc != 0 and res.get("error") is None:
             res["error"] = f"exit {rc} (see {log.name})"
         res["wall_s"] = round(time.time() - t0, 1)
@@ -125,11 +170,17 @@ def run_one(case_id: str, run: str, out_root: Path, steps: int, gpu: str | None,
             text = log.read_text(errors="replace")
             res["graphs_error"] = res["error"]
             for line in text.splitlines():
-                if "Accelerator graphs require" in line or "accelerator graph" in line.lower() and "Error" in line:
+                if (
+                    "Accelerator graphs require" in line
+                    or "accelerator graph" in line.lower()
+                    and "Error" in line
+                ):
                     res["graphs_error"] = line.strip()[:400]
                     break
             notes.append(f"graphs={g} docs={max_docs}: {res['graphs_error']}")
-            (out / f"graphs_error_{len(attempts)}.json").write_text(json.dumps(res, indent=1))
+            (out / f"graphs_error_{len(attempts)}.json").write_text(
+                json.dumps(res, indent=1)
+            )
             if max_docs is None and "max_num_documents is unset" in text:
                 attempts.append((True, MAX_DOCS))
             else:
@@ -148,12 +199,20 @@ def main() -> None:
     ap.add_argument("--gpus", default="0,1,2,3", help="lanes when E2E_GPU_RUN is unset")
     ap.add_argument("--steps", type=int, default=8)
     ap.add_argument("--no-attribution", action="store_true")
-    ap.add_argument("--run", action="append", default=[], metavar="RUN",
-                    help="another run per case once native succeeds, e.g. except:moe_router_topk "
-                         "(every kernel but that one; repeatable)")
-    ap.add_argument("--timing-only", action="store_true",
-                    help="a repeat pass: the timing runs only, no deterministic runs "
-                         "(collect.py takes each timing run's fastest repeat across OUT dirs)")
+    ap.add_argument(
+        "--run",
+        action="append",
+        default=[],
+        metavar="RUN",
+        help="another run per case once native succeeds, e.g. except:moe_router_topk "
+        "(every kernel but that one; repeatable)",
+    )
+    ap.add_argument(
+        "--timing-only",
+        action="store_true",
+        help="a repeat pass: the timing runs only, no deterministic runs "
+        "(collect.py takes each timing run's fastest repeat across OUT dirs)",
+    )
     args = ap.parse_args()
     cases = [c for c in args.cases.split(",") if c]
     unknown = [c for c in cases if c not in BY_ID]
@@ -189,7 +248,11 @@ def main() -> None:
             for _ in range(SHARED_RETRIES):
                 t = _timing(res)
                 oom = "out of memory" in (res.get("error") or "").lower()
-                shared = not run.endswith("-det") and not res.get("error") and t.get("shared_gpu")
+                shared = (
+                    not run.endswith("-det")
+                    and not res.get("error")
+                    and t.get("shared_gpu")
+                )
                 if not (oom or shared):
                     break
                 out = args.out / case_id / run.replace(":", "_")
@@ -197,20 +260,39 @@ def main() -> None:
                 while out.with_name(f"{out.name}.shared{k}").exists():
                     k += 1
                 out.rename(out.with_name(f"{out.name}.shared{k}"))
-                log(f"{lane} retry {case_id} {run}: " + ("out of memory" if oom else f"GPU shared in {t['shared_steps']} timed steps"))
+                log(
+                    f"{lane} retry {case_id} {run}: "
+                    + (
+                        "out of memory"
+                        if oom
+                        else f"GPU shared in {t['shared_steps']} timed steps"
+                    )
+                )
                 res = run_one(case_id, run, args.out, args.steps, lane, mode=mode)
-            log(f"{lane} done  {case_id} {run} graphs={res.get('graphs')} docs={res.get('max_docs')} "
-                f"err={(res.get('error') or '')[:200] or None}")
+            log(
+                f"{lane} done  {case_id} {run} graphs={res.get('graphs')} docs={res.get('max_docs')} "
+                f"err={(res.get('error') or '')[:200] or None}"
+            )
             if run == "native":
                 if res.get("error") is None:
                     mode_of[case_id] = (res["graphs"], res.get("max_docs"))
-                    for r in ("all",) if args.timing_only else ("all", "native-det", "all-det"):
+                    for r in (
+                        ("all",)
+                        if args.timing_only
+                        else ("all", "native-det", "all-det")
+                    ):
                         submit(case_id, r)
                     for r in args.run:
                         submit(case_id, r)
             if run == "all" and not args.no_attribution and res.get("error") is None:
-                called = sorted({n for st in res["steps"] for n, c in st["calls"].items()
-                                 if c and n in res.get("kernels", {})})
+                called = sorted(
+                    {
+                        n
+                        for st in res["steps"]
+                        for n, c in st["calls"].items()
+                        if c and n in res.get("kernels", {})
+                    }
+                )
                 for name in called:
                     submit(case_id, f"only:{name}")
             q.task_done()

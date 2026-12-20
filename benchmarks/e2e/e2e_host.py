@@ -47,16 +47,35 @@ def pin_to_gpu_numa_node() -> str | None:
         return None
     gpu = os.environ.get("CUDA_VISIBLE_DEVICES", "0").split(",")[0].strip() or "0"
     try:
-        bus = subprocess.run(
-            ["nvidia-smi", "-i", gpu, "--query-gpu=pci.bus_id", "--format=csv,noheader"],
-            capture_output=True, text=True, timeout=30, check=True,
-        ).stdout.strip().lower()
+        bus = (
+            subprocess.run(
+                [
+                    "nvidia-smi",
+                    "-i",
+                    gpu,
+                    "--query-gpu=pci.bus_id",
+                    "--format=csv,noheader",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=True,
+            )
+            .stdout.strip()
+            .lower()
+        )
         # nvidia-smi: 00000009:06:00.0; sysfs: 0009:06:00.0
         domain, rest = bus.split(":", 1)
-        node = int(Path(f"/sys/bus/pci/devices/{int(domain, 16):04x}:{rest}/numa_node").read_text())
+        node = int(
+            Path(
+                f"/sys/bus/pci/devices/{int(domain, 16):04x}:{rest}/numa_node"
+            ).read_text()
+        )
         if node < 0:
             return None
-        cpus = _cpulist(Path(f"/sys/devices/system/node/node{node}/cpulist").read_text())
+        cpus = _cpulist(
+            Path(f"/sys/devices/system/node/node{node}/cpulist").read_text()
+        )
         cpus &= os.sched_getaffinity(0)
         if not cpus:
             return None

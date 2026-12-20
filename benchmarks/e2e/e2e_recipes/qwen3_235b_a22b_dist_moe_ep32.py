@@ -6,7 +6,6 @@ from torchtitan.config.transform.dist_moe import DistMoeTransform
 from torchtitan.models.common.config_utils import decoder_vocab_size
 from torchtitan.models.common.dist_moe.runtime import DistMoeRuntime
 from torchtitan.models.qwen3 import build_model_config
-
 from torchtitan_recipes.data import c4_document_capacity
 from torchtitan_recipes.dist_moe import require_dist_moe
 from torchtitan_recipes.tests.models.qwen3 import qwen3_30b_a3b

@@ -8,7 +8,6 @@ from torchtitan.distributed.activation_remat import FullActivationRematConfig
 from torchtitan.models.common.config_utils import decoder_vocab_size
 from torchtitan.models.kimi_k3.dsa import KimiDSAAttention
 from torchtitan.models.kimi_k3_1 import build_model_config
-
 from torchtitan_recipes.models.kimi_k3 import dist_muon_optimizer
 from torchtitan_recipes.tests.models.kimi_k3_1 import kimi_k3_1_debugmodel
 

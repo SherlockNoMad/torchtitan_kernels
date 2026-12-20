@@ -13,7 +13,6 @@ from torchtitan.models.common.config_utils import decoder_vocab_size
 from torchtitan.models.gpt_oss import build_model_config
 from torchtitan_recipes.tests.models.gpt_oss import gpt_oss_debugmodel_flex
 
-
 _SEQ_LEN = 32768
 
 

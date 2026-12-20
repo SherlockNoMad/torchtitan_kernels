@@ -8,7 +8,6 @@
 function takes modules. Each calls the op on its default backend."""
 
 import torch
-
 from torchtitan_kernels.interfaces import deepseek_v4_compressor_pool as _pool
 
 
@@ -17,14 +16,35 @@ def _local(t: torch.Tensor) -> torch.Tensor:
 
 
 def deepseek_v4_compressor_pool(
-    kv, score, ape, positions, start_G, first_G, *, norm, rope, overlap, head_dim,
-    rope_head_dim, dtype,
+    kv,
+    score,
+    ape,
+    positions,
+    start_G,
+    first_G,
+    *,
+    norm,
+    rope,
+    overlap,
+    head_dim,
+    rope_head_dim,
+    dtype,
 ):
     """torchtitan's ``_compress_pool(..., norm=RMSNorm, rope=ComplexRoPE, ...)``:
     the op takes the norm's weight and eps and the RoPE's complex table."""
     eps = norm.eps if norm.eps is not None else torch.finfo(kv.dtype).eps
     return _pool.deepseek_v4_compressor_pool(
-        kv, score, ape, positions, start_G, first_G, _local(norm.weight), rope.cache,
-        norm_eps=eps, overlap=overlap, head_dim=head_dim, rope_head_dim=rope_head_dim,
+        kv,
+        score,
+        ape,
+        positions,
+        start_G,
+        first_G,
+        _local(norm.weight),
+        rope.cache,
+        norm_eps=eps,
+        overlap=overlap,
+        head_dim=head_dim,
+        rope_head_dim=rope_head_dim,
         dtype=dtype,
     )

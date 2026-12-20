@@ -3,7 +3,6 @@ from dataclasses import replace
 import torch
 from torchtitan.components.data import ConcatThenSplitPackingConfig
 from torchtitan.components.data.text_datasets import DATASETS
-
 from torchtitan_recipes.data import FixedLengthDocumentsConfig
 from torchtitan_recipes.perf_benchmark.pretrain import deepseek_v3_671b_mlperf_256gpu
 

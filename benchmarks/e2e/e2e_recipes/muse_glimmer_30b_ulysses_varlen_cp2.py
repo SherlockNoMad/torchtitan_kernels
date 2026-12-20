@@ -11,6 +11,8 @@ def build():
     # Assets: no ./assets/hf/Muse-Glimmer-30B tokenizer and no allenai/c4 access
     # on this machine; use the in-repo test tokenizer and the local C4 sample.
     config.hf_assets_path = "./tests/assets/tokenizer"
-    config.dataloader.dataset = ConcatThenSplitPackingConfig(dataset=DATASETS["c4_test"])
+    config.dataloader.dataset = ConcatThenSplitPackingConfig(
+        dataset=DATASETS["c4_test"]
+    )
     config.training.num_tokens_per_train_step = -1
     return config

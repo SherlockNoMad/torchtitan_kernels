@@ -1,4 +1,5 @@
 import torch
+import torchtitan_recipes.models.qwen3_8_flash_next as flash_next_recipes
 from torchtitan.components.data import GrainDataLoader
 from torchtitan.components.data.multimodal.mm_collator import MultiModalCollator
 from torchtitan.components.data.multimodal.mm_datasets import (
@@ -16,7 +17,6 @@ from torchtitan.models.qwen3_8 import (
 from torchtitan.models.qwen3_8_flash_next import build_model_config
 from torchtitan.models.qwen3_8_flash_next.attention import QSAIndexerLoss
 from torchtitan_recipes.models.qwen3_8_flash_next import make_dist_muon_optimizer
-import torchtitan_recipes.models.qwen3_8_flash_next as flash_next_recipes
 
 
 def build():

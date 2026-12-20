@@ -9,11 +9,9 @@ from torchtitan.distributed.storage_sharding import FullyShardConfig
 from torchtitan.models.common.config_utils import decoder_vocab_size
 from torchtitan.models.kimi_k3.dsa import KimiDSAAttention
 from torchtitan.models.kimi_k3_1 import build_model_config
-
 from torchtitan_recipes.data import FixedLengthDocumentsConfig
 from torchtitan_recipes.models.kimi_k3 import dist_muon_optimizer
 from torchtitan_recipes.tests.models.kimi_k3_1 import kimi_k3_1_debugmodel
-
 
 _NUM_LAYERS = 93
 _SEQ_LEN = 16384

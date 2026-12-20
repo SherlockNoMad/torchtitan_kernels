@@ -1,7 +1,6 @@
 import torch
 from torchtitan.components.data import ConcatThenSplitPackingConfig
 from torchtitan.components.data.text_datasets import DATASETS
-
 from torchtitan_recipes.tests.models.llama3 import llama3_8b_mxfp8
 
 

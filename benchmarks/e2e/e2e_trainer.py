@@ -23,7 +23,6 @@ import traceback
 from typing import Any
 
 import torch
-
 from e2e_host import WARMUP_STEPS
 from torchtitan.distributed import kernel_override as _ko
 from torchtitan.trainer import Trainer
@@ -59,8 +58,15 @@ def _gpu_neighbors(uuid: str | None) -> tuple[int, float] | None:
         return None
     try:
         out = subprocess.run(
-            ["nvidia-smi", "--query-compute-apps=pid,gpu_uuid,used_memory", "--format=csv,noheader,nounits"],
-            capture_output=True, text=True, timeout=10, check=True,
+            [
+                "nvidia-smi",
+                "--query-compute-apps=pid,gpu_uuid,used_memory",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
         ).stdout
     except Exception:
         return None
@@ -214,7 +220,11 @@ def configure_e2e(
     assert owner is not None and issubclass(owner, Trainer), owner
     trainer_cls = _e2e_trainer(owner)
     config = trainer_cls.Config(
-        **{f.name: getattr(config, f.name) for f in dataclasses.fields(config) if f.init}
+        **{
+            f.name: getattr(config, f.name)
+            for f in dataclasses.fields(config)
+            if f.init
+        }
     )
     config.dump_folder = os.path.abspath(out_dir)
     os.makedirs(config.dump_folder, exist_ok=True)
@@ -237,6 +247,7 @@ def configure_e2e(
     config.debug.seed = 42
     config.debug.deterministic = deterministic
     trainer_cls._e2e_meta = None  # set per instance below
+
     def scalars(obj: Any) -> dict[str, Any]:
         return {
             f.name: getattr(obj, f.name)

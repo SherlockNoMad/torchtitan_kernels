@@ -65,6 +65,8 @@ def e2e():
         graphs=os.environ["E2E_GRAPHS"] == "1",
         deterministic=os.environ["E2E_DETERMINISTIC"] == "1",
         meta=meta,
-        max_num_documents=int(os.environ["E2E_MAX_DOCS"]) if os.environ.get("E2E_MAX_DOCS") else None,
+        max_num_documents=(
+            int(os.environ["E2E_MAX_DOCS"]) if os.environ.get("E2E_MAX_DOCS") else None
+        ),
         gate=gate,
     )

@@ -8,7 +8,6 @@ from torchtitan.models.common.attention.cp_attention import (
 )
 from torchtitan.models.common.config_utils import decoder_vocab_size
 from torchtitan.models.llama3 import build_model_config
-
 from torchtitan_recipes.models.llama3 import llama3_70b
 
 
