@@ -62,6 +62,11 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
         _ko._ACTIVE = table  # the declared functions read the module global per call
         self._e2e_table = table
         owner.__init__(self, config)
+        if os.environ.get("E2E_FILL_UNINITIALIZED") == "0":
+            # Deterministic mode fills new tensors with NaN to expose reads of
+            # uninitialized memory; under the fake process group every
+            # collective's output is such memory.
+            torch.utils.deterministic.fill_uninitialized_memory = False
         engine = self.engine
         forward_backward, optim_step = engine.forward_backward, engine.optim_step
         last: dict[str, Any] = {}

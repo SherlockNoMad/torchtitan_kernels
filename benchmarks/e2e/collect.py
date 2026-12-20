@@ -62,9 +62,23 @@ def _timing(res: dict | None) -> dict:
 def _bitwise(a: dict | None, b: dict | None) -> dict:
     if a is None or b is None:
         return {"checked": False, "reason": "not run"}
-    if a.get("error") or b.get("error"):
-        return {"checked": False, "reason": a.get("error") or b.get("error")}
     sa, sb = a["steps"], b["steps"]
+    if a.get("error") and b.get("error"):
+        return {"checked": False, "reason": a.get("error")}
+    if a.get("error") or b.get("error"):
+        # One run stopped (e.g. a non-finite loss) where the other went on:
+        # a divergence if the steps before agree, else a plain mismatch below.
+        failed, other, who = (b, a, "kernels") if b.get("error") else (a, b, "native")
+        if len(other["steps"]) > len(failed["steps"]):
+            n = len(failed["steps"])
+            same = all(sa[i]["loss_hex"] == sb[i]["loss_hex"] and sa[i]["grad_norm_hex"] == sb[i]["grad_norm_hex"]
+                       for i in range(n))
+            if same:
+                return {"checked": True, "steps": n + 1, "loss": False, "grad_norm": False,
+                        "loss_available": True, "grad_norm_available": True,
+                        "diverged": {"step": n + 1, "run": who, "error": failed["error"][:300]}}
+        else:
+            return {"checked": False, "reason": failed["error"]}
     n = min(len(sa), len(sb))
     if n == 0:
         return {"checked": False, "reason": "no completed steps"}
@@ -81,6 +95,22 @@ def _bitwise(a: dict | None, b: dict | None) -> dict:
     for k in ("loss", "grad_norm"):
         if not out[f"{k}_available"]:
             out[k] = None  # not comparable
+    return out
+
+
+def _verdict(det: dict, default: dict) -> dict:
+    """The deterministic-mode pair decides. When it can't (a run failed), the
+    timed default-mode pair can still show identical bits at every step; a
+    default-mode mismatch proves nothing, as native eager itself isn't
+    reproducible there (atomics)."""
+    out = dict(det)
+    out["mode"] = "deterministic"
+    out["default_mode"] = default
+    ok = lambda b: b.get("checked") and b.get("loss") is not False and b.get("grad_norm") is not False
+    if not det.get("checked") and ok(default):
+        out.update({k: default[k] for k in ("checked", "steps", "loss", "grad_norm", "loss_available", "grad_norm_available")})
+        out["mode"] = "default"
+        out["deterministic_reason"] = det.get("reason")
     return out
 
 
@@ -104,7 +134,10 @@ def summarize(case_dir: Path) -> dict:
         "overrides_called": None if calls is None else {n: c for n, c in calls.items() if n in _OPS},
         "declared_without_kernel_called": None if calls is None else sorted(n for n in calls if n in NO_KERNEL),
         "seq_len": first.get("seq_len"),
-        "bitwise": _bitwise(_load(case_dir / "native-det"), _load(case_dir / "all-det")),
+        "bitwise": _verdict(
+            _bitwise(_load(case_dir / "native-det"), _load(case_dir / "all-det")),
+            _bitwise(native, kern),
+        ),
     }
     # With no override called, both runs execute the same code: their difference
     # is run-to-run noise, shown as such rather than as a gain.
