@@ -57,6 +57,12 @@ of its allocator block, or rows an op leaves unset), so the script zeroes the
 caching allocator's free blocks after warm-up, and those bytes match on the
 GPU too.
 
+ptxv snapshots whole CUDA allocations, up to 1G each. A small tensor carved
+out of a larger cached segment, left over from a bigger case, isn't
+snapshotted, and a kernel's write to it goes unseen ("no output"). So the
+script returns the allocator's cached segments to CUDA before each case and
+each capture.
+
 SASS scoreboard hazards (`contract`) are recorded but aren't a claim yet; they
 await triage with the ptxv authors (devlog, section 8).
 

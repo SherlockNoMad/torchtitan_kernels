@@ -2,7 +2,7 @@
  "op": "cross_entropy_loss",
  "backends": {
   "triton": {
-   "fingerprint": "4c20686615ca898915cc6bf161738fa06c280bdd3c8c9be1ad48fbc19e3394cf",
+   "fingerprint": "312091f1b313c46c187076b7a701090725006390bb0eeb85dc68b8a339444433",
    "sources": [
     "torchtitan_kernels/kernels/triton/cross_entropy_loss/__init__.py",
     "torchtitan_kernels/kernels/triton/cross_entropy_loss/kernels.py",
@@ -34,10 +34,11 @@
        "certified": true,
        "complete": true,
        "sim_equals_gpu": true,
-       "states": 255,
+       "states": 381,
        "findings": [
-        "contract: SCOREBOARD WAR: R4 overwritten at sass:0x1fb0 `FFMA.SAT R4, R15, R18.reuse, 0.5` while sass:0x1e40 `STS [R7+UR4], R4` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x21d0 0x2af0 0x2d20 (cleared by GB300's queue r...",
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2d20 `LOP3.LUT R7, R3, 0xff800000, RZ, 0xc0, !PT` while sass:0x2bf0 `STS [R7+UR4], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x3130 (cleared by GB300's queue rule..."
+        "contract: SCOREBOARD WAR: R3 overwritten at sass:0x1450 `MOV R3, UR4` while sass:0x13c0 `STS [R6+UR4], R3` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x20c0 0x2450 0x28a0 0x2b40 0x2db0 (cleared by GB300's queue r...",
+        "contract: SCOREBOARD WAR: R9 overwritten at sass:0x15a0 `LDG.E.EF.64 R8, desc[UR6][R26.64+0x6000]` while sass:0x1410 `STS [R6+UR4], R9` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x2090 0x20c0 0x2400 0x2450 0x28a...",
+        "contract: SCOREBOARD WAR: R6 overwritten at sass:0x2e80 `FADD R6, R9, R0` while sass:0x2dd0 `STS [R11+UR6], R6` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x2ea0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: meas..."
        ],
        "gb300_findings": []
       },
@@ -145,10 +146,11 @@
        "certified": true,
        "complete": true,
        "sim_equals_gpu": true,
-       "states": 32895,
+       "states": 49149,
        "findings": [
-        "contract: SCOREBOARD WAR: R4 overwritten at sass:0x1fb0 `FFMA.SAT R4, R15, R18.reuse, 0.5` while sass:0x1e40 `STS [R7+UR4], R4` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x21d0 0x2af0 0x2d20 (cleared by GB300's queue r...",
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2d20 `LOP3.LUT R7, R3, 0xff800000, RZ, 0xc0, !PT` while sass:0x2bf0 `STS [R7+UR4], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x3130 (cleared by GB300's queue rule..."
+        "contract: SCOREBOARD WAR: R3 overwritten at sass:0x1450 `MOV R3, UR4` while sass:0x13c0 `STS [R6+UR4], R3` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x20c0 0x2450 0x28a0 0x2b40 0x2db0 (cleared by GB300's queue r...",
+        "contract: SCOREBOARD WAR: R9 overwritten at sass:0x15a0 `LDG.E.EF.64 R8, desc[UR6][R26.64+0x6000]` while sass:0x1410 `STS [R6+UR4], R9` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x2090 0x20c0 0x2400 0x2450 0x28a...",
+        "contract: SCOREBOARD WAR: R6 overwritten at sass:0x2e80 `FADD R6, R9, R0` while sass:0x2dd0 `STS [R11+UR6], R6` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x2ea0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: meas..."
        ],
        "gb300_findings": []
       },
@@ -419,10 +421,11 @@
        "certified": true,
        "complete": true,
        "sim_equals_gpu": true,
-       "states": 287,
+       "states": 413,
        "findings": [
-        "contract: SCOREBOARD WAR: R4 overwritten at sass:0x1fb0 `FFMA.SAT R4, R15, R18.reuse, 0.5` while sass:0x1e40 `STS [R7+UR4], R4` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x21d0 0x2af0 0x2d20 (cleared by GB300's queue r...",
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2d20 `LOP3.LUT R7, R3, 0xff800000, RZ, 0xc0, !PT` while sass:0x2bf0 `STS [R7+UR4], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x3130 (cleared by GB300's queue rule..."
+        "contract: SCOREBOARD WAR: R3 overwritten at sass:0x1450 `MOV R3, UR4` while sass:0x13c0 `STS [R6+UR4], R3` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x20c0 0x2450 0x28a0 0x2b40 0x2db0 (cleared by GB300's queue r...",
+        "contract: SCOREBOARD WAR: R9 overwritten at sass:0x15a0 `LDG.E.EF.64 R8, desc[UR6][R26.64+0x6000]` while sass:0x1410 `STS [R6+UR4], R9` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x2090 0x20c0 0x2400 0x2450 0x28a...",
+        "contract: SCOREBOARD WAR: R6 overwritten at sass:0x2e80 `FADD R6, R9, R0` while sass:0x2dd0 `STS [R11+UR6], R6` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x2ea0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: meas..."
        ],
        "gb300_findings": []
       },
@@ -530,10 +533,11 @@
        "certified": true,
        "complete": true,
        "sim_equals_gpu": true,
-       "states": 37023,
+       "states": 53277,
        "findings": [
-        "contract: SCOREBOARD WAR: R4 overwritten at sass:0x1fb0 `FFMA.SAT R4, R15, R18.reuse, 0.5` while sass:0x1e40 `STS [R7+UR4], R4` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x21d0 0x2af0 0x2d20 (cleared by GB300's queue r...",
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2d20 `LOP3.LUT R7, R3, 0xff800000, RZ, 0xc0, !PT` while sass:0x2bf0 `STS [R7+UR4], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x3130 (cleared by GB300's queue rule..."
+        "contract: SCOREBOARD WAR: R3 overwritten at sass:0x1450 `MOV R3, UR4` while sass:0x13c0 `STS [R6+UR4], R3` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x20c0 0x2450 0x28a0 0x2b40 0x2db0 (cleared by GB300's queue r...",
+        "contract: SCOREBOARD WAR: R9 overwritten at sass:0x15a0 `LDG.E.EF.64 R8, desc[UR6][R26.64+0x6000]` while sass:0x1410 `STS [R6+UR4], R9` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x2090 0x20c0 0x2400 0x2450 0x28a...",
+        "contract: SCOREBOARD WAR: R6 overwritten at sass:0x2e80 `FADD R6, R9, R0` while sass:0x2dd0 `STS [R11+UR6], R6` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x2ea0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: meas..."
        ],
        "gb300_findings": []
       },
@@ -804,9 +808,11 @@
        "certified": true,
        "complete": true,
        "sim_equals_gpu": true,
-       "states": 319,
+       "states": 413,
        "findings": [
-        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x2b20 `FADD R8, R11, R0` while sass:0x2a70 `STS [R8+UR6], R9` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x2b40 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: meas..."
+        "contract: SCOREBOARD WAR: R3 overwritten at sass:0x1450 `MOV R3, UR4` while sass:0x13c0 `STS [R6+UR4], R3` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x20c0 0x2450 0x28a0 0x2b40 0x2db0 (cleared by GB300's queue r...",
+        "contract: SCOREBOARD WAR: R9 overwritten at sass:0x15a0 `LDG.E.EF.64 R8, desc[UR6][R26.64+0x6000]` while sass:0x1410 `STS [R6+UR4], R9` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x2090 0x20c0 0x2400 0x2450 0x28a...",
+        "contract: SCOREBOARD WAR: R6 overwritten at sass:0x2e80 `FADD R6, R9, R0` while sass:0x2dd0 `STS [R11+UR6], R6` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x2ea0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: meas..."
        ],
        "gb300_findings": []
       },
@@ -914,9 +920,11 @@
        "certified": true,
        "complete": true,
        "sim_equals_gpu": true,
-       "states": 41151,
+       "states": 53277,
        "findings": [
-        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x2b20 `FADD R8, R11, R0` while sass:0x2a70 `STS [R8+UR6], R9` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x2b40 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: meas..."
+        "contract: SCOREBOARD WAR: R3 overwritten at sass:0x1450 `MOV R3, UR4` while sass:0x13c0 `STS [R6+UR4], R3` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x20c0 0x2450 0x28a0 0x2b40 0x2db0 (cleared by GB300's queue r...",
+        "contract: SCOREBOARD WAR: R9 overwritten at sass:0x15a0 `LDG.E.EF.64 R8, desc[UR6][R26.64+0x6000]` while sass:0x1410 `STS [R6+UR4], R9` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x2090 0x20c0 0x2400 0x2450 0x28a...",
+        "contract: SCOREBOARD WAR: R6 overwritten at sass:0x2e80 `FADD R6, R9, R0` while sass:0x2dd0 `STS [R11+UR6], R6` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x2ea0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: meas..."
        ],
        "gb300_findings": []
       },
@@ -1187,10 +1195,11 @@
        "certified": true,
        "complete": true,
        "sim_equals_gpu": true,
-       "states": 287,
+       "states": 381,
        "findings": [
-        "contract: SCOREBOARD WAR: R4 overwritten at sass:0x1fb0 `FFMA.SAT R4, R15, R18.reuse, 0.5` while sass:0x1e40 `STS [R7+UR4], R4` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x21d0 0x2af0 0x2d20 (cleared by GB300's queue r...",
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2d20 `LOP3.LUT R7, R3, 0xff800000, RZ, 0xc0, !PT` while sass:0x2bf0 `STS [R7+UR4], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x3130 (cleared by GB300's queue rule..."
+        "contract: SCOREBOARD WAR: R3 overwritten at sass:0x1450 `MOV R3, UR4` while sass:0x13c0 `STS [R6+UR4], R3` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x20c0 0x2450 0x28a0 0x2b40 0x2db0 (cleared by GB300's queue r...",
+        "contract: SCOREBOARD WAR: R9 overwritten at sass:0x15a0 `LDG.E.EF.64 R8, desc[UR6][R26.64+0x6000]` while sass:0x1410 `STS [R6+UR4], R9` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x2090 0x20c0 0x2400 0x2450 0x28a...",
+        "contract: SCOREBOARD WAR: R6 overwritten at sass:0x2e80 `FADD R6, R9, R0` while sass:0x2dd0 `STS [R11+UR6], R6` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x2ea0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: meas..."
        ],
        "gb300_findings": []
       },
@@ -1298,10 +1307,11 @@
        "certified": true,
        "complete": true,
        "sim_equals_gpu": true,
-       "states": 37023,
+       "states": 49149,
        "findings": [
-        "contract: SCOREBOARD WAR: R4 overwritten at sass:0x1fb0 `FFMA.SAT R4, R15, R18.reuse, 0.5` while sass:0x1e40 `STS [R7+UR4], R4` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x21d0 0x2af0 0x2d20 (cleared by GB300's queue r...",
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2d20 `LOP3.LUT R7, R3, 0xff800000, RZ, 0xc0, !PT` while sass:0x2bf0 `STS [R7+UR4], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x3130 (cleared by GB300's queue rule..."
+        "contract: SCOREBOARD WAR: R3 overwritten at sass:0x1450 `MOV R3, UR4` while sass:0x13c0 `STS [R6+UR4], R3` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x20c0 0x2450 0x28a0 0x2b40 0x2db0 (cleared by GB300's queue r...",
+        "contract: SCOREBOARD WAR: R9 overwritten at sass:0x15a0 `LDG.E.EF.64 R8, desc[UR6][R26.64+0x6000]` while sass:0x1410 `STS [R6+UR4], R9` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x2090 0x20c0 0x2400 0x2450 0x28a...",
+        "contract: SCOREBOARD WAR: R6 overwritten at sass:0x2e80 `FADD R6, R9, R0` while sass:0x2dd0 `STS [R11+UR6], R6` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x2ea0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: meas..."
        ],
        "gb300_findings": []
       },
@@ -1572,10 +1582,11 @@
        "certified": true,
        "complete": true,
        "sim_equals_gpu": true,
-       "states": 287,
+       "states": 413,
        "findings": [
-        "contract: SCOREBOARD WAR: R4 overwritten at sass:0x1fb0 `FFMA.SAT R4, R15, R18.reuse, 0.5` while sass:0x1e40 `STS [R7+UR4], R4` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x21d0 0x2af0 0x2d20 (cleared by GB300's queue r...",
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2d20 `LOP3.LUT R7, R3, 0xff800000, RZ, 0xc0, !PT` while sass:0x2bf0 `STS [R7+UR4], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x3130 (cleared by GB300's queue rule..."
+        "contract: SCOREBOARD WAR: R3 overwritten at sass:0x1450 `MOV R3, UR4` while sass:0x13c0 `STS [R6+UR4], R3` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x20c0 0x2450 0x28a0 0x2b40 0x2db0 (cleared by GB300's queue r...",
+        "contract: SCOREBOARD WAR: R9 overwritten at sass:0x15a0 `LDG.E.EF.64 R8, desc[UR6][R26.64+0x6000]` while sass:0x1410 `STS [R6+UR4], R9` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x2090 0x20c0 0x2400 0x2450 0x28a...",
+        "contract: SCOREBOARD WAR: R6 overwritten at sass:0x2e80 `FADD R6, R9, R0` while sass:0x2dd0 `STS [R11+UR6], R6` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x2ea0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: meas..."
        ],
        "gb300_findings": []
       },
@@ -1971,9 +1982,11 @@
        "certified": true,
        "complete": true,
        "sim_equals_gpu": true,
-       "states": 287,
+       "states": 413,
        "findings": [
-        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x2b20 `FADD R8, R11, R0` while sass:0x2a70 `STS [R8+UR6], R9` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x2b40 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: meas..."
+        "contract: SCOREBOARD WAR: R3 overwritten at sass:0x1450 `MOV R3, UR4` while sass:0x13c0 `STS [R6+UR4], R3` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x20c0 0x2450 0x28a0 0x2b40 0x2db0 (cleared by GB300's queue r...",
+        "contract: SCOREBOARD WAR: R9 overwritten at sass:0x15a0 `LDG.E.EF.64 R8, desc[UR6][R26.64+0x6000]` while sass:0x1410 `STS [R6+UR4], R9` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x2090 0x20c0 0x2400 0x2450 0x28a...",
+        "contract: SCOREBOARD WAR: R6 overwritten at sass:0x2e80 `FADD R6, R9, R0` while sass:0x2dd0 `STS [R11+UR6], R6` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x2ea0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: meas..."
        ],
        "gb300_findings": []
       },
@@ -2369,10 +2382,11 @@
        "certified": true,
        "complete": true,
        "sim_equals_gpu": true,
-       "states": 255,
+       "states": 381,
        "findings": [
-        "contract: SCOREBOARD WAR: R4 overwritten at sass:0x1fb0 `FFMA.SAT R4, R15, R18.reuse, 0.5` while sass:0x1e40 `STS [R7+UR4], R4` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x21d0 0x2af0 0x2d20 (cleared by GB300's queue r...",
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x2d20 `LOP3.LUT R7, R3, 0xff800000, RZ, 0xc0, !PT` while sass:0x2bf0 `STS [R7+UR4], R12` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x3130 (cleared by GB300's queue rule..."
+        "contract: SCOREBOARD WAR: R3 overwritten at sass:0x1450 `MOV R3, UR4` while sass:0x13c0 `STS [R6+UR4], R3` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x20c0 0x2450 0x28a0 0x2b40 0x2db0 (cleared by GB300's queue r...",
+        "contract: SCOREBOARD WAR: R9 overwritten at sass:0x15a0 `LDG.E.EF.64 R8, desc[UR6][R26.64+0x6000]` while sass:0x1410 `STS [R6+UR4], R9` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x16a0 0x2090 0x20c0 0x2400 0x2450 0x28a...",
+        "contract: SCOREBOARD WAR: R6 overwritten at sass:0x2e80 `FADD R6, R9, R0` while sass:0x2dd0 `STS [R11+UR6], R6` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x2ea0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: meas..."
        ],
        "gb300_findings": []
       },
@@ -2768,10 +2782,9 @@
        "certified": true,
        "complete": true,
        "sim_equals_gpu": true,
-       "states": 255,
+       "states": 381,
        "findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x0e80 `MOV R7, UR17` while sass:0x0dc0 `STS [R22+UR6], R7` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB300, a bo...",
-        "contract: SCOREBOARD WAR: R11 overwritten at sass:0x21c0 `SHFL.BFLY PT, R11, R6, 0x1, 0x1f` while sass:0x2100 `STS [R22+UR6], R11` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: m..."
+        "contract: SCOREBOARD WAR: R11 overwritten at sass:0x2010 `SHFL.BFLY PT, R11, R10, 0x1, 0x1f` while sass:0x1f40 `STS [R2+UR8], R11` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x2020 (cleared by GB300's queue rules only, ..."
        ],
        "gb300_findings": []
       },
@@ -3167,10 +3180,11 @@
        "certified": true,
        "complete": true,
        "sim_equals_gpu": true,
-       "states": 289,
+       "states": 381,
        "findings": [
-        "contract: SCOREBOARD WAR: R8 overwritten at sass:0x1230 `HFMA2 R8, -RZ, RZ, 0.96630859375, -0.0022525787353515625` while sass:0x1140 `STS [R3+UR9], R8` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x14e0 0x1a90 0x1e40 0x2...",
-        "contract: SCOREBOARD WAR: R3 overwritten at sass:0x28d0 `FADD R3, R9, R2` while sass:0x2810 `STS [R3+UR9], R10` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x2dd0 (cleared by GB300's queue rules only, E-HW-SB-QUEUE: meas..."
+        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x0e50 `IMAD.U32 R7, RZ, RZ, UR5` while sass:0x0d50 `STS [R4+UR12], R7` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x25e0 (cleared by GB300's queue rules only, E-HW-SB-QU...",
+        "contract: SCOREBOARD WAR: R9 overwritten at sass:0x0ed0 `HFMA2 R9, -RZ, RZ, 0.96630859375, -0.0022525787353515625` while sass:0x0dc0 `STS [R4+UR12], R9` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x10e0 0x17a0 0x1a70 0x...",
+        "contract: SCOREBOARD WAR: R4 overwritten at sass:0x25e0 `SHFL.BFLY PT, R4, R9, 0x1, 0x1f` while sass:0x2510 `STS [R4+UR12], R11` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit); also at 0x2640 (cleared by GB300's queue rules only, E-..."
        ],
        "gb300_findings": []
       },

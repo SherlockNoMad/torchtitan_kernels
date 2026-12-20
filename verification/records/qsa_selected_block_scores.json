@@ -133,7 +133,7 @@
        ],
        "certified": true,
        "complete": true,
-       "sim_equals_gpu": false,
+       "sim_equals_gpu": true,
        "states": 3272,
        "findings": [
         "contract: SCOREBOARD WAR: R5 overwritten at sass:0x4220 `IMAD.MOV.U32 R5, RZ, RZ, R39` while sass:0x3f20 `STS [R43+0xc], R5` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...",
@@ -149,16 +149,14 @@
        "grid": [1, 8, 1],
        "block": [32, 16, 1],
        "classes": [
-        "error"
+        "clean"
        ],
        "gb300_classes": null,
-       "certified": false,
-       "complete": false,
-       "sim_equals_gpu": null,
-       "states": null,
-       "findings": [
-        "error: CaseError: no output: no buffer changed and none was allocated in the capture region"
-       ]
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 640,
+       "findings": []
       },
       {
        "name": "cutlass3x_sm100_simt_sgemm_f32_f32_f32_f32_f32_32x32x16_1x1x1_3_nnn_align1_bias_f32_relu",
@@ -179,29 +177,6 @@
         "contract: SCOREBOARD WAR: R19 overwritten at sass:0x2960 `LDS R19, [R60+UR17+0x900]` while the read by sass:0x28b0 `STS.128 [R2+0x180], R16` (SB1) may be outstanding: no wait on SB1 on some path (stall=4 wr=SB3 rd=SB1 wait=[]); also at 0x2970 0x2980 0x2990 (cleared by GB300's queue rules only, E-..."
        ],
        "gb300_findings": []
-      },
-      {
-       "name": "<4 launches together>",
-       "grid": [0, 0, 0],
-       "block": [0, 0, 0],
-       "classes": [
-        "contract"
-       ],
-       "gb300_classes": [
-        "contract"
-       ],
-       "certified": true,
-       "complete": true,
-       "sim_equals_gpu": true,
-       "states": 11675,
-       "findings": [
-        "contract: SCOREBOARD WAR: R5 overwritten at sass:0x4220 `IMAD.MOV.U32 R5, RZ, RZ, R39` while sass:0x3f20 `STS [R43+0xc], R5` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measure...",
-        "contract: SCOREBOARD WAR: R26 overwritten at sass:0x43e0 `IADD3 R26, P2, PT, R34, UR4, RZ` while sass:0x4280 `STS [R43+0x4], R26` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: me...",
-        "contract: SCOREBOARD WAR: R6 overwritten at sass:0x44c0 `FFMA R6, R42, R33, R3` while sass:0x42a0 `STS [R43+0xc], R6` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared by GB300's queue rules only, E-HW-SB-QUEUE: measured on GB..."
-       ],
-       "gb300_findings": [
-        "contract: SCOREBOARD WAR: R7 overwritten at sass:0x5b50 `IADD3.X R7, PT, PT, R33, UR5, RZ, P4, !PT` while sass:0x5a00 `STG.E [R30+0x80], R7` may not have read it yet (asynchronous read with no read scoreboard, and none on a later read in the same unit) (cleared only by queue orders ptxas relies o..."
-       ]
       }
      ]
     },

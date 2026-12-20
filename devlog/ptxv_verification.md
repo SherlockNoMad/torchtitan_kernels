@@ -99,6 +99,12 @@ Notes from getting it to work:
   its allocator block, or rows an op leaves unset). Those bytes are zeros in
   the simulation and stale on the GPU, so "simulator = GPU" fails. The script
   zeroes the allocator's free blocks after warm-up.
+- ptxv snapshots whole CUDA allocations, and skips those over 1G. After a
+  large case, a small case's tensors can be carved out of a multi-GB segment
+  still in the allocator's cache. They aren't snapshotted, and a write to
+  them goes unseen: "no output", seemingly at random. The script frees the
+  cache (`gc.collect()`, `torch.cuda.empty_cache()`) before each case and
+  each capture.
 - The backward is captured on `torch.autograd.grad` with the graph kept.
   ptxv's own warm-up restores inputs with `copy_`, which bumps the version of
   tensors autograd saved, so the script warms up itself.
@@ -473,7 +479,11 @@ property at a shape we didn't capture.
   `muse_spark_input_scaled_rmsnorm`'s forward, after it discharges the WARs.
 - Lift gaps: `FADD2` / `FMUL2` with `.NP` operands (Triton 3.9), and
   `bad f32 operand` on a negated register in an ATen `elementwise_kernel` and in
-  one Triton kernel.
+  one Triton kernel. `.NP` isn't a no-op: with the suffix stripped (a local
+  experiment), the 129 blocked cases lift, but 75 then fail "simulator = GPU".
+  In one row sum, it reads as a sign on lane 0 only, which ptxas uses to make
+  -0, the exact additive identity, in an unused lane. The `FMUL2` form, with no
+  `-`, isn't explained by that.
 - The ATen `reduce_kernel` fault at a 16-thread launch: a real undefined read,
   or a lane CUB discards?
 - `--residency auto` missing a spin-wait on an atomic.
@@ -482,6 +492,9 @@ property at a shape we didn't capture.
   is one input element, yet 82944 of the backend's 98304 outputs have "no
   dataflow history over the inputs".
 - The Python job runner's deadlock on large results.
+- Capture skips an allocation over `max_alloc` whole, so a small tensor
+  inside a large cached segment isn't snapshotted, and the case fails with "no
+  output". Snapshotting the ranges a launch's pointers reach would avoid it.
 
 ## Reproduce
 

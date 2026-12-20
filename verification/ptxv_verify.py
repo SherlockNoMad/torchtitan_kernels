@@ -33,6 +33,7 @@ warns that a clean verdict is not a proof (its README).
 import ptxv  # noqa: I001 -- ptxv's capture must load before the first CUDA work
 
 import argparse
+import gc
 import importlib
 import json
 import subprocess
@@ -462,6 +463,17 @@ class _Raw:
         }
 
 
+def _release_cached_memory() -> None:
+    """Returns the caching allocator's free segments to CUDA.
+
+    ptxv snapshots whole CUDA allocations and skips those over its 1G
+    ``max_alloc``. A small case's tensors carved out of a large segment that
+    an earlier case left in the cache are then not snapshotted, and the
+    kernels' writes to them go unseen ("no output")."""
+    gc.collect()  # the earlier case's tensors that reference cycles still hold
+    torch.cuda.empty_cache()
+
+
 def _zero_free_memory() -> None:
     """Zeroes the caching allocator's free blocks before a capture.
 
@@ -480,6 +492,7 @@ def _zero_free_memory() -> None:
 
 
 def _capture_forward(test, primals, scalars, backend, write_only=_OUTPUT_NAMES):
+    _release_cached_memory()
     inputs = {n: t.detach() for n, t in _named_tensors(primals).items()}
 
     def fn(**kw):
@@ -501,6 +514,7 @@ def _capture_forward(test, primals, scalars, backend, write_only=_OUTPUT_NAMES):
 def _capture_backward(
     test, primals, tangents, scalars, backend, write_only=_OUTPUT_NAMES
 ):
+    _release_cached_memory()
     primals = [_leaf(p) for p in primals]
     named = _named_tensors(primals)
     outs = as_tuple(_call(test, backend, primals, scalars))
@@ -537,6 +551,7 @@ def verify_op(op_name, args) -> list[PassResult]:
 
 def _verify_case(op_name, op_module, test, case, label, args) -> list[PassResult]:
     scalars = test.scalars(case)
+    _release_cached_memory()
     primals, tangents = test.make_inputs(case)
     backends = [b.value for b in op_module.Backend if b.value != "native"]
     if args.backend:
@@ -678,6 +693,7 @@ def record_op(op_name: str, backend: str, args) -> dict:
             uncovered += [dict(u, case=model) for u in missed]
         for tokens in sorted({t for c in plans.values() for t in c}):
             case = test.model_case(model, dims[model], tokens)
+            _release_cached_memory()
             primals, tangents = test.make_inputs(case)
             scalars = test.scalars(case)
             for pass_ in ("forward", "backward"):

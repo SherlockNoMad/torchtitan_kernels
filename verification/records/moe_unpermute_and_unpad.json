@@ -25,16 +25,14 @@
        "grid": [2240, 1, 1],
        "block": [128, 1, 1],
        "classes": [
-        "error"
+        "clean"
        ],
        "gb300_classes": null,
-       "certified": false,
-       "complete": false,
-       "sim_equals_gpu": null,
-       "states": null,
-       "findings": [
-        "error: PtxvError: ptxv check timed out after 1800.0s"
-       ]
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 17920,
+       "findings": []
       }
      ]
     },
@@ -49,32 +47,14 @@
        "grid": [2240, 1, 1],
        "block": [128, 1, 1],
        "classes": [
-        "error"
+        "clean"
        ],
        "gb300_classes": null,
-       "certified": false,
-       "complete": false,
-       "sim_equals_gpu": null,
-       "states": null,
-       "findings": [
-        "error: CaseError: no output: no buffer changed and none was allocated in the capture region"
-       ]
-      },
-      {
-       "name": "<1 launches together>",
-       "grid": [0, 0, 0],
-       "block": [0, 0, 0],
-       "classes": [
-        "error"
-       ],
-       "gb300_classes": null,
-       "certified": false,
-       "complete": false,
-       "sim_equals_gpu": null,
-       "states": null,
-       "findings": [
-        "error: CaseError: no output: no buffer changed and none was allocated in the capture region"
-       ]
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 17920,
+       "findings": []
       }
      ]
     },
@@ -89,32 +69,14 @@
        "grid": [5824, 1, 1],
        "block": [128, 1, 1],
        "classes": [
-        "error"
+        "clean"
        ],
        "gb300_classes": null,
-       "certified": false,
-       "complete": false,
-       "sim_equals_gpu": null,
-       "states": null,
-       "findings": [
-        "error: CaseError: no output: no buffer changed and none was allocated in the capture region"
-       ]
-      },
-      {
-       "name": "<1 launches together>",
-       "grid": [0, 0, 0],
-       "block": [0, 0, 0],
-       "classes": [
-        "error"
-       ],
-       "gb300_classes": null,
-       "certified": false,
-       "complete": false,
-       "sim_equals_gpu": null,
-       "states": null,
-       "findings": [
-        "error: CaseError: no output: no buffer changed and none was allocated in the capture region"
-       ]
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 46592,
+       "findings": []
       }
      ]
     },
@@ -129,32 +91,14 @@
        "grid": [5824, 1, 1],
        "block": [128, 1, 1],
        "classes": [
-        "error"
+        "clean"
        ],
        "gb300_classes": null,
-       "certified": false,
-       "complete": false,
-       "sim_equals_gpu": null,
-       "states": null,
-       "findings": [
-        "error: CaseError: no output: no buffer changed and none was allocated in the capture region"
-       ]
-      },
-      {
-       "name": "<1 launches together>",
-       "grid": [0, 0, 0],
-       "block": [0, 0, 0],
-       "classes": [
-        "error"
-       ],
-       "gb300_classes": null,
-       "certified": false,
-       "complete": false,
-       "sim_equals_gpu": null,
-       "states": null,
-       "findings": [
-        "error: CaseError: no output: no buffer changed and none was allocated in the capture region"
-       ]
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 46592,
+       "findings": []
       }
      ]
     },
@@ -169,16 +113,14 @@
        "grid": [560, 1, 1],
        "block": [128, 1, 1],
        "classes": [
-        "error"
+        "clean"
        ],
        "gb300_classes": null,
-       "certified": false,
-       "complete": false,
-       "sim_equals_gpu": null,
-       "states": null,
-       "findings": [
-        "error: PtxvError: ptxv check timed out after 1800.0s"
-       ]
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 4480,
+       "findings": []
       }
      ]
     },
@@ -193,32 +135,14 @@
        "grid": [560, 1, 1],
        "block": [128, 1, 1],
        "classes": [
-        "error"
+        "clean"
        ],
        "gb300_classes": null,
-       "certified": false,
-       "complete": false,
-       "sim_equals_gpu": null,
-       "states": null,
-       "findings": [
-        "error: CaseError: no output: no buffer changed and none was allocated in the capture region"
-       ]
-      },
-      {
-       "name": "<1 launches together>",
-       "grid": [0, 0, 0],
-       "block": [0, 0, 0],
-       "classes": [
-        "error"
-       ],
-       "gb300_classes": null,
-       "certified": false,
-       "complete": false,
-       "sim_equals_gpu": null,
-       "states": null,
-       "findings": [
-        "error: CaseError: no output: no buffer changed and none was allocated in the capture region"
-       ]
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 4480,
+       "findings": []
       }
      ]
     },
@@ -233,32 +157,14 @@
        "grid": [4144, 1, 1],
        "block": [128, 1, 1],
        "classes": [
-        "error"
+        "clean"
        ],
        "gb300_classes": null,
-       "certified": false,
-       "complete": false,
-       "sim_equals_gpu": null,
-       "states": null,
-       "findings": [
-        "error: CaseError: no output: no buffer changed and none was allocated in the capture region"
-       ]
-      },
-      {
-       "name": "<1 launches together>",
-       "grid": [0, 0, 0],
-       "block": [0, 0, 0],
-       "classes": [
-        "error"
-       ],
-       "gb300_classes": null,
-       "certified": false,
-       "complete": false,
-       "sim_equals_gpu": null,
-       "states": null,
-       "findings": [
-        "error: CaseError: no output: no buffer changed and none was allocated in the capture region"
-       ]
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 33152,
+       "findings": []
       }
      ]
     },
@@ -273,96 +179,27 @@
        "grid": [4144, 1, 1],
        "block": [128, 1, 1],
        "classes": [
-        "error"
+        "clean"
        ],
        "gb300_classes": null,
-       "certified": false,
-       "complete": false,
-       "sim_equals_gpu": null,
-       "states": null,
-       "findings": [
-        "error: CaseError: no output: no buffer changed and none was allocated in the capture region"
-       ]
-      },
-      {
-       "name": "<1 launches together>",
-       "grid": [0, 0, 0],
-       "block": [0, 0, 0],
-       "classes": [
-        "error"
-       ],
-       "gb300_classes": null,
-       "certified": false,
-       "complete": false,
-       "sim_equals_gpu": null,
-       "states": null,
-       "findings": [
-        "error: CaseError: no output: no buffer changed and none was allocated in the capture region"
-       ]
+       "certified": true,
+       "complete": true,
+       "sim_equals_gpu": true,
+       "states": 33152,
+       "findings": []
       }
      ]
     }
    ],
    "uncovered": [],
    "safety": {
-    "memory_safe": false,
-    "race_free": false,
-    "terminates": false,
-    "initialized": false,
-    "schedule_deterministic": false
+    "memory_safe": true,
+    "race_free": true,
+    "terminates": true,
+    "initialized": true,
+    "schedule_deterministic": true
    },
-   "reasons": {
-    "memory_safe": [
-     "_scatter_kernel (forward at DeepSeek V3 671B NVFP4 (EP64) @ 1 tokens): ptxv can't check it: error: PtxvError: ptxv check timed out after 1800.0s",
-     "<1 launches together> (backward at DeepSeek V3 671B NVFP4 (EP64) @ 1 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (forward at DeepSeek V3 671B NVFP4 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (backward at DeepSeek V3 671B NVFP4 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "_scatter_kernel (forward at DeepSeek V3 671B MXFP8 (EP64) @ 1 tokens): ptxv can't check it: error: PtxvError: ptxv check timed out after 1800.0s",
-     "<1 launches together> (backward at DeepSeek V3 671B MXFP8 (EP64) @ 1 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (forward at DeepSeek V3 671B MXFP8 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (backward at DeepSeek V3 671B MXFP8 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region"
-    ],
-    "race_free": [
-     "_scatter_kernel (forward at DeepSeek V3 671B NVFP4 (EP64) @ 1 tokens): ptxv can't check it: error: PtxvError: ptxv check timed out after 1800.0s",
-     "<1 launches together> (backward at DeepSeek V3 671B NVFP4 (EP64) @ 1 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (forward at DeepSeek V3 671B NVFP4 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (backward at DeepSeek V3 671B NVFP4 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "_scatter_kernel (forward at DeepSeek V3 671B MXFP8 (EP64) @ 1 tokens): ptxv can't check it: error: PtxvError: ptxv check timed out after 1800.0s",
-     "<1 launches together> (backward at DeepSeek V3 671B MXFP8 (EP64) @ 1 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (forward at DeepSeek V3 671B MXFP8 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (backward at DeepSeek V3 671B MXFP8 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region"
-    ],
-    "terminates": [
-     "_scatter_kernel (forward at DeepSeek V3 671B NVFP4 (EP64) @ 1 tokens): ptxv can't check it: error: PtxvError: ptxv check timed out after 1800.0s",
-     "<1 launches together> (backward at DeepSeek V3 671B NVFP4 (EP64) @ 1 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (forward at DeepSeek V3 671B NVFP4 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (backward at DeepSeek V3 671B NVFP4 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "_scatter_kernel (forward at DeepSeek V3 671B MXFP8 (EP64) @ 1 tokens): ptxv can't check it: error: PtxvError: ptxv check timed out after 1800.0s",
-     "<1 launches together> (backward at DeepSeek V3 671B MXFP8 (EP64) @ 1 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (forward at DeepSeek V3 671B MXFP8 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (backward at DeepSeek V3 671B MXFP8 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region"
-    ],
-    "initialized": [
-     "_scatter_kernel (forward at DeepSeek V3 671B NVFP4 (EP64) @ 1 tokens): ptxv can't check it: error: PtxvError: ptxv check timed out after 1800.0s",
-     "<1 launches together> (backward at DeepSeek V3 671B NVFP4 (EP64) @ 1 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (forward at DeepSeek V3 671B NVFP4 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (backward at DeepSeek V3 671B NVFP4 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "_scatter_kernel (forward at DeepSeek V3 671B MXFP8 (EP64) @ 1 tokens): ptxv can't check it: error: PtxvError: ptxv check timed out after 1800.0s",
-     "<1 launches together> (backward at DeepSeek V3 671B MXFP8 (EP64) @ 1 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (forward at DeepSeek V3 671B MXFP8 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (backward at DeepSeek V3 671B MXFP8 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region"
-    ],
-    "schedule_deterministic": [
-     "_scatter_kernel (forward at DeepSeek V3 671B NVFP4 (EP64) @ 1 tokens): ptxv can't check it: error: PtxvError: ptxv check timed out after 1800.0s",
-     "<1 launches together> (backward at DeepSeek V3 671B NVFP4 (EP64) @ 1 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (forward at DeepSeek V3 671B NVFP4 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (backward at DeepSeek V3 671B NVFP4 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "_scatter_kernel (forward at DeepSeek V3 671B MXFP8 (EP64) @ 1 tokens): ptxv can't check it: error: PtxvError: ptxv check timed out after 1800.0s",
-     "<1 launches together> (backward at DeepSeek V3 671B MXFP8 (EP64) @ 1 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (forward at DeepSeek V3 671B MXFP8 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region",
-     "<1 launches together> (backward at DeepSeek V3 671B MXFP8 (EP64) @ 129 tokens): ptxv can't check it: error: CaseError: no output: no buffer changed and none was allocated in the capture region"
-    ]
-   }
+   "reasons": {}
   }
  }
 }
