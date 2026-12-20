@@ -28,7 +28,7 @@ lists the fixed dims of each model that runs the op.
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
-      frozen (``kernels/inductor_triton/ple_hash_ids``). Needs T >= 3.
+      frozen (``kernels/inductor_triton/ple_hash_ids``). Needs T >= 2.
 """
 
 import enum
@@ -152,7 +152,7 @@ def ple_hash_ids(
     Raises:
         ValueError: An unknown backend, a mode the backend doesn't support
             (deterministic, batch invariant), or inputs it doesn't support
-            (``inductor_triton``: fewer than 3 tokens).
+            (``inductor_triton``: fewer than 2 tokens).
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")

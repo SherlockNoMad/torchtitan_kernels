@@ -16,7 +16,9 @@ arithmetic order:
 
 - Forward, one program (1024 lanes) per row:
   - ``max``: the largest non-NaN logit, starting from the lowest finite fp32
-    (a row of -inf has max -FLT_MAX), so NaNs never become the max.
+    (a row of -inf has max -FLT_MAX), so NaNs never become the max. It
+    compares the logits in their own dtype (exact for bf16, whose fp32 value
+    orders the same) and takes any order.
   - ``sum = sum(exp(x - max))``: if the row's start in the fp32 logits is not
     16-byte aligned (``shift`` = its offset in elements mod 4, nonzero), lane
     t >= shift first adds element t - shift and the row continues from the
@@ -34,6 +36,11 @@ arithmetic order:
   with ``s = -g`` on a labeled row (0 on an ignored one) and ``g_label = -g``
   at the label (0 elsewhere), as native's log_softmax backward rounds it
   (its multiply and subtraction contracted to one fma).
+
+The forward reads each row twice: the max pass loads it with L2's
+evict_last priority and the sum pass with evict_first, so the sum pass
+finds the row in L2 when the rows in flight fit there (bf16 rows; fp32 rows
+of 200k logits don't).
 
 Kernels are compiled without fp contraction (``enable_fp_fusion=False``,
 native's contractions are explicit ``tl.fma``) and without flushing
@@ -61,13 +68,25 @@ _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 
 
 @triton.jit
+def _chunk_max(m, p):
+    """``m`` after the 4096 elements at ``p``, compared in the logits' dtype
+    (exact; the max ignores NaNs). evict_last keeps them in L2 for the sum."""
+    x = tl.load(p + tl.arange(0, 4096), eviction_policy="evict_last")
+    return tl.maximum(m, x)
+
+
+@triton.jit
 def _row_max(x_row, V, UNROLL: tl.constexpr):
+    """The max of a 16-byte-aligned row: its whole 4096-element chunks, then
+    the rest. Max takes any order."""
     offs = tl.arange(0, 4096)
-    m = tl.full([4096], _FP32_LOWEST, tl.float32)
-    for c in tl.range(0, V, 4096, loop_unroll_factor=UNROLL):
-        x = tl.load(x_row + c + offs, mask=c + offs < V, other=_NEG_INF)
-        m = tl.maximum(m, x.to(tl.float32))
-    return tl.max(m, axis=0)
+    num_main = V - V % 4096
+    m = tl.full([4096], _NEG_INF, x_row.dtype.element_ty)
+    for c in tl.range(0, num_main, 4096, loop_unroll_factor=UNROLL):
+        m = _chunk_max(m, x_row + c)
+    x = tl.load(x_row + num_main + offs, mask=num_main + offs < V, other=_NEG_INF)
+    mx = tl.maximum(tl.max(m, axis=0).to(tl.float32), tl.max(x.to(tl.float32), axis=0))
+    return tl.maximum(mx, _FP32_LOWEST)
 
 
 @triton.jit
@@ -76,17 +95,44 @@ def _row_max_unaligned(x_row, body, V, head, UNROLL: tl.constexpr):
     16-byte boundary (``body``, ``head`` elements in), then the < 4 elements
     before it and the < 4 after its last whole vector. Max takes any order."""
     offs = tl.arange(0, 4096)
-    num_vectors = (V - head) // 4
-    m = tl.full([4096], _FP32_LOWEST, tl.float32)
-    for c in tl.range(0, num_vectors * 4, 4096, loop_unroll_factor=UNROLL):
-        x = tl.load(body + c + offs, mask=(c + offs) // 4 < num_vectors, other=_NEG_INF)
-        m = tl.maximum(m, x.to(tl.float32))
+    size = (V - head) // 4 * 4  # whole vectors from body
+    num_main = size - size % 4096
+    m = tl.full([4096], _NEG_INF, x_row.dtype.element_ty)
+    for c in tl.range(0, num_main, 4096, loop_unroll_factor=UNROLL):
+        m = _chunk_max(m, body + c)
+    x = tl.load(body + num_main + offs, mask=num_main + offs < size, other=_NEG_INF)
     e = tl.arange(0, 8)
-    idx = tl.where(e < 4, e, head + 4 * num_vectors + e - 4)
-    edge = tl.load(
-        x_row + idx, mask=tl.where(e < 4, e < head, idx < V), other=_NEG_INF
-    )
-    return tl.maximum(tl.max(m, axis=0), tl.max(edge.to(tl.float32), axis=0))
+    idx = tl.where(e < 4, e, head + size + e - 4)
+    edge = tl.load(x_row + idx, mask=tl.where(e < 4, e < head, idx < V), other=_NEG_INF)
+    mx = tl.maximum(tl.max(m, axis=0).to(tl.float32), tl.max(x.to(tl.float32), axis=0))
+    mx = tl.maximum(mx, tl.max(edge.to(tl.float32), axis=0))
+    return tl.maximum(mx, _FP32_LOWEST)
+
+
+@triton.jit
+def _add_chunk(acc, p, mx):
+    """``acc`` after each lane t's 4-vector (elements 4 t .. 4 t + 3, in
+    order) of the 4096 elements at ``p``, their last read (evict_first).
+    bf16 logits load as int32 pairs: element 2 w is word w's low half,
+    2 w + 1 its high half, and a bf16's fp32 value is its bits shifted up 16
+    (one instruction per element)."""
+    if p.dtype.element_ty == tl.bfloat16:
+        w = tl.load(
+            p.to(tl.pointer_type(tl.int32)) + tl.arange(0, 2048),
+            eviction_policy="evict_first",
+        )
+        w0, w1 = tl.split(tl.reshape(w, [1024, 2]))
+        a0 = (w0 << 16).to(tl.float32, bitcast=True)
+        a1 = (w0 & -65536).to(tl.float32, bitcast=True)
+        a2 = (w1 << 16).to(tl.float32, bitcast=True)
+        a3 = (w1 & -65536).to(tl.float32, bitcast=True)
+        acc = acc + libdevice.exp(a0 - mx)
+        acc = acc + libdevice.exp(a1 - mx)
+        acc = acc + libdevice.exp(a2 - mx)
+        return acc + libdevice.exp(a3 - mx)
+    else:
+        x = tl.load(p + tl.arange(0, 4096), eviction_policy="evict_first")
+        return add_vectors(acc, libdevice.exp(x - mx), 1024)
 
 
 @triton.jit
@@ -96,14 +142,12 @@ def _row_sum_exp(
     """sum(exp(x - mx)) over a row in the 1024-lane order (32 warps). On a row
     that starts mid-vector, ``body`` points at the row's element ``start``
     (a 16-byte boundary), so the 4-vector loads stay vectorized."""
-    offs4 = tl.arange(0, 4096)
     offs1 = tl.arange(0, 1024)
     acc = tl.zeros([1024], tl.float32)
     if ALIGNED:  # every row starts 16-byte aligned: vectorized loads
         num_main = V - V % 4096
         for c in tl.range(0, num_main, 4096, loop_unroll_factor=UNROLL):
-            x = tl.load(x_row + c + offs4).to(tl.float32)
-            acc = add_vectors(acc, libdevice.exp(x - mx), 1024)
+            acc = _add_chunk(acc, x_row + c, mx)
         for c in range(num_main, V, 1024):
             x = tl.load(x_row + c + offs1, mask=c + offs1 < V, other=_NEG_INF)
             acc = acc + libdevice.exp(x.to(tl.float32) - mx)
@@ -118,8 +162,7 @@ def _row_sum_exp(
             size = V + shift - 1024
         num_main = size - size % 4096
         for c in tl.range(0, num_main, 4096, loop_unroll_factor=UNROLL):
-            x = tl.load(body + c + offs4).to(tl.float32)
-            acc = add_vectors(acc, libdevice.exp(x - mx), 1024)
+            acc = _add_chunk(acc, body + c, mx)
         for c in range(num_main, size, 1024):
             x = tl.load(
                 x_row + start + c + offs1, mask=c + offs1 < size, other=_NEG_INF
@@ -252,12 +295,7 @@ def forward(pred_TV, labels_T, *, ignore_index: int):
     )
     # Launch shape only (loop unrolling of the max and sum passes): tuned on
     # GB300.
-    if pred_TV.dtype == torch.float32:
-        unroll_max, unroll_sum = 4, 2
-    elif vocab_size >= 200000:
-        unroll_max, unroll_sum = 4, 4
-    else:
-        unroll_max, unroll_sum = 2, 1
+    unroll_max, unroll_sum = (4, 2) if pred_TV.dtype == torch.float32 else (4, 4)
     _forward_kernel[(num_tokens,)](
         pred_TV,
         aligned_base,
