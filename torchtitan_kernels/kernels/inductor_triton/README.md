@@ -38,8 +38,10 @@ specialization in the recipe it:
    hashes in `manifest.json`.
 
 The recipe sets the Inductor config and any extra decompositions. A
-specialization can declare more numerics than the backend
-(`SPECIALIZATION_NUMERICS`), and the tests check each kernel's own claims.
+specialization can replace some of those options for itself
+(`SPECIALIZATION_INDUCTOR_CONFIG`, e.g. no 2D tiling where its 1D kernels
+are faster), and can declare more numerics than the backend
+(`SPECIALIZATION_NUMERICS`); the tests check each kernel's own claims.
 `attn_output_gate` uses `strict_pointwise`, which makes Inductor round and
 compute as eager does. For every recipe, `generate` also:
 
