@@ -84,10 +84,12 @@ class TestLayerNorm(OpContract, unittest.TestCase):
         # ATen sums the weight and bias gradients with 1, 8, 16 or 32 threads
         # per column as the rows number fewer than 64, 128, 256 or more (the
         # cases cover 1, 16 and 32), and from 65537 rows (D < 2432) over its
-        # CTAs' partials.
-        site = _site(op.MODEL_DIMS["Kimi K2.7 vision"])
-        for rows in (100, 65537):
-            with self.subTest(rows=rows):
+        # CTAs' partials. The kernels add 32 threads' chains in a launch of
+        # their own for D 32 or 64 from 16385 rows.
+        big = _site(op.MODEL_DIMS["Kimi K2.7 vision"])
+        small = _site(op.MODEL_DIMS["Kimi K3.1 debug indexer key norm"])
+        for rows, site in ((100, big), (65537, big), (20000, small)):
+            with self.subTest(rows=rows, D=site[0]):
                 case = (rows, *site)
                 primals, tangents = self.make_inputs(case)
                 kw = self.scalars(case)
