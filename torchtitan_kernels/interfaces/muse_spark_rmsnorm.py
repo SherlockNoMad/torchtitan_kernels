@@ -17,6 +17,14 @@ dims of each use in each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - TRITON: hand-written Triton kernels (``kernels/triton/muse_spark_rmsnorm``)
+      that add in the order of native's RMSNorm, torch's fused CuTe-DSL kernel
+      (``torch._native``), weight gradient included. Bitwise with native on
+      GB300 (sm_103) with torch 2.17.0.dev20261215+cu132, nvidia-cutlass-dsl
+      4.8.1 and Triton 3.9.0; other builds or GPUs can change native's order.
+      Nothing checks the target at run time. Raises for inputs the kernels
+      don't take.
 """
 
 import enum
@@ -24,6 +32,11 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.muse_spark_rmsnorm import (
+    muse_spark_rmsnorm as _triton_muse_spark_rmsnorm,
+)
+
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
 
 # Fixed dims per model flavor and use, unsharded (TP 1). attention_norm and
 # ffn_norm read the fp32 residual stream; the others take bf16 inputs.
@@ -40,12 +53,17 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -90,7 +108,7 @@ def muse_spark_rmsnorm(
             norm without one.
         gain_center: Added to the weight; unused without a weight.
         eps: The RMSNorm epsilon.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         ``rms_norm(x_TD, (weight_D + gain_center).to(x_TD.dtype))``, ``[T, D]``
@@ -103,4 +121,9 @@ def muse_spark_rmsnorm(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_muse_spark_rmsnorm(x_TD, weight_D, gain_center=gain_center, eps=eps)
+    if backend == Backend.NATIVE.value:
+        return native_muse_spark_rmsnorm(
+            x_TD, weight_D, gain_center=gain_center, eps=eps
+        )
+    _NUMERICS[backend].check()
+    return _triton_muse_spark_rmsnorm(x_TD, weight_D, gain_center=gain_center, eps=eps)

@@ -58,16 +58,32 @@ def _case(
     )
 
 
-# Every dim is symbolic (Inductor compiles a symbolic size as >= 2), except
-# the 3 of multimodal [T, 3] positions, so one specialization per positions
-# kind covers every token count, head count, head dim, rotary width and cache
-# length, past 2^31 elements included (int64 indexing). Their sizes are the
-# hints Inductor picks launch configs for.
-SPECIALIZATIONS = {
-    f"bf16_{positions}": _case(4096, 16, 2, positions) for positions in POSITIONS
+# Text positions (the models' training data) get a specialization per
+# model's (N, K) with N, K, the head dim D and the cache's 2R constant:
+# with them symbolic, the kernels split each head with masks and offsets
+# they can't prove aligned, and the backward took up to 1.14x
+# torch.compile's time (4k tokens). bf16_text, compiled at head counts no
+# model runs, and bf16_multimodal keep every dim symbolic (except the 3 of
+# multimodal [T, 3] positions), so together they cover every token count,
+# head count, head dim, rotary width and cache length, past 2^31 elements
+# included (int64 indexing). Their sizes are the hints Inductor picks launch
+# configs for.
+_STATIC_TEXT = {
+    f"bf16_text_h{n}_kv{k}": _case(4096, n, k, "text", head_dim=w, rotary_dim=r)
+    for n, k, w, r in sorted(
+        {(d["N"], d["K"], d["D"], d["R"]) for d in MODEL_DIMS.values()}
+    )
 }
+SPECIALIZATIONS = {
+    **_STATIC_TEXT,
+    "bf16_text": _case(4096, 12, 3, "text"),
+    "bf16_multimodal": _case(4096, 16, 2, "multimodal"),
+}
+# query_TND's N and D, key_TKD's K and D, cache_PC's 2R; the 3 of multimodal
+# positions.
 SPECIALIZATION_STATIC_DIMS = {
-    name: [(2, 1)] for name in SPECIALIZATIONS if "multimodal" in name
+    **{name: [(0, 1), (0, 2), (1, 1), (1, 2), (3, 1)] for name in _STATIC_TEXT},
+    "bf16_multimodal": [(2, 1)],
 }
 
 # Every model's heads, with text positions (the models' training data), at

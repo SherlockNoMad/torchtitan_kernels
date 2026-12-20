@@ -17,19 +17,28 @@ rows of `grad * x_hat` for the weight. These kernels:
   order of ATen's row sum, keeps the row's rstd for the backward, then writes
   the output. At D = 128 and 256 the row stays in registers between the two
   (one read of `x`); wider rows are read again from cache.
-- Backward at D = 128 and 256, and at D = 1024 from 16384 rows: one pass in
-  the order of ATen's column sum. Each program is one of ATen's CTAs and owns
-  whole rows: per step it takes the rows of its four accumulators, adds each
-  row's `fl(dy * (1 + w)) * x` in the order of ATen's row sum, then writes
-  the input gradients and adds the weight's products. `x` and the output
-  gradient are read once from DRAM.
-- Backward at other D: a row pass adds `fl(dy * (1 + w)) * x` in the same
-  order and keeps each row's coefficient for the pow's gradient. A pass in
-  the order of ATen's column sum then writes the input gradient of the rows
-  it visits and sums the weight's products.
+- Backward at D = 128 and 256: one pass in the order of ATen's column sum.
+  Each program is one of ATen's CTAs and owns whole rows: per step it takes
+  the rows of its four accumulators, adds each row's `fl(dy * (1 + w)) * x`
+  in the order of ATen's row sum, then writes the input gradients and adds
+  the weight's products. `x` and the output gradient are read once from
+  DRAM.
+- Backward at D = 5120, and at D = 3072 below 16384 rows (faster there): a
+  row pass adds `fl(dy * (1 + w)) * x` in the same order and keeps each
+  row's coefficient for the pow's gradient. A pass in the order of ATen's
+  column sum then writes the input gradient of the rows it visits and sums
+  the weight's products.
+- Backward at other D: one pass, with one program per accumulator of
+  ATen's column sum (CTA, warp, accumulator). It visits that accumulator's
+  rows in order, with the next row's loads in flight, and keeps the row's
+  weight products in registers. The row is held in the layout of ATen's row
+  sum (each lane's columns of every chunk within one thread), so the row sum
+  is in-thread cumulative sums plus the lane trees, with no second read. A
+  small kernel then adds each CTA's four accumulators per warp and its warps
+  as ATen does.
 - Both backwards end with the column-sum module's last step (the same
   order), launched with its chains over the CTAs software-pipelined. The
-  products are never stored.
+  products are never stored (at wider D each accumulator's sum is).
 
 Every op rounds as native's does: no fma contraction, libdevice's `rsqrt` (as
 ATen's, compiled without flushing denormals: with `eps = 0` a row below about
@@ -91,19 +100,19 @@ per token count), microseconds at 16k tokens for one use of each dims:
 
 | Use | dims | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| Qwen3.5 0.8B attention_norm/ffn_norm/norm | D = 1024 | 153.9 / 346.5 | 16.9 / 37.0 | 17.3 / 43.0 |
-| Qwen3.5 2B attention_norm/ffn_norm/norm | D = 2048 | 312.4 / 652.9 | 26.6 / 53.9 | 27.6 / 72.5 |
-| Qwen3.5 4B attention_norm/ffn_norm/norm | D = 2560 | 383.5 / 802.7 | 35.3 / 79.4 | 36.8 / 88.1 |
-| Qwen3.5 122B-A10B attention_norm/ffn_norm/norm | D = 3072 | 454.3 / 949.2 | 39.1 / 82.2 | 37.0 / 101.3 |
-| Qwen3.5 397B-A17B attention_norm/ffn_norm/norm | D = 4096 | 592.4 / 1240.8 | 45.2 / 93.8 | 45.9 / 127.1 |
-| Qwen3.5 27B attention_norm/ffn_norm/norm | D = 5120 | 733.6 / 1532.5 | 55.2 / 138.1 | 59.5 / 153.8 |
-| Qwen3.8 2.4T-A95B attention_norm/ffn_norm/norm | D = 8192 | 1174.4 / 2620.8 | 84.3 / 170.1 | 83.9 / 230.7 |
-| Qwen3.6 27B (TP4) k_norm | H = 1, D = 256 | 49.3 / 114.2 | 15.1 / 21.7 | 9.9 / 17.9 |
-| Qwen3.5 27B k_norm | H = 4, D = 256 | 159.9 / 398.1 | 16.8 / 39.5 | 16.6 / 37.0 |
-| Qwen3.5 35B-A3B q_norm | H = 16, D = 256 | 717.3 / 1370.9 | 45.9 / 89.2 | 45.4 / 79.5 |
-| Qwen3.8 2.4T-A95B q_norm | H = 64, D = 256 | 2778.6 / 5366.9 | 157.9 / 273.7 | 157.5 / 250.3 |
-| Qwen3.8 Flash Next 125B-A6B indexer.k_layernorm | D = 128 | 37.0 / 86.2 | 15.2 / 18.7 | 8.8 / 15.2 |
-| Qwen3.8 Flash Next 125B-A6B indexer.q_layernorm | H = 4, D = 128 | 95.3 / 238.1 | 13.3 / 29.6 | 12.8 / 23.6 |
+| Qwen3.5 0.8B attention_norm/ffn_norm/norm | D = 1024 | 152.4 / 343.4 | 18.2 / 38.4 | 19.0 / 37.6 |
+| Qwen3.5 2B attention_norm/ffn_norm/norm | D = 2048 | 308.1 / 646.9 | 27.1 / 55.9 | 27.3 / 58.0 |
+| Qwen3.5 4B attention_norm/ffn_norm/norm | D = 2560 | 379.5 / 793.3 | 35.9 / 80.0 | 36.0 / 71.5 |
+| Qwen3.5 122B-A10B attention_norm/ffn_norm/norm | D = 3072 | 447.5 / 938.5 | 37.7 / 84.0 | 37.6 / 92.9 |
+| Qwen3.5 397B-A17B attention_norm/ffn_norm/norm | D = 4096 | 584.5 / 1226.6 | 45.8 / 94.3 | 46.5 / 99.0 |
+| Qwen3.5 27B attention_norm/ffn_norm/norm | D = 5120 | 722.6 / 1515.7 | 55.6 / 137.8 | 59.1 / 158.5 |
+| Qwen3.8 2.4T-A95B attention_norm/ffn_norm/norm | D = 8192 | 1155.7 / 2584.8 | 84.3 / 168.6 | 84.3 / 162.2 |
+| Qwen3.6 27B (TP4) k_norm | H = 1, D = 256 | 49.9 / 113.3 | 10.1 / 21.2 | 10.0 / 19.2 |
+| Qwen3.5 27B k_norm | H = 4, D = 256 | 158.4 / 394.6 | 17.2 / 39.6 | 17.1 / 37.6 |
+| Qwen3.5 35B-A3B q_norm | H = 16, D = 256 | 703.5 / 1349.5 | 45.8 / 91.7 | 46.2 / 80.6 |
+| Qwen3.8 2.4T-A95B q_norm | H = 64, D = 256 | 2720.3 / 5291.1 | 158.4 / 282.4 | 157.4 / 250.9 |
+| Qwen3.8 Flash Next 125B-A6B indexer.k_layernorm | D = 128 | 37.5 / 88.2 | 8.9 / 19.2 | 8.9 / 15.1 |
+| Qwen3.8 Flash Next 125B-A6B indexer.q_layernorm | H = 4, D = 128 | 94.9 / 238.1 | 13.0 / 32.9 | 13.0 / 23.3 |
 
 Speedup over native = native time / triton time; time relative to
 `torch.compile` = triton time / torch.compile time. Geomean over the 52 uses
@@ -111,15 +120,14 @@ Speedup over native = native time / triton time; time relative to
 
 | tokens | fwd vs native | bwd vs native | fwd vs compile | bwd vs compile |
 |---|---|---|---|---|
-| 4096 | 6.72x (3.01x to 15.64x) | 7.30x (4.12x to 17.14x) | 0.88x (up to 1.16x) | 0.88x (up to 1.30x) |
-| 16384 | 10.15x (4.19x to 17.64x) | 10.92x (5.66x to 21.44x) | 0.95x (up to 1.08x) | 0.91x (up to 1.36x) |
-| 65536 | 13.81x (6.32x to 18.29x) | 15.39x (9.86x to 22.38x) | 1.00x (up to 1.04x) | 0.99x (up to 1.51x) |
-| 262144 | 15.63x (from 12.13x) | 18.48x (from 12.08x) | 1.00x (up to 1.06x) | 0.78x (up to 1.46x) |
+| 4096 | 6.38x (3.10x to 15.36x) | 7.14x (3.60x to 16.87x) | 0.96x (up to 1.20x) | 0.88x (up to 1.23x) |
+| 16384 | 9.80x (4.21x to 17.28x) | 11.12x (5.62x to 21.09x) | 1.01x (up to 1.11x) | 0.87x (up to 1.16x) |
+| 65536 | 13.44x (6.28x to 17.91x) | 15.92x (9.36x to 21.91x) | 1.00x (up to 1.05x) | 0.93x (up to 1.15x) |
+| 262144 | 15.32x (11.67x to 18.20x) | 19.07x (12.26x to 22.05x) | 1.00x (up to 1.06x) | 0.74x (up to 1.10x) |
 
 `torch.compile` isn't bitwise with native. Its backward reads `x` and the
 output gradient once and fuses the input gradient with the weight's partial
-sums. These kernels do the same at D = 128 and 256 (and 1024 from 16384
-rows). At wider D they read both twice, once for the row sums and once in
-the column-sum order: holding ATen's 16 accumulators per column (4 per warp,
-4 warps) for a whole row doesn't fit in registers there. That costs up to
-1.5x of `torch.compile`'s backward time at D = 2048 to 4096.
+sums. These kernels do the same at every D but 5120 (and 3072 below 16384
+rows), where the two-pass backward is as fast. The rest of the gap is at
+few rows per accumulator of ATen's weight sum (D = 4096 at 4096 rows: 1024
+accumulators of 4 rows each), and at D = 3072 and 5120.

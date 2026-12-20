@@ -14,16 +14,21 @@ gradient: the positions are int64, and the cache is a buffer.
 
 ## Specializations
 
-Each is compiled with every dim symbolic and int64 indexing
-(`avoid_32bit_indexing_guards`), so it runs any token count, head count, head
-dim, rotary width R and cache length, past 2^31 elements included. The exception is the 3 of
-multimodal positions, which is a constant. Each is compiled for
-`mrope_section=(11, 11, 10)`, every flavor's value, passed as a tuple.
+Each is compiled with int64 indexing (`avoid_32bit_indexing_guards`), so it
+runs any token count, past 2^31 elements included, and for
+`mrope_section=(11, 11, 10)`, every flavor's value, passed as a tuple. Text
+positions get one per model's heads, with the head counts N and K, the head
+dim D and the cache's 2R constant: with them symbolic, the kernels split each
+head with masks and offsets they can't prove aligned. The other two keep
+every dim symbolic (except the 3 of multimodal positions), so they run any
+head count, head dim, rotary width R and cache length.
 
 | Name | Positions | Used by |
 |---|---|---|
-| `bf16_text` | `[T]` | Qwen3.8 Flash Next, Qwen4 |
-| `bf16_multimodal` | `[T, 3]` | the same models on image tokens |
+| `bf16_text_h16_kv2` | `[T]`, N = 16, K = 2, D = 256, R = 64 | Qwen4 35B-A3B |
+| `bf16_text_h24_kv2` | `[T]`, N = 24, K = 2, D = 256, R = 64 | Qwen3.8 Flash Next 125B-A6B |
+| `bf16_text` | `[T]` | other head counts and widths |
+| `bf16_multimodal` | `[T, 3]` | the models on image tokens |
 
 The query and key are contiguous `[T, N, D]` and `[T, K, D]`, the q and k
 norms' outputs. The positions are int64, and the cache is fp32 `[P, 2R]`.

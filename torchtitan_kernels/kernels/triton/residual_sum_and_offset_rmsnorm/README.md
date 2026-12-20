@@ -13,26 +13,31 @@ gradient) are ATen's row reductions. Its weight gradient sums the fp32
 product `grad * x_normed` over T with ATen's column reduction, then casts it
 to bf16. These kernels hold each row in registers:
 
-- Forward: one pass per row writes `h`, the output and each row's `rstd`,
-  which the custom op saves with the inputs. Each thread holds the columns
-  of its lane of ATen's row order and adds their squares chunk by chunk
-  with an in-thread `tl.cumsum`. A long row's chunks split over warps (at
-  most 24 each), each warp's sums continuing from the previous warp's.
+- Forward: one pass per row writes `h`, the output and each row's `rstd`.
+  The custom op saves `h`, `rstd` and the weight for the backward. Each
+  thread holds the columns of its lane of ATen's row order and adds their
+  squares chunk by chunk with an in-thread `tl.cumsum`. A long row's chunks
+  split over warps (at most 24 each), each warp's sums continuing from the
+  previous warp's.
 - Backward, one pass (many tokens: at least one accumulator of ATen's column
   reduction per SM, with 4 rows each or more): one program per accumulator
   (CTA, warp, accumulator) visits that accumulator's rows in its order,
   writes their input gradients, and keeps the running sum of the weight's
-  product over its rows. A small kernel reduces each CTA's accumulators, and
-  the shared column-sum module's final kernel adds the CTAs.
+  product over its rows. At D = 5120 and 8192 the program holds each row in
+  the forward's layout, so the rsqrt's gradient adds in-thread chains
+  instead of rereading the row, and loads its accumulator's next row before
+  this row's work. A small kernel reduces each CTA's accumulators, and the
+  shared column-sum module's final kernel adds the CTAs.
 - Backward, two passes (fewer tokens): one program per row writes the input
   gradients, then a kernel recomputes the products in the column reduction's
   order.
 
 The row reductions follow `kernels/triton/row_sum_order.py` (32 or 512
 lanes per row, 4 accumulators per lane, then the lane trees). The forward
-relies on Triton 3.9 running `tl.cumsum` sequentially within a thread,
-which the bitwise tests guard; the backward rereads each chunk of the row
-from cache in ATen's order. The column sum follows
+(and the backward at D = 5120 and 8192) relies on Triton 3.9 running
+`tl.cumsum` sequentially within a thread, which the bitwise tests guard; the
+backward at other D rereads each chunk of the row from cache in ATen's
+order. The column sum follows
 `kernels/triton/column_sum_order.py`. Every op rounds as native's does (no
 fma contraction, libdevice's `rsqrt` compiled without flushing denormals, the
 mean's factor and `1 / D` as ATen computes them): with `eps = 0` a row below

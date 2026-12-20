@@ -31,6 +31,7 @@ INDUCTOR_CONFIG = {
     "avoid_32bit_indexing_guards": True,
 }
 
+
 # torchtitan's cache length: the run's max context length.
 _CONTEXT_LENGTH = 4096
 
@@ -93,7 +94,10 @@ _MODEL_SHAPES = sorted(
 # count, head count, rotary width, row width and cache length, past 2^31
 # elements included (tests/test_complex_rope.py checks every model at 1M
 # tokens). Their sizes are the hints Inductor picks launch configs for. Calls without positions_T,
-# which no model's case makes, have none.
+# which no model's case makes, have none. DeepSeek-V4's compressor (one head)
+# has R compiled as a constant too: with R symbolic, its kernels index each
+# pair with divisions by R / 2, and its forward took 1.16x torch.compile's
+# time at 64k tokens.
 SPECIALIZATIONS = {
     # Whole heads: Llama 3, Muse Glimmer, Muse Spark.
     "bf16": _case(4096, 32, 8, 128, 128, 128, False),
@@ -106,9 +110,13 @@ SPECIALIZATIONS = {
     "bf16_query_rows": _case(4096, 64, None, 64, 128, None, False),
     # As bf16_query_rows, inverse: DeepSeek-V4 attention output.
     "bf16_query_rows_inverse": _case(4096, 128, None, 64, 512, None, True),
-    # As bf16_query_rows, one head: DeepSeek-V4 compressor.
-    "bf16_query_rows_one_head": _case(4096, 1, None, 64, 512, None, False),
+    # As bf16_query_rows, one head, R = 64 constant (query_TNR's R and
+    # cache_PF's R / 2): DeepSeek-V4 compressor.
+    "bf16_query_rows_one_head_r64": _case(4096, 1, None, 64, 512, None, False),
+    # As bf16_query_rows_one_head_r64 for rotary widths no model uses.
+    "bf16_query_rows_one_head": _case(4096, 1, None, 32, 512, None, False),
 }
+SPECIALIZATION_STATIC_DIMS = {"bf16_query_rows_one_head_r64": [(0, 2), (2, 1)]}
 
 # Shapes the launch configs are tuned at: every model's call site at 4k to
 # 256k tokens whose query rows span up to 2^31 elements, plus those whose

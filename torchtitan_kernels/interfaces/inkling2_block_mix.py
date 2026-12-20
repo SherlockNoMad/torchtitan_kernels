@@ -44,6 +44,8 @@ from torchtitan_kernels.kernels.triton.inkling2_block_mix import (
     inkling2_block_mix as _triton_inkling2_block_mix,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Inkling 2 2-small": {"D": 4608},

@@ -51,6 +51,7 @@ _OP = TritonOp(
     num_outputs=1,
     # The target takes no gradient.
     grads=(0, None),
+    saved_results=(),  # not the loss
 )
 
 

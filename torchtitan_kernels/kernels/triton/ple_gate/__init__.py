@@ -42,9 +42,9 @@ def _backward(
     eps: float,
 ) -> list[torch.Tensor]:
     """The gradients of key, x, value and the three weights."""
-    saved = dict(zip(kernels.SAVED, results[2:], strict=True))
+    gated_TC, *saved_tensors = results
+    saved = dict(zip(kernels.SAVED, saved_tensors, strict=True))
     grad_gated_TC, grad_out_TC = (t.contiguous() for t in tangents)
-    gated_TC = results[0]
     return list(kernels.backward(grad_gated_TC, grad_out_TC, *primals, gated_TC, saved))
 
 
@@ -65,6 +65,8 @@ _OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=2,
     grads=(0, 1, 2, 3, 4, 5),
+    # gated_TC and kernels.SAVED, not out_TC.
+    saved_results=(0, *range(2, 2 + len(kernels.SAVED))),
 )
 
 

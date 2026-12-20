@@ -19,7 +19,6 @@ of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
       frozen (``kernels/inductor_triton/mse_loss``). Its loss sums in
       Inductor's order, not eager's, so it isn't bitwise with native; its
@@ -29,7 +28,10 @@ Backends:
       with native on GB300 (sm_103) with torch 2.17.0.dev20261215+cu132 and
       Triton 3.9.0; other builds or GPUs can change native's order. Nothing
       checks the target at run time. Inputs the kernels don't take (fewer
-      than 2048 elements, other dtypes or layouts) run native.
+      than 2048 elements, other dtypes or layouts) run native. Default: as
+      fast as INDUCTOR_TRITON at every model case (within 2%), 1.27x faster
+      at 256k tokens (where INDUCTOR_TRITON's index arithmetic over a
+      symbolic image count is slower than ``torch.compile``'s), and bitwise.
 """
 
 import enum
@@ -45,6 +47,8 @@ from torchtitan_kernels.kernels.triton.mse_loss import (
     mse_loss as _triton_mse_loss,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Flux flux-dev": {"C": 64},
@@ -58,7 +62,7 @@ class Backend(enum.Enum):
     TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     # The loss sums over images and patches, so it is not batch invariant.
@@ -97,7 +101,7 @@ def mse_loss(
     Args:
         pred_BLC: The prediction, ``[B, L, C]`` bf16.
         labels_BLC: The target, ``[B, L, C]`` bf16; it takes no gradient.
-        backend: ``"native"``, ``"inductor_triton"`` or ``"triton"``.
+        backend: ``"triton"`` (default), ``"native"`` or ``"inductor_triton"``.
 
     Returns:
         The summed squared error, a fp32 scalar, forward and backward, with the

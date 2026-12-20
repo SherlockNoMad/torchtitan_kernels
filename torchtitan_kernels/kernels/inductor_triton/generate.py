@@ -52,7 +52,11 @@ compiles knowing those dims are at least this large, and runs only such
 inputs; default none), ``SPECIALIZATION_MULTIPLE_OF`` (the same, for dims
 that are multiples of a size, e.g. 16 so that Triton vectorizes the loads
 along a symbolic row; a key ``(input index, "stride", dim)`` makes it a
-stride, e.g. a view's row stride; default none) and
+stride, e.g. a view's row stride; default none),
+``SPECIALIZATION_INDUCTOR_CONFIG`` (specialization name -> Inductor options
+that replace ``INDUCTOR_CONFIG``'s for that specialization alone, e.g.
+``{"triton.prefer_nd_tiling": False}`` where 1D kernels are faster; default
+none) and
 ``DECOMPOSITIONS`` (aten op ->
 decomposition, on top of Inductor's and ``_SCALAR_DECOMPOSITIONS``, e.g. to
 round as an eager kernel does; default none). A case is ``make_primals``
@@ -74,6 +78,7 @@ op's batch-invariance test checks given a case above the boundary.
 import argparse
 import ast
 import builtins
+import functools
 import gc
 import hashlib
 import importlib
@@ -705,6 +710,37 @@ def _reinterpret_view(expr: str) -> tuple[str, tuple, tuple, int | str] | None:
     )
 
 
+def _tangent_slice(
+    expr: str, layout: tuple[list[str], list[str]] | None
+) -> tuple[int, int | str, int | str] | None:
+    """``(dim, start, length)`` if ``expr`` views a tangent compiled with
+    ``layout`` (its sizes and strides) as ``tangent.narrow(dim, start,
+    length)``: the same strides, one dim (or none) shorter, starting at a
+    multiple of that dim's stride."""
+    view = _reinterpret_view(expr)
+    if view is None or layout is None:
+        return None
+    _, sizes, strides, offset = view
+    sym = [[sympy.sympify(str(x)) for x in xs] for xs in (sizes, strides, *layout)]
+    sizes_e, strides_e, layout_sizes, layout_strides = sym
+    if len(sizes_e) != len(layout_sizes) or any(
+        sympy.expand(a - b) != 0 for a, b in zip(strides_e, layout_strides)
+    ):
+        return None
+    dims = [
+        d
+        for d, (a, b) in enumerate(zip(sizes_e, layout_sizes))
+        if sympy.expand(a - b) != 0
+    ]
+    if len(dims) > 1:
+        return None
+    dim = dims[0] if dims else 0
+    start = sympy.cancel(sympy.sympify(str(offset)) / layout_strides[dim])
+    if sympy.fraction(start)[1] != 1:
+        return None
+    return dim, _int_or_expr(str(start)), sizes[dim]
+
+
 # A use in Inductor's kernels of a helper from triton_helpers.
 _TRITON_HELPER = re.compile(r"\btriton_helpers\.(\w+)")
 
@@ -823,12 +859,24 @@ def _render(
     ]
     # A gradient that is a tangent itself (x's in x + f(y)) can't be a custom
     # op's output; the runtime passes the tangent on, as eager autograd does.
+    # Nor can one that is a slice of a tangent (cat's backward slices the
+    # output's gradient into each input's); the runtime narrows the tangent,
+    # which gives the slice whatever the tangent's layout.
     for i, e in enumerate(grad_entries):
         if e is not None and e[0] == "arg" and e[1] in tangent_names:
-            if e[2] != e[1]:
-                raise _Unsupported(f"a gradient that is a view of a tangent: {e[2]}")
-            grad_entries[i] = ("tangent", tangent_names.index(e[1]))
-    if any(e is not None and e[0] not in ("out", "tangent") for e in grad_entries):
+            tangent = tangent_names.index(e[1])
+            if e[2] == e[1]:
+                grad_entries[i] = ("tangent", tangent)
+                continue
+            narrow = _tangent_slice(e[2], backward.layouts.get(e[1]))
+            if narrow is None:
+                raise _Unsupported(
+                    f"a gradient that is a view of a tangent but not its slice: {e[2]}"
+                )
+            grad_entries[i] = ("slice", tangent, *narrow)
+    if any(
+        e is not None and e[0] not in ("out", "tangent", "slice") for e in grad_entries
+    ):
         raise _Unsupported("gradients that alias the backward's inputs")
     # Gradients that are views of one buffer (cat's backward writes one
     # gradient and slices it into each input's) can't each be a custom op's
@@ -865,7 +913,7 @@ def _render(
     )
     grads, k = [], 0
     for i, e in enumerate(grad_entries):
-        if e is None or e[0] == "tangent":
+        if e is None or e[0] in ("tangent", "slice"):
             grads.append(e)
             continue
         grads.append(
@@ -982,9 +1030,11 @@ def _render(
     for what, g in [("an output", o) for o in outputs] + [
         ("a gradient", g) for g in grads
     ]:
-        entries = (
-            (*g[2], *g[3], g[4]) if isinstance(g, tuple) and g[0] == "view" else ()
-        )
+        entries = ()
+        if isinstance(g, tuple) and g[0] == "view":
+            entries = (*g[2], *g[3], g[4])
+        elif isinstance(g, tuple) and g[0] == "slice":
+            entries = g[3:]
         names = {
             n.id
             for e in entries
@@ -1364,7 +1414,7 @@ def _generate_specialization(
             grad_outputs, "backward", [*primals, *forward_outputs, *tangents]
         )
     want = list(outputs) + grads
-    if not all(torch.equal(f, w) for f, w in zip(frozen, want, strict=True)):
+    if not all(_same_bits(f, w) for f, w in zip(frozen, want, strict=True)):
         raise SystemExit(
             f"{spec}: generated module differs from the compiled reference"
         )
@@ -1896,7 +1946,7 @@ def _verify(
         got = _forward_backward(kernel.REGION, args, kwargs)
         torch.manual_seed(1)
         want = _forward_backward(recipe.REFERENCE, args, kwargs)
-        bitwise = all(torch.equal(g, w) for g, w in zip(got, want, strict=True))
+        bitwise = all(_same_bits(g, w) for g, w in zip(got, want, strict=True))
         print(f"  {case} -> {spec}: {'bitwise' if bitwise else 'DIFFERS'} with native")
         if not bitwise and kernel.REGION.numerics(spec).is_bitwise:
             mismatches.append((case, spec))
@@ -2092,6 +2142,7 @@ def main() -> None:
         "SPECIALIZATION_STATIC_DIMS",
         "SPECIALIZATION_MIN_SIZES",
         "SPECIALIZATION_MULTIPLE_OF",
+        "SPECIALIZATION_INDUCTOR_CONFIG",
     ):
         unknown = set(getattr(recipe, field, {})) - set(recipe.SPECIALIZATIONS)
         if unknown:
@@ -2160,8 +2211,13 @@ def main() -> None:
         **recipe_decompositions,
     }
     shape_envs: list[ShapeEnv] = []
+    spec_inductor_configs = getattr(recipe, "SPECIALIZATION_INDUCTOR_CONFIG", {})
 
-    def backend(gm: torch.fx.GraphModule, example_inputs: list[Any]) -> Any:
+    def backend(
+        gm: torch.fx.GraphModule,
+        example_inputs: list[Any],
+        inductor_config: dict[str, Any],
+    ) -> Any:
         # The shape env collects the guards Dynamo and Inductor (forward and
         # backward) add; generated modules check them at run time.
         shape_envs.append(TracingContext.get().fake_mode.shape_env)
@@ -2169,7 +2225,7 @@ def main() -> None:
             gm,
             example_inputs,
             config_patches={
-                **recipe.INDUCTOR_CONFIG,
+                **inductor_config,
                 "joint_custom_pre_pass": _cancel_complex_views,
                 # One launch config per pointwise kernel: _tune times its own
                 # candidates, so Inductor's autotuning here only costs compile
@@ -2192,8 +2248,14 @@ def main() -> None:
     results = {}
     for spec, kwargs in recipe.SPECIALIZATIONS.items():
         print(f"generating {spec}")
+        inductor_config = {
+            **recipe.INDUCTOR_CONFIG,
+            **spec_inductor_configs.get(spec, {}),
+        }
         compiled = torch.compile(
-            _with_size_facts(recipe, spec), fullgraph=True, backend=backend
+            _with_size_facts(recipe, spec),
+            fullgraph=True,
+            backend=functools.partial(backend, inductor_config=inductor_config),
         )
         results[spec] = _generate_specialization(
             recipe, compiled, shape_envs, spec, kwargs, out_dir
@@ -2206,6 +2268,11 @@ def main() -> None:
         "target": target,
         "specializations": {
             spec: {"file": r["file"], "sha256": r["sha256"]}
+            | (
+                {"inductor_config": spec_inductor_configs[spec]}
+                if spec in spec_inductor_configs
+                else {}
+            )
             for spec, r in results.items()
         },
     }

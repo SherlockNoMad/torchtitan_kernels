@@ -18,6 +18,15 @@ each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+      Default.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/residual_sum_and_rmsnorm``): the sum and the norm in
+      one pass forward, and the input and weight gradients in one persistent
+      pass backward, in the order of torch's fused RMSNorm that native runs.
+      Bitwise with native on GB300 (sm_103) with torch
+      2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
+      change native's order. Nothing checks the target at run time. Inputs
+      the kernels don't take (other dtypes, layouts or D) raise.
 """
 
 import enum
@@ -25,6 +34,11 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.residual_sum_and_rmsnorm import (
+    residual_sum_and_rmsnorm as _triton_residual_sum_and_rmsnorm,
+)
+
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
 
 # Fixed dims per model flavor, unsharded (TP 1). DeepSeek-V3's MTP blocks, when
 # enabled, copy their flavor's ffn_norm.
@@ -55,12 +69,18 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Bitwise on the target above. Each row is computed alone; only the
+    # weight gradient sums over rows, as native's does.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -98,7 +118,7 @@ def residual_sum_and_rmsnorm(
         delta_TD: The block's output to add, ``[T, D]``.
         weight_D: The norm weight, ``[D]``, in the inputs' dtype.
         eps: The RMSNorm epsilon.
-        backend: ``"native"``.
+        backend: ``"native"`` or ``"triton"``.
 
     Returns:
         ``(h_TD, rms_norm(h_TD, weight_D))`` with ``h_TD = residual_TD +
@@ -111,4 +131,7 @@ def residual_sum_and_rmsnorm(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_residual_sum_and_rmsnorm(residual_TD, delta_TD, weight_D, eps=eps)
+    if backend == Backend.NATIVE.value:
+        return native_residual_sum_and_rmsnorm(residual_TD, delta_TD, weight_D, eps=eps)
+    _NUMERICS[backend].check()
+    return _triton_residual_sum_and_rmsnorm(residual_TD, delta_TD, weight_D, eps=eps)
