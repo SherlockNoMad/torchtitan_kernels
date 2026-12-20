@@ -705,6 +705,37 @@ def _reinterpret_view(expr: str) -> tuple[str, tuple, tuple, int | str] | None:
     )
 
 
+def _tangent_slice(
+    expr: str, layout: tuple[list[str], list[str]] | None
+) -> tuple[int, int | str, int | str] | None:
+    """``(dim, start, length)`` if ``expr`` views a tangent compiled with
+    ``layout`` (its sizes and strides) as ``tangent.narrow(dim, start,
+    length)``: the same strides, one dim (or none) shorter, starting at a
+    multiple of that dim's stride."""
+    view = _reinterpret_view(expr)
+    if view is None or layout is None:
+        return None
+    _, sizes, strides, offset = view
+    sym = [[sympy.sympify(str(x)) for x in xs] for xs in (sizes, strides, *layout)]
+    sizes_e, strides_e, layout_sizes, layout_strides = sym
+    if len(sizes_e) != len(layout_sizes) or any(
+        sympy.expand(a - b) != 0 for a, b in zip(strides_e, layout_strides)
+    ):
+        return None
+    dims = [
+        d
+        for d, (a, b) in enumerate(zip(sizes_e, layout_sizes))
+        if sympy.expand(a - b) != 0
+    ]
+    if len(dims) > 1:
+        return None
+    dim = dims[0] if dims else 0
+    start = sympy.cancel(sympy.sympify(str(offset)) / layout_strides[dim])
+    if sympy.fraction(start)[1] != 1:
+        return None
+    return dim, _int_or_expr(str(start)), sizes[dim]
+
+
 # A use in Inductor's kernels of a helper from triton_helpers.
 _TRITON_HELPER = re.compile(r"\btriton_helpers\.(\w+)")
 
@@ -823,12 +854,24 @@ def _render(
     ]
     # A gradient that is a tangent itself (x's in x + f(y)) can't be a custom
     # op's output; the runtime passes the tangent on, as eager autograd does.
+    # Nor can one that is a slice of a tangent (cat's backward slices the
+    # output's gradient into each input's); the runtime narrows the tangent,
+    # which gives the slice whatever the tangent's layout.
     for i, e in enumerate(grad_entries):
         if e is not None and e[0] == "arg" and e[1] in tangent_names:
-            if e[2] != e[1]:
-                raise _Unsupported(f"a gradient that is a view of a tangent: {e[2]}")
-            grad_entries[i] = ("tangent", tangent_names.index(e[1]))
-    if any(e is not None and e[0] not in ("out", "tangent") for e in grad_entries):
+            tangent = tangent_names.index(e[1])
+            if e[2] == e[1]:
+                grad_entries[i] = ("tangent", tangent)
+                continue
+            narrow = _tangent_slice(e[2], backward.layouts.get(e[1]))
+            if narrow is None:
+                raise _Unsupported(
+                    f"a gradient that is a view of a tangent but not its slice: {e[2]}"
+                )
+            grad_entries[i] = ("slice", tangent, *narrow)
+    if any(
+        e is not None and e[0] not in ("out", "tangent", "slice") for e in grad_entries
+    ):
         raise _Unsupported("gradients that alias the backward's inputs")
     # Gradients that are views of one buffer (cat's backward writes one
     # gradient and slices it into each input's) can't each be a custom op's
@@ -865,7 +908,7 @@ def _render(
     )
     grads, k = [], 0
     for i, e in enumerate(grad_entries):
-        if e is None or e[0] == "tangent":
+        if e is None or e[0] in ("tangent", "slice"):
             grads.append(e)
             continue
         grads.append(
@@ -982,9 +1025,11 @@ def _render(
     for what, g in [("an output", o) for o in outputs] + [
         ("a gradient", g) for g in grads
     ]:
-        entries = (
-            (*g[2], *g[3], g[4]) if isinstance(g, tuple) and g[0] == "view" else ()
-        )
+        entries = ()
+        if isinstance(g, tuple) and g[0] == "view":
+            entries = (*g[2], *g[3], g[4])
+        elif isinstance(g, tuple) and g[0] == "slice":
+            entries = g[3:]
         names = {
             n.id
             for e in entries
