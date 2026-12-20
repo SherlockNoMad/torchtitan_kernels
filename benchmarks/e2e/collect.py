@@ -103,7 +103,23 @@ def _bitwise(a: dict | None, b: dict | None) -> dict:
     return out
 
 
-def _verdict(det: dict, default: dict) -> dict:
+def _det_unreliable(native_det: dict | None, native: dict | None) -> str | None:
+    """Deterministic mode can switch native eager onto other kernels; when those
+    misbehave, deterministic native no longer tracks default-mode native and its
+    comparison says nothing about the overrides (e.g. a linear-attention backend
+    that returns NaN at long sequences)."""
+    if not native_det or not native or not native_det.get("steps") or not native.get("steps"):
+        return None
+    a, b = native_det["steps"][0].get("grad_norm"), native["steps"][0].get("grad_norm")
+    if a is None or b is None or b == 0:
+        return None
+    if not (0.5 < a / b < 2):
+        return (f"deterministic-mode native departs from default-mode native "
+                f"(step-1 grad norm {a:.4g} vs {b:.4g})")
+    return None
+
+
+def _verdict(det: dict, default: dict, unreliable: str | None = None) -> dict:
     """The deterministic-mode pair decides. When it can't (a run failed), the
     timed default-mode pair can still show identical bits at every step; a
     default-mode mismatch proves nothing, as native eager itself isn't
@@ -112,10 +128,12 @@ def _verdict(det: dict, default: dict) -> dict:
     out["mode"] = "deterministic"
     out["default_mode"] = default
     ok = lambda b: b.get("checked") and b.get("loss") is not False and b.get("grad_norm") is not False
-    if not det.get("checked") and ok(default):
+    if unreliable:
+        out["deterministic_unreliable"] = unreliable
+    if (not det.get("checked") or unreliable) and ok(default):
         out.update({k: default[k] for k in ("checked", "steps", "loss", "grad_norm", "loss_available", "grad_norm_available")})
         out["mode"] = "default"
-        out["deterministic_reason"] = det.get("reason")
+        out["deterministic_reason"] = unreliable or det.get("reason")
     return out
 
 
@@ -142,6 +160,7 @@ def summarize(case_dir: Path) -> dict:
         "bitwise": _verdict(
             _bitwise(_load(case_dir / "native-det"), _load(case_dir / "all-det")),
             _bitwise(native, kern),
+            _det_unreliable(_load(case_dir / "native-det"), native),
         ),
     }
     # With no override called, both runs execute the same code: their difference
