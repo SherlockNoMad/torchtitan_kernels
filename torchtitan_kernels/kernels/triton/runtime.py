@@ -73,6 +73,13 @@ class _TritonOpFunction(torch.autograd.Function):
             i: (results[i].shape, results[i].dtype, results[i].device)
             for i in op._unsaved_tangent_outputs
         }
+        # The length along ``dim`` of each primal whose gradient is a slice of
+        # a tangent (backward), so the primal needn't be saved for it.
+        ctx.slice_lengths = {
+            i: primals[i].shape[g[2]]
+            for i, g in enumerate(op.grads)
+            if isinstance(g, tuple) and len(g) == 4
+        }
         # Unused outputs' tangents arrive as None rather than as zeros autograd
         # fills (a memset per call); backward zero-fills only the tangents the
         # op's backward reads.
@@ -111,7 +118,7 @@ class _TritonOpFunction(torch.autograd.Function):
         )
         grads = backward(primals, results, tangents, **ctx.scalars)
 
-        def grad(primal: torch.Tensor, g: _Grad) -> torch.Tensor | None:
+        def grad(i: int, g: _Grad) -> torch.Tensor | None:
             if g is None:
                 return None
             if not isinstance(g, tuple):
@@ -123,9 +130,9 @@ class _TritonOpFunction(torch.autograd.Function):
             if len(g) == 2:
                 return tangent
             _, _, dim, start = g
-            return tangent.narrow(dim, start, primal.shape[dim])
+            return tangent.narrow(dim, start, ctx.slice_lengths[i])
 
-        return (None, None, *(grad(p, g) for p, g in zip(primals, op.grads)))
+        return (None, None, *(grad(i, g) for i, g in enumerate(op.grads)))
 
 
 class TritonOp:
