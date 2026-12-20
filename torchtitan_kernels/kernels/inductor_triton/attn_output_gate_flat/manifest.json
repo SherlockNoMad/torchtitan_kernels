@@ -16,14 +16,22 @@
     "torch": "2.17.0.dev20261215+cu132"
   },
   "specializations": {
+    "bf16_h96_v128": {
+      "file": "generated/bf16_h96_v128.py",
+      "sha256": "ac2280acaa86be6e82a5e39aa7c1d57b2584c5a3a30c65b71eeef90663de9c29"
+    },
+    "bf16_head_major_h96_v128": {
+      "file": "generated/bf16_head_major_h96_v128.py",
+      "sha256": "a2c28c87d308c587bcec5a54c507c47e1e63ae9efe21492738e87ca8cbac0b02"
+    },
     "bf16": {
       "file": "generated/bf16.py",
-      "sha256": "b75f5d16636298fd3179efb4c0d1780fd7c16daf06ed005c5017c453ee3f2552"
+      "sha256": "1654a104fa9600ab29da7c809e072374d603e7943a37ec2a79a6429834a94710"
     },
     "bf16_head_major": {
       "file": "generated/bf16_head_major.py",
-      "sha256": "247b96baf9e61d4b9a95cf7dcd2882d182a1729e7c854ec8e2b10b0ebc48f9d5"
+      "sha256": "18c904fefab50305ddb79c94d37af52ece4887fea98405688559cea1ba30e647"
     }
   },
-  "tune_cases_sha256": "d77815f4deb56abfdef1b6f3c0fc96dc2e17332ff5566a3ce2e99b1b62ec3431"
+  "tune_cases_sha256": "356349050203712446f69bd531e16ac05e02f0b5437467ca3569b3e79a11dcdc"
 }
