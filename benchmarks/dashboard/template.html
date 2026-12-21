@@ -154,6 +154,8 @@ tr.group > td { padding-top: 18px; font-weight: 600; color: var(--text-secondary
 .heat .v { font-weight: 600; font-size: 15px; display: block; }
 .heat .r { font-size: 11px; opacity: 0.85; display: block; white-space: nowrap; }
 .heat.empty { color: var(--text-secondary); background: transparent; border: 1px dashed var(--grid); text-align: center; }
+.heat.pill { display: inline-block; margin: 0; padding: 2px 8px; min-height: 0; font-weight: 600; }
+.memup { display: inline-block; color: var(--unmet); font-weight: 600; background: color-mix(in oklab, var(--div-slower) 14%, transparent); border-radius: 4px; padding: 1px 4px; }
 th.selcol { color: var(--text-primary); box-shadow: inset 0 -2px 0 var(--text-primary); }
 .opname { font-weight: 600; }
 .props { display: inline-flex; gap: 4px; margin-left: 8px; vertical-align: 1px; }
@@ -646,8 +648,8 @@ function inkOn(h) {
 // Where a speedup sits on the scale: log2, clamped at the cap (the scale's
 // end); the cap is wider against native, whose speedups run to 10-20x.
 function capFor(base) { return base === NATIVE ? 16 : 1.5; }
-function heatColor(speedup, base) {
-  const t = Math.max(-1, Math.min(1, Math.log2(speedup) / Math.log2(capFor(base))));
+function heatColor(speedup, cap) {
+  const t = Math.max(-1, Math.min(1, Math.log2(speedup) / Math.log2(cap)));
   const mid = css("--div-mid");
   return t >= 0 ? mix(mid, css("--div-faster"), t) : mix(mid, css("--div-slower"), -t);
 }
@@ -784,7 +786,7 @@ function heatCell(res, tokens, op, extraTip) {
     td.appendChild(el("span", { class: "heat empty" }, el("span", { class: "r" }, "no data")));
     return td;
   }
-  const bg = heatColor(res.geo, base), ink = inkOn(bg);
+  const bg = heatColor(res.geo, capFor(base)), ink = inkOn(bg);
   const sub = res.n > 1 ? `${fmtX(res.min)}–${fmtX(res.max)} · ${res.n}` : "1 case";
   const span = el("span", { class: "heat", style: `background:${bg};color:${ink}` },
     el("span", { class: "v" }, fmtX(res.geo)), el("span", { class: "r" }, sub));
@@ -804,10 +806,9 @@ function cellTip(op, tokens, res, extra) {
   out.push(el("div", { class: "muted" }, "Source: " + srcLabel(res.src)));
   return out;
 }
-function scaleLegend(base) {
-  const cap = capFor(base);
+function scaleLegend(cap) {
   const stops = [];
-  for (let i = 0; i <= 10; i++) { const t = -1 + i / 5; stops.push(heatColor(Math.pow(cap, t), base)); }
+  for (let i = 0; i <= 10; i++) { const t = -1 + i / 5; stops.push(heatColor(Math.pow(cap, t), cap)); }
   return el("div", { class: "scale" },
     el("span", {}, `≤${fmtX(1 / cap)} slower`),
     el("span", { class: "bar", style: `background:linear-gradient(90deg,${stops.join(",")})` }),
@@ -876,7 +877,7 @@ function kernelSection(kernel, used, qMatchOp) {
     el("section", { class: "card" },
       el("div", { class: "card-head" },
         el("h2", {}, `Speedup of ${kernel} over ${base}, by sequence length` + (who ? ` · ${who}` : "")),
-        el("span", { class: "spacer" }), scaleLegend(base)),
+        el("span", { class: "spacer" }), scaleLegend(capFor(base))),
       el("p", { class: "muted small", style: "margin:0 0 8px" },
         (who ? `Interfaces ${who} runs, and only the cases on its shapes. ` : "")
         + `Geomean over the model cases (each model's real dims, rank-local) the newest run measured at that token count; below it the slowest–fastest case and the case count. ${state.pass === "fwd+bwd" ? "fwd + bwd sums each case's two times. " : ""}Click a row for every shape, case and run.`),
@@ -1423,10 +1424,22 @@ function runErrors(c) {
   return runs.length ? el("div", { class: "small" }, ...joined(runs.map(([n, r]) => el("span", {
     class: r.error === "not run" ? "muted" : "bad", title: `${n}: ${r.error}` }, truncate(`${n}: ${r.error === "not run" ? "not run yet" : r.error}`, 120))), "; ")) : null;
 }
+// A memory increase (at the delta's 0.01 GiB precision) is highlighted.
 function memCell(a, b) {
   if (a == null && b == null) return "–";
-  return [`${a != null ? a.toFixed(1) : "–"} → ${b != null ? b.toFixed(1) : "–"}`,
-    a != null && b != null ? el("div", { class: "small muted" }, fmtDelta(b - a, 2) + " GiB") : null];
+  const text = `${a != null ? a.toFixed(1) : "–"} → ${b != null ? b.toFixed(1) : "–"}`;
+  if (a == null || b == null) return text;
+  const delta = fmtDelta(b - a, 2) + " GiB";
+  return b - a >= 0.005
+    ? el("span", { class: "memup", title: `The kernel overrides use ${delta} more than native` }, text, el("div", { class: "small" }, delta))
+    : [text, el("div", { class: "small muted" }, delta)];
+}
+// End-to-end speedups run to about 2x, so the torch.compile scale's 1.5x cap.
+const E2E_HEAT_CAP = 1.5;
+function speedupPill(v) {
+  if (v == null || !isFinite(v)) return "–";
+  const bg = heatColor(v, E2E_HEAT_CAP);
+  return el("span", { class: "heat pill", style: `background:${bg};color:${inkOn(bg)}` }, fmtX(v));
 }
 const tokensOf = c => c.kernels.tokens_per_step || c.native.tokens_per_step || null;
 const NO_OVERRIDE = "— (no override called)";
@@ -1520,10 +1533,10 @@ function e2eCasesCard(V) {
     el("div", { class: "card-head" }, el("h2", {}, "Cases"),
       el("span", { class: "muted small" }, `${plural(new Set(cases.map(c => c.model)).size, "model variant")}, ${plural(cases.length, "production config")}`
         + (cases.some(c => (c.tier || 1) > 1) ? ` (a reference config per variant, ${plural(cases.filter(c => (c.tier || 1) > 1).length, "other config")})` : "")
-        + " · grouped by model (click a column to sort instead) · click a case for its config, every step, the bitwise check and the attribution")));
+        + " · grouped by model (click a column to sort instead) · click a case for its config, every step, the bitwise check and the attribution"),
+      el("span", { class: "spacer" }), scaleLegend(E2E_HEAT_CAP)));
   if (!cases.length) { card.appendChild(el("div", { class: "empty-note" }, "No cases.")); return card; }
-  const maxGain = Math.max(0, ...cases.filter(c => !e2eNoOverride(c)).map(c => Math.abs(c.gain_pct || 0)));
-  const speedupOf = c => (e2eNoOverride(c) ? null : c.speedup), gainOf = c => (e2eNoOverride(c) ? null : c.gain_pct);
+  const speedupOf = c => (e2eNoOverride(c) ? null : c.speedup);
   const kindOrder = { identical: 0, differs: 1, diverged: 1, unchecked: 2 };
   const nOver = c => Object.keys(c.overrides_called || {}).length;
   // [header, sort key, cell, class, title]
@@ -1539,9 +1552,7 @@ function e2eCasesCard(V) {
       "CUDA graphs (torchtitan's accelerator graphs); \"retried\": on after failing without a documents bound, \"fell back\": off after failing with them"],
     ["Native ms", c => c.native.step_ms, c => [fmtMs(c.native.step_ms), sharedTag(c.native)], "num", "Median step time, native eager"],
     ["Overrides ms", c => c.kernels.step_ms, c => [fmtMs(c.kernels.step_ms), sharedTag(c.kernels)], "num", "Median step time, every kernel override"],
-    ["Speedup", speedupOf, c => fmtX(c.speedup), "num", "Native step time over the kernel overrides'"],
-    ["Gain", gainOf, c => [gainText(fmtGain(c.gain_pct), c.gain_pct), " ", c.gain_pct != null ? gainBar(c.gain_pct, maxGain) : null],
-      "num", "Share of the native step the kernel overrides save"],
+    ["Speedup", speedupOf, c => speedupPill(c.speedup), "num", "Native step time over the kernel overrides'"],
     ["Peak allocated GiB", c => c.native.max_allocated_gib, c => memCell(c.native.max_allocated_gib, c.kernels.max_allocated_gib), "num", "Native → kernel overrides"],
     ["Peak reserved GiB", c => c.native.max_reserved_gib, c => memCell(c.native.max_reserved_gib, c.kernels.max_reserved_gib), "num", "Native → kernel overrides"],
     ["Bitwise", c => kindOrder[e2eBitwise(c.bitwise).kind], c => bitwiseTag(c.bitwise), "", "Loss and grad norm bitwise identical to native eager, every step"],
@@ -1579,9 +1590,8 @@ function e2eCasesCard(V) {
       grouped() && (i === 0 || rows[i - 1].model !== c.model) ? modelRow(c.model) : null,
       el("tr", { class: "clickable", onclick: () => { go(caseRoute(c)); window.scrollTo(0, 0); } },
       cols.flatMap(([h, , cell, cls]) => {
-        // No override called: the step times differ by noise; no speedup or gain.
-        if (e2eNoOverride(c) && h === "Gain") return [];
-        if (e2eNoOverride(c) && h === "Speedup") return [el("td", { class: "muted", colspan: 2, title: NO_OVERRIDE_WHY }, NO_OVERRIDE)];
+        // No override called: the step times differ by noise; no speedup.
+        if (e2eNoOverride(c) && h === "Speedup") return [el("td", { class: "num muted small", style: "white-space:nowrap", title: NO_OVERRIDE_WHY }, "no override called")];
         return [el("td", { class: cls || null }, cell(c))];
       }))]).filter(Boolean));
   };
