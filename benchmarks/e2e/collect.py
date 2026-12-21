@@ -12,9 +12,10 @@ Step time: the median over the timed steps after the first three (warm-up and
 accelerator-graph capture), leaving out steps that shared the GPU with another
 job; with several OUT dirs holding the same run (repeat passes), the fastest
 repeat. Memory: the peak over all steps. Bitwise: the
-deterministic native and all-kernels runs give the same loss and grad norm,
-bit for bit, at every step. Attribution: native step time minus the step time
-with that one override, over native.
+deterministic native and all-kernels runs give the same loss, grad norm and
+parameter gradients (each one's hash), bit for bit, at every step.
+Attribution: native step time minus the step time with that one override,
+over native.
 """
 
 import json
@@ -92,10 +93,31 @@ def _error(run: dict) -> str:
 _NONFINITE = re.compile(r"not finite|non-finite|\bnan\b|\binf\b", re.IGNORECASE)
 
 
+def _grads_compare(sa: list[dict], sb: list[dict], n: int) -> dict:
+    """Compare the per-parameter gradient hashes of the first n steps: "grads"
+    True or False, or None when a run has none (default mode, older runs)."""
+    if not all(s.get("grad_hashes") is not None for s in sa[:n] + sb[:n]):
+        return {"grads": None, "grads_available": False}
+    out: dict = {"grads": True, "grads_available": True}
+    for i in range(n):
+        ha, hb = sa[i]["grad_hashes"], sb[i]["grad_hashes"]
+        bad = [k for k in sorted(set(ha) | set(hb)) if ha.get(k) != hb.get(k)]
+        if bad:
+            out["grads"] = False
+            out["grads_first_mismatch"] = {
+                "step": sa[i]["step"],
+                "count": len(bad),
+                "of": len(set(ha) | set(hb)),
+                "params": bad[:8],
+            }
+            break
+    return out
+
+
 def _bitwise(a: dict | None, b: dict | None, loss_recorded: bool = True) -> dict:
-    """Compare two runs' loss and grad norm bits step by step. A pipeline stage
-    other than the last records a sentinel loss (-1), not a loss: loss_recorded
-    False leaves the loss out."""
+    """Compare two runs' loss, grad norm and parameter-gradient bits step by
+    step. A pipeline stage other than the last records a sentinel loss (-1),
+    not a loss: loss_recorded False leaves the loss out."""
     if a is None or b is None:
         return {"checked": False, "reason": "not run"}
     sa, sb = a["steps"], b["steps"]
@@ -165,6 +187,7 @@ def _bitwise(a: dict | None, b: dict | None, loss_recorded: bool = True) -> dict
     for k in ("loss", "grad_norm"):
         if not out[f"{k}_available"]:
             out[k] = None  # not comparable
+    out.update(_grads_compare(sa, sb, n))
     return out
 
 
@@ -203,6 +226,7 @@ def _verdict(det: dict, default: dict, unreliable: str | None = None) -> dict:
         lambda b: b.get("checked")
         and b.get("loss") is not False
         and b.get("grad_norm") is not False
+        and b.get("grads") is not False
     )
     if unreliable:
         out["deterministic_unreliable"] = unreliable
@@ -215,6 +239,7 @@ def _verdict(det: dict, default: dict, unreliable: str | None = None) -> dict:
             "reason",
             "loss_first_mismatch",
             "grad_norm_first_mismatch",
+            "grads_first_mismatch",
         ):
             out.pop(k, None)
         if default.get("stopped"):
@@ -230,6 +255,12 @@ def _verdict(det: dict, default: dict, unreliable: str | None = None) -> dict:
                     "loss_available",
                     "grad_norm_available",
                 )
+            }
+        )
+        out.update(
+            {
+                "grads": default.get("grads"),
+                "grads_available": default.get("grads_available", False),
             }
         )
         out["mode"] = "default"

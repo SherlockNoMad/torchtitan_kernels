@@ -11,10 +11,15 @@ trainer class (``Trainer``, ``FluxTrainer``, ...) that writes ``e2e.json`` to
 the run's folder: per step the wall time (device synchronized before and
 after), the peak allocated and reserved device memory, the loss and the grad
 norm (exact, as float hex), and how often each ``@kernel_override`` point ran.
+Deterministic runs also record a hash of each parameter's gradient (this
+rank's shard) as the optimizer receives it: loss and grad norm can match while
+small gradients differ (a few last bits in a [heads, width] scale barely move
+the norm, and Adam's normalized update can hide them from the next losses).
 """
 
 import collections
 import dataclasses
+import hashlib
 import json
 import os
 import subprocess
@@ -95,6 +100,29 @@ def _exact(x: Any) -> tuple[float | None, str | None]:
     return v, v.hex()
 
 
+def _grad_hashes(model_parts: list[torch.nn.Module]) -> dict[str, str | None]:
+    """Each parameter's gradient (this rank's local shard), hashed bit for bit;
+    None for a parameter without one. Keys are parameter names, prefixed by
+    the model part's index when this rank holds several."""
+    out: dict[str, str | None] = {}
+    for i, part in enumerate(model_parts):
+        prefix = f"{i}." if len(model_parts) > 1 else ""
+        for name, p in part.named_parameters():
+            g = p.grad
+            if g is None:
+                out[prefix + name] = None
+                continue
+            if hasattr(g, "to_local"):
+                g = g.to_local()
+            g = g.detach().contiguous().cpu()
+            h = hashlib.blake2b(digest_size=8)
+            h.update(f"{g.dtype}{tuple(g.shape)}".encode())
+            if g.numel():
+                h.update(g.reshape(-1).view(torch.uint8).numpy().tobytes())
+            out[prefix + name] = h.hexdigest()
+    return out
+
+
 def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
     @dataclasses.dataclass(kw_only=True, slots=True)
     class Config(owner.Config):  # pyrefly: ignore [invalid-inheritance]
@@ -120,7 +148,11 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
             last["loss"] = getattr(result, "loss", None)
             return result
 
+        hash_grads = bool(config.debug.deterministic)
+
         def recording_optim_step(*args: Any, **kwargs: Any) -> Any:
+            if hash_grads:  # before the step clips and consumes them
+                last["grad_hashes"] = _grad_hashes(engine.model_parts)
             grad_norm = optim_step(*args, **kwargs)
             last["grad_norm"] = grad_norm
             return grad_norm
@@ -159,6 +191,7 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
                 "loss_hex": loss_hex,
                 "grad_norm": grad_norm,
                 "grad_norm_hex": grad_norm_hex,
+                "grad_hashes": self._e2e_last.pop("grad_hashes", None),
                 "max_allocated_gib": torch.cuda.max_memory_allocated() / _GIB,
                 "max_reserved_gib": torch.cuda.max_memory_reserved() / _GIB,
                 "calls": dict(sorted(calls.items())),

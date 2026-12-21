@@ -17,7 +17,9 @@ process group, and compares:
 It records per step the wall time (device synchronized), peak allocated and
 reserved memory, and the loss and grad norm as exact floats. A deterministic
 run of native and of all (4 steps each) checks that loss and grad norm are
-bitwise identical. Accelerator (CUDA) graphs are on wherever the recipe allows
+bitwise identical, and so is each parameter's gradient (this rank's shard,
+hashed as the optimizer receives it): loss and grad norm alone can miss a
+difference in small gradients. Accelerator (CUDA) graphs are on wherever the recipe allows
 them; a case whose run fails with graphs reruns without and says so.
 
 Under the fake process group collectives do nothing, so a step is the rank's

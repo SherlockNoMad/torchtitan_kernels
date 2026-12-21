@@ -430,6 +430,10 @@ function fmtInt(v) { return v == null ? "" : Number(v).toLocaleString("en-US"); 
 // (reason). A property the rank doesn't record (collect.py: null, or
 // "<prop>_available" false) isn't compared: "missing".
 const E2E_PROPS = ["loss", "grad_norm"];
+// Compared when both runs record it (deterministic runs hash each parameter's
+// gradient); a mismatch makes the pair differ, its absence doesn't make the
+// pair unchecked (default mode, older runs).
+const E2E_OPTIONAL_PROPS = ["grads"];
 // "diverged": one run stopped at a step (e.g. a non-finite loss) where the
 // other went on, after identical steps.
 function e2eBitwisePair(b) {
@@ -438,8 +442,11 @@ function e2eBitwisePair(b) {
   // A bitwise claim covers both the loss and the grad norm: missing either, the pair is unchecked.
   const missing = E2E_PROPS.filter(k => b[k] == null || b[k + "_available"] === false);
   if (missing.length) return { kind: "unchecked", reason: `this rank records no ${missing.map(k => k.replace("_", " ")).join(" or ")}; a bitwise check needs both` };
-  const bad = E2E_PROPS.filter(k => b[k] === false && !missing.includes(k));
-  return { kind: bad.length ? "differs" : "identical", bad, missing, steps: b.steps };
+  const bad = [...E2E_PROPS, ...E2E_OPTIONAL_PROPS].filter(k => b[k] === false && !missing.includes(k));
+  const extra = E2E_OPTIONAL_PROPS.filter(k => b[k] != null && b[k + "_available"] !== false);
+  const pair = { kind: bad.length ? "differs" : "identical", bad, missing, steps: b.steps };
+  if (extra.length) pair.extra = extra;
+  return pair;
 }
 // The verdict: the deterministic pair's, or (mode "default") the timed
 // default-mode pair's when the deterministic pair couldn't decide (why:
@@ -1337,7 +1344,7 @@ function pivot(items, colOf, valOf) {
 // norm, and each override's gain alone.
 const E2E_TITLE = "End-to-end: native eager vs kernel overrides";
 const TORCHTITAN_GH = "https://github.com/SherlockNoMad/torchtitan";
-const PROP_NAME = { loss: "loss", grad_norm: "grad norm" };
+const PROP_NAME = { loss: "loss", grad_norm: "grad norm", grads: "parameter gradients" };
 const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
 function routeLink(r, text, cls) {
   return el("a", { class: cls, href: hashFor(r),
@@ -1375,7 +1382,7 @@ function bitwiseTag(b) {
   let tag;
   if (s.kind === "identical") {
     tag = el("span", { class: "prop met",
-      title: `Loss and grad norm bitwise identical to native eager at each of ${s.steps} ${byDefault ? "default-mode" : "deterministic"} steps`
+      title: `Loss${(s.extra || []).includes("grads") ? ", grad norm and every parameter gradient" : " and grad norm"} bitwise identical to native eager at each of ${s.steps} ${byDefault ? "default-mode" : "deterministic"} steps`
         + (byDefault ? `; the deterministic runs couldn't decide${s.detReason ? " (" + truncate(s.detReason, 160) + ")" : ""}` : "") },
       "\u2713 bitwise" + (byDefault ? " (default mode)" : ""));
   } else if (s.kind === "diverged") {
@@ -1383,7 +1390,7 @@ function bitwiseTag(b) {
   } else if (s.kind === "differs") {
     const what = s.bad.map(k => PROP_NAME[k]).join(" and ");
     tag = el("span", { class: "prop no", title: `${cap(what)} not bitwise identical to native eager` },
-      `\u2717 ${what} differ${s.bad.length > 1 ? "" : "s"}`);
+      `\u2717 ${what} differ${s.bad.length > 1 || s.bad.includes("grads") ? "" : "s"}`);
   } else {
     tag = el("span", { class: "prop pending", title: "Not checked: " + s.reason }, "not checked");
   }
@@ -1749,10 +1756,11 @@ function e2eBitwiseCard(c) {
   const pairLines = (r, raw) => {
     if (r.kind === "unchecked") return [gray("Not checked."), detail(r.reason)];
     if (r.kind === "diverged") return diverged(r.diverged, "");
-    return E2E_PROPS.map(key => {
+    return [...E2E_PROPS, ...(r.extra || [])].map(key => {
       if (r.missing.includes(key)) return gray(`– ${cap(PROP_NAME[key])}: this rank records none, so it isn't compared.`);
       if (raw[key] !== false) return line(true, `${cap(PROP_NAME[key])} bitwise identical to native eager at each of ${r.steps} steps`);
       const m = raw[key + "_first_mismatch"];
+      if (key === "grads") return line(false, `${cap(PROP_NAME[key])} not bitwise identical` + (m ? `: first at step ${m.step}, ${m.count} of ${m.of} differ (${m.params.join(", ")}${m.count > m.params.length ? ", ..." : ""})` : ""));
       return line(false, `${cap(PROP_NAME[key])} not bitwise identical` + (m ? `: first at step ${m.step}, native ${m.native} vs kernel overrides ${m.kernels}` : ""));
     });
   };
@@ -1765,14 +1773,14 @@ function e2eBitwiseCard(c) {
     if (r.kind === "diverged") return diverged(r.diverged, "Default mode: ");
     if (r.kind === "differs") {
       const first = Math.min(...r.bad.map(k => (raw[k + "_first_mismatch"] || {}).step).filter(x => x != null));
-      return [gray(`Default mode: ${r.bad.map(k => PROP_NAME[k]).join(" and ")} differ${r.bad.length > 1 ? "" : "s"}`
+      return [gray(`Default mode: ${r.bad.map(k => PROP_NAME[k]).join(" and ")} differ${r.bad.length > 1 || r.bad.includes("grads") ? "" : "s"}`
         + (isFinite(first) ? ` from step ${first}` : "") + " (not meaningful: native eager isn't reproducible in default mode)")];
     }
     return [gray("Default mode: not checked."), detail(r.reason)];
   };
   return el("section", { class: "card" },
     el("div", { class: "card-head" }, el("h2", {}, "Bitwise with eager"),
-      el("span", { class: "muted small" }, "native vs every kernel override: loss and grad norm compared as exact floats at every step")),
+      el("span", { class: "muted small" }, "native vs every kernel override: loss and grad norm compared as exact floats, and each parameter's gradient by hash, at every step")),
     el("h3", { style: "margin-top:4px" }, "Deterministic mode", el("span", { class: "muted small", style: "font-weight:400" },
       byDefault ? " · couldn't decide" : " · decides")),
     byDefault ? [gray("The deterministic runs couldn't decide."), s.detReason ? detail(s.detReason) : null] : pairLines(s, b),
