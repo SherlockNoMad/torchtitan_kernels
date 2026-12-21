@@ -227,10 +227,7 @@ def declare_all() -> list[str]:
 #: issue is fixed.
 KNOWN_FAILURES: dict[str, dict[str, str]] = {
     **{
-        case: {
-            "gated_residual_mix_activation": "torchtitan_kernels#363",
-            "gated_residual_write_gates": "torchtitan_kernels#363",
-        }
+        case: {"gated_residual_write_gates": "torchtitan_kernels#363"}
         for case in (
             "qwen3_8_flash_next_125b_a6b_text",
             "qwen3_8_flash_next_125b_a6b_mm_dist_moe",
