@@ -44,10 +44,20 @@ rank-local (the q and k projections are colwise TP-sharded), D head dim.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
+    - TRITON: a hand-written Triton kernel
+      (``kernels/triton/cos_sin_vision_rope``) with eager's fp32 products and
+      adds, one launch forward and one backward for the query and the key,
+      reading each patch's ``rope_cache`` row once for both. Bitwise with
+      native. Default: a kernel override calls the op without ``backend=``.
+      Takes what every caller passes: a bf16 query and key of one shape
+      ``[T, H, D]``, ``inverse=False`` and a contiguous fp32 ``rope_cache``
+      that takes no gradient, for any T, H and even D; other inputs raise
+      ``ValueError`` (``inverse=True``: ``NotImplementedError``, as native).
 
 Example:
     >>> q_out, k_out = cos_sin_vision_rope(query, key, rope_cache)
+    >>> ref_q, ref_k = cos_sin_vision_rope(query, key, rope_cache, backend="native")
+    >>> assert torch.equal(q_out, ref_q)  # TRITON declares is_bitwise
 """
 
 import enum
@@ -55,6 +65,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.cos_sin_vision_rope import (
+    cos_sin_vision_rope as _triton_cos_sin_vision_rope,
+)
 
 # Its @kernel_override point is declared by SherlockNoMad/torchtitan#21,
 # not yet in upstream torchtitan (see README.md).
@@ -96,12 +109,16 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -159,7 +176,7 @@ def cos_sin_vision_rope(
             (``CosSinVisionRoPE._reshape_cache``); no gradient.
         inverse: Must be False: like torchtitan's ``CosSinRoPE``, the op has
             no inverse rotation.
-        backend: ``"native"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         The rotated query ``[T, H, D]`` if ``key`` is ``None``, else the
@@ -167,9 +184,15 @@ def cos_sin_vision_rope(
         with the numerics ``get_numerics(backend)`` declares.
 
     Raises:
-        ValueError: An unknown backend.
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
         NotImplementedError: ``inverse``, as torchtitan raises.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_cos_sin_vision_rope(query, key, rope_cache, inverse=inverse)
+    if backend == Backend.NATIVE.value:
+        return native_cos_sin_vision_rope(query, key, rope_cache, inverse=inverse)
+    _NUMERICS[backend].check()
+    if inverse:
+        raise NotImplementedError("CosSinRoPE does not support inverse rotation.")
+    return _triton_cos_sin_vision_rope(query, key, rope_cache)

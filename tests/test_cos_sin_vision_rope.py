@@ -8,11 +8,15 @@
 
 import inspect
 import unittest
+from unittest import mock
 
 import torch
 
 from contract import forward_backward, HAS_TORCHTITAN, OpContract
 from torchtitan_kernels.interfaces import cos_sin_vision_rope as op
+from torchtitan_kernels.kernels.triton.cos_sin_vision_rope import kernels
+
+KERNEL = "torchtitan_kernels.interfaces.cos_sin_vision_rope.cos_sin_vision_rope"
 
 # (num_tokens, num_heads, head_dim): every model's dims at a few patch
 # counts, then dims no model uses.
@@ -98,6 +102,106 @@ class TestCosSinVisionRoPE(OpContract, unittest.TestCase):
         except ImportError:
             return None
         return inspect.unwrap(CosSinVisionRoPE.apply_rotary_emb)
+
+    def unsupported_inputs(self, backend):
+        (query, key, rope_cache), _ = self.make_inputs(CASES[0])
+        return [
+            [query, None, rope_cache],  # no key
+            [query, key[:, 1:], rope_cache],  # query and key differ
+            [query.half(), key.half(), rope_cache],
+            [query.float(), key.float(), rope_cache],
+            [query, key, rope_cache.double()],
+            [query, key, rope_cache[..., : query.shape[-1]]],  # a cos-only cache
+            [query, key, rope_cache.expand(-1, 2, -1)],  # [T, 2, 2D]
+            # A non-contiguous cache.
+            [query, key, rope_cache.transpose(0, 2).contiguous().transpose(0, 2)],
+            [query[..., :-1], key[..., :-1], rope_cache[..., :-2]],  # odd D
+            # A gradient the kernel would drop.
+            [query, key, rope_cache.detach().requires_grad_(True)],
+        ]
+
+    def test_inverse_unsupported(self):
+        # Like native and torchtitan, the kernel has no inverse rotation.
+        (query, key, rope_cache), _ = self.make_inputs(CASES[0])
+        with self.assertRaises(NotImplementedError):
+            op.cos_sin_vision_rope(
+                query, key, rope_cache, inverse=True, backend="triton"
+            )
+
+    def test_triton_strided_layouts(self):
+        # The kernel reads a query, key or output gradient whose heads are
+        # contiguous rows at any patch stride (q, k, v split from one packed
+        # projection; dq, dk from a packed gradient) in place, and copies
+        # other layouts (head-major storage) first.
+        num_tokens, num_heads, head_dim = 129, 16, 72
+        (query, key, rope_cache), (tangent_q, tangent_k) = self.make_inputs(
+            (num_tokens, num_heads, head_dim)
+        )
+
+        def packed(t):
+            out = torch.empty(
+                num_tokens, 3, num_heads, head_dim, dtype=t.dtype, device=t.device
+            )
+            return out[:, 1].copy_(t)
+
+        def head_major(t):
+            return t.transpose(0, 1).contiguous().transpose(0, 1)
+
+        for layout in (packed, head_major):
+            with self.subTest(layout=layout.__name__):
+                primals = [
+                    layout(query.detach()).requires_grad_(True),
+                    layout(key.detach()).requires_grad_(True),
+                    rope_cache,
+                ]
+                tangents = [layout(tangent_q), layout(tangent_k)]
+                self.assert_bitwise(
+                    forward_backward(self._op, primals, tangents, backend="triton"),
+                    forward_backward(self.NATIVE, primals, tangents),
+                )
+
+    def test_triton_saves_only_rope_cache(self):
+        # The backward reads only rope_cache, as native's does: the inputs
+        # and outputs must not stay alive for it.
+        (query, key, rope_cache), _ = self.make_inputs(CASES[0])
+        query_out, _ = op.cos_sin_vision_rope(query, key, rope_cache, backend="triton")
+        saved = query_out.grad_fn.saved_tensors
+        self.assertEqual([t.data_ptr() for t in saved], [rope_cache.data_ptr()])
+
+    @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's CosSinVisionRoPE, called as VisionAttention calls it,
+        # runs the default backend (triton) inside override_kernels, with the
+        # arguments RoPE.forward passes, and its own body outside it.
+        from torchtitan.distributed import kernel_override
+        from torchtitan.models.common.rope import CosSinVisionRoPE
+
+        if "cos_sin_vision_rope" not in kernel_override._DECLARED:
+            self.skipTest("torchtitan without SherlockNoMad/torchtitan#21")
+        for num_heads, head_dim in [(16, 72), (4, 72), (12, 64)]:
+            with self.subTest(num_heads=num_heads, head_dim=head_dim):
+                rope = CosSinVisionRoPE.Config(
+                    dim=head_dim, max_context_length=64
+                ).build()
+                rope.cache = rope._precompute_cache().cuda()
+                (query, key, _), tangents = self.make_inputs((300, num_heads, head_dim))
+                patch_T = torch.arange(300, device="cuda")
+                positions_T2 = torch.stack([patch_T // 20, patch_T % 20], dim=-1)
+
+                def rotate(query, key):
+                    return rope(query, key, positions=positions_T2)
+
+                with mock.patch.object(
+                    kernels, "rotate", wraps=kernels.rotate
+                ) as kernel_rotate:
+                    with kernel_override.override_kernels(
+                        {"cos_sin_vision_rope": KERNEL}
+                    ):
+                        got = forward_backward(rotate, [query, key], tangents)
+                    want = forward_backward(rotate, [query, key], tangents)
+                # The forward and the backward.
+                self.assertEqual(kernel_rotate.call_count, 2)
+                self.assert_bitwise(got, want)
 
     @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
     def test_native_matches_torchtitan_query_only_and_inverse(self):
