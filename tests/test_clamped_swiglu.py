@@ -10,7 +10,6 @@ import inspect
 import unittest
 
 import torch
-
 from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import clamped_swiglu as op
 from torchtitan_kernels.kernels.inductor_triton.clamped_swiglu import REGION
@@ -89,12 +88,9 @@ class TestClampedSwiglu(OpContract, unittest.TestCase):
                 )
 
     def torchtitan_reference(self):
-        from torchtitan.models.common.activation import (
-            BinaryActivationFn,
-            ClampedSwiGLU,
-        )
+        from torchtitan.models.common.activation import ClampedSwiGLU
 
-        call = inspect.unwrap(BinaryActivationFn.__call__)
+        call = inspect.unwrap(ClampedSwiGLU.__call__)
 
         def reference(gate_up_T2F, *, alpha, limit):
             activation = ClampedSwiGLU.Config(alpha=alpha, limit=limit).build()

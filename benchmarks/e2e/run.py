@@ -15,6 +15,9 @@ Environment:
     E2E_PYTHONPATH  extra path entries (overlays), appended
     E2E_GPU_RUN     command prefix that picks a free GPU and sets
                     CUDA_VISIBLE_DEVICES (else --gpus lanes set it directly)
+    E2E_STRICT_KERNELS  1: a run fails on the first call whose bound kernel
+                    runs native's code (e2e_fallbacks); else each run counts
+                    them
 
 Per case, in this order (each a separate process, results in OUT/<case>/<run>/):
     1. ``native`` and ``all``: ``--steps`` timed steps. Accelerator (CUDA)
@@ -160,7 +163,13 @@ def run_one(
             else dict(meta, steps=[], error=None)
         )
         if rc != 0 and res.get("error") is None:
-            res["error"] = f"exit {rc} (see {log.name})"
+            # A crash before e2e.json exists (e.g. out of memory while building
+            # the model): name an out-of-memory error, so the retry below sees it.
+            tail = log.read_text(errors="replace")[-20000:]
+            oom = "OutOfMemoryError" in tail or "out of memory" in tail.lower()
+            res["error"] = (
+                f"exit {rc}{': out of memory' if oom else ''} (see {log.name})"
+            )
         res["wall_s"] = round(time.time() - t0, 1)
         res["graphs"] = g
         res["max_docs"] = max_docs
