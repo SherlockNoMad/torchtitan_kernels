@@ -92,9 +92,23 @@ CASES_TIER1 = [
     Case("qwen3_14b", "Qwen3 14B", dp_shard=8),
     Case("qwen3_235b_a22b_dist_moe_ep32", "Qwen3 235B-A22B", dp_shard=64, ep=32),
     Case("qwen3_5_27b_cp4_allgather_kv", "Qwen3.5 27B", dp_shard=2, cp=4, tp=4),
+    Case(
+        "qwen3_5_397b_a17b_dist_moe_tp2_ep64",
+        "Qwen3.5 397B-A17B",
+        dp_shard=64,
+        tp=2,
+        ep=64,
+    ),
     Case("qwen3_5_9b_varlen_fsdp8", "Qwen3.5 9B", dp_shard=8),
     Case("qwen3_6_27b_mm_packed_flex_tp4", "Qwen3.6 27B", dp_shard=8, tp=4),
     Case("qwen3_6_35b_a3b_dist_moe_tp2_ep8", "Qwen3.6 35B-A3B", dp_shard=4, tp=2, ep=8),
+    Case(
+        "qwen3_8_2_4t_a95b_dist_moe_tp4_ep64",
+        "Qwen3.8 2.4T-A95B",
+        dp_shard=256,
+        tp=4,
+        ep=64,
+    ),
     Case(
         "qwen3_8_flash_next_125b_a6b_text",
         "Qwen3.8 Flash-Next 125B-A6B",
