@@ -60,6 +60,17 @@ without), debug flavors included, with FSDP's bf16 scales, autocast's fp32
 ones, or fp32 compute. `kernels.covers` checks them; the interface raises
 `ValueError` for other inputs.
 
+A bf16 scale reaches autograd through an fp32 cast before the op
+(`__init__.py`), as native's `scale.float()` does. The op takes the gradient
+of that cast and reads the bf16 scale itself, detached, for its loads. The
+backward stores the scale's gradient in fp32, and the cast's backward rounds
+it to the same bf16 the kernels stored before. Autograd then reaches the
+parameter through the same cast node as native. Bitwise per call holds either
+way, but in the model the graph decides how the gradients of a scale used by
+several calls add up. In Inkling 2 Mini's recurrent layers, under FSDP, the
+kernels' gradients summed in another order and precision when the op took the
+parameter directly.
+
 ## Numerics
 
 | Property | Holds | Why |

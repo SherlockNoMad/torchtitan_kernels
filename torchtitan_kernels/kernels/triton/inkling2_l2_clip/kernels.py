@@ -474,21 +474,24 @@ def backward_scaled(
     norm: torch.Tensor,
     *,
     threshold: float,
+    grad_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """``(grad_x, grad_scale)`` from a contiguous output gradient and
-    ``forward``'s norms."""
+    ``forward``'s norms; ``grad_scale`` in ``grad_dtype`` (default: scale's
+    dtype; fp32 for a bf16 scale cast to fp32 outside the op)."""
+    grad_dtype = scale.dtype if grad_dtype is None else grad_dtype
     num_tokens, num_heads, width = x.shape
     channels = num_heads * width
     device = x.device
     grad_x = torch.empty_like(x)
     pieces = row_pieces(num_tokens, channels, element_size=4)
-    # One piece: the last step stores in scale's dtype (rounding as .to()
+    # One piece: the last step stores in grad_dtype (rounding as .to()
     # does); more add their sums in fp32 first, as ATen does.
     sums = torch.empty(
         1,
         channels,
         device=device,
-        dtype=scale.dtype if len(pieces) == 1 else torch.float32,
+        dtype=grad_dtype if len(pieces) == 1 else torch.float32,
     )
     block, warps, stages = _COLUMNS[width == 128]
     block = min(block, triton.next_power_of_2(channels))
@@ -518,4 +521,4 @@ def backward_scaled(
             **_OPTIONS,
         )
         combine(part, sums, ctas, accumulate=p > 0)
-    return grad_x, sums.view(num_heads, width).to(scale.dtype)
+    return grad_x, sums.view(num_heads, width).to(grad_dtype)

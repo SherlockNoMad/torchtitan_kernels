@@ -108,6 +108,37 @@ class TestInkling2L2Clip(OpContract, unittest.TestCase):
             [misaligned.copy_(x), None],
         ]
 
+    def test_bf16_scale_reaches_autograd_through_native_cast(self):
+        # In the model a bf16 scale (FSDP's unsharded parameter) can serve
+        # several calls (Inkling 2 Mini's recurrent layers). How their
+        # gradients add up and reach FSDP's reduce-scatter depends on the
+        # node that hands the parameter its gradient: native's is the cast
+        # of scale.float(), so the triton backend's must be one too.
+        def producer(out, leaf):
+            stack, seen = [out.grad_fn], set()
+            while stack:
+                node = stack.pop()
+                if node is None or node in seen:
+                    continue
+                seen.add(node)
+                for nxt, _ in node.next_functions:
+                    if getattr(nxt, "variable", None) is leaf:
+                        return type(node).__name__
+                    stack.append(nxt)
+            return None
+
+        case = (256, "queries", BF16, BF16, 48, 128)
+        (x, scale), _ = self.make_inputs(case)
+        kw = self.scalars(case)
+        names = [
+            producer(fn(x, kw["threshold"], scale=scale), scale)
+            for fn in (
+                op.native_inkling2_l2_clip,
+                functools.partial(op.inkling2_l2_clip, backend="triton"),
+            )
+        ]
+        self.assertEqual(names, ["ToCopyBackward0", "ToCopyBackward0"])
+
     def test_triton_row_pieces(self):
         # From 87382 tokens at H = 48, W = 128, ATen's sum of scale's
         # gradient over the fp32 [T, 6144] products splits into row pieces
