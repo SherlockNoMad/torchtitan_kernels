@@ -68,8 +68,8 @@ Host-bound cases (accelerator graphs off) time how fast the main thread runs,
 so each run pins its threads to its GPU's NUMA node, and a machine-wide lock
 keeps timed steps from overlapping another run's startup and warm-up
 (`e2e_host.py`; `E2E_PIN=0`, `E2E_GATE=0` turn them off). Startups may overlap
-each other, and timed steps each other, so a host's lanes stay busy. Don't run
-this harness next to an older one on the same host: older versions used an
+each other, and timed steps each other, so a host's lanes stay busy. Don't mix
+this version with an older one on the same host: older versions used an
 exclusive lock under other file names.
 
 A step that shares its GPU with another job's process (nvidia-smi, at the step's
