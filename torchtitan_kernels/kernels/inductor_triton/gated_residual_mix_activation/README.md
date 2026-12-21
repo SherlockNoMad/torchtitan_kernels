@@ -15,15 +15,20 @@ Another value, or a float, raises `ValueError`.
 
 ## Specializations
 
-Compiled with every dim symbolic, so it runs any token count and rank:
+One per `down_TR` layout, each compiled with every dim symbolic (the row
+stride too), so it runs any token count, rank and width:
 
 | Name | `down_TR` | Used by |
 |---|---|---|
-| `bf16` | contiguous `[T, R]` | Qwen3.8 Flash Next, Qwen4-MoE |
+| `bf16` | contiguous `[T, R]` | torchtitan's `GatedResidual`; torchtitan_recipes' `FusedGatedResidual` in the last mixer (no inject) |
+| `bf16_strided` | `[T, R]`, row stride `W != R`: columns `:R` of a `[T, W]` projection | torchtitan_recipes' `FusedGatedResidual` in every layer (`W = round_up(R + S, 16)`: 272 for Qwen4-MoE, 336 for Qwen3.8 Flash Next) |
 
-The tensors stay far below 2^31 elements (320 per token), so there is no
-int64-indexed copy. Other dtypes or layouts, and `T < 2` or `R < 2` (Inductor
-compiles a symbolic size as at least 2), raise `ValueError`.
+`FusedGatedResidual` runs `down` and `inject` as one GEMM with its output
+columns padded to a multiple of 16, and passes `down_TR` as a column slice of
+that projection. The gradient of `down_TR` is contiguous in both, as
+native's is. The tensors stay far below 2^31 elements (336 per token), so
+there is no int64-indexed copy. Other dtypes or layouts, and `T < 2` or
+`R < 2` (Inductor compiles a symbolic size as at least 2), raise `ValueError`.
 
 ## Numerics
 

@@ -18,7 +18,11 @@
     "bf16": {
       "file": "generated/bf16.py",
       "sha256": "f0f3bad72e88b3f152248f430d0723bf5d640765ed77f4a989cd4566d602b0d5"
+    },
+    "bf16_strided": {
+      "file": "generated/bf16_strided.py",
+      "sha256": "e7519da50fc32645d7a3c57577e7359284d5327e777fbeb8192fe8ea94458a4d"
     }
   },
-  "tune_cases_sha256": "a2fe662f2abc03baa57228e2d69f7eb1689f44ad2c90ade14caa993504b12942"
+  "tune_cases_sha256": "f72c21539cc5851011b91f068f7f14e4b6d96a736b1c44268cc14063b98cba8e"
 }

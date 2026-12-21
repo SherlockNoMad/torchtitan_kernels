@@ -25,25 +25,59 @@ INDUCTOR_CONFIG = {"strict_pointwise": True, "triton.prefer_nd_tiling": True}
 # num_streams, passed positionally, is 4 in every flavor.
 NUM_STREAMS = 4
 
-# Every dim is symbolic, so one specialization covers every token count and
-# rank. The tensors stay far below 2^31 elements (320 per token), so no
-# int64-indexed copy is needed.
-SPECIALIZATIONS = {"bf16": dict(num_tokens=4096, rank=320)}
+# torchtitan_recipes' FusedGatedResidual projects [down | inject] in one GEMM
+# with its R + S output columns padded to a multiple of 16, and passes down_TR
+# as columns :R of that [T, width] projection; with no inject (the last
+# mixer), width is R. One specialization per down_TR layout, every dim
+# symbolic (the strided one's row stride too), so each covers every token
+# count, rank and width. The tensors stay far below 2^31 elements (336 per
+# token), so no int64-indexed copy is needed.
+SPECIALIZATIONS = {
+    "bf16": dict(num_tokens=4096, rank=320, width=320),
+    "bf16_strided": dict(num_tokens=4096, rank=320, width=336),
+}
 
-# Every model's rank at 4k to 256k tokens.
+
+def padded_width(rank: int) -> int:
+    """FusedGatedResidual's projection width: ``rank + NUM_STREAMS`` columns
+    rounded up to a multiple of 16."""
+    return -(-(rank + NUM_STREAMS) // 16) * 16
+
+
+# Every model's rank at 4k to 256k tokens, both layouts.
 TUNE_CASES = [
-    dict(num_tokens=t, rank=r)
+    dict(num_tokens=t, rank=r, width=w)
     for r in sorted({d["R"] for d in MODEL_DIMS.values()})
+    for w in (r, padded_width(r))
     for t in (2**i for i in range(12, 19))
 ]
 
 VERIFY_CASES = [
-    dict(num_tokens=t, rank=r)
-    for t, r in [(2, 2), (7, 3), (129, 256), (1000, 320), (8192, 256), (5, 40)]
+    dict(num_tokens=t, rank=r, width=w)
+    for t, r, w in [
+        (2, 2, 2),
+        (7, 3, 3),
+        (129, 256, 256),
+        (1000, 320, 320),
+        (8192, 256, 256),
+        (5, 40, 40),
+        (2, 2, 3),
+        (7, 3, 16),
+        (129, 256, 272),
+        (1000, 320, 336),
+        (8192, 256, 272),
+        (5, 40, 41),
+        (33, 17, 50),
+    ]
 ]
 
 
-def make_primals(*, num_tokens: int, rank: int) -> list[torch.Tensor | int]:
-    """``down_TR``, contiguous, and ``num_streams``."""
-    down_TR = torch.randn(num_tokens, rank, device="cuda", dtype=torch.bfloat16)
+def make_primals(*, num_tokens: int, rank: int, width: int) -> list[torch.Tensor | int]:
+    """``down_TR`` (contiguous if ``width`` is ``rank``, else columns ``:rank``
+    of a ``[num_tokens, width]`` projection) and ``num_streams``."""
+    kw = dict(device="cuda", dtype=torch.bfloat16)
+    if width == rank:
+        down_TR = torch.randn(num_tokens, rank, **kw)
+    else:
+        down_TR = torch.randn(num_tokens, width, **kw)[:, :rank]
     return [down_TR.requires_grad_(True), NUM_STREAMS]
