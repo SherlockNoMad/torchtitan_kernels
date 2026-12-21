@@ -10,7 +10,6 @@ import inspect
 import unittest
 
 import torch
-
 from contract import OpContract
 from torchtitan_kernels.interfaces import limited_swiglu as op
 from torchtitan_kernels.kernels.inductor_triton.limited_swiglu import REGION
@@ -65,12 +64,9 @@ class TestLimitedSwiglu(OpContract, unittest.TestCase):
                 self.assertEqual(spec, "bf16")
 
     def torchtitan_reference(self):
-        from torchtitan.models.common.activation import (
-            BinaryActivationFn,
-            LimitedSwiGLU,
-        )
+        from torchtitan.models.common.activation import LimitedSwiGLU
 
-        call = inspect.unwrap(BinaryActivationFn.__call__)
+        call = inspect.unwrap(LimitedSwiGLU.__call__)
 
         def reference(gate_up_T2F, *, limit):
             return call(LimitedSwiGLU.Config(limit=limit).build(), gate_up_T2F)

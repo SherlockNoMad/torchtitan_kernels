@@ -213,10 +213,11 @@ def _run(steps_ms, **kw):
 def _e2e():
     """collect.py's JSON for three cases: one with every section (a loss that
     differs, an attribution row that failed and one not run, a declared point
-    with no kernel, graphs on after a retry); one whose kernel run failed
-    (calls unknown) and whose deterministic kernel run diverged; one that calls
-    no override (its gain is noise) and whose bitwise verdict is the
-    default-mode runs', the deterministic ones unable to decide."""
+    with no kernel, graphs on after a retry, kernels that fell back to native);
+    one whose kernel run failed (calls unknown) and whose deterministic kernel
+    run diverged; one that calls no override (its gain is noise) and whose
+    bitwise verdict is the default-mode runs', the deterministic ones unable to
+    decide."""
     return {
         "schema": "e2e/1",
         "generated": "2026-12-20T10:00:00-0800",
@@ -270,6 +271,39 @@ def _e2e():
                     "moe_weighted_gather_sum": 80,
                 },
                 "declared_without_kernel_called": ["gpt_oss_attention_sink_rescale"],
+                "fallbacks": {
+                    "moe_router_topk": {
+                        "calls": 120,
+                        "native": 30,
+                        "backward": 0,
+                        "signatures": [
+                            {
+                                "kind": "native",
+                                "calls": 30,
+                                "first_step": 1,
+                                "args": {
+                                    "scores_TE": "fp32[4096, 64] stride (1, 4096)",
+                                    "top_k": "8",
+                                },
+                            }
+                        ],
+                    },
+                    "qwen3_5_attn_output_gate": {
+                        "calls": None,
+                        "native": 0,
+                        "backward": 2,
+                        "signatures": [
+                            {
+                                "kind": "backward",
+                                "calls": 2,
+                                "first_step": None,
+                                "args": {
+                                    "tangent_0": "bf16[4096, 2048] stride (1, 4096)"
+                                },
+                            }
+                        ],
+                    },
+                },
                 "bitwise": {
                     "checked": True,
                     "steps": 4,
@@ -518,6 +552,12 @@ class TestTemplateScript(unittest.TestCase):
             " spread: E.cases.map(c => P.e2eSpread(c.native, E.warmup_steps)),"
             " spreadOld: P.e2eSpread({ step_ms_all: [9, 8, 7, 3, 1, 2] }),"
             " fmt: [P.fmtMs(1631.6), P.fmtMs(-6.83), P.fmtGain(-2.04), P.fmtDelta(0.001, 2), P.fmtDelta(-1.31, 2)],"
+            " fellBack: P.e2eAttribution(E, E.cases[0]).map(r => r.fallback && P.e2eFallbackText(r.fallback)),"
+            " fellBackNames: E.cases.map(P.e2eFallbackNames),"
+            " fellBackUses: [...ov.values()].map(o => o.uses.map(u => !!u.fallback)),"
+            " signatures: Object.values(E.cases[0].fallbacks).map(f => P.e2eSignatureText(f.signatures[0])),"
+            " noFallback: [P.e2eFallback(E.cases[1], 'moe_router_topk'),"
+            "  P.e2eFallback({ fallbacks: { a: { calls: 4, native: 0, backward: 0 } } }, 'a')],"
             "}));"
         )
         differs = lambda bad, steps, missing=(): dict(
@@ -633,6 +673,29 @@ class TestTemplateScript(unittest.TestCase):
         self.assertEqual(
             got["fmt"], ["1,632", "\u22126.8", "\u22122.0%", "0.00", "\u22121.31"]
         )
+        # Overrides whose bound kernel ran native's code: in red on their
+        # rows, with the input signatures.
+        self.assertEqual(
+            got["fellBack"],
+            [
+                "fell back to native in 30 of 120 calls",
+                "backward ran native's ops in 2 calls",
+                None,
+            ],
+        )
+        self.assertEqual(
+            got["fellBackNames"],
+            [["moe_router_topk", "qwen3_5_attn_output_gate"], [], []],
+        )
+        self.assertEqual(got["fellBackUses"], [[True], [True], [False], [False]])
+        self.assertEqual(
+            got["signatures"],
+            [
+                "forward, 30 calls, from step 1: scores_TE=fp32[4096, 64] stride (1, 4096), top_k=8",
+                "backward, 2 calls: tangent_0=bf16[4096, 2048] stride (1, 4096)",
+            ],
+        )
+        self.assertEqual(got["noFallback"], [None, None])
 
 
 if __name__ == "__main__":

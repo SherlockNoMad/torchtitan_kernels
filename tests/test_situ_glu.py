@@ -10,7 +10,6 @@ import inspect
 import unittest
 
 import torch
-
 from contract import OpContract
 from torchtitan_kernels.interfaces import situ_glu as op
 from torchtitan_kernels.kernels.inductor_triton.situ_glu import REGION
@@ -73,9 +72,9 @@ class TestSituGlu(OpContract, unittest.TestCase):
                 self.assertEqual(spec, "bf16")
 
     def torchtitan_reference(self):
-        from torchtitan.models.common.activation import BinaryActivationFn, SiTUGLU
+        from torchtitan.models.common.activation import SiTUGLU
 
-        call = inspect.unwrap(BinaryActivationFn.__call__)
+        call = inspect.unwrap(SiTUGLU.__call__)
 
         def reference(gate_up_T2F, *, beta, linear_beta):
             activation = SiTUGLU.Config(beta=beta, linear_beta=linear_beta).build()

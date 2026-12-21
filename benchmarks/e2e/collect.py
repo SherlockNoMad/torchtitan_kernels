@@ -12,11 +12,15 @@ Step time: the median over the timed steps after the first three (warm-up and
 accelerator-graph capture), leaving out steps that shared the GPU with another
 job; with several OUT dirs holding the same run (repeat passes), the fastest
 repeat. Memory: the peak over all steps. Bitwise: the
-deterministic native and all-kernels runs give the same loss and grad norm,
-bit for bit, at every step. Attribution: native step time minus the step time
-with that one override, over native.
+deterministic native and all-kernels runs give the same loss, grad norm and
+parameter gradients (each one's hash), bit for bit, at every step.
+Attribution: native step time minus the step time with that one override,
+over native. Fallbacks: per override, the calls of the all-kernels run whose
+bound kernel ran native's code (e2e_fallbacks), of all its calls, with their
+distinct input signatures.
 """
 
+import collections
 import json
 import re
 import statistics
@@ -25,10 +29,14 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# This checkout's torchtitan_kernels, not an installed one: e2e_kernels reads
+# its interfaces' backends.
+sys.path.insert(0, str(HERE.parent.parent))
 sys.path.insert(0, str(HERE))
+import e2e_kernels  # noqa: E402
 from e2e_cases import BY_ID  # noqa: E402
 from e2e_host import WARMUP_STEPS as WARMUP  # noqa: E402
-from e2e_kernels import _OPS, NO_KERNEL  # noqa: E402
+from e2e_kernels import _OPS  # noqa: E402
 
 
 def _load(d: Path) -> dict | None:
@@ -72,6 +80,44 @@ def _timing(res: dict | None) -> dict:
     return out
 
 
+def _fallbacks(res: dict | None) -> dict | None:
+    """Per override whose bound kernel ran native's code in run ``res``: its
+    calls (``calls``; None if the run recorded no step), how many of them ran
+    native's forward (``native``: inputs the kernel doesn't take) or backward
+    ops (``backward``), and their distinct input signatures. Calls are
+    counted in the steps that run Python: with accelerator graphs, the
+    warm-up and capture steps. None for a run from before the count, or not
+    run."""
+    if res is None or (
+        "fallback_signatures" not in res
+        and not any("fallbacks" in s for s in res.get("steps", []))
+    ):
+        return None
+    calls: collections.Counter = collections.Counter()
+    native: collections.Counter = collections.Counter()
+    backward: collections.Counter = collections.Counter()
+    for s in res.get("steps", []):
+        calls.update(s.get("calls", {}))
+        native.update(s.get("fallbacks", {}))
+        backward.update(s.get("backward_fallbacks", {}))
+    signatures = res.get("fallback_signatures") or {}
+    out = {}
+    for name in sorted(set(native) | set(backward) | set(signatures)):
+        sigs = signatures.get(name, [])
+        # A step that stopped (strict mode raises on the first fallback)
+        # records no counts: its signatures still do.
+        n = native[name] or sum(g["calls"] for g in sigs if g["kind"] == "native")
+        b = backward[name] or sum(g["calls"] for g in sigs if g["kind"] == "backward")
+        if n or b:
+            out[name] = {
+                "calls": calls[name] if res.get("steps") else None,
+                "native": n,
+                "backward": b,
+                "signatures": sigs,
+            }
+    return out
+
+
 def _error(run: dict) -> str:
     """A failed run's error, led by its root cause: with chained exceptions (a
     pipeline stage wraps its backward's error) the traceback's first exception
@@ -88,10 +134,31 @@ def _error(run: dict) -> str:
 _NONFINITE = re.compile(r"not finite|non-finite|\bnan\b|\binf\b", re.IGNORECASE)
 
 
+def _grads_compare(sa: list[dict], sb: list[dict], n: int) -> dict:
+    """Compare the per-parameter gradient hashes of the first n steps: "grads"
+    True or False, or None when a run has none (default mode, older runs)."""
+    if not all(s.get("grad_hashes") is not None for s in sa[:n] + sb[:n]):
+        return {"grads": None, "grads_available": False}
+    out: dict = {"grads": True, "grads_available": True}
+    for i in range(n):
+        ha, hb = sa[i]["grad_hashes"], sb[i]["grad_hashes"]
+        bad = [k for k in sorted(set(ha) | set(hb)) if ha.get(k) != hb.get(k)]
+        if bad:
+            out["grads"] = False
+            out["grads_first_mismatch"] = {
+                "step": sa[i]["step"],
+                "count": len(bad),
+                "of": len(set(ha) | set(hb)),
+                "params": bad[:8],
+            }
+            break
+    return out
+
+
 def _bitwise(a: dict | None, b: dict | None, loss_recorded: bool = True) -> dict:
-    """Compare two runs' loss and grad norm bits step by step. A pipeline stage
-    other than the last records a sentinel loss (-1), not a loss: loss_recorded
-    False leaves the loss out."""
+    """Compare two runs' loss, grad norm and parameter-gradient bits step by
+    step. A pipeline stage other than the last records a sentinel loss (-1),
+    not a loss: loss_recorded False leaves the loss out."""
     if a is None or b is None:
         return {"checked": False, "reason": "not run"}
     sa, sb = a["steps"], b["steps"]
@@ -161,6 +228,7 @@ def _bitwise(a: dict | None, b: dict | None, loss_recorded: bool = True) -> dict
     for k in ("loss", "grad_norm"):
         if not out[f"{k}_available"]:
             out[k] = None  # not comparable
+    out.update(_grads_compare(sa, sb, n))
     return out
 
 
@@ -199,6 +267,7 @@ def _verdict(det: dict, default: dict, unreliable: str | None = None) -> dict:
         lambda b: b.get("checked")
         and b.get("loss") is not False
         and b.get("grad_norm") is not False
+        and b.get("grads") is not False
     )
     if unreliable:
         out["deterministic_unreliable"] = unreliable
@@ -211,6 +280,7 @@ def _verdict(det: dict, default: dict, unreliable: str | None = None) -> dict:
             "reason",
             "loss_first_mismatch",
             "grad_norm_first_mismatch",
+            "grads_first_mismatch",
         ):
             out.pop(k, None)
         if default.get("stopped"):
@@ -226,6 +296,12 @@ def _verdict(det: dict, default: dict, unreliable: str | None = None) -> dict:
                     "loss_available",
                     "grad_norm_available",
                 )
+            }
+        )
+        out.update(
+            {
+                "grads": default.get("grads"),
+                "grads_available": default.get("grads_available", False),
             }
         )
         out["mode"] = "default"
@@ -294,11 +370,20 @@ def summarize(case_dirs: list[Path]) -> dict:
         "native": nt,
         "kernels": kt,
         "overrides_called": (
-            None if calls is None else {n: c for n, c in calls.items() if n in _OPS}
+            None
+            if calls is None
+            else {n: c for n, c in calls.items() if n in e2e_kernels.BACKENDS}
         ),
         "declared_without_kernel_called": (
-            None if calls is None else sorted(n for n in calls if n in NO_KERNEL)
+            None
+            if calls is None
+            else sorted(n for n in calls if n in e2e_kernels.NO_KERNEL)
         ),
+        # Overrides whose bound kernel ran native's code in the "all" run.
+        "fallbacks": _fallbacks(kern),
+        # Kernels this case's "all" run leaves out: they crash on its inputs.
+        "excluded_kernels": (kern or {}).get("excluded_kernels")
+        or e2e_kernels.KNOWN_FAILURES.get(case.id, {}),
         "seq_len": first.get("seq_len"),
         "bitwise": _verdict(
             _bitwise(det_n, det_k, case.last_stage),
@@ -318,6 +403,10 @@ def summarize(case_dirs: list[Path]) -> dict:
     )  # not a set-aside attempt ("<run>.shared<k>")
     for dname in names:
         name = dname.removeprefix("only_")
+        if (
+            name not in e2e_kernels.BACKENDS
+        ):  # no kernel ran: there's no gain to attribute
+            continue
         t = _timing(_fastest(case_dirs, dname))
         row = {
             "name": name,
@@ -369,8 +458,9 @@ def main() -> None:
         "torchtitan_kernels_commit": meta.get("torchtitan_kernels_commit"),
         **env,
         "warmup_steps": WARMUP,
-        "kernels": dict(_OPS),
-        "no_kernel": list(NO_KERNEL),
+        "kernels": {n: _OPS[n] for n in e2e_kernels.BACKENDS},
+        "kernel_backends": dict(e2e_kernels.BACKENDS),
+        "no_kernel": list(e2e_kernels.NO_KERNEL),
         "cases": [cases[c.id] for c in BY_ID.values() if c.id in cases],
     }
     dst.write_text(json.dumps(data, indent=1) + "\n")
