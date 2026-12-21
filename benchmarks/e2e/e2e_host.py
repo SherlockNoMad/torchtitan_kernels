@@ -90,33 +90,46 @@ def pin_to_gpu_numa_node() -> str | None:
 
 
 class StartupGate:
+    """Keeps runs' startups away from other runs' timed steps, host-wide.
+
+    A startup (model build, warm-up and graph capture: CPU-heavy) never overlaps
+    another run's timed steps, which it would slow. Startups may overlap each
+    other, and timed steps may overlap each other (each run has its own GPU). A
+    turnstile queues whichever side arrives, so neither starves the other.
+    """
+
     def __init__(self) -> None:
         self.enabled = os.environ.get("E2E_GATE", "1") != "0"
-        self._main = self._turnstile = None
+        self._turnstile = self._starting = self._timed = None
         if not self.enabled:
             return
         d = Path(os.environ.get("E2E_LOCK_DIR", "/tmp/e2e_locks"))
         d.mkdir(parents=True, exist_ok=True)
-        self._main = open(d / "gate.lock", "a")
-        self._turnstile = open(d / "turnstile.lock", "a")
+        # New lock names: a run with the older, exclusive gate shares no lock with
+        # this one, so don't mix the two on one host.
+        self._turnstile = open(d / "gate2_turnstile.lock", "a")
+        self._starting = open(d / "gate2_starting.lock", "a")
+        self._timed = open(d / "gate2_timed.lock", "a")
+
+    def _enter(self, mine, other) -> None:
+        fcntl.flock(self._turnstile, fcntl.LOCK_EX)  # later arrivals queue behind us
+        fcntl.flock(mine, fcntl.LOCK_SH)
+        fcntl.flock(other, fcntl.LOCK_EX)  # wait for the other side to drain
+        fcntl.flock(other, fcntl.LOCK_UN)
+        fcntl.flock(self._turnstile, fcntl.LOCK_UN)
 
     def startup(self) -> None:
-        """Exclusive: no other run is in its timed steps or starting up."""
-        if not self.enabled:
-            return
-        fcntl.flock(self._turnstile, fcntl.LOCK_EX)  # new timed phases wait behind us
-        fcntl.flock(self._main, fcntl.LOCK_EX)
-        fcntl.flock(self._turnstile, fcntl.LOCK_UN)
+        """Wait until no run is in its timed steps; other startups may run."""
+        if self.enabled:
+            self._enter(self._starting, self._timed)
 
     def timed(self) -> None:
-        """Shared with other runs' timed steps, after any waiting startup."""
-        if not self.enabled:
-            return
-        fcntl.flock(self._main, fcntl.LOCK_UN)
-        fcntl.flock(self._turnstile, fcntl.LOCK_EX)
-        fcntl.flock(self._turnstile, fcntl.LOCK_UN)
-        fcntl.flock(self._main, fcntl.LOCK_SH)
+        """Leave the startup side; wait until no run is starting up."""
+        if self.enabled:
+            fcntl.flock(self._starting, fcntl.LOCK_UN)
+            self._enter(self._timed, self._starting)
 
     def release(self) -> None:
         if self.enabled:
-            fcntl.flock(self._main, fcntl.LOCK_UN)
+            fcntl.flock(self._starting, fcntl.LOCK_UN)
+            fcntl.flock(self._timed, fcntl.LOCK_UN)
