@@ -25,10 +25,13 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# This checkout's torchtitan_kernels, not an installed one: e2e_kernels reads
+# its interfaces' backends.
+sys.path.insert(0, str(HERE.parent.parent))
 sys.path.insert(0, str(HERE))
 from e2e_cases import BY_ID  # noqa: E402
 from e2e_host import WARMUP_STEPS as WARMUP  # noqa: E402
-from e2e_kernels import _OPS, NO_KERNEL  # noqa: E402
+from e2e_kernels import _OPS, BACKENDS, NO_KERNEL  # noqa: E402
 
 
 def _load(d: Path) -> dict | None:
@@ -294,7 +297,7 @@ def summarize(case_dirs: list[Path]) -> dict:
         "native": nt,
         "kernels": kt,
         "overrides_called": (
-            None if calls is None else {n: c for n, c in calls.items() if n in _OPS}
+            None if calls is None else {n: c for n, c in calls.items() if n in BACKENDS}
         ),
         "declared_without_kernel_called": (
             None if calls is None else sorted(n for n in calls if n in NO_KERNEL)
@@ -318,6 +321,8 @@ def summarize(case_dirs: list[Path]) -> dict:
     )  # not a set-aside attempt ("<run>.shared<k>")
     for dname in names:
         name = dname.removeprefix("only_")
+        if name not in BACKENDS:  # no kernel ran: there's no gain to attribute
+            continue
         t = _timing(_fastest(case_dirs, dname))
         row = {
             "name": name,
@@ -369,7 +374,8 @@ def main() -> None:
         "torchtitan_kernels_commit": meta.get("torchtitan_kernels_commit"),
         **env,
         "warmup_steps": WARMUP,
-        "kernels": dict(_OPS),
+        "kernels": {n: _OPS[n] for n in BACKENDS},
+        "kernel_backends": dict(BACKENDS),
         "no_kernel": list(NO_KERNEL),
         "cases": [cases[c.id] for c in BY_ID.values() if c.id in cases],
     }

@@ -6,8 +6,11 @@ steps of one rank of the config's full world on one GPU, under torchtitan's fake
 process group, and compares:
 
 - **native**: torchtitan's eager code, no `local_compile` region, no kernel;
-- **all**: every torchtitan `@kernel_override` point this repo has an op for
-  ([`e2e_kernels.py`](e2e_kernels.py)), each on its interface's default backend;
+- **all**: every torchtitan `@kernel_override` point this repo has a bitwise
+  kernel for ([`e2e_kernels.py`](e2e_kernels.py)), each on a backend bound
+  explicitly: `triton`, else `inductor_triton`, whichever the interface declares
+  bitwise with native (many interfaces default to `native`). An op with no such
+  backend counts as "no kernel";
 - **only:<name>**: one override at a time, for each one the model calls, which
   attributes the gain to the kernels.
 
