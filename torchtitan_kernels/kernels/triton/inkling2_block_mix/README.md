@@ -45,9 +45,10 @@ rounding):
 - The softmax is ATen's warp softmax: next_pow2(M) lanes with the padding
   masked, CUDA's `expf`, a halving-tree sum and IEEE division. Its backward
   is `tmp - probs * sum(tmp)` with nvcc's contraction, the sum from +0.
-- With Q = 3, a state's two gradient contributions (the output's multiply's,
-  then the score's) are each summed over the queries from +0 (ATen's
-  reduction over a strided dim). The normed partial block's are then added.
+- With Q = 3 or 4, a state's two gradient contributions (the output's
+  multiply's, then the score's) are each summed over the queries from +0
+  (ATen's reduction over a strided dim, whose 4 accumulators then hold one
+  query each). The normed partial block's are then added.
 - The RMSNorm's backward follows autograd's formulas op by op: the rsqrt's
   `(-0.5 * grad) * rstd^3`, the mean's multiply by fp32(1 / D), and the two
   contributions to `p`, the multiply's `grad * rstd` and then the square's
@@ -74,11 +75,13 @@ it adds native's.
 
 ## Inputs
 
-An fp32 query `[D]` or `[Q, D]` with Q in {1, 3}, an fp32 or bf16 partial
-block `[T, D]` and 1 to 8 fp32 block snapshots `[T, D]`, all contiguous, any
-T >= 1, and D a multiple of 4 (up to the width at which ATen splits a row
-across warps). `eps` is a runtime argument. `kernels.covers` checks these;
-the interface runs native on other inputs, which is bitwise with itself.
+An fp32 query `[D]` or `[Q, D]` with Q in {1, 3, 4} (Inkling 2 Mini's
+message mixes take Q = 4, the query a slice of the `[core layers, 4, D]`
+message queries), an fp32 or bf16 partial block `[T, D]` and 1 to 8 fp32
+block snapshots `[T, D]`, all contiguous, any T >= 1, and D a multiple of 4
+(up to the width at which ATen splits a row across warps). `eps` is a
+runtime argument. `kernels.covers` checks these; the interface runs native
+on other inputs, which is bitwise with itself.
 
 ## Numerics
 
@@ -115,7 +118,18 @@ gradient (query, partial block, each block), at D = 4608:
   reads the MLP mix's fp32 partial block), on inputs and output gradients
   captured from training steps 1 and 2 (T = 8192, D = 2304): every block's
   and every MLP partial block's gradient equals the one autograd accumulated
-  in the training run.
+  in the training run;
+- Inkling 2 Mini's message mix (Q = 4, the query a `[4, D]` slice of the
+  message queries) at D = 2304 and 4608, with a bf16 and an fp32 partial
+  block: 1, 2 and 8 blocks at T in {1, 2, 3, 15, 16, 17, 129, 1000}, 2 seeds,
+  and with extreme values at T in {1, 2, 3, 4, 5, 16, 129, 1000}; 1, 3, 4 and
+  8 blocks at T in {4, 4096, 8192}, and 1 block at T = 8192 with extreme
+  values, 3 seeds; past the query gradient's 32-bit split
+  (from T = 58255 at D = 2304): T = 65536 and 131072 at 1 and 2 blocks, and
+  T = 65536 with extreme values; T = 65536 at D = 4608;
+- in Inkling 2 Mini's training (benchmarks/e2e, deterministic, 4 steps),
+  with only this kernel and with every kernel: loss, grad norm and every
+  parameter's gradient equal native's, and no call runs native.
 
 `tests/test_inkling2_block_mix.py` checks each claim at the test cases and
 the model at 4096 tokens, and the gradients where other uses of every input
@@ -149,6 +163,21 @@ another use of every input whose gradient arrives first, as in Inkling 2,
 the whole backward at 8k tokens takes 2801 us against native's 6169 (the MLP
 mix) and 3585 against 16035 (the full-attention mix, Q = 3, a bf16 partial
 block).
+
+Inkling 2 Mini's message mix (Q = 4, a bf16 partial block, 1 block,
+D = 2304), the same run:
+
+| tokens | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
+|---|---|---|---|
+| 4k | 556.2 / 1192.2 | 66.1 / 148.0 | 64.0 / 246.6 |
+| 16k | 2115.9 / 4417.2 | 216.1 / 492.2 | 228.5 / 869.7 |
+| 64k | 8274.3 / 17327.7 | 788.0 / 1850.7 | 884.2 / 3362.8 |
+| 256k | 32960.6 / 69922.6 | 3226.7 / 7099.5 | 3502.3 / 13422.1 |
+
+Forward 8.7x to 9.4x native's speed (geomean 9.18x) and 0.97x to 1.12x
+`torch.compile`'s time (geomean 1.06x); backward 4.8x to 5.2x native's speed
+(geomean 5.07x) and 1.67x to 1.89x `torch.compile`'s time (geomean 1.78x),
+for the two-term gradients above.
 
 The other call sites, measured the same way at 4k to 64k tokens with 8
 blocks: the full-attention mix (Q = 3, a bf16 partial block) runs at 9.5x
