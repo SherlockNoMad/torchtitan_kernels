@@ -49,6 +49,7 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`complex_vision_rope`](complex_vision_rope.py) | `complex_vision_rope` (kernel override) | Kimi K2.7, Kimi K3, Kimi K3.1, Muse Glimmer, Muse Glimmer 1.5, Muse Spark | yes | yes |
 | [`deepseek_v4_compressor_pool`](deepseek_v4_compressor_pool.py) | `deepseek_v4_compressor_pool` (kernel override) | DeepSeek V4 | yes | yes |
 | [`deepseek_v4_hc_split_sinkhorn`](deepseek_v4_hc_split_sinkhorn.py) | `deepseek_v4_hc_split_sinkhorn` (kernel override) | DeepSeek V4 | yes | yes |
+| [`deepseek_v4_hc_pre_mixes`](deepseek_v4_hc_pre_mixes.py) | `deepseek_v4_hc_pre_mixes` (kernel override) | DeepSeek V4 | yes | no: eager's fp32 GEMMs pick their kernel by the token count |
 | [`deepseek_v4_hc_pre_reduce`](deepseek_v4_hc_pre_reduce.py) | `deepseek_v4_hc_pre_reduce` (kernel override) | DeepSeek V4 | yes | no: eager's fp32 sum over D (`pre`'s gradient) changes order with the token count |
 | [`deepseek_v4_hc_post`](deepseek_v4_hc_post.py) | `deepseek_v4_hc_post` (kernel override) | DeepSeek V4 | yes | no: eager's fp32 sums over D (`post`'s and `comb`'s gradients) change order with the token count |
 | [`deepseek_v4_q_rms_rescale`](deepseek_v4_q_rms_rescale.py) | `deepseek_v4_q_rms_rescale` (kernel override) | DeepSeek V4 | yes | yes |
