@@ -28,7 +28,7 @@ SCALARS = {1: 2, 2: 1}
 
 
 # Topologically Sorted Source Nodes: [hi_TO, view, to_1, lshift, view_1, rest_TO, to_2], Original ATen: [aten._to_copy, aten.view, aten.__lshift__, aten.sub]
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=256, YBLOCK=16)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128, YBLOCK=32)
 @triton.jit
 def triton_poi_fused___lshift____to_copy_sub_view_0(in_ptr0, out_ptr0, out_ptr1, ks0: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK

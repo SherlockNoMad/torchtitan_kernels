@@ -1,0 +1,341 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+"""Triton kernels for ``residual_sum_and_rmsnorm`` that match its native
+reference bit for bit on the validated environment below.
+
+Native (eager) runs ``h = residual + delta`` as ATen's bf16 add (an fp32
+sum, rounded to bf16), then ``F.rms_norm(h, (D,), weight, eps)``, which on
+sm_90 and newer is torch's native CuTe-DSL fused RMSNorm (torch._native)
+with the bf16 weight. Its backward runs that kernel's input and weight
+gradients, and autograd adds the input gradient to ``h``'s tangent (a bf16
+add). These kernels reproduce the fused kernel's order
+(``kernels/triton/rmsnorm_order.py``, 8 bf16 per vector), with lanes and
+vectors as ``[1, L, 8]`` blocks of a row:
+
+- forward (``forward_lanes`` per row): ``h = bf16(residual + delta)``, the
+  fma chain over ``(h, h)``, ``rstd = rsqrt.approx.ftz(div.rn(s, D) +
+  eps)`` and ``out = bf16((h * rstd) * w)``;
+- input gradient (``backward_lanes`` per row): ``xh = h * rstd``,
+  ``wdy = dy * w``, the fma chain over ``(xh, wdy)``, ``mean = div.rn(s,
+  D)`` and ``dx = bf16(fma(-xh, mean, wdy) * rstd)``; where the fused kernel
+  reloads ``dy`` from shared memory after the row sum (64 bytes of the row
+  per thread or more: D >= 4096 here), it folds ``dy * w`` (exact for bf16)
+  into the subtraction instead, so ``xh * mean`` rounds on its own:
+  ``dx = bf16((wdy - xh * mean) * rstd)``. Then
+  ``grad_in = bf16(grad_h + dx)``, the gradient of both ``residual`` and
+  ``delta``;
+- weight gradient (the fused kernel's): ``weight_grad_programs`` programs,
+  program ``b`` walking rows ``b, b + programs, ...`` and adding
+  ``fma(dy, xh, acc)`` from +0 per column (a row per tile at these widths).
+  The input gradient runs in that same persistent grid, so each program
+  ends with its partial; ``reduce_rows_kernel`` sums the partials and casts
+  the sum to bf16.
+
+Every fma above is written out; the compiler contracts nothing else
+(``enable_fp_fusion=False``), and no library call flushes denormals
+(``enable_reflect_ftz=False``): only ``rsqrt.approx.ftz`` does, as native's.
+The launch shapes (warps, pipelining stages) never change the bits.
+
+Validated environment: torch 2.17.0.dev20261215+cu132, nvidia-cutlass-dsl
+4.8.1, NVIDIA GB300 (sm_103, 152 SMs), Triton 3.9.0. The order is a property
+of torch's native kernels, the compiler they are built with and, for the
+weight gradient, the SM count; other builds or GPUs can change it.
+"""
+
+import torch
+import triton
+import triton.language as tl
+
+from torchtitan_kernels.kernels.triton.rmsnorm_order import (
+    backward_lanes,
+    fma_chain,
+    forward_lanes,
+    reduce_rows_kernel,
+    reduce_rows_layout,
+    row_sum,
+    rsqrt_approx_ftz,
+    weight_grad_programs,
+)
+
+_VEC = tl.constexpr(8)  # bf16 elements per 16-byte vector
+# The widest MODEL_DIMS. Past it the fused kernel's forward takes 256 lanes
+# per row, which rmsnorm_order.forward_lanes doesn't model.
+_MAX_D = 16384
+# Bytes of a row per thread from which native's fused backward reloads dy
+# from shared memory after the row sum (its launch config's reload_wdy).
+_DY_RELOAD_BYTES = 64
+_OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
+_MAX_VECTORS_IN_REGS = 3
+# Up to this many rows the forward rereads h and the weight from cache: with
+# few rows, rows in flight matter more than the extra cache reads (tuned on
+# GB300: 2-10% faster at 4k rows, even at 8k, 1% slower at 16k).
+_REREAD_MAX_ROWS = 8192
+
+
+@triton.jit
+def _cols(k, L: tl.constexpr):
+    # [1, L, 8]: the columns of each lane c's k-th vector, (k * L + c) * 8 + e
+    lane = tl.arange(0, L)
+    return (k * L + lane)[None, :, None] * _VEC + tl.arange(0, _VEC)[None, None, :]
+
+
+@triton.jit
+def _load_weight(W, k, D: tl.constexpr, L: tl.constexpr):
+    col = _cols(k, L)
+    return tl.load(W + col, mask=col < D, other=0.0).to(tl.float32)
+
+
+@triton.jit
+def _forward_kernel(
+    RES,
+    DELTA,
+    W,
+    H,
+    OUT,
+    RSTD,
+    eps,
+    D: tl.constexpr,
+    L: tl.constexpr,
+    K: tl.constexpr,
+    REREAD: tl.constexpr,
+):
+    # One row per program. Every load is issued before the first store: a
+    # store between two loads keeps the compiler from hoisting the second.
+    # With REREAD, the output pass rereads h and the weight from cache
+    # instead of holding them: fewer registers, more rows in flight.
+    base = tl.program_id(0).to(tl.int64) * D
+    evict: tl.constexpr = "evict_first" if REREAD else ""
+    rs = ()
+    ds = ()
+    ws = ()
+    for k in tl.static_range(K):
+        col = _cols(k, L)
+        mask = col < D
+        rs = rs + (
+            tl.load(RES + base + col, mask=mask, other=0.0, eviction_policy=evict),
+        )
+        ds = ds + (
+            tl.load(DELTA + base + col, mask=mask, other=0.0, eviction_policy=evict),
+        )
+    if not REREAD:
+        for k in tl.static_range(K):
+            col = _cols(k, L)
+            ws = ws + (tl.load(W + col, mask=col < D, other=0.0),)
+    s = tl.zeros([1, L], tl.float32)
+    hs = ()
+    for k in tl.static_range(K):
+        col = _cols(k, L)
+        h = (rs[k].to(tl.float32) + ds[k].to(tl.float32)).to(tl.bfloat16)
+        tl.store(H + base + col, h, mask=col < D)
+        hs = hs + (h,)
+        x = h.to(tl.float32)
+        # Columns past D load 0: fma(0, 0, s) leaves s.
+        s = fma_chain(x, x, s, 1, L, _VEC)
+    rstd = rsqrt_approx_ftz(
+        tl.math.div_rn(row_sum(s, 1, L), tl.full([1], D, tl.float32)) + eps
+    )
+    tl.store(RSTD + tl.program_id(0) + tl.arange(0, 1), rstd)
+    r3 = rstd[:, None, None]
+    if REREAD:
+        # h's stores are visible to every thread of the program.
+        tl.debug_barrier()
+        hs = ()
+        for k in tl.static_range(K):
+            col = _cols(k, L)
+            mask = col < D
+            hs = hs + (
+                tl.load(H + base + col, mask=mask, other=0.0, eviction_policy=evict),
+            )
+            ws = ws + (
+                tl.load(W + col, mask=mask, other=0.0, eviction_policy="evict_last"),
+            )
+    for k in tl.static_range(K):
+        col = _cols(k, L)
+        out = (hs[k].to(tl.float32) * r3) * ws[k].to(tl.float32)
+        tl.store(OUT + base + col, out.to(tl.bfloat16), mask=col < D)
+
+
+@triton.jit
+def _backward_kernel(
+    GRAD_OUT,
+    GRAD_H,
+    H,
+    W,
+    RSTD,
+    GRAD_IN,
+    PART,
+    T,
+    programs,
+    D: tl.constexpr,
+    L: tl.constexpr,
+    K: tl.constexpr,
+    FOLD_XH: tl.constexpr,
+    STAGES: tl.constexpr,
+    W_IN_REGS: tl.constexpr,
+):
+    # Program b is the fused kernel's weight-gradient program b: it visits
+    # rows b, b + programs, ... in order, writes each row's input gradient
+    # and keeps the running fma of dy * xh per column, its partial.
+    pid = tl.program_id(0)
+    accs = ()
+    ws = ()
+    for k in tl.static_range(K):
+        accs = accs + (tl.zeros([1, L, _VEC], tl.float32),)
+        if W_IN_REGS:
+            ws = ws + (_load_weight(W, k, D, L),)
+    for r in tl.range(pid, T, programs, num_stages=STAGES):
+        base = r.to(tl.int64) * D
+        rstd = tl.load(RSTD + r + tl.arange(0, 1))
+        r3 = rstd[:, None, None]
+        xs = ()
+        dys = ()
+        ghs = ()
+        for k in tl.static_range(K):
+            col = _cols(k, L)
+            mask = col < D
+            xs = xs + (tl.load(H + base + col, mask=mask, other=0.0),)
+            dys = dys + (tl.load(GRAD_OUT + base + col, mask=mask, other=0.0),)
+            ghs = ghs + (tl.load(GRAD_H + base + col, mask=mask, other=0.0),)
+        # Only the bf16 loads stay live across the row sum: xh and wdy are
+        # recomputed after it (the same bits).
+        s = tl.zeros([1, L], tl.float32)
+        for k in tl.static_range(K):
+            w = ws[k] if W_IN_REGS else _load_weight(W, k, D, L)
+            xh = xs[k].to(tl.float32) * r3
+            s = fma_chain(xh, dys[k].to(tl.float32) * w, s, 1, L, _VEC)
+        mean = tl.math.div_rn(row_sum(s, 1, L), tl.full([1], D, tl.float32))
+        mean = mean[:, None, None]
+        new_accs = ()
+        for k in tl.static_range(K):
+            col = _cols(k, L)
+            mask = col < D
+            w = ws[k] if W_IN_REGS else _load_weight(W, k, D, L)
+            dy = dys[k].to(tl.float32)
+            xh = xs[k].to(tl.float32) * r3
+            if FOLD_XH:
+                dx = tl.fma(-xh, mean, dy * w) * r3
+            else:
+                dx = (dy * w - xh * mean) * r3
+            grad_in = ghs[k].to(tl.float32) + dx.to(tl.bfloat16).to(tl.float32)
+            tl.store(GRAD_IN + base + col, grad_in.to(tl.bfloat16), mask=mask)
+            new_accs = new_accs + (tl.fma(dy, xh, accs[k]),)
+        accs = new_accs
+    for k in tl.static_range(K):
+        col = _cols(k, L)
+        tl.store(PART + pid.to(tl.int64) * D + col, accs[k], mask=col < D)
+
+
+def covers(residual_TD, delta_TD, weight_D) -> bool:
+    """Whether these kernels take the inputs: contiguous bf16 ``residual_TD``
+    and ``delta_TD`` [T, D] with T >= 1, and a contiguous bf16 ``weight_D``
+    [D], with D a multiple of 8 up to 16384 (where native's add feeds the
+    fused RMSNorm, whose order these kernels model)."""
+    return (
+        residual_TD.dtype == torch.bfloat16
+        and delta_TD.dtype == torch.bfloat16
+        and weight_D.dtype == torch.bfloat16
+        and residual_TD.dim() == 2
+        and delta_TD.shape == residual_TD.shape
+        and weight_D.shape == (residual_TD.shape[1],)
+        and residual_TD.shape[0] >= 1
+        and residual_TD.shape[1] % _VEC.value == 0
+        and residual_TD.shape[1] <= _MAX_D
+        and residual_TD.is_contiguous()
+        and delta_TD.is_contiguous()
+        and weight_D.is_contiguous()
+    )
+
+
+def forward(residual_TD, delta_TD, weight_D, *, eps: float):
+    """``(h_TD, out_TD, rstd_T)``: the residual sum, its RMSNorm, and the
+    per-row rstd that ``backward`` takes."""
+    t, d = residual_TD.shape
+    h = torch.empty_like(residual_TD)
+    out = torch.empty_like(residual_TD)
+    rstd = torch.empty(t, device=residual_TD.device, dtype=torch.float32)
+    lanes = forward_lanes(d)
+    _forward_kernel[(t,)](
+        residual_TD,
+        delta_TD,
+        weight_D,
+        h,
+        out,
+        rstd,
+        eps,
+        D=d,
+        L=lanes,
+        K=triton.cdiv(d, _VEC.value * lanes),
+        REREAD=t <= _REREAD_MAX_ROWS,
+        num_warps=lanes // 32,
+        **_OPTIONS,
+    )
+    return h, out, rstd
+
+
+def _backward_launch(d: int) -> tuple[int, int]:
+    # (warps, stages) per program, tuned on GB300 at 4k to 256k rows; launch
+    # shape only. Stages: loads in flight (Triton's software pipelining).
+    # A narrow row runs its lanes on fewer warps, more lanes per thread.
+    for limit, launch in (
+        (1024, (1, 3)),
+        (2048, (2, 3)),
+        (3072, (4, 4)),
+        (5120, (4, 3)),
+        (7168, (4, 4)),
+        (8192, (4, 2)),
+    ):
+        if d <= limit:
+            return launch
+    return 8, 1
+
+
+def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
+    """``(grad_in_TD, grad_weight_D)``: the gradient of ``residual_TD`` (and
+    of ``delta_TD``), and of ``weight_D``."""
+    t, d = h_TD.shape
+    dev = h_TD.device
+    grad_in = torch.empty_like(h_TD)
+    lanes = backward_lanes(d, 2)
+    sm_count = torch.cuda.get_device_properties(dev).multi_processor_count
+    programs = weight_grad_programs(t, d, sm_count)
+    part = torch.empty(programs, d, device=dev, dtype=torch.float32)
+    vectors = triton.cdiv(d, _VEC.value * lanes)
+    warps, stages = _backward_launch(d)
+    _backward_kernel[(programs,)](
+        grad_out_TD,
+        grad_h_TD,
+        h_TD,
+        weight_D,
+        rstd_T,
+        grad_in,
+        part,
+        t,
+        programs,
+        D=d,
+        L=lanes,
+        K=vectors,
+        FOLD_XH=d // lanes * h_TD.element_size() < _DY_RELOAD_BYTES,
+        STAGES=stages,
+        # Up to 3 vectors per lane the weight stays in registers across
+        # rows; past that it costs more registers than its loads.
+        W_IN_REGS=vectors <= _MAX_VECTORS_IN_REGS,
+        num_warps=warps,
+        **_OPTIONS,
+    )
+    grad_w = torch.empty_like(weight_D)
+    cols, threads = reduce_rows_layout(programs, d)
+    reduce_rows_kernel[(triton.cdiv(d, cols),)](
+        part,
+        grad_w,
+        programs,
+        d,
+        COLS=cols,
+        THREADS=threads,
+        num_warps=threads // 32,
+        **_OPTIONS,
+    )
+    return grad_in, grad_w

@@ -80,8 +80,7 @@ def _halves_backward_fake(
     results: list[torch.Tensor],
     tangents: list[torch.Tensor],
 ) -> list[torch.Tensor]:
-    (x,) = primals
-    return [x.new_empty(x.shape)]
+    return [tangents[0].new_empty(tangents[0].shape[0], 16)]
 
 
 def _second_half(primals: list[torch.Tensor]) -> torch.Tensor:
@@ -89,7 +88,8 @@ def _second_half(primals: list[torch.Tensor]) -> torch.Tensor:
 
 
 # x [N, 16] -> (2 * x[:, :8], x[:, 8:]): the second output is a view of x, and
-# the backward writes its tangent into x's gradient.
+# the backward writes its tangent into x's gradient. It saves nothing, so an
+# unused view's zero tangent comes from the view's recorded shape.
 _DOUBLE_FIRST_HALF = TritonOp(
     "test_double_first_half",
     forward=_halves_forward,
@@ -98,6 +98,8 @@ _DOUBLE_FIRST_HALF = TritonOp(
     backward_fake=_halves_backward_fake,
     num_outputs=1,
     grads=(0,),
+    saved_primals=(),
+    saved_results=(),
     view_outputs=(_second_half,),
 )
 

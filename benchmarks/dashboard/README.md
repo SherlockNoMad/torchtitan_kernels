@@ -19,6 +19,16 @@ token count shows the newest run with numbers there, and the op page lists
 every run. Rendering needs no GPU or torch. Open the output in any browser;
 it makes no network requests.
 
+`--e2e e2e.json` adds the end-to-end page from
+[`../e2e/collect.py`](../e2e/collect.py)'s output (see
+[`../e2e/README.md`](../e2e/README.md)):
+
+```bash
+python benchmarks/dashboard/render.py run.json --e2e e2e.json
+```
+
+Without it the page is the kernels' alone, as before.
+
 ## What the page shows
 
 - **Overview.** One section per kernel backend: `inductor_triton` kernels,
@@ -45,6 +55,30 @@ it makes no network requests.
   the kernel each ran on (an op with both backends shows both). Click a case
   to see it across token counts and runs. Below that, every run with numbers
   for the op.
+
+- **End-to-end** (with `--e2e`; a tab next to the kernels, `#/e2e`).
+  Native eager training steps against the same steps with every kernel
+  override, one production config per model variant, on one rank of the
+  config's world under the fake process group (collectives do nothing, so
+  the gains are upper bounds for a real run). Summary tiles, then one row per
+  case: model, layout and world size, tokens per step, accelerator graphs,
+  step time of both and the speedup (colored on the kernels' diverging
+  scale, capped at 1.5x), peak allocated and reserved memory of both (an
+  increase over native highlighted in red), the bitwise check of loss and
+  grad norm against eager (a check mark, in red what differs, or "not
+  checked"), and the overrides it calls. A model that calls no override
+  (`no_override_called`) runs native's code in both runs: it shows both step
+  times but "no override called" in gray for the speedup, and the overall geomean leaves it out. A case's page (`#/e2e/case/<case>`) has its config (training sizes,
+  trainer, graphs with the documents bound or why they fell back, the
+  recipe's `local_compile` regions, every parallelism and training setting),
+  every step's time, memory, the bitwise check (the deterministic runs' result,
+  the first step where loss or grad norm differ or where a run diverged, and
+  beneath it the timed default-mode runs', where only a match means something),
+  and the attribution: each override alone, its op (linked to the op's page
+  when the page has its numbers), its gain in ms and as a share of the native
+  step, errors in red, and the declared points the model calls that have no
+  kernel yet. "By override" and an override's page (`#/e2e/override/<name>`)
+  give the cases each override runs in and its gain in each.
 
 A speedup always divides two times from the same run.
 
@@ -86,6 +120,11 @@ A **record**:
 | `value` | the number, or `null` with `error` (`"out of memory"`) |
 | `raw` | the number as text, or the error |
 | `src` | its run id |
+
+The **e2e JSON** (`"schema": "e2e/1"`) is
+[`collect.py`](../e2e/collect.py)'s; its `summarize()` documents the fields.
+The page carries it as is (less a case's `host`, which older outputs had),
+and takes the warm-up step count from its `warmup_steps`.
 
 ## Files
 

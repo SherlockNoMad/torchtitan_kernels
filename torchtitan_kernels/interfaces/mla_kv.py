@@ -16,7 +16,11 @@ rope key to every head's nope key::
 
 ``q_THK`` gives only its width ``K = N + R`` (it takes no gradient here).
 ``v_THV`` is a view of ``kv_THP``. DeepSeek-V3, Kimi K2.7 and Kimi K3 run it
-(``MLAAttention`` and its context-parallel variants).
+(``MLAAttention`` and its context-parallel variants). Under Ulysses context
+parallelism (Kimi K3's long-context recipes, ``UlyssesMLAAttention``) a rank
+holds H / CP heads, and ``q_THK`` and ``kv_THP`` are the two column slices of
+the packed ``[T, H / CP, K + P]`` all-to-all output, so ``kv_THP`` is a view
+with row stride ``K + P`` and offset ``K``.
 
 Dims: T tokens (dynamic), H heads, N nope key columns, R shared key columns,
 V value columns, K = N + R, P = N + V packed KV columns. ``MODEL_DIMS`` lists
@@ -38,6 +42,8 @@ from torchtitan_kernels.kernels.inductor_triton.mla_kv import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "DeepSeek-V3 16B": {"H": 16, "N": 128, "R": 64, "V": 128},
@@ -47,7 +53,24 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
     "Kimi K2.7 Kimi-VL-A3B": {"H": 16, "N": 128, "R": 64, "V": 128},
     "Kimi K2.7 Kimi-K2.5": {"H": 64, "N": 128, "R": 64, "V": 128},
     "Kimi K3 Kimi-K3": {"H": 96, "N": 128, "R": 64, "V": 128},
+    # Ulysses CP: each rank's 96 / CP heads (torchtitan_recipes' Kimi K3 runs
+    # CP 4, 8, 16 and 32).
+    "Kimi K3 Kimi-K3, Ulysses CP 4": {"H": 24, "N": 128, "R": 64, "V": 128},
+    "Kimi K3 Kimi-K3, Ulysses CP 8": {"H": 12, "N": 128, "R": 64, "V": 128},
+    "Kimi K3 Kimi-K3, Ulysses CP 16": {"H": 6, "N": 128, "R": 64, "V": 128},
+    "Kimi K3 Kimi-K3, Ulysses CP 32": {"H": 3, "N": 128, "R": 64, "V": 128},
 }
+
+
+def model_layout(model: str) -> str:
+    """How ``model`` (a ``MODEL_DIMS`` key) lays out the op's inputs:
+    ``"ulysses_slice"`` (Ulysses CP: ``kv_THP`` a column slice of the packed
+    q/kv all-to-all output, ``k_shared_TR`` contiguous), ``"kv_lora_slice"``
+    (Kimi K3 without CP: ``k_shared_TR`` the last R columns of wkv_a's
+    ``[T, 512 + R]`` output) or ``"contiguous"``."""
+    if "Ulysses CP" in model:
+        return "ulysses_slice"
+    return "kv_lora_slice" if model.startswith("Kimi K3") else "contiguous"
 
 
 class Backend(enum.Enum):

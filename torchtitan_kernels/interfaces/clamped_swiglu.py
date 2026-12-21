@@ -23,6 +23,8 @@ Backends:
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
       frozen (``kernels/inductor_triton/clamped_swiglu``), compiled for
       gpt-oss's ``alpha`` and ``limit``.
+    - TRITON: hand-written Triton kernels (``kernels/triton/clamped_swiglu``),
+      bitwise with native for any ``alpha`` and ``limit``.
 
 Example:
     >>> kw = dict(alpha=1.702, limit=7.0)
@@ -39,6 +41,11 @@ from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.clamped_swiglu import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
+from torchtitan_kernels.kernels.triton.clamped_swiglu import (
+    clamped_swiglu as _triton_clamped_swiglu,
+)
+
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
@@ -50,6 +57,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 class Backend(enum.Enum):
     NATIVE = "native"
     INDUCTOR_TRITON = "inductor_triton"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -59,6 +67,9 @@ _NUMERICS: dict[str, Numerics] = {
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
     Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -103,8 +114,8 @@ def clamped_swiglu(
             region, computes every row and never reads it.
         alpha: The sigmoid's scale.
         limit: The gate's upper bound and the up projection's bound.
-        backend: ``"native"`` or ``"inductor_triton"`` (gpt-oss's
-            ``alpha=1.702``, ``limit=7.0`` only).
+        backend: ``"native"``, ``"inductor_triton"`` (gpt-oss's
+            ``alpha=1.702``, ``limit=7.0`` only) or ``"triton"``.
 
     Returns:
         ``s + s * up_TF.clamp(-limit, limit)`` with
@@ -124,5 +135,7 @@ def clamped_swiglu(
             gate_up_T2F, offsets=offsets, alpha=alpha, limit=limit
         )
     _NUMERICS[backend].check()
+    if backend == Backend.TRITON.value:
+        return _triton_clamped_swiglu(gate_up_T2F, alpha=alpha, limit=limit)
     (out_TF,) = _INDUCTOR_TRITON_REGION(gate_up_T2F, alpha=alpha, limit=limit)
     return out_TF

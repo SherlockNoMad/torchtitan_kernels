@@ -39,7 +39,7 @@ def _backward(
     """``output_TNH``'s gradient, then the gate's if there is a gate."""
     output_TNH, *gate = primals
     grad_TO = tangents[0].contiguous()
-    grads = kernels.backward(grad_TO, output_TNH, *(gate or [None]), results[1])
+    grads = kernels.backward(grad_TO, output_TNH, *(gate or [None]), results[0])
     return [g for g in grads if g is not None]
 
 
@@ -64,6 +64,7 @@ _GATED_OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(0, 1),
+    saved_results=(1,),  # not out_TO
 )
 _UNGATED_OP = TritonOp(
     "muse_spark_attention_output_ungated",
@@ -73,6 +74,7 @@ _UNGATED_OP = TritonOp(
     backward_fake=_backward_fake,
     num_outputs=1,
     grads=(0,),
+    saved_results=(1,),
 )
 
 

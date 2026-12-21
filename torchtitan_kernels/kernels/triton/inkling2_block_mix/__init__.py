@@ -41,7 +41,7 @@ def _backward(
     eps: float,
 ) -> list[torch.Tensor]:
     """The query's, the partial block's and each block's gradients."""
-    _, rstd_T, probs_TQM = results
+    rstd_T, probs_TQM = results
     return list(kernels.backward(tangents[0], *primals, rstd_T=rstd_T, probs=probs_TQM))
 
 
@@ -65,6 +65,7 @@ _OPS = {
         backward_fake=_backward_fake,
         num_outputs=1,
         grads=tuple(range(num_blocks + 2)),
+        saved_results=(1, 2),  # not out_TQD
     )
     for num_blocks in range(1, kernels.MAX_BLOCKS + 1)
 }

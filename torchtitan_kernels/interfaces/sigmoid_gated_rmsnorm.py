@@ -39,6 +39,8 @@ from torchtitan_kernels.kernels.triton.sigmoid_gated_rmsnorm import (
     sigmoid_gated_rmsnorm as _triton_sigmoid_gated_rmsnorm,
 )
 
+IN_UPSTREAM_TORCHTITAN = True  # see README.md
+
 # Fixed dims per model flavor, unsharded (TP 1): KDA's output_norm. The
 # multimodal flavors share the text decoder's dims.
 MODEL_DIMS: dict[str, dict[str, int]] = {

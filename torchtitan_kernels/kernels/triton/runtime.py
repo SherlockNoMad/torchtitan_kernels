@@ -15,7 +15,9 @@ by keyword (the ``scalars``, such as an epsilon):
 - ``forward(primals, **scalars) -> results``: the op's outputs, then the other
   tensors its backward needs (an RMSNorm's per-row rstd).
 - ``backward(primals, results, tangents, **scalars) -> grads``: the gradients,
-  from the tangents of the op's outputs that take a gradient.
+  from the tangents of the op's outputs that take a gradient. ``primals`` and
+  ``results`` are the ones the op saves for it (``saved_primals`` and
+  ``saved_results``; by default, every one).
 
 and a fake implementation of each, which only allocates the outputs (shapes,
 dtypes and strides). ``TritonOp`` registers them as
@@ -54,13 +56,30 @@ class _TritonOpFunction(torch.autograd.Function):
         results = op._forward(list(primals), scalars)
         ctx.op = op
         ctx.scalars = scalars
-        ctx.num_primals = len(primals)
-        ctx.save_for_backward(*primals, *results)
+        # Only what the backward reads stays alive for it.
+        saved_primals = (
+            primals
+            if op.saved_primals is None
+            else [primals[i] for i in op.saved_primals]
+        )
+        saved_results = (
+            results
+            if op.saved_results is None
+            else [results[i] for i in op.saved_results]
+        )
+        ctx.num_saved_primals = len(saved_primals)
+        ctx.save_for_backward(*saved_primals, *saved_results)
+        outputs = op._outputs(list(primals), results, scalars)
+        # The shape, dtype and device of each output that takes a gradient but
+        # isn't saved, for its zero tangent (backward).
+        ctx.unsaved_outputs = {
+            i: (outputs[i].shape, outputs[i].dtype, outputs[i].device)
+            for i in op._unsaved_tangent_outputs
+        }
         # Unused outputs' tangents arrive as None rather than as zeros autograd
         # fills (a memset per call); backward zero-fills only the tangents the
         # op's backward reads.
         ctx.set_materialize_grads(False)
-        outputs = op._outputs(list(primals), results, scalars)
         ctx.mark_non_differentiable(
             *(o for i, o in enumerate(outputs) if i not in op.tangents)
         )
@@ -70,21 +89,22 @@ class _TritonOpFunction(torch.autograd.Function):
     def backward(ctx: Any, *tangents: torch.Tensor) -> tuple[torch.Tensor | None, ...]:
         op = ctx.op
         saved = ctx.saved_tensors
-        primals, results = list(saved[: ctx.num_primals]), list(
-            saved[ctx.num_primals :]
-        )
+        primals = list(saved[: ctx.num_saved_primals])
+        results = list(saved[ctx.num_saved_primals :])
 
-        def output(i: int) -> torch.Tensor:
-            if i < op.num_outputs:
-                return results[i]
-            # A view output, rebuilt from the primals.
-            return op.view_outputs[i - op.num_outputs](primals, **ctx.scalars)
+        def zeros(i: int) -> torch.Tensor:
+            if i in ctx.unsaved_outputs:
+                shape, dtype, device = ctx.unsaved_outputs[i]
+                return torch.zeros(shape, dtype=dtype, device=device)
+            if op.saved_results is not None:
+                i = op.saved_results.index(i)
+            return torch.zeros_like(results[i])
 
         # The tangents of the outputs that take a gradient (``tangents``); one
-        # whose output didn't reach the loss is None, and reads as zeros.
+        # whose output didn't reach the loss is None, and reads as zeros of the
+        # output's shape.
         tangents = [
-            torch.zeros_like(output(i)) if tangents[i] is None else tangents[i]
-            for i in op.tangents
+            zeros(i) if tangents[i] is None else tangents[i] for i in op.tangents
         ]
         backward = (
             op._backward_impl
@@ -122,6 +142,14 @@ class TritonOp:
             can't return its input), or None if it takes none. Two primals
             can share one gradient tensor (``a`` and ``b`` in ``a + b``), as
             eager autograd passes them.
+        saved_primals: The primals the backward reads (default: every
+            primal), in order; the backward gets them as its ``primals``.
+            The others aren't kept alive for it.
+        saved_results: The results the backward reads (default: every
+            result), in order; the backward gets them as its ``results``.
+            An output that takes a gradient needn't be saved: the backward
+            gets its tangent either way (zeros of the output's shape if the
+            output didn't reach the loss).
         view_outputs: Outputs after the ``num_outputs`` that are views of a
             primal: each ``view(primals, **scalars)`` builds the view native
             returns (same storage, offset and strides), without a copy. Its
@@ -132,9 +160,11 @@ class TritonOp:
             returns.
 
     Raises:
-        ValueError: ``tangents`` that aren't distinct output indices, or a
+        ValueError: ``tangents`` that aren't distinct output indices, a
             ``grads`` entry that is a tuple but not ``("tangent", i)`` with
-            ``i`` a tangent's index.
+            ``i`` a tangent's index, ``saved_primals`` that aren't distinct
+            primal indices (below ``len(grads)``), or ``saved_results`` that
+            aren't distinct non-negative indices.
     """
 
     def __init__(
@@ -148,6 +178,8 @@ class TritonOp:
         num_outputs: int,
         grads: Sequence[int | tuple[str, int] | None],
         tangents: Sequence[int] | None = None,
+        saved_primals: Sequence[int] | None = None,
+        saved_results: Sequence[int] | None = None,
         view_outputs: Sequence[Callable[..., torch.Tensor]] = (),
     ) -> None:
         # Checked before the custom ops are defined, so a bad op defines none.
@@ -171,6 +203,33 @@ class TritonOp:
                     f"{name}: grads entry {g!r} is not ('tangent', i) with i a "
                     f"tangent's index (0 to {len(self.tangents) - 1})"
                 )
+        self.saved_primals = None if saved_primals is None else tuple(saved_primals)
+        if self.saved_primals is not None and (
+            not set(self.saved_primals) <= set(range(len(grads)))
+            or len(set(self.saved_primals)) != len(self.saved_primals)
+        ):
+            raise ValueError(
+                f"{name}: saved_primals must be distinct primal indices below "
+                f"{len(grads)}, got {self.saved_primals}"
+            )
+        # The number of results is known only once the forward runs.
+        self.saved_results = None if saved_results is None else tuple(saved_results)
+        if self.saved_results is not None and (
+            min(self.saved_results, default=0) < 0
+            or len(set(self.saved_results)) != len(self.saved_results)
+        ):
+            raise ValueError(
+                f"{name}: saved_results must be distinct non-negative result "
+                f"indices, got {self.saved_results}"
+            )
+        # The outputs that take a gradient but aren't saved (a view output is
+        # never a result, so never saved).
+        self._unsaved_tangent_outputs = tuple(
+            i
+            for i in self.tangents
+            if i >= num_outputs
+            or (self.saved_results is not None and i not in self.saved_results)
+        )
         self.forward_op = define_op(
             _OP_NAMESPACE, f"{name}_forward", forward, forward_fake
         )
