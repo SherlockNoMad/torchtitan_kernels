@@ -80,6 +80,8 @@ class Case:
 CASES_TIER1 = [
     Case("deepseek_v3_671b_pp_last", "DeepSeek V3 671B", pp=4, dp_shard=128, ep=64),
     Case("flux_flux_dev", "Flux dev", dp_shard=8),
+    Case("inkling2_2_mini_dist_moe_ep16", "Inkling 2 mini", dp_shard=64, ep=16),
+    Case("inkling2_2_small_dist_moe_ep64", "Inkling 2 small", dp_shard=256, ep=64),
     Case("kimi_k2_5_dist_moe_pp_last", "Kimi K2.5", pp=4, dp_shard=128, ep=64),
     Case("kimi_k3_1_pro_dist_moe_pp_last", "Kimi K3.1 pro", pp=4, dp_shard=128, ep=64),
     Case("kimi_k3_512_4k_pp_last", "Kimi K3", pp=4, dp_shard=128, ep=64),
