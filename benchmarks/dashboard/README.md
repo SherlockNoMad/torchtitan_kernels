@@ -112,6 +112,12 @@ Without it the page is the kernels' alone, as before.
   kernel yet. "By override" and an override's page (`#/e2e/override/<name>`)
   give the cases each override runs in and its gain in each.
 
+- **End-to-end (Pri)** (`#/e2e/priority`; when some case has a `priority`
+  rank, from `PRIORITY_CASES` in [`e2e_cases.py`](../e2e/e2e_cases.py)). The
+  End-to-end list for the priority configs alone, in rank order rather than
+  grouped by model (a column click sorts as there); its geomean counts each
+  priority config once.
+
 A speedup always divides two times from the same run.
 
 **Models and families.** `bench.py` records the `MODEL_DIMS` keys each case

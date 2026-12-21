@@ -46,7 +46,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent.parent))
 sys.path.insert(0, str(HERE))
 import e2e_kernels  # noqa: E402
-from e2e_cases import BY_ID  # noqa: E402
+from e2e_cases import BY_ID, PRIORITY_CASES  # noqa: E402
 from e2e_host import WARMUP_STEPS as WARMUP  # noqa: E402
 from e2e_kernels import _OPS  # noqa: E402
 
@@ -547,6 +547,11 @@ def summarize(case_dirs: list[Path]) -> dict:
         "last_stage": case.last_stage,
         "note": case.note,
         "tier": case.tier,
+        # Rank in PRIORITY_CASES (1: first), or None: the dashboard's priority
+        # tab lists those cases by rank.
+        "priority": (
+            PRIORITY_CASES.index(case.id) + 1 if case.id in PRIORITY_CASES else None
+        ),
         "trainer": first.get("trainer"),
         "model_config": first.get("model_config"),
         "parallelism": first.get("parallelism"),

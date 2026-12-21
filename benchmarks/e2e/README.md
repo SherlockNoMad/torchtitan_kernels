@@ -43,7 +43,10 @@ communication also takes time.
 
 ## Cases
 
-[`e2e_cases.py`](e2e_cases.py) lists them, with their layouts.
+[`e2e_cases.py`](e2e_cases.py) lists them, with their layouts. Its
+`PRIORITY_CASES` names the configs that matter most, most important first:
+`run.py` runs only them by default, and the dashboard shows them on their own
+tab, in that order.
 [`e2e_recipes/`](e2e_recipes) holds each case's recipe: torchtitan's verified
 recipe with the changes one GPU needs (test tokenizer and dataset, one
 microbatch per step, Dist-MoE scratch sized for the fake EP peers). With
@@ -69,19 +72,24 @@ export E2E_PYTHON=/path/to/python                  # default: the current one
 export E2E_PYTHONPATH=/path/to/overlay             # optional extra packages
 # optional: a command that picks a free GPU and sets CUDA_VISIBLE_DEVICES
 export E2E_GPU_RUN=/path/to/gpu_run.sh
-python benchmarks/e2e/run.py OUT --cases llama3_8b,flux_flux_dev --gpus 0,1,2,3
+python benchmarks/e2e/run.py OUT --gpus 0,1,2,3   # the priority cases
 python benchmarks/e2e/collect.py e2e.json OUT [OUT2 ...]
 python benchmarks/dashboard/render.py RUN.json --e2e e2e.json -o dashboard.html
 ```
+
+`--cases` defaults to the 23-config priority set (`PRIORITY_CASES`);
+`--cases all` runs every case, and `--cases a,b` the cases named.
 
 `run.py` resumes: a run whose `OUT/<case>/<run>/e2e.json` finished without an
 error is not repeated. Several machines can each run a subset of `--cases` into
 their own `OUT`; `collect.py` merges the directories. A repeat pass
 (`run.py OUT2 --timing-only`: the timing runs, no deterministic runs) gives
 the case another GPU's set; `collect.py` compares within one GPU (below), and
-takes the bitwise pairs from one directory. `--estimate e2e.json` (an earlier
-`collect.py` output) orders the cases longest first; `--per-run` schedules
-each run on its own, any free GPU per run, as before the repeats.
+takes the bitwise pairs from one directory. Cases run longest first (with
+`--cases all`, the priority cases ahead of the rest), by the times in
+`--estimate e2e.json` (an earlier `collect.py` output), else by a rough static
+order. `--per-run`
+schedules each run on its own, any free GPU per run, as before the repeats.
 
 ## Timing: one GPU per case, A/B/A
 

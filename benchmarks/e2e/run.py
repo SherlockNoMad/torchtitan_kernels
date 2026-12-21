@@ -6,7 +6,10 @@
 
 """Run e2e cases: native eager vs every kernel override, plus one override at a time.
 
-    python benchmarks/e2e/run.py OUT [--cases a,b] [--gpus 0,1,2,3] [--steps 13]
+    python benchmarks/e2e/run.py OUT [--cases priority|all|a,b] [--gpus 0,1,2,3] [--steps 13]
+
+``--cases`` defaults to the priority cases (``PRIORITY_CASES``); ``all`` runs
+every case.
 
 Environment:
     E2E_TORCHTITAN  checkout of SherlockNoMad/torchtitan ``kernel-override-all``
@@ -39,15 +42,17 @@ another job, or out of memory) is moved to ``<dir>.shared<k>``.
 
 Each case's whole sequence holds one GPU: with ``E2E_GPU_RUN``, one picker
 call runs this script for the case (``--case-worker``), which runs every run
-on the GPU it got; else a ``--gpus`` lane runs the case on its GPU. Cases go
-longest first (``--estimate``: a previous collect.py JSON; else a rough
-static order). ``--per-run`` schedules each run on its own instead (any free
-GPU per run; the scheduling before repeats).
+on the GPU it got; else a ``--gpus`` lane runs the case on its GPU. The
+priority cases (``PRIORITY_CASES``) go first, then the rest, each part longest
+first (``--estimate``: a previous collect.py JSON; else a rough static order).
+``--per-run`` schedules each run on its own instead (any free GPU per run; the
+scheduling before repeats), the priority cases' runs ahead of the others'.
 
 Existing results (``e2e.json`` with no error) are kept, so a rerun resumes.
 """
 
 import argparse
+import itertools
 import json
 import os
 import queue
@@ -62,7 +67,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 from collect import _timing  # noqa: E402
-from e2e_cases import BY_ID, Case, CASES  # noqa: E402
+from e2e_cases import BY_ID, Case, CASES, PRIORITY_CASES  # noqa: E402
 
 #: The documents bound tried when a recipe's varlen attention needs one for graphs.
 MAX_DOCS = int(os.environ.get("E2E_MAX_DOCS_BOUND", "256"))
@@ -383,9 +388,10 @@ def estimate_s(c: dict) -> float | None:
 
 
 def order_cases(cases: list[str], estimate: Path | None = None) -> list[str]:
-    """Longest first, so the last cases to finish are short ones: by the
-    estimate from a previous collect.py JSON when given (cases it doesn't
-    know first, in static order), else by ``_static_size``."""
+    """The priority cases first, then the rest; each part longest first, so
+    the last cases to finish are short ones: by the estimate from a previous
+    collect.py JSON when given (cases it doesn't know first, in static
+    order), else by ``_static_size``."""
     est: dict[str, float] = {}
     if estimate is not None:
         for c in json.loads(estimate.read_text()).get("cases", []):
@@ -396,6 +402,7 @@ def order_cases(cases: list[str], estimate: Path | None = None) -> list[str]:
     return sorted(
         cases,
         key=lambda c: (
+            c not in PRIORITY_CASES,
             c in est,
             -est.get(c, 0.0),
             -_static_size(BY_ID[c]),
@@ -452,7 +459,7 @@ def run_case(args: argparse.Namespace, case_id: str, lane: str, log) -> None:
 
 
 def run_cases(args: argparse.Namespace, cases: list[str], lanes: list[str], log):
-    """Every case, longest first, one case per lane at a time."""
+    """Every case in ``order_cases`` order, one case per lane at a time."""
     q: queue.Queue = queue.Queue()
     for c in order_cases(cases, args.estimate):
         q.put(c)
@@ -477,17 +484,19 @@ def run_cases(args: argparse.Namespace, cases: list[str], lanes: list[str], log)
 
 def run_per_run(args: argparse.Namespace, cases: list[str], lanes: list[str], log):
     """``--per-run``: each run its own job (any free GPU through
-    ``E2E_GPU_RUN``, else the next free lane); no repeats."""
-    q: queue.Queue = queue.Queue()
+    ``E2E_GPU_RUN``, else the next free lane); no repeats. The priority
+    cases' runs go ahead of the others', each in the order submitted."""
+    q: queue.PriorityQueue = queue.PriorityQueue()
+    seq = itertools.count()
     mode_of: dict[str, tuple[bool, int | None]] = {}
 
     def submit(case_id: str, run: str) -> None:
-        q.put((case_id, run))
+        q.put((case_id not in PRIORITY_CASES, next(seq), case_id, run))
 
     def worker(lane: str) -> None:
         while True:
             try:
-                case_id, run = q.get(timeout=1)
+                _, _, case_id, run = q.get(timeout=1)
             except queue.Empty:
                 if q.unfinished_tasks == 0:
                     return
@@ -521,7 +530,7 @@ def run_per_run(args: argparse.Namespace, cases: list[str], lanes: list[str], lo
                     submit(case_id, f"only:{name}")
             q.task_done()
 
-    for c in cases:
+    for c in order_cases(cases, args.estimate):
         submit(c, "native")
     threads = [threading.Thread(target=worker, args=(lane,)) for lane in lanes]
     for t in threads:
@@ -533,7 +542,12 @@ def run_per_run(args: argparse.Namespace, cases: list[str], lanes: list[str], lo
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("out", type=Path)
-    ap.add_argument("--cases", default=",".join(c.id for c in CASES))
+    ap.add_argument(
+        "--cases",
+        default="priority",
+        help="priority (PRIORITY_CASES, the default), all (every case), or case ids, "
+        "comma-separated",
+    )
     ap.add_argument(
         "--gpus",
         default="0,1,2,3",
@@ -582,7 +596,12 @@ def main(argv: list[str] | None = None) -> None:
     )
     ap.add_argument("--case-worker", metavar="CASE", help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
-    cases = [c for c in args.cases.split(",") if c]
+    named = {"priority": PRIORITY_CASES, "all": [c.id for c in CASES]}
+    cases = (
+        named[args.cases]
+        if args.cases in named
+        else [c for c in args.cases.split(",") if c]
+    )
     worker = [args.case_worker] if args.case_worker else []
     unknown = [c for c in cases + worker if c not in BY_ID]
     assert not unknown, f"unknown cases {unknown}"
