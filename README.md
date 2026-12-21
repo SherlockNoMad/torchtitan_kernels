@@ -88,6 +88,7 @@ asked for.
 | [`sparse_indexer_topk_scores`](torchtitan_kernels/interfaces/sparse_indexer_topk_scores.py) | `sparse_indexer_topk_scores` (`deepseek_v4.compressor._sparse_indexer_topk_scores`, SherlockNoMad/torchtitan#35) | `triton`, `native` |
 | [`inkling2_rms_norm`](torchtitan_kernels/interfaces/inkling2_rms_norm.py) | `inkling2_rms_norm` (`inkling2.model._rms_norm`, SherlockNoMad/torchtitan#12) | `native` |
 | [`inkling2_rms_norm`](torchtitan_kernels/interfaces/inkling2_rms_norm.py) | `inkling2_rms_norm` (`inkling2.model._rms_norm`, SherlockNoMad/torchtitan#12) | `triton`, `native` |
+| [`cos_sin_vision_rope`](torchtitan_kernels/interfaces/cos_sin_vision_rope.py) | `cos_sin_vision_rope` (`CosSinVisionRoPE.apply_rotary_emb`, SherlockNoMad/torchtitan#21) | `native` |
 
 ## Use
 
