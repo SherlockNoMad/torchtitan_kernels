@@ -80,6 +80,7 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`sparse_indexer_kl`](sparse_indexer_kl.py) | `indexer_loss` | DeepSeek V4, Kimi K3.1 | yes | no: sums over tokens |
 | [`qsa_selected_block_scores`](qsa_selected_block_scores.py) | `indexer_scores` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | no: eager's fp32 GEMMs pick a kernel by the query count |
 | [`sparse_indexer_teacher`](sparse_indexer_teacher.py) | `indexer_teacher` | DeepSeek V4, Kimi K3.1 | yes | yes |
+| [`sparse_indexer_topk_teacher`](sparse_indexer_topk_teacher.py) | `sparse_indexer_topk_teacher` (kernel override) | DeepSeek V4, Kimi K3.1 | yes | no: at 64 heads or more, the head sum changes order when a chunk has fewer than 128 (token, slot) pairs |
 | [`inkling2_block_mix`](inkling2_block_mix.py) | `inkling2_block_mix` | Inkling 2 | yes | no: eager's fp32 sums over D change order with the token count |
 | [`inkling2_l2_clip`](inkling2_l2_clip.py) | `inkling2_l2_clip` (kernel override) | Inkling 2 | yes | yes |
 | [`inkling2_message_combine`](inkling2_message_combine.py) | `inkling2_message_combine` (kernel override) | Inkling 2 | yes | yes |
