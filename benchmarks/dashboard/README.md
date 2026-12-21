@@ -63,7 +63,9 @@ Without it the page is the kernels' alone, as before.
   the gains are upper bounds for a real run). Summary tiles, then one row per
   case: model, layout and world size, tokens per step, accelerator graphs,
   step time of both and the speedup (colored on the kernels' diverging
-  scale, capped at 1.5x), peak allocated and reserved memory of both (an
+  scale, capped at 1.5x), the case's noise floor (how much its repeats on
+  one GPU differ; in red with a drift flag above 1%) and that GPU's index,
+  peak allocated and reserved memory of both (an
   increase over native highlighted in red), the bitwise check of loss and
   grad norm against eager (a check mark, in red what differs, or "not
   checked"), and the overrides it calls. A model that calls no override
@@ -76,7 +78,8 @@ Without it the page is the kernels' alone, as before.
   beneath it the timed default-mode runs', where only a match means something),
   and the attribution: each override alone, its op (linked to the op's page
   when the page has its numbers), its gain in ms and as a share of the native
-  step, errors in red, and the declared points the model calls that have no
+  step (in gray when within twice the case's noise floor, a comparison
+  across GPUs in red), errors in red, and the declared points the model calls that have no
   kernel yet. "By override" and an override's page (`#/e2e/override/<name>`)
   give the cases each override runs in and its gain in each.
 

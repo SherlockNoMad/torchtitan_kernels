@@ -10,14 +10,26 @@
 
 Step time: the median over the timed steps after the first three (warm-up and
 accelerator-graph capture), leaving out steps that shared the GPU with another
-job; with several OUT dirs holding the same run (repeat passes), the fastest
-repeat. Memory: the peak over all steps. Bitwise: the
-deterministic native and all-kernels runs give the same loss, grad norm and
-parameter gradients (each one's hash), bit for bit, at every step.
-Attribution: native step time minus the step time with that one override,
-over native. Fallbacks: per override, the calls of the all-kernels run whose
-bound kernel ran native's code (e2e_fallbacks), of all its calls, with their
-distinct input signatures.
+job. Memory: the peak over all steps. Bitwise: the deterministic native and
+all-kernels runs give the same loss, grad norm and parameter gradients (each
+one's hash), bit for bit, at every step. Fallbacks: per override, the calls
+of the all-kernels run whose bound kernel ran native's code (e2e_fallbacks),
+of all its calls, with their distinct input signatures.
+
+Comparisons stay on one GPU: the GPUs of a power-capped host run the same work
+1-3% apart, by an amount that depends on the workload, so a comparison across
+GPUs measures the GPUs. Per case, among the GPUs (by UUID) that ran both
+``native`` and ``all`` (and their repeats ``native.rep2``, ``all.rep2``), the
+one with the most runs (then the lowest noise floor) gives the baseline: native
+is the mean of its native runs' step times there, all the mean of its all runs.
+The noise floor is the larger relative spread of the two pairs ((max - min) /
+mean); above ``DRIFT_PCT`` the case is flagged (``drift``). Attribution: native
+step time minus the step time with that one override, over native, against the
+native runs on the override run's GPU; a gain smaller than ``NOISE_MULT`` noise
+floors is ``within_noise`` (rows paired on one GPU). Each comparison says how
+it paired (``pairing``): ``same_gpu``; ``cross_gpu`` when no native ran on that
+GPU (a fallback to the case's baseline); ``unpaired`` for runs that don't
+record their GPU (older data: as before, the fastest repeat across OUT dirs).
 """
 
 import collections
@@ -37,6 +49,12 @@ import e2e_kernels  # noqa: E402
 from e2e_cases import BY_ID  # noqa: E402
 from e2e_host import WARMUP_STEPS as WARMUP  # noqa: E402
 from e2e_kernels import _OPS  # noqa: E402
+
+#: A noise floor (percent) above which a case is flagged: its repeats on one
+#: GPU disagree, so the GPU's speed drifted, or one process ran slow.
+DRIFT_PCT = 1.0
+#: A gain within this many noise floors is within the case's noise.
+NOISE_MULT = 2.0
 
 
 def _load(d: Path) -> dict | None:
@@ -77,6 +95,17 @@ def _timing(res: dict | None) -> dict:
     out["recipe_graphs"] = res.get("recipe_graphs")
     if res.get("graphs_fallback"):
         out["graphs_fallback"] = res["graphs_fallback"]
+    # The GPU it ran on (None: older runs), and its state over the timed steps.
+    out["gpu_uuid"] = res.get("gpu_uuid")
+    out["gpu_index"] = res.get("gpu_index")
+    out["wall_s"] = res.get("wall_s")
+    out["gpu_wait_s"] = res.get("gpu_wait_s")
+    timed_steps = after_warmup if shared_gpu else clean
+    for key, field in (("sm_clock_mhz", "sm_clock_mhz"), ("power_w", "power_w")):
+        vals = [v for s in timed_steps for v in (s.get(field) or []) if v is not None]
+        out[key] = statistics.median(vals) if vals else None
+    reasons = [s["throttle_reasons"] for s in timed_steps if s.get("throttle_reasons")]
+    out["throttle_reasons"] = sorted(set().union(*reasons)) if reasons else None
     return out
 
 
@@ -339,18 +368,176 @@ def _pair(dirs: list[Path], a: str, b: str) -> tuple[dict | None, dict | None]:
     return max(pairs, key=lambda p: sum(len((r or {}).get("steps", [])) for r in p))
 
 
+def _ok(r: dict | None) -> bool:
+    return r is not None and r.get("error") is None and bool(_timing(r).get("step_ms"))
+
+
+def _family(dirs: list[Path], run: str) -> list[dict]:
+    """Timing run ``run`` and its repeats (``<run>.rep<k>``) in every root, in
+    root order, each root's first run before its repeats."""
+    pat = re.compile(re.escape(run) + r"(?:\.rep(\d+))?")
+    out = []
+    for d in dirs:
+        found = []
+        for p in d.iterdir() if d.is_dir() else []:
+            m = pat.fullmatch(p.name)
+            r = _load(p) if m else None
+            if r is not None:
+                found.append((int(m[1] or 1), r))
+        out += [r for _, r in sorted(found, key=lambda x: x[0])]
+    return out
+
+
+def _by_gpu(runs: list[dict]) -> dict[str | None, list[dict]]:
+    """Completed runs by GPU UUID (None: the run doesn't record it)."""
+    out: dict[str | None, list[dict]] = {}
+    for r in runs:
+        if _ok(r):
+            out.setdefault(r.get("gpu_uuid"), []).append(r)
+    return out
+
+
+def _spread_pct(runs: list[dict]) -> float | None:
+    """Relative spread of runs' step times on one GPU, percent of their mean:
+    None for a single run."""
+    ms = [_timing(r)["step_ms"] for r in runs]
+    if len(ms) < 2:
+        return None
+    return 100 * (max(ms) - min(ms)) / statistics.fmean(ms)
+
+
+def _mean_timing(runs: list[dict]) -> dict:
+    """A run measured several times on one GPU: the first one's timing (its
+    steps, spread, memory), with the step time the mean of the runs' medians
+    (``step_ms_runs``)."""
+    ts = [_timing(r) for r in runs]
+    out = dict(ts[0])
+    ms = [t["step_ms"] for t in ts]
+    out["step_ms"] = statistics.fmean(ms)
+    out["step_ms_runs"] = ms
+    out["repeats"] = len(ms)
+    out["spread_pct"] = _spread_pct(runs)
+    out["shared_gpu"] = any(t["shared_gpu"] for t in ts)
+    return out
+
+
+def _floor(*spreads: float | None) -> float | None:
+    known = [x for x in spreads if x is not None]
+    return max(known) if known else None
+
+
+def _pick(groups: dict[str | None, list[dict]]) -> list[dict] | None:
+    """The runs of the GPU with the most of them (known GPUs first)."""
+    if not groups:
+        return None
+    return max(groups.items(), key=lambda kv: (kv[0] is not None, len(kv[1])))[1]
+
+
+def _known(runs: list[dict] | None) -> bool:
+    return bool(runs) and runs[0].get("gpu_uuid") is not None
+
+
+def _baseline(dirs: list[Path]) -> dict:
+    """The native and all-kernels runs to compare: ``native`` and ``all``
+    (lists of runs on one GPU, or ``None`` with ``<side>_legacy``: one run,
+    the fastest across roots, for runs that don't record their GPU or
+    didn't complete) and how they pair."""
+    nat, ker = _by_gpu(_family(dirs, "native")), _by_gpu(_family(dirs, "all"))
+    both = [u for u in nat if u is not None and u in ker]
+    if both:
+        u = max(
+            both,
+            key=lambda u: (
+                min(len(nat[u]), 2) + min(len(ker[u]), 2),
+                -(_floor(_spread_pct(nat[u]), _spread_pct(ker[u])) or 0.0),
+            ),
+        )
+        return {"pairing": "same_gpu", "native": nat[u], "all": ker[u]}
+    n, k = _pick(nat), _pick(ker)
+    out: dict = {"pairing": None}
+    if n and k:
+        out["pairing"] = "cross_gpu" if _known(n) and _known(k) else "unpaired"
+    for side, runs in (("native", n), ("all", k)):
+        if _known(runs):
+            out[side] = runs
+        else:
+            # Older runs record no GPU: as before, the fastest repeat across
+            # roots (or the failed run, for its error).
+            out[side] = None
+            out[side + "_legacy"] = _fastest(dirs, side)
+    return out
+
+
+def _wall_s(case_dirs: list[Path]) -> float | None:
+    """The case's wall time: the sum of its runs' (set-aside attempts too) in
+    the root where it took longest (a full pass, not a repeat pass)."""
+    best = None
+    for d in case_dirs:
+        total = sum(
+            r.get("wall_s") or 0.0
+            for p in d.iterdir()
+            if p.is_dir()
+            for r in [_load(p)]
+            if r is not None
+        )
+        best = max(best or 0.0, total) if total else best
+    return round(best, 1) if best else None
+
+
+def _within_noise(gain_pct: float, floor: float | None) -> bool | None:
+    """|gain| < NOISE_MULT x the noise floor; None when the floor is unknown."""
+    return None if floor is None else abs(gain_pct) < NOISE_MULT * floor
+
+
+def _attribution_timing(
+    case_dirs: list[Path],
+    dname: str,
+    base_uuid: str | None,
+    base_ms: float | None,
+    native_on: dict[str, float],
+) -> tuple[dict, float | None, str | None]:
+    """A one-override run's timing, the native step time it compares with,
+    and how they pair: the native runs on the override run's GPU (the case's
+    baseline GPU first); else the case's baseline (``cross_gpu``, or
+    ``unpaired`` when a side doesn't record its GPU). Runs that don't record
+    their GPU: as before, the fastest repeat across roots."""
+    groups = _by_gpu(_family(case_dirs, dname))
+    for u in [base_uuid] + [u for u in groups if u != base_uuid]:
+        if u is not None and u in groups and u in native_on:
+            return _mean_timing(groups[u]), native_on[u], "same_gpu"
+    runs = _pick(groups)
+    if _known(runs):
+        t = _mean_timing(runs)
+    else:
+        t = _timing(_fastest(case_dirs, dname))
+    if not (t.get("step_ms") and base_ms):
+        return t, base_ms, None
+    return t, base_ms, "cross_gpu" if _known(runs) and base_uuid else "unpaired"
+
+
 def summarize(case_dirs: list[Path]) -> dict:
-    """One case from its directories under one or more roots: a timing run is
-    the fastest of its repeats, a bitwise pair comes from one root."""
+    """One case from its directories under one or more roots: timing runs
+    compared on one GPU (module docstring), a bitwise pair from one root."""
     case = BY_ID[case_dirs[0].name]
-    native, kern = _fastest(case_dirs, "native"), _fastest(case_dirs, "all")
+    base = _baseline(case_dirs)
+    native = base["native"][0] if base["native"] else base.get("native_legacy")
+    kern = base["all"][0] if base["all"] else base.get("all_legacy")
     det_n, det_k = _pair(case_dirs, "native-det", "all-det")
     def_n, def_k = _pair(case_dirs, "native", "all")
     first = native or kern or {}
     calls: dict[str, int] | None = None  # unknown until the kernels run has a step
     for s in (kern or {}).get("steps", [])[:1]:
         calls = {n: c for n, c in s["calls"].items() if c}
-    nt, kt = _timing(native), _timing(kern)
+    nt = _mean_timing(base["native"]) if base["native"] else _timing(native)
+    kt = _mean_timing(base["all"]) if base["all"] else _timing(kern)
+    n_spread, k_spread = nt.get("spread_pct"), kt.get("spread_pct")
+    floor = _floor(n_spread, k_spread) if base["pairing"] == "same_gpu" else None
+    # Native step time per GPU, for the one-override runs.
+    native_on = {
+        u: statistics.fmean(_timing(r)["step_ms"] for r in rs)
+        for u, rs in _by_gpu(_family(case_dirs, "native")).items()
+        if u is not None
+    }
     out = {
         "case": case.id,
         "model": case.model,
@@ -369,6 +556,16 @@ def summarize(case_dirs: list[Path]) -> dict:
         "torchtitan_kernels_commit": first.get("torchtitan_kernels_commit"),
         "native": nt,
         "kernels": kt,
+        # How native and all compare (module docstring), on which GPU, and
+        # the case's noise floor from its repeats there.
+        "pairing": base["pairing"],
+        "gpu_uuid": nt.get("gpu_uuid") if base["pairing"] == "same_gpu" else None,
+        "gpu_index": nt.get("gpu_index"),
+        "native_spread_pct": n_spread,
+        "kernels_spread_pct": k_spread,
+        "noise_floor_pct": floor,
+        "drift": None if floor is None else floor > DRIFT_PCT,
+        "wall_s": _wall_s(case_dirs),
         "overrides_called": (
             None
             if calls is None
@@ -397,6 +594,7 @@ def summarize(case_dirs: list[Path]) -> dict:
     if nt.get("step_ms") and kt.get("step_ms"):
         out["speedup"] = nt["step_ms"] / kt["step_ms"]
         out["gain_pct"] = 100 * (nt["step_ms"] - kt["step_ms"]) / nt["step_ms"]
+        out["gain_within_noise"] = _within_noise(out["gain_pct"], floor)
     attribution = []
     names = sorted(
         {d.name for cd in case_dirs for d in cd.glob("only_*") if "." not in d.name}
@@ -407,16 +605,25 @@ def summarize(case_dirs: list[Path]) -> dict:
             name not in e2e_kernels.BACKENDS
         ):  # no kernel ran: there's no gain to attribute
             continue
-        t = _timing(_fastest(case_dirs, dname))
+        t, ref, pairing = _attribution_timing(
+            case_dirs, dname, nt.get("gpu_uuid"), nt.get("step_ms"), native_on
+        )
         row = {
             "name": name,
             "op": _OPS.get(name),
             "step_ms": t.get("step_ms"),
             "error": t.get("error"),
+            "pairing": pairing,
+            "gpu_index": t.get("gpu_index"),
         }
-        if t.get("step_ms") and nt.get("step_ms"):
-            row["gain_ms"] = nt["step_ms"] - t["step_ms"]
-            row["gain_pct"] = 100 * row["gain_ms"] / nt["step_ms"]
+        if t.get("step_ms") and ref:
+            row["native_step_ms"] = ref
+            row["gain_ms"] = ref - t["step_ms"]
+            row["gain_pct"] = 100 * row["gain_ms"] / ref
+            # Against the noise of this GPU's runs: a gain across GPUs
+            # includes the GPUs' difference.
+            if pairing == "same_gpu":
+                row["within_noise"] = _within_noise(row["gain_pct"], floor)
         attribution.append(row)
     have = {r["name"] for r in attribution}
     for name in sorted(out["overrides_called"] or {}):

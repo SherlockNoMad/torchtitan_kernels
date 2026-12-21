@@ -15,7 +15,10 @@ process group, and compares:
   attributes the gain to the kernels.
 
 It records per step the wall time (device synchronized), peak allocated and
-reserved memory, and the loss and grad norm as exact floats. A deterministic
+reserved memory, the loss and grad norm as exact floats, and the GPU's SM
+clock, power draw and throttle reasons at the step's edges; per run, the GPU
+it ran on (index and UUID). The step is torchtitan's step alone: the recipe's
+profiler is off and metrics log at step 1 only (both in the run's metadata). A deterministic
 run of native and of all (4 steps each) checks that loss and grad norm are
 bitwise identical, and so is each parameter's gradient (this rank's shard,
 hashed as the optimizer receives it): loss and grad norm alone can miss a
@@ -74,17 +77,60 @@ python benchmarks/dashboard/render.py RUN.json --e2e e2e.json -o dashboard.html
 `run.py` resumes: a run whose `OUT/<case>/<run>/e2e.json` finished without an
 error is not repeated. Several machines can each run a subset of `--cases` into
 their own `OUT`; `collect.py` merges the directories. A repeat pass
-(`run.py OUT2 --timing-only`: native, all and the one-override runs, no
-deterministic runs) gives each timing run another sample; `collect.py` takes
-the fastest repeat of each, and the bitwise pairs from one directory.
+(`run.py OUT2 --timing-only`: the timing runs, no deterministic runs) gives
+the case another GPU's set; `collect.py` compares within one GPU (below), and
+takes the bitwise pairs from one directory. `--estimate e2e.json` (an earlier
+`collect.py` output) orders the cases longest first; `--per-run` schedules
+each run on its own, any free GPU per run, as before the repeats.
+
+## Timing: one GPU per case, A/B/A
+
+The GPUs of a host differ: power-capped (here at 1200 W of 1400 W), the same
+work runs 1-2.6% faster on some than on others, by an amount that depends on
+the workload. So a case runs on one GPU, every run of it (with `E2E_GPU_RUN`,
+one picker call holds the GPU for the whole case), in this order:
+
+    native, all, native-det, all-det, only:<name> ..., all.rep2, native.rep2
+
+A repeat is `<run>.rep<k>`, in its own directory. `collect.py` takes native as
+the mean of `native` and `native.rep2`, all as the mean of `all` and
+`all.rep2`, on the same GPU (by UUID), and compares a one-override run with
+the native runs on its GPU. The case's noise floor is the larger relative
+difference of the two pairs: above 1% the case is flagged (drift), and an
+attribution gain smaller than twice the floor is marked within noise (gray on
+the page). A comparison that can't stay on one GPU says so (`cross_gpu`);
+older results, which don't record their GPU, collect as before (the fastest
+repeat across `OUT` dirs), marked `unpaired`.
+
+What this rests on (all vs native gain, in points of the native step):
+
+- **The GPU dominates.** On a dedicated host, with 43-step runs, pairs on one
+  GPU agreed within 0.04-0.5 points (Flux, Llama 3 8B, DeepSeek V3, Muse
+  Spark); pairs across GPUs scattered 0.14-3.6 points. On a shared host, one
+  kernel made Qwen3 14B look 2.2% slower only because native kept landing on
+  the fastest GPU; on one GPU, A/B/A, it was neutral.
+- **More steps barely help.** On one GPU, the gain from 5 timed steps matched
+  the gain from 40 within 0.3-1 point. Slow steps depend on the data: they
+  come at the same step in every run, native and kernels alike. What remains
+  is per process, about 0.5-1 point, with rare outliers (one all run was 12%
+  slower than its two repeats), which the repeats catch. `--steps` is 13: 3
+  warm-up and 10 timed, a margin for periodic slow steps.
+- **Host-bound cases stay noisy.** With accelerator graphs off a case swings
+  about 5 points even on one GPU; isolation from other runs doesn't change a
+  GPU-bound (graphs on) case.
+
+Before its timed steps, a timing run waits (up to `--gpu-wait`, 600 s) for
+other sessions' processes to leave its GPU, then goes on and records the wait
+(`gpu_wait_s`).
 
 Host-bound cases (accelerator graphs off) time how fast the main thread runs,
-so each run pins its threads to its GPU's NUMA node, and a machine-wide lock
-keeps timed steps from overlapping another run's startup and warm-up
-(`e2e_host.py`; `E2E_PIN=0`, `E2E_GATE=0` turn them off). Startups may overlap
-each other, and timed steps each other, so a host's lanes stay busy. Don't mix
-this version with an older one on the same host: older versions used an
-exclusive lock under other file names.
+so each run pins its threads to its GPU's NUMA node, and a machine-wide
+reader-writer lock keeps their timed steps from overlapping another run's
+startup and warm-up, or another graphs-off run's timed steps (`e2e_host.py`;
+`E2E_PIN=0`, `E2E_GATE=0` turn them off). Startups overlap each other, and the
+timed steps of a run with graphs on hold nothing (a busy host doesn't move a
+GPU-bound step), so a host's lanes stay busy. Don't mix this version with an
+older one on the same host: older versions used other lock files.
 
 A step that shares its GPU with another job's process (nvidia-smi, at the step's
 start and end) is left out of the step time while three timed steps remain;
