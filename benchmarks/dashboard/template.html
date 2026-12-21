@@ -1536,7 +1536,7 @@ function e2eCasesCard(V) {
     ["Model · layout", c => caseLabel(c), c => [grouped()
       ? routeLink(caseRoute(c), configName(c), "opname")
       : [routeLink(caseRoute(c), c.model, "opname"), el("div", { class: "small muted" }, configName(c))],
-      c.note ? el("div", { class: "small" }, c.note) : null, runErrors(c)]],
+      c.note ? el("div", { class: "small" }, c.note) : null, excludedNote(c), runErrors(c)]],
     ["Tokens / step", tokensOf, c => [fmtInt(tokensOf(c)),
       c.seq_len != null ? el("div", { class: "small muted" }, `seq ${fmtInt(c.seq_len)}`) : null], "num", "Tokens this rank trains per step; below, the sequence length"],
     ["CUDA graph", graphsSummary, c => [el("span", { title: recipeGraphs(c) ? `the recipe's setting: ${recipeGraphs(c)}` : null }, graphsSummary(c)), graphsTag(c)], "",
@@ -1808,10 +1808,28 @@ function e2eAttributionCard(c) {
       `The ${done.length} standalone gains sum to ${fmtMs(sum)} ms (${fmtGain(100 * sum / ns)})`
       + (c.speedup != null && !e2eNoOverride(c) ? `; every override together saves ${fmtMs(ns - c.kernels.step_ms)} ms (${fmtGain(c.gain_pct)}).` : ".")));
   }
+  const ex = Object.entries(c.excluded_kernels || {});
+  if (ex.length) card.appendChild(el("div", { style: "margin-top:14px" }, el("h3", {}, "Kernels left out on this config"),
+    el("div", { class: "muted small" }, "They crash on this config's inputs, so the kernel overrides run (and its bitwise pair) runs every other kernel."),
+    el("div", { class: "chips" }, ex.map(([n, issue]) => el("span", { class: "chip" }, el("span", { class: "mono" }, n), " · ", issueLink(issue))))));
   card.appendChild(el("div", { style: "margin-top:14px" }, el("h3", {}, "Declared points it calls with no bitwise kernel yet"),
     miss.length ? el("div", { class: "chips" }, miss.map(n => el("span", { class: "chip mono" }, n)))
       : el("div", { class: "muted small" }, e2eCallsKnown(c) ? "None." : "Unknown (see above).")));
   return card;
+}
+
+// "torchtitan_kernels#363" -> a link to that issue.
+function issueLink(ref) {
+  const m = /#(\d+)$/.exec(ref || "");
+  return m ? el("a", { href: `${GH}/issues/${m[1]}`, target: "_blank", rel: "noopener" }, ref) : el("span", {}, ref || "");
+}
+// A table note for a case whose kernel overrides run leaves out crashing kernels.
+function excludedNote(c) {
+  const n = Object.keys(c.excluded_kernels || {}).length;
+  if (!n) return null;
+  const issues = [...new Set(Object.values(c.excluded_kernels))];
+  return el("div", { class: "small bad", title: Object.keys(c.excluded_kernels).join(", ") },
+    `without ${n} crashing kernel${n === 1 ? "" : "s"} (`, ...joined(issues.map(issueLink), ", "), ")");
 }
 
 // An override's op and the backend the e2e runs bind it to.

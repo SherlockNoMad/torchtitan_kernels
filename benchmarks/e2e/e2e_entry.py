@@ -16,7 +16,7 @@ import os
 
 from e2e_cases import BY_ID
 from e2e_host import pin_to_gpu_numa_node, StartupGate
-from e2e_kernels import declare_all, kernels_for
+from e2e_kernels import declare_all, kernels_for, KNOWN_FAILURES
 from e2e_trainer import configure_e2e
 
 
@@ -57,10 +57,11 @@ def e2e():
     meta = json.loads(os.environ.get("E2E_META", "{}"))
     meta["declare_import_errors"] = import_errors
     meta["cpu_pinning"] = pinned
+    meta["excluded_kernels"] = KNOWN_FAILURES.get(case.id, {})
     return configure_e2e(
         config,
         os.environ["E2E_OUT"],
-        kernels=kernels_for(os.environ["E2E_VARIANT"]),
+        kernels=kernels_for(os.environ["E2E_VARIANT"], case.id),
         steps=int(os.environ["E2E_STEPS"]),
         graphs=os.environ["E2E_GRAPHS"] == "1",
         deterministic=os.environ["E2E_DETERMINISTIC"] == "1",

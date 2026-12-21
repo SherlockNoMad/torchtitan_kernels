@@ -221,13 +221,46 @@ def declare_all() -> list[str]:
     return failed
 
 
-def kernels_for(variant: str) -> dict[str, str]:
+#: case -> {kernel name: issue}: kernels that crash on that case's inputs. Its
+#: "all" and "except:" runs leave them out, so the case still measures every
+#: other kernel; the page lists them with the issue. Drop an entry once the
+#: issue is fixed.
+KNOWN_FAILURES: dict[str, dict[str, str]] = {
+    **{
+        case: {
+            "gated_residual_mix_activation": "torchtitan_kernels#363",
+            "gated_residual_write_gates": "torchtitan_kernels#363",
+        }
+        for case in (
+            "qwen3_8_flash_next_125b_a6b_text",
+            "qwen3_8_flash_next_125b_a6b_mm_dist_moe",
+            "qwen4_35b_a3b",
+        )
+    },
+    **{
+        case: {"mla_kv": "torchtitan_kernels#365"}
+        for case in (
+            "kimi_k3_256_16k_pp_first",
+            "kimi_k3_512_64k_pp_first",
+            "kimi_k3_512_256k",
+            "kimi_k3_512_1m",
+        )
+    },
+}
+
+
+def kernels_for(variant: str, case: str | None = None) -> dict[str, str]:
     """``native``: none. ``all``: every kernel. ``only:<name>``: that one.
     ``except:<name>[,<name>...]``: every kernel but those (to find overrides
-    that interact)."""
+    that interact). ``all`` and ``except:`` leave out ``case``'s
+    ``KNOWN_FAILURES``."""
     if variant == "native":
         return {}
-    KERNELS = _tables()["KERNELS"]
+    KERNELS = {
+        n: k
+        for n, k in _tables()["KERNELS"].items()
+        if variant.startswith("only:") or n not in KNOWN_FAILURES.get(case or "", {})
+    }
     if variant == "all":
         return dict(KERNELS)
     if variant.startswith("only:"):

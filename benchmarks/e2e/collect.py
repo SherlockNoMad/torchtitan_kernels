@@ -307,6 +307,9 @@ def summarize(case_dirs: list[Path]) -> dict:
             if calls is None
             else sorted(n for n in calls if n in e2e_kernels.NO_KERNEL)
         ),
+        # Kernels this case's "all" run leaves out: they crash on its inputs.
+        "excluded_kernels": (kern or {}).get("excluded_kernels")
+        or e2e_kernels.KNOWN_FAILURES.get(case.id, {}),
         "seq_len": first.get("seq_len"),
         "bitwise": _verdict(
             _bitwise(det_n, det_k, case.last_stage),
