@@ -15,6 +15,9 @@ Environment:
     E2E_PYTHONPATH  extra path entries (overlays), appended
     E2E_GPU_RUN     command prefix that picks a free GPU and sets
                     CUDA_VISIBLE_DEVICES (else --gpus lanes set it directly)
+    E2E_STRICT_KERNELS  1: a run fails on the first call whose bound kernel
+                    runs native's code (e2e_fallbacks); else each run counts
+                    them
 
 Per case, in this order (each a separate process, results in OUT/<case>/<run>/):
     1. ``native`` and ``all``: ``--steps`` timed steps. Accelerator (CUDA)

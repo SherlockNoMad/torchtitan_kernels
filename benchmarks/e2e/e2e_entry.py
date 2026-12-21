@@ -7,7 +7,9 @@
 """``python -m torchtitan.train --module e2e_entry --config e2e``: one e2e run.
 
 run.py sets the environment: E2E_CASE, E2E_VARIANT, E2E_OUT, E2E_STEPS,
-E2E_GRAPHS (0/1), E2E_DETERMINISTIC (0/1), E2E_META (JSON).
+E2E_GRAPHS (0/1), E2E_DETERMINISTIC (0/1), E2E_META (JSON); E2E_STRICT_KERNELS=1
+(passed through) fails the run on the first call whose bound kernel runs
+native's code.
 """
 
 import importlib
@@ -70,4 +72,5 @@ def e2e():
             int(os.environ["E2E_MAX_DOCS"]) if os.environ.get("E2E_MAX_DOCS") else None
         ),
         gate=gate,
+        strict_kernels=os.environ.get("E2E_STRICT_KERNELS") == "1",
     )

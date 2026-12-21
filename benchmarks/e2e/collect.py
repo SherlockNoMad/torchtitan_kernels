@@ -15,9 +15,12 @@ repeat. Memory: the peak over all steps. Bitwise: the
 deterministic native and all-kernels runs give the same loss, grad norm and
 parameter gradients (each one's hash), bit for bit, at every step.
 Attribution: native step time minus the step time with that one override,
-over native.
+over native. Fallbacks: per override, the calls of the all-kernels run whose
+bound kernel ran native's code (e2e_fallbacks), of all its calls, with their
+distinct input signatures.
 """
 
+import collections
 import json
 import re
 import statistics
@@ -74,6 +77,44 @@ def _timing(res: dict | None) -> dict:
     out["recipe_graphs"] = res.get("recipe_graphs")
     if res.get("graphs_fallback"):
         out["graphs_fallback"] = res["graphs_fallback"]
+    return out
+
+
+def _fallbacks(res: dict | None) -> dict | None:
+    """Per override whose bound kernel ran native's code in run ``res``: its
+    calls (``calls``; None if the run recorded no step), how many of them ran
+    native's forward (``native``: inputs the kernel doesn't take) or backward
+    ops (``backward``), and their distinct input signatures. Calls are
+    counted in the steps that run Python: with accelerator graphs, the
+    warm-up and capture steps. None for a run from before the count, or not
+    run."""
+    if res is None or (
+        "fallback_signatures" not in res
+        and not any("fallbacks" in s for s in res.get("steps", []))
+    ):
+        return None
+    calls: collections.Counter = collections.Counter()
+    native: collections.Counter = collections.Counter()
+    backward: collections.Counter = collections.Counter()
+    for s in res.get("steps", []):
+        calls.update(s.get("calls", {}))
+        native.update(s.get("fallbacks", {}))
+        backward.update(s.get("backward_fallbacks", {}))
+    signatures = res.get("fallback_signatures") or {}
+    out = {}
+    for name in sorted(set(native) | set(backward) | set(signatures)):
+        sigs = signatures.get(name, [])
+        # A step that stopped (strict mode raises on the first fallback)
+        # records no counts: its signatures still do.
+        n = native[name] or sum(g["calls"] for g in sigs if g["kind"] == "native")
+        b = backward[name] or sum(g["calls"] for g in sigs if g["kind"] == "backward")
+        if n or b:
+            out[name] = {
+                "calls": calls[name] if res.get("steps") else None,
+                "native": n,
+                "backward": b,
+                "signatures": sigs,
+            }
     return out
 
 
@@ -338,6 +379,8 @@ def summarize(case_dirs: list[Path]) -> dict:
             if calls is None
             else sorted(n for n in calls if n in e2e_kernels.NO_KERNEL)
         ),
+        # Overrides whose bound kernel ran native's code in the "all" run.
+        "fallbacks": _fallbacks(kern),
         # Kernels this case's "all" run leaves out: they crash on its inputs.
         "excluded_kernels": (kern or {}).get("excluded_kernels")
         or e2e_kernels.KNOWN_FAILURES.get(case.id, {}),

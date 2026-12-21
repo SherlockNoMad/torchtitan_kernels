@@ -22,6 +22,18 @@ hashed as the optimizer receives it): loss and grad norm alone can miss a
 difference in small gradients. Accelerator (CUDA) graphs are on wherever the recipe allows
 them; a case whose run fails with graphs reruns without and says so.
 
+A bound kernel can still run native's code: an interface's kernel backend runs
+`native_<op>` for inputs its kernels don't take (`covers`), and a few triton
+backends run native's backward ops for a non-contiguous tangent. The result is
+the same bits, so the bitwise check can't tell; the step then times native.
+Each run counts, per step and per override, the calls that did, and records
+each distinct input signature (shapes, strides, dtypes, scalars), which names
+the layout or specialization the kernel lacks
+([`e2e_fallbacks.py`](e2e_fallbacks.py)); the page shows them in red on the
+override's row. `E2E_STRICT_KERNELS=1` makes a run fail on the first one
+instead, with its signature. `tests/test_no_native_fallback.py` checks the
+same statically: every bound backend takes every `MODEL_DIMS` entry's inputs.
+
 Under the fake process group collectives do nothing, so a step is the rank's
 compute and host time: the gains here are upper bounds for a real run, where
 communication also takes time.

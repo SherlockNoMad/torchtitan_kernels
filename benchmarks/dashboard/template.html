@@ -467,11 +467,36 @@ function e2eAttribution(E, c) {
   const called = c.overrides_called || {};
   const rows = (c.attribution || []).map(r => Object.assign({}, r, {
     op: r.op || (E.kernels || {})[r.name] || null, calls: called[r.name] != null ? called[r.name] : null,
-    missing: r.error === "not run" }));
+    missing: r.error === "not run", fallback: e2eFallback(c, r.name) }));
   const seen = new Set(rows.map(r => r.name));
   for (const [name, calls] of Object.entries(called))
-    if (!seen.has(name)) rows.push({ name, op: (E.kernels || {})[name] || null, calls, missing: true });
+    if (!seen.has(name)) rows.push({ name, op: (E.kernels || {})[name] || null, calls, missing: true, fallback: e2eFallback(c, name) });
   return rows;
+}
+// An override's calls in the kernel-overrides run whose bound kernel ran
+// native's code instead (collect.py's fallbacks: the forward, for inputs the
+// kernel doesn't take, or the backward's ops), or null: none, or not counted.
+function e2eFallback(c, name) {
+  const f = (c.fallbacks || {})[name];
+  return f && (f.native || f.backward) ? f : null;
+}
+// The overrides of a case that fell back to native, by name.
+function e2eFallbackNames(c) {
+  return Object.keys(c.fallbacks || {}).filter(n => e2eFallback(c, n)).sort();
+}
+// "fell back to native in 8 of 40 calls" (calls counted in the steps that run
+// Python); a backward that ran native's ops says so too.
+function e2eFallbackText(f) {
+  const of = n => (f.calls != null ? `${fmtInt(n)} of ${fmtInt(f.calls)} calls` : plural(n, "call"));
+  return [f.native ? `fell back to native in ${of(f.native)}` : null,
+    f.backward ? `backward ran native's ops in ${of(f.backward)}` : null].filter(Boolean).join("; ");
+}
+// One input signature of a fallback (collect.py): what ran, how often, its
+// arguments.
+function e2eSignatureText(g) {
+  const what = g.kind === "backward" ? "backward" : "forward";
+  const args = Object.entries(g.args || {}).map(([k, v]) => `${k}=${v}`).join(", ");
+  return `${what}, ${plural(g.calls, "call")}${g.first_step != null ? `, from step ${g.first_step}` : ""}: ${args}`;
 }
 // Every override, and declared point without a kernel, the cases call: its
 // op and each case's use (calls per step, attribution row or null).
@@ -488,7 +513,7 @@ function e2eOverrides(E) {
     return out.get(name);
   };
   for (const c of E.cases || []) {
-    for (const r of e2eAttribution(E, c)) entry(r.name).uses.push({ case: c, calls: r.calls, row: r.missing ? null : r });
+    for (const r of e2eAttribution(E, c)) entry(r.name).uses.push({ case: c, calls: r.calls, row: r.missing ? null : r, fallback: r.fallback });
     // (declared_without_kernel_called is null when unknown)
     for (const name of c.declared_without_kernel_called || []) entry(name).uses.push({ case: c, calls: null, row: null });
   }
@@ -541,7 +566,8 @@ function e2eNoOverride(c) {
 
 if (typeof module !== "undefined") {
   module.exports = { makeModel, fmtTokens, fmtX, fmtUs, geomean, STD_TOKENS,
-    fmtMs, fmtGain, fmtDelta, e2eBitwise, e2eBitwisePair, e2eAttribution, e2eOverrides, e2eSizeFields, e2eTimed, e2eSpread, e2eCallsKnown, e2eNoOverride, e2eModels };
+    fmtMs, fmtGain, fmtDelta, e2eBitwise, e2eBitwisePair, e2eAttribution, e2eOverrides, e2eSizeFields, e2eTimed, e2eSpread, e2eCallsKnown, e2eNoOverride, e2eModels,
+    e2eFallback, e2eFallbackNames, e2eFallbackText, e2eSignatureText };
 }
 
 // ===========================================================================
@@ -1436,6 +1462,13 @@ function memCell(a, b) {
     a != null && b != null ? el("div", { class: "small muted" }, fmtDelta(b - a, 2) + " GiB") : null];
 }
 const tokensOf = c => c.kernels.tokens_per_step || c.native.tokens_per_step || null;
+// An override whose bound kernel ran native's code: a red note, its input
+// signatures on hover.
+function fallbackNote(f) {
+  if (!f) return null;
+  return el("div", { class: "small bad", title: "The bound kernel ran native's code for these inputs (the step times native there):\n"
+    + (f.signatures || []).map(e2eSignatureText).join("\n") }, e2eFallbackText(f));
+}
 const NO_OVERRIDE = "— (no override called)";
 const NO_OVERRIDE_WHY = "No kernel_override point is hit by this model: the kernel-overrides run executes native's code, so the two step times differ by run-to-run noise only.";
 
@@ -1559,9 +1592,12 @@ function e2eCasesCard(V) {
     ["Overrides called", c => (e2eCallsKnown(c) ? nOver(c) : null), c => {
       const miss = c.declared_without_kernel_called || [];
       if (!e2eCallsKnown(c)) return el("span", { class: "muted", title: "The kernel-overrides run ran no step, and the calls are counted there" }, "–");
+      const fell = e2eFallbackNames(c);
       return [el("span", { title: Object.keys(c.overrides_called || {}).join(", ") }, String(nOver(c))),
+        fell.length ? el("div", { class: "small bad", title: fell.map(n => `${n}: ${e2eFallbackText(e2eFallback(c, n))}`).join("\n") },
+          `${fell.length} fell back to native`) : null,
         miss.length ? el("div", { class: "small muted", title: miss.join(", ") }, `+${miss.length} without kernel`) : null];
-    }, "num", "Kernel overrides the model calls; below, declared points it calls that have no bitwise kernel yet"],
+    }, "num", "Kernel overrides the model calls; below, those whose kernel fell back to native's code for some calls, and declared points it calls that have no bitwise kernel yet"],
   ];
   let sortState = { i: -1, dir: 1 };
   const grouped = () => sortState.i < 0;
@@ -1612,11 +1648,12 @@ function e2eCasesCard(V) {
 // One override's use in a case: its standalone gain there.
 function useChip(u) {
   const r = u.row, label = caseLabel(u.case);
-  if (!r) return el("span", { class: "chip muted", title: `${label}: no one-override run` }, label, " · not measured");
-  if (r.error || r.gain_ms == null) return el("span", { class: "chip bad", title: r.error || "no step time" }, label, " · ", truncate(r.error || "no step time", 40));
+  const fell = u.fallback ? el("span", { class: "bad", title: e2eFallbackText(u.fallback) }, " · fell back to native") : null;
+  if (!r) return el("span", { class: "chip muted", title: `${label}: no one-override run` }, label, " · not measured", fell);
+  if (r.error || r.gain_ms == null) return el("span", { class: "chip bad", title: r.error || "no step time" }, label, " · ", truncate(r.error || "no step time", 40), fell);
   return el("span", { class: "chip", title: `${label} (${u.case.layout}): native ${fmtMs(u.case.native.step_ms)} ms, with only this override ${fmtMs(r.step_ms)} ms`
       + (u.calls != null ? `; ${u.calls} calls per step` : "") },
-    label, " ", el("strong", {}, gainText(`${fmtMs(r.gain_ms)} ms · ${fmtGain(r.gain_pct)}`, r.gain_ms)));
+    label, " ", el("strong", {}, gainText(`${fmtMs(r.gain_ms)} ms · ${fmtGain(r.gain_pct)}`, r.gain_ms)), fell);
 }
 function e2eOverridesCard(V) {
   const all = [...e2eOverrides(V).values()];
@@ -1653,11 +1690,20 @@ function rankText(c) {
 function e2eCasePage(c) {
   const header = el("section", { class: "card" }, e2eBack(),
     el("div", { class: "card-head" }, el("h2", {}, caseLabel(c)), el("span", { class: "mono small muted" }, c.case),
-      el("span", { class: "spacer" }), bitwiseTag(c.bitwise)),
+      el("span", { class: "spacer" }), fallbackTag(c), bitwiseTag(c.bitwise)),
     el("div", {}, `${c.layout} · ${rankText(c)}`),
     runErrors(c));
   return [header, e2eConfigCard(c), el("div", { class: "charts2" }, e2eStepCard(c), e2eMemoryCard(c)),
     e2eBitwiseCard(c), e2eAttributionCard(c)];
+}
+// "✗ 2 kernels fell back to native", when the kernel-overrides run's bound
+// kernels ran native's code for some calls.
+function fallbackTag(c) {
+  const fell = e2eFallbackNames(c);
+  if (!fell.length) return null;
+  return el("span", { class: "prop no", style: "margin-right:6px",
+    title: fell.map(n => `${n}: ${e2eFallbackText(e2eFallback(c, n))}`).join("\n") },
+    `\u2717 ${plural(fell.length, "kernel")} fell back to native`);
 }
 function kvTable(rows) {
   return el("table", { class: "kv" }, el("tbody", {}, rows.filter(Boolean).map(([k, ...v]) => el("tr", {}, el("th", {}, k), el("td", {}, ...v)))));
@@ -1806,7 +1852,7 @@ function e2eAttributionCard(c) {
       el("thead", {}, el("tr", {}, el("th", {}, "Override"), el("th", {}, "Op"), el("th", { class: "num" }, "Calls / step"),
         el("th", { class: "num" }, "Step with only it, ms"), el("th", { class: "num" }, "Gain, ms"), el("th", { class: "num" }, "% of native step"), el("th", {}))),
       el("tbody", {}, rows.map(r => el("tr", {},
-        el("td", {}, routeLink(overrideRoute(r.name), r.name, "mono")), el("td", {}, e2eOpCell(r.name, r.op)),
+        el("td", {}, routeLink(overrideRoute(r.name), r.name, "mono"), fallbackNote(r.fallback)), el("td", {}, e2eOpCell(r.name, r.op)),
         el("td", { class: "num" }, fmtInt(r.calls)),
         ...(r.missing ? [el("td", { class: "muted", colspan: 4 }, "not measured: no one-override run")]
           : r.error || r.step_ms == null ? [el("td", { class: "bad reason", colspan: 4 }, r.error || "no step time")]
@@ -1816,6 +1862,16 @@ function e2eAttributionCard(c) {
       `The ${done.length} standalone gains sum to ${fmtMs(sum)} ms (${fmtGain(100 * sum / ns)})`
       + (c.speedup != null && !e2eNoOverride(c) ? `; every override together saves ${fmtMs(ns - c.kernels.step_ms)} ms (${fmtGain(c.gain_pct)}).` : ".")));
   }
+  const fell = e2eFallbackNames(c);
+  if (fell.length) card.appendChild(el("div", { style: "margin-top:14px" },
+    el("h3", { class: "bad" }, `Kernels that fell back to native (${fell.length})`),
+    el("div", { class: "muted small" }, "The bound backend ran native's code for some calls (inputs its kernel doesn't take, or a backward that runs native's ops): "
+      + "those calls time native, and the bitwise check can't tell. Each distinct input signature, with its calls:"),
+    ...fell.map(n => {
+      const f = e2eFallback(c, n);
+      return el("div", { style: "margin-top:6px" }, el("span", { class: "mono" }, n), " ", el("span", { class: "bad small" }, e2eFallbackText(f)),
+        el("div", { class: "small mono reason", style: "margin-left:18px" }, (f.signatures || []).map(e2eSignatureText).join("\n")));
+    })));
   const ex = Object.entries(c.excluded_kernels || {});
   if (ex.length) card.appendChild(el("div", { style: "margin-top:14px" }, el("h3", {}, "Kernels left out on this config"),
     el("div", { class: "muted small" }, "They crash on this config's inputs, so the kernel overrides run (and its bitwise pair) runs every other kernel."),
@@ -1868,7 +1924,7 @@ function e2eOverridePage(name) {
       el("tbody", {}, o.uses.map(u => {
         const r = u.row;
         return el("tr", { class: "clickable", onclick: () => { go(caseRoute(u.case)); window.scrollTo(0, 0); } },
-          el("td", {}, routeLink(caseRoute(u.case), caseLabel(u.case), "opname"), el("div", { class: "small muted" }, u.case.layout)),
+          el("td", {}, routeLink(caseRoute(u.case), caseLabel(u.case), "opname"), el("div", { class: "small muted" }, u.case.layout), fallbackNote(u.fallback)),
           el("td", { class: "num" }, fmtInt(u.calls)), el("td", { class: "num" }, fmtMs(u.case.native.step_ms)),
           ...(!r ? [el("td", { class: "muted", colspan: 4 }, "not measured: no one-override run")]
             : r.error || r.step_ms == null ? [el("td", { class: "bad reason", colspan: 4 }, r.error || "no step time")]

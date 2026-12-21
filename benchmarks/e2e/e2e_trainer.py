@@ -10,7 +10,9 @@
 trainer class (``Trainer``, ``FluxTrainer``, ...) that writes ``e2e.json`` to
 the run's folder: per step the wall time (device synchronized before and
 after), the peak allocated and reserved device memory, the loss and the grad
-norm (exact, as float hex), and how often each ``@kernel_override`` point ran.
+norm (exact, as float hex), how often each ``@kernel_override`` point ran, and
+how many of those calls ran native's code instead of the bound kernel
+(``e2e_fallbacks``: forward and backward, with each distinct input signature).
 Deterministic runs also record a hash of each parameter's gradient (this
 rank's shard) as the optimizer receives it: loss and grad norm can match while
 small gradients differ (a few last bits in a [heads, width] scale barely move
@@ -27,6 +29,7 @@ import time
 import traceback
 from typing import Any
 
+import e2e_fallbacks
 import torch
 from e2e_host import WARMUP_STEPS
 from torchtitan.distributed import kernel_override as _ko
@@ -169,6 +172,10 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
         calls_before = collections.Counter(self._e2e_table.calls)
+        fallbacks = type(self)._e2e_fallbacks
+        fallbacks.step = self.engine.num_completed_steps + 1
+        native_before = collections.Counter(fallbacks.native)
+        backward_before = collections.Counter(fallbacks.backward)
         tokens_before = self.engine.ntokens_seen
         if not hasattr(self, "_e2e_uuid"):
             self._e2e_uuid = _gpu_uuid()
@@ -182,6 +189,8 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
         loss, loss_hex = _exact(self._e2e_last.get("loss"))
         grad_norm, grad_norm_hex = _exact(self._e2e_last.get("grad_norm"))
         calls = self._e2e_table.calls - calls_before
+        native_calls = fallbacks.native - native_before
+        backward_calls = fallbacks.backward - backward_before
         self._e2e["steps"].append(
             {
                 "step": self.engine.num_completed_steps,
@@ -195,6 +204,10 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
                 "max_allocated_gib": torch.cuda.max_memory_allocated() / _GIB,
                 "max_reserved_gib": torch.cuda.max_memory_reserved() / _GIB,
                 "calls": dict(sorted(calls.items())),
+                # of those calls, the ones whose bound kernel ran native's
+                # code: the forward (covers fallback), the backward
+                "fallbacks": dict(sorted(native_calls.items())),
+                "backward_fallbacks": dict(sorted(backward_calls.items())),
                 # other jobs' processes on this GPU at the step's start or end
                 "gpu_neighbors": max(x[0] for x in seen) if seen else None,
                 "gpu_neighbors_gib": max(x[1] for x in seen) if seen else None,
@@ -228,6 +241,7 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
 def _dump(trainer: Trainer) -> None:
     out = dict(trainer._e2e_meta, **trainer._e2e)
     out["declared_calls"] = dict(sorted(trainer._e2e_table.calls.items()))
+    out["fallback_signatures"] = trainer._e2e_fallbacks.signatures()
     path = os.path.join(trainer.config.dump_folder, "e2e.json")
     with open(path + ".tmp", "w") as f:
         json.dump(out, f, indent=1)
@@ -245,10 +259,12 @@ def configure_e2e(
     meta: dict[str, Any],
     max_num_documents: int | None = None,
     gate: Any = None,
+    strict_kernels: bool = False,
 ) -> Trainer.Config:
     """Run ``config`` eagerly for ``steps`` steps with ``kernels`` active.
     ``gate`` (e2e_host.StartupGate, held exclusively since the process started)
-    turns shared for the timed steps after the warm-up."""
+    turns shared for the timed steps after the warm-up. ``strict_kernels``:
+    raise on the first call whose bound kernel runs native's code."""
     owner = type(config)._owner
     assert owner is not None and issubclass(owner, Trainer), owner
     trainer_cls = _e2e_trainer(owner)
@@ -275,6 +291,7 @@ def configure_e2e(
     undeclared = sorted(set(kernels) - set(_ko._DECLARED))
     kernels = {n: k for n, k in kernels.items() if n in _ko._DECLARED}
     config.override.kernels = dict(kernels)
+    fallbacks = e2e_fallbacks.install(kernels, strict=strict_kernels)
     config.checkpointer = None
     config.validator = None
     config.debug.seed = 42
@@ -297,6 +314,12 @@ def configure_e2e(
         training=scalars(config.training),
         kernels=dict(kernels),
         undeclared_kernels=undeclared,
+        strict_kernels=strict_kernels,
+        fallback_hooks={
+            "native": sorted(fallbacks.hooked),
+            "backward": sorted(fallbacks.backward_hooked),
+            "unhooked": dict(sorted(fallbacks.unhooked.items())),
+        },
         steps_requested=steps,
         graphs=graphs,
         recipe_graphs=recipe_graphs,
@@ -314,4 +337,5 @@ def configure_e2e(
         pass
     trainer_cls._e2e_meta = meta
     trainer_cls._e2e_gate = gate
+    trainer_cls._e2e_fallbacks = fallbacks
     return config
