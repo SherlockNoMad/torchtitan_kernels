@@ -33,7 +33,18 @@ runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
+    - TRITON: native's GEMM, the same call (the same cuBLAS kernels and
+      bits, TF32 or not; autograd runs its backward as native's), then
+      hand-written Triton kernels (``kernels/triton/deepseek_v4_hc_pre_mixes``)
+      for the rest: the sum of squares over F in the order of ATen's mean, the
+      RMS factor and the product, and their backward, rounded per op as
+      native's. ``x``'s two gradient terms reach autograd from two nodes, in
+      native's order. Bitwise with native on GB300 (sm_103) with torch
+      2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
+      change native's order. Nothing checks the target at run time. It raises
+      ``ValueError`` for inputs it doesn't take (``covers``: other dtypes or
+      layouts, T below 16, F outside 128-32768 or not a multiple of 4).
+      Default: a kernel override calls the op without ``backend``.
 """
 
 import enum
@@ -42,6 +53,9 @@ import torch
 import torch.nn.functional as F
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.deepseek_v4_hc_pre_mixes import (
+    deepseek_v4_hc_pre_mixes as _triton_deepseek_v4_hc_pre_mixes,
+)
 
 # Its @kernel_override point is declared by SherlockNoMad/torchtitan#10,
 # not yet in upstream torchtitan (see README.md).
@@ -58,15 +72,20 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     # The GEMMs are per token in math, but eager's fp32 GEMMs pick their
     # kernel by the token count (and the mean over F changes order below 16
     # rows), so a token's logits and gradient change with T.
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Bitwise on the target above; native's GEMMs, so not batch invariant.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
@@ -100,7 +119,7 @@ def deepseek_v4_hc_pre_mixes(
         hc_fn: The mixing projection, ``[C, F]`` float32 (an ``HcPre``
             parameter).
         norm_eps: The RMS epsilon.
-        backend: ``"native"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         ``(x @ hc_fn.T) * rsqrt(mean(x * x, -1) + norm_eps)``, ``[T, C]``
@@ -113,4 +132,7 @@ def deepseek_v4_hc_pre_mixes(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_deepseek_v4_hc_pre_mixes(x, hc_fn, norm_eps=norm_eps)
+    if backend == Backend.NATIVE.value:
+        return native_deepseek_v4_hc_pre_mixes(x, hc_fn, norm_eps=norm_eps)
+    _NUMERICS[backend].check()
+    return _triton_deepseek_v4_hc_pre_mixes(x, hc_fn, norm_eps=norm_eps)
