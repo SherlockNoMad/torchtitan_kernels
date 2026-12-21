@@ -87,6 +87,7 @@ asked for.
 | [`sparse_indexer_topk_scores`](torchtitan_kernels/interfaces/sparse_indexer_topk_scores.py) | `sparse_indexer_topk_scores` (`deepseek_v4.compressor._sparse_indexer_topk_scores`, SherlockNoMad/torchtitan#35) | `native` |
 | [`sparse_indexer_topk_scores`](torchtitan_kernels/interfaces/sparse_indexer_topk_scores.py) | `sparse_indexer_topk_scores` (`deepseek_v4.compressor._sparse_indexer_topk_scores`, SherlockNoMad/torchtitan#35) | `triton`, `native` |
 | [`inkling2_rms_norm`](torchtitan_kernels/interfaces/inkling2_rms_norm.py) | `inkling2_rms_norm` (`inkling2.model._rms_norm`, SherlockNoMad/torchtitan#12) | `native` |
+| [`inkling2_rms_norm`](torchtitan_kernels/interfaces/inkling2_rms_norm.py) | `inkling2_rms_norm` (`inkling2.model._rms_norm`, SherlockNoMad/torchtitan#12) | `triton`, `native` |
 
 ## Use
 
