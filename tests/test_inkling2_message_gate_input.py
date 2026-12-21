@@ -6,13 +6,14 @@
 
 """Tests for ``torchtitan_kernels.interfaces.inkling2_message_gate_input``."""
 
+import functools
 import inspect
 import unittest
 from unittest import mock
 
 import torch
 
-from contract import forward_backward, OpContract
+from contract import forward_backward, grads_with_other_uses, OpContract
 from torchtitan_kernels.interfaces import inkling2_message_gate_input as op
 
 KERNEL = (
@@ -84,6 +85,28 @@ class TestInkling2MessageGateInput(OpContract, unittest.TestCase):
             [x_TD[:, :64], message_TD[:, :64]],  # D < 128
             [x_TD, message_TD[:-1]],
         ]
+
+    def test_gradients_add_to_other_uses_as_native(self):
+        # Both inputs are block mixes with other consumers in the model. The
+        # triton backend hands autograd one gradient per input; native, through
+        # its views, one sum of _normalize's two terms: bitwise totals.
+        triton = functools.partial(op.inkling2_message_gate_input, backend="triton")
+        for case in CASES[:3]:
+            with self.subTest(case=case):
+                primals, tangents = self.make_inputs(case)
+                torch.manual_seed(1)
+                others = [torch.randn_like(p) for p in primals]
+                kw = self.scalars(case)
+                self.assert_bitwise(
+                    grads_with_other_uses(triton, primals, tangents, others, **kw),
+                    grads_with_other_uses(
+                        op.native_inkling2_message_gate_input,
+                        primals,
+                        tangents,
+                        others,
+                        **kw,
+                    ),
+                )
 
     def torchtitan_reference(self):
         # SherlockNoMad/torchtitan#18 declares the override point; torchtitan

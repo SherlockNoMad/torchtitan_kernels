@@ -110,7 +110,12 @@ def get_numerics(backend: str) -> Numerics:
 def native_inkling2_l2_clip(
     x: torch.Tensor, threshold: float, *, scale: torch.Tensor | None = None
 ) -> torch.Tensor:
-    """Reference implementation: the same ops as torchtitan's ``_clip``."""
+    """Reference implementation: the same ops as torchtitan's ``_clip``,
+    including its view of ``scale``: a parameter used by several calls (Mini's
+    recurrent layers) then gets each call's gradient on its own, as from the
+    triton backend."""
+    if scale is not None:
+        scale = scale.view_as(scale)
     y = x.float() if scale is None else x.float() * scale.float()
     norm = torch.linalg.vector_norm(y, dim=-1, keepdim=True)
     return (y * (threshold / (norm + 1e-6)).clamp(max=1.0)).to(x.dtype)

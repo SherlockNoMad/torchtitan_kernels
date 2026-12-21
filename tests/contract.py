@@ -110,6 +110,21 @@ def forward_backward(fn, primals, tangents, **kwargs):
     return [o.detach() for o in outputs] + list(grads)
 
 
+def grads_with_other_uses(fn, primals, tangents, others, **kwargs):
+    """The gradient of every primal when each primal is also used outside
+    ``fn``, as model inputs are (a residual, a snapshot read by later layers):
+    the loss adds ``sum(primal * other)``, so autograd adds the primal's
+    gradient from ``fn`` to ``other``. A backend is bitwise in the model only
+    if those sums match native's too, i.e. if it hands autograd the same
+    gradient terms per primal (a sum of two terms, added to ``other`` one by
+    one, rounds differently)."""
+    primals = [p.detach().requires_grad_(True) for p in primals]
+    outputs = as_tuple(fn(*primals, **kwargs))
+    loss = sum((o.float() * t.float()).sum() for o, t in zip(outputs, tangents))
+    loss = loss + sum((p.float() * x.float()).sum() for p, x in zip(primals, others))
+    return list(torch.autograd.grad(loss, primals))
+
+
 class OpContract:
     OP = None
     NATIVE = None

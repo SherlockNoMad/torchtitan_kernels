@@ -84,7 +84,15 @@ def native_inkling2_block_mix(
     *blocks_TD: torch.Tensor,
     eps: float,
 ) -> torch.Tensor:
-    """Reference implementation: the same ops as torchtitan's region."""
+    """Reference implementation: the same ops as torchtitan's region.
+
+    The inputs enter through views, as in torchtitan: each snapshot (and an
+    fp32 partial block) is read twice, and the views make autograd add the two
+    gradient terms to each other before adding them to the input's gradients
+    from outside the mix, as the triton backend's single gradient is added.
+    """
+    blocks_TD = tuple(b.view_as(b) for b in blocks_TD)
+    partial_TD = partial_TD.view_as(partial_TD)
     with torch.autocast(partial_TD.device.type, enabled=False):
         query_QD = query.reshape(-1, partial_TD.size(-1))
         partial_float_TD = partial_TD.float()

@@ -103,7 +103,10 @@ def native_inkling2_message_gate_input(
     x_TD: torch.Tensor, message_TD: torch.Tensor, *, eps: float, dtype: torch.dtype
 ) -> torch.Tensor:
     """Reference implementation: the same ops as torchtitan's
-    ``_message_gate_input``."""
+    ``_message_gate_input``, views included: ``_normalize`` reads each fp32
+    input twice, and the views make autograd add the two gradient terms before
+    the input's gradients from elsewhere, as the triton backend's are."""
+    x_TD, message_TD = x_TD.view_as(x_TD), message_TD.view_as(message_TD)
     return torch.cat((_normalize(x_TD, eps), _normalize(message_TD, eps)), -1).to(dtype)
 
 

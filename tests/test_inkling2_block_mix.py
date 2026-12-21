@@ -6,13 +6,14 @@
 
 """Tests for ``torchtitan_kernels.interfaces.inkling2_block_mix``."""
 
+import functools
 import inspect
 import unittest
 from unittest import mock
 
 import torch
 
-from contract import forward_backward, OpContract
+from contract import forward_backward, grads_with_other_uses, OpContract
 from torchtitan_kernels.interfaces import inkling2_block_mix as op
 
 # Inkling 2's RMSNorm eps.
@@ -139,6 +140,26 @@ class TestInkling2BlockMix(OpContract, unittest.TestCase):
                 self.assertEqual(spy.called, uses_native)
                 self.assert_bitwise(
                     got, forward_backward(native, primals, [grad], **kw)
+                )
+
+    def test_gradients_add_to_other_uses_as_native(self):
+        # In the model each input has gradients from outside the mix too (a
+        # snapshot feeds every later mix; the partial block is the residual).
+        # The triton backend hands autograd one gradient per input; native,
+        # through its views, hands it one sum of its two terms, so autograd's
+        # totals are bitwise. Without the views they differ in the model.
+        triton = functools.partial(op.inkling2_block_mix, backend="triton")
+        for case in CASES[:3]:  # one per call site
+            with self.subTest(case=case):
+                primals, tangents = self.make_inputs(case)
+                torch.manual_seed(1)
+                others = [torch.randn_like(p) for p in primals]
+                kw = self.scalars(case)
+                self.assert_bitwise(
+                    grads_with_other_uses(triton, primals, tangents, others, **kw),
+                    grads_with_other_uses(
+                        op.native_inkling2_block_mix, primals, tangents, others, **kw
+                    ),
                 )
 
     def torchtitan_reference(self):
