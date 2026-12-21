@@ -53,11 +53,12 @@ Without it the page is the kernels' alone, as before.
   each pass's bytes recovered from its own run as `pct / 100 * us * peak *
   1e3` (µs times GB/s is kB). Over cases the cell takes the geomean, as the
   speedups do: a case moves the same bytes on every backend, so two backends'
-  geomean shares are their geomean speedup apart. The scale is sequential, one
-  hue from 0% (headroom) to the plain-copy ceiling, `elementwise_gbps /
+  geomean shares are their geomean speedup apart. The colors run from full red at 0%
+  (headroom) through neutral at 50% to full blue at 100% of the roofline, the
+  speedup views' diverging colors, flat above 100%. The legend and a bar in
+  each cell mark the plain-copy ceiling, `elementwise_gbps /
   dram_roofline_gbps` (a measured copy, about 88% on GB300: the practical
-  maximum), and flat above it; the legend and a bar in each cell mark the
-  ceiling. The tiles give the median op, the ops below 50%, and the highest
+  maximum). The tiles give the median op, the ops below 50%, and the highest
   and lowest op at the selected pass and token count; "most headroom first"
   orders the rows by the selected token count. On an op page the chart and the
   case table show every backend's share (native, torch.compile and the kernel,

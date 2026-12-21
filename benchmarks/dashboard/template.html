@@ -22,8 +22,6 @@
   --div-faster: #257de0;
   --div-mid: #efefef;
   --div-slower: #ec4647;
-  --seq-lo: #cce3fd;   /* sequential blue, step 100: 0% of roofline */
-  --seq-hi: #0f4a96;   /* step 650: at the plain-copy ceiling */
   --accent-text: #1757ac;
   --unmet: #c0262d;
   --met: #12805c;
@@ -46,8 +44,6 @@
     --div-faster: #338ced;
     --div-mid: #383838;
     --div-slower: #eb6263;
-    --seq-lo: #0e3d7e;
-    --seq-hi: #cce3fd;
     --accent-text: #84b9f3;
     --unmet: #ff7b7b;
     --met: #3ccf91;
@@ -70,8 +66,6 @@
   --div-faster: #338ced;
   --div-mid: #383838;
   --div-slower: #eb6263;
-  --seq-lo: #0e3d7e;
-  --seq-hi: #cce3fd;
   --accent-text: #84b9f3;
   --unmet: #ff7b7b;
   --met: #3ccf91;
@@ -815,11 +809,11 @@ function heatColor(speedup, cap) {
   const mid = css("--div-mid");
   return t >= 0 ? mix(mid, css("--div-faster"), t) : mix(mid, css("--div-slower"), -t);
 }
-// The roofline view's sequential scale: one hue from 0% (light; dark in dark
-// mode) to the plain-copy ceiling, flat above it (nothing left to gain).
-function roofColor(pct, ceiling) {
-  const t = Math.max(0, Math.min(1, pct / (ceiling || 100)));
-  return mix(css("--seq-lo"), css("--seq-hi"), t);
+// The roofline view's scale: 0% of the roofline full red, 50% neutral, 100%
+// full blue (the speedup views' diverging colors), flat above 100%.
+function roofColor(pct) {
+  const t = Math.max(0, Math.min(1, pct / 100)), mid = css("--div-mid");
+  return t >= 0.5 ? mix(mid, css("--div-faster"), 2 * t - 1) : mix(mid, css("--div-slower"), 1 - 2 * t);
 }
 // The plain-copy ceiling of a run, else of the newest run that records one.
 function ceilingOf(src) {
@@ -1001,7 +995,7 @@ function scaleLegend(cap) {
 // the case count, and a bar to 100% whose empty part is the headroom, with a
 // tick at the plain-copy ceiling.
 function roofSpan(res, tokens, op, extraTip) {
-  const c = ceilingOf(res.src), bg = roofColor(res.geo, c), ink = inkOn(bg);
+  const c = ceilingOf(res.src), bg = roofColor(res.geo), ink = inkOn(bg);
   const sub = res.n > 1 ? `${fmtRoof(res.min)}–${fmtRoof(res.max)} · ${res.n}` : "1 case";
   const span = el("span", { class: "heat", style: `background:${bg};color:${ink}` },
     el("span", { class: "v" }, fmtRoof(res.geo)), el("span", { class: "r" }, sub),
@@ -1033,7 +1027,7 @@ function roofTip(op, tokens, res, extra) {
 }
 function roofLegend(ceiling) {
   const stops = [];
-  for (let i = 0; i <= 10; i++) stops.push(roofColor(i * 10, ceiling));
+  for (let i = 0; i <= 10; i++) stops.push(roofColor(i * 10));
   return el("div", { class: "scale" },
     el("span", {}, "0% · headroom"),
     el("span", { class: "bar", style: `background:linear-gradient(90deg,${stops.join(",")})` },
