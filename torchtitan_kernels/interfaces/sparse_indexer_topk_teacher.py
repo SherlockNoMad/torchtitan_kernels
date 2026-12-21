@@ -40,6 +40,18 @@ two) that leave at least 16.
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function,
       both modes (the fp32-output bmm and the fp32 einsum).
+    - TRITON: native's mode on CUDA, the fp32-output bmm (raises
+      ``ValueError`` in batch-invariant mode, where native takes the fp32
+      einsum): a hand-written Triton gather of the keys
+      (``kernels/triton/sparse_indexer_topk_teacher``), native's
+      ``torch.bmm`` call per chunk (the same cuBLAS GEMM), and the
+      ``sparse_indexer_teacher`` op's triton kernel; the gather and that
+      kernel each take several chunks per launch. Default: a kernel override
+      calls the op without ``backend=``. Bitwise with native on GB300
+      (sm_103) with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other
+      builds or GPUs can change native's order. Nothing checks the target at
+      run time. Inputs it doesn't take (``kernels.covers``) raise
+      ``ValueError``.
 """
 
 import enum
@@ -50,6 +62,9 @@ from torchtitan.distributed.batch_invariant import is_in_batch_invariant_mode
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.interfaces.sparse_indexer_teacher import (
     native_sparse_indexer_teacher,
+)
+from torchtitan_kernels.kernels.triton.sparse_indexer_topk_teacher import (
+    sparse_indexer_topk_teacher as _triton_sparse_indexer_topk_teacher,
 )
 
 # Its @kernel_override point is declared by SherlockNoMad/torchtitan#17,
@@ -137,16 +152,23 @@ CHUNK_SIZE = 128
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
-    # Each token's logits are its own GEMM (one bmm batch per token). The
-    # head sum's ATen layout depends on the chunk's T * K below 128 (short
-    # documents' K, a short last chunk): at 64 heads or more, a token's sum
-    # changes order with its chunk's length, so with the batch's.
+    # A token's logits and head sum depend on its chunk's length (a short
+    # last chunk, so on the batch's): cuBLAS can pick another kernel, with
+    # other bits, for another number of tokens per bmm (e.g. at K = 33 or
+    # 129), and below 128 (token, slot) pairs per chunk the head sum's ATen
+    # layout changes its order at 64 heads or more.
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Bitwise on the target above (native's head-sum order, so not batch
+    # invariant either).
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
@@ -235,25 +257,23 @@ def sparse_indexer_topk_teacher(
         softmax_scale: The main attention's softmax scale.
         num_heads: The number of attention heads over all TP ranks.
         chunk_size: Tokens per step of the reference.
-        backend: ``"native"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         The target weights, ``[T, K]`` fp32, 0 in invalid slots, with the
         numerics ``get_numerics(backend)`` declares (it takes no gradient).
 
     Raises:
-        ValueError: An unknown backend.
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_sparse_indexer_topk_teacher(
-        q_THD,
-        cmp_k_SD,
-        topk_indices_TK,
-        gather_TK,
-        attn_lse_TH,
-        padding_mask_T,
-        softmax_scale=softmax_scale,
-        num_heads=num_heads,
-        chunk_size=chunk_size,
+    args = (q_THD, cmp_k_SD, topk_indices_TK, gather_TK, attn_lse_TH, padding_mask_T)
+    scalars = dict(
+        softmax_scale=softmax_scale, num_heads=num_heads, chunk_size=chunk_size
     )
+    if backend == Backend.NATIVE.value:
+        return native_sparse_indexer_topk_teacher(*args, **scalars)
+    _NUMERICS[backend].check()
+    return _triton_sparse_indexer_topk_teacher(*args, **scalars)

@@ -151,12 +151,15 @@ def forward(
     *,
     softmax_scale: float,
     num_heads: int,
+    out: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """The target weights ``[T, K]`` fp32, for inputs ``covers`` takes."""
+    """The target weights ``[T, K]`` fp32, for inputs ``covers`` takes; into
+    ``out`` (a contiguous fp32 ``[T, K]``) if given."""
     t, h, k = logits_THK.shape
     warps, ctas, _ = column_sum_config(h, t * k, logits_THK.device)
     assert ctas == 1 and warps in (1, 4), (warps, ctas)
-    out = torch.empty(t, k, device=logits_THK.device, dtype=torch.float32)
+    if out is None:
+        out = torch.empty(t, k, device=logits_THK.device, dtype=torch.float32)
     _teacher_kernel[(t, triton.cdiv(k, _LAUNCH["BK"]))](
         logits_THK,
         attn_lse_TH,

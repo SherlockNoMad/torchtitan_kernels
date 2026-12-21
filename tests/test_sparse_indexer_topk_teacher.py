@@ -14,7 +14,10 @@ from unittest import mock
 import torch
 
 from contract import forward_backward, OpContract
-from torchtitan_kernels.interfaces import sparse_indexer_topk_teacher as op
+from torchtitan_kernels.interfaces import numerics, sparse_indexer_topk_teacher as op
+from torchtitan_kernels.kernels.triton.sparse_indexer_topk_teacher import kernels
+
+KERNEL = "torchtitan_kernels.interfaces.sparse_indexer_topk_teacher.sparse_indexer_topk_teacher"
 
 # Each family's softmax_scale: the main attention's, 1 / sqrt(query-key head
 # dim) (DeepSeek-V4's 512-wide heads; Kimi's 128 + 64 MLA query-key dims).
@@ -116,6 +119,184 @@ class TestSparseIndexerTopkTeacher(OpContract, unittest.TestCase):
             num_heads=op.MODEL_DIMS[model]["num_heads"],
             chunk_size=op.CHUNK_SIZE,
         )
+
+    def unsupported_inputs(self, backend):
+        # fp32 queries and keys (native's fp32 einsum), and an input that
+        # requires grad (the teacher takes none).
+        primals, _ = self.make_inputs(CASES[0])
+        q_THD, cmp_k_SD = primals[:2]
+        fp32 = [q_THD.float(), cmp_k_SD.float(), *primals[2:]]
+        requires_grad = [q_THD.detach().requires_grad_(True), *primals[1:]]
+        return [fp32, requires_grad]
+
+    def test_triton_raises_in_batch_invariant_mode(self):
+        # The kernel computes native's fp32-output bmm; batch-invariant mode
+        # takes the fp32 einsum.
+        primals, _ = self.make_inputs(CASES[0])
+        kw = self.scalars(CASES[0])
+        for module in (numerics, kernels):
+            with (
+                self.subTest(module=module.__name__),
+                mock.patch.object(
+                    module, "is_in_batch_invariant_mode", return_value=True
+                ),
+            ):
+                with self.assertRaises(ValueError):
+                    self._op(*primals, backend="triton", **kw)
+
+    def test_steps_bitwise(self):
+        # A step gathers several chunks' keys at once and runs the chunk op's
+        # kernel on its whole chunks in one launch (a token's head-sum order
+        # doesn't depend on the chunk once the kernel takes it); the bmm
+        # stays per chunk. Steps of 1, 2 and 3 chunks at every model's dims
+        # match native, with a shorter last chunk.
+        for model, dims in op.MODEL_DIMS.items():
+            case = (700, model, 1, False)
+            primals, tangents = self.make_inputs(case)
+            kw = self.scalars(case)
+            want = forward_backward(type(self).NATIVE, primals, tangents, **kw)
+            num_slots = primals[3].shape[1]
+            token_bytes = num_slots * (dims["D"] * 2 + dims["H"] * 4)
+            for chunks in (1, 2, 3):
+                step_bytes = chunks * op.CHUNK_SIZE * token_bytes
+                with (
+                    self.subTest(model=model, chunks=chunks),
+                    mock.patch.object(kernels, "STEP_BYTES", step_bytes),
+                ):
+                    self.assert_bitwise(
+                        forward_backward(
+                            self._op, primals, tangents, backend="triton", **kw
+                        ),
+                        want,
+                    )
+
+    def test_tiny_inputs(self):
+        # 1 to 5 tokens: no key-pool row (K = 0) for DeepSeek-V4 below R
+        # tokens, and K of 1 to 5 for Kimi K3.1.
+        for model in [m for m in op.MODEL_DIMS if "(TP" not in m]:
+            for num_tokens in (1, 3, 5):
+                case = (num_tokens, model, 1, False)
+                primals, tangents = self.make_inputs(case)
+                kw = self.scalars(case)
+                with self.subTest(model=model, tokens=num_tokens):
+                    self.assert_bitwise(
+                        forward_backward(
+                            self._op, primals, tangents, backend="triton", **kw
+                        ),
+                        forward_backward(type(self).NATIVE, primals, tangents, **kw),
+                    )
+
+    def test_nonfinite_inputs(self):
+        # inf and NaN queries and keys, an infinite LSE, a token whose slots
+        # are all invalid, and repeated and negative pool rows: bitwise.
+        for model in [m for m in op.MODEL_DIMS if "(TP" not in m]:
+            case = (300, model, 2, True)
+            primals, tangents = self.make_inputs(case)
+            q_THD, cmp_k_SD, topk_TK, gather_TK, lse_TH, _ = primals
+            inf, nan = float("inf"), float("nan")
+            q_THD[200, 0, :3] = torch.tensor([inf, -inf, nan])
+            cmp_k_SD[1, 5] = nan
+            cmp_k_SD[2, 7] = -inf
+            lse_TH[210, 1] = inf
+            lse_TH[211, 2] = -inf
+            topk_TK[220] = -1
+            gather_TK[230, :4] = torch.tensor([1, 1, 2, -1])
+            topk_TK[230, :4] = torch.tensor([0, 0, 1, 0])
+            kw = self.scalars(case)
+            with self.subTest(model=model):
+                self.assert_bitwise(
+                    forward_backward(
+                        self._op, primals, tangents, backend="triton", **kw
+                    ),
+                    forward_backward(type(self).NATIVE, primals, tangents, **kw),
+                )
+
+    def test_override_kernels_routes_to_kernel(self):
+        # torchtitan's _sparse_indexer_teacher runs the default backend
+        # (triton) inside override_kernels, with the arguments it passes.
+        if self.torchtitan_reference() is None:
+            self.skipTest("no torchtitan override point")
+        from torchtitan.distributed.kernel_override import override_kernels
+        from torchtitan.models.deepseek_v4.compressor import _sparse_indexer_teacher
+
+        triton = op._triton_sparse_indexer_topk_teacher
+        for case in [c for c in CASES if c[3]]:
+            primals, tangents = self.make_inputs(case)
+            kw = self.scalars(case)
+            with (
+                self.subTest(case=case),
+                mock.patch.object(
+                    op, "_triton_sparse_indexer_topk_teacher", wraps=triton
+                ) as spy,
+            ):
+                with override_kernels({"sparse_indexer_topk_teacher": KERNEL}):
+                    got = forward_backward(
+                        _sparse_indexer_teacher, primals, tangents, **kw
+                    )
+                spy.assert_called_once()
+                self.assert_bitwise(
+                    got,
+                    forward_backward(
+                        inspect.unwrap(_sparse_indexer_teacher),
+                        primals,
+                        tangents,
+                        **kw,
+                    ),
+                )
+
+    def test_override_kernels_sparse_indexer_loss_teacher(self):
+        # The module-level check: SparseIndexerLoss._teacher (the gather
+        # indices from the attention metadata, then the override point) with
+        # the kernel is bitwise with torchtitan's own, for packed documents
+        # with padding at every flavor's dims.
+        if self.torchtitan_reference() is None:
+            self.skipTest("no torchtitan override point")
+        from torchtitan.distributed.kernel_override import override_kernels
+        from torchtitan.models.deepseek_v4.attention import (
+            DeepSeekV4CompressedSparseAttentionMetadata,
+        )
+        from torchtitan.models.deepseek_v4.compressor import SparseIndexerLoss
+
+        triton = op._triton_sparse_indexer_topk_teacher
+        for model, dims in op.MODEL_DIMS.items():
+            num_tokens, num_docs = 1000, 3
+            case = (num_tokens, model, num_docs, True)
+            q_THD, cmp_k_SD, topk_TK, _, lse_TH, padding_T = self.make_inputs(case)[0]
+            kw = self.scalars(case)
+            loss = SparseIndexerLoss.Config(
+                coeff=1.0,
+                softmax_scale=kw["softmax_scale"],
+                num_heads=dims["H"],  # one rank: its heads are all heads
+                compress_ratio=dims["R"],
+                chunk_size=kw["chunk_size"],
+            ).build()
+            cuts = doc_cuts(num_tokens, num_docs)
+            cu_T = torch.tensor(cuts, device="cuda", dtype=torch.int32)
+            cu_S = torch.nn.functional.pad(
+                (torch.diff(cu_T) // dims["R"]).cumsum(0, dtype=torch.int32), (1, 0)
+            )
+            empty = torch.empty(0, dtype=torch.int32, device="cuda")
+            meta = DeepSeekV4CompressedSparseAttentionMetadata(
+                cu_seq_q=cu_T,
+                cu_seq_k=cu_T,
+                max_q=int(torch.diff(cu_T).max()),
+                max_k=int(torch.diff(cu_T).max()),
+                window_size=(-1, -1),
+                cu_seq_compressed=cu_S,
+                group_start=empty,
+                group_first=torch.empty(0, dtype=torch.bool, device="cuda"),
+            )
+            args = (q_THD, cmp_k_SD, topk_TK, lse_TH, meta, padding_T)
+            with (
+                self.subTest(model=model),
+                mock.patch.object(
+                    op, "_triton_sparse_indexer_topk_teacher", wraps=triton
+                ) as spy,
+            ):
+                with override_kernels({"sparse_indexer_topk_teacher": KERNEL}):
+                    got = loss._teacher(*args)
+                spy.assert_called_once()
+                self.assert_bitwise([got], [loss._teacher(*args)])
 
     def torchtitan_reference(self):
         # The function is SherlockNoMad/torchtitan#17's; torchtitan before it
