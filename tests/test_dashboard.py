@@ -254,7 +254,23 @@ def _e2e():
                 },
                 "seq_len": 4096,
                 "recipe_local_compile_regions": ["loss", "rope"],
-                "native": _run([5000.0, 1200.0, 1100.0, 1000.0, 1010.0, 990.0]),
+                # A/B/A on one GPU (collect.py): its index shows, its UUID
+                # stays off the page; a noise floor above 1% is drift.
+                "pairing": "same_gpu",
+                "gpu_uuid": "GPU-1234abcd",
+                "gpu_index": "2",
+                "native_spread_pct": 0.4,
+                "kernels_spread_pct": 6.0,
+                "noise_floor_pct": 6.0,
+                "drift": True,
+                "gain_within_noise": False,
+                "wall_s": 1234.5,
+                "native": _run(
+                    [5000.0, 1200.0, 1100.0, 1000.0, 1010.0, 990.0],
+                    gpu_uuid="GPU-1234abcd",
+                    gpu_index="2",
+                    step_ms_runs=[1000.0, 1004.0],
+                ),
                 "kernels": _run(
                     [6000.0, 1100.0, 900.0, 800.0, 805.0, 795.0],
                     max_docs=256,
@@ -344,6 +360,11 @@ def _e2e():
                         "error": None,
                         "gain_ms": 100.0,
                         "gain_pct": 10.0,
+                        # 10% within twice the 6% floor
+                        "within_noise": True,
+                        "pairing": "same_gpu",
+                        "gpu_index": "2",
+                        "native_step_ms": 1000.0,
                     },
                     {
                         "name": "qwen3_5_attn_output_gate",
@@ -407,6 +428,11 @@ def _e2e():
                 "trainer": "Trainer",
                 "native": _run([4000.0, 2000.0, 1100.0, 1000.0, 1001.0, 999.0]),
                 "kernels": _run([4100.0, 2100.0, 1050.0, 984.0, 990.0, 980.0]),
+                # older runs: no GPU recorded, no repeats
+                "pairing": "unpaired",
+                "gpu_index": None,
+                "noise_floor_pct": None,
+                "drift": None,
                 "speedup": 1000.0 / 984.0,
                 "gain_pct": 1.6,
                 "no_override_called": True,
@@ -436,6 +462,15 @@ def _e2e():
     }
 
 
+def _public(x):
+    """``x`` less the fields render.py keeps off the page, at any depth."""
+    if isinstance(x, dict):
+        return {k: _public(v) for k, v in x.items() if k not in ("host", "gpu_uuid")}
+    if isinstance(x, list):
+        return [_public(v) for v in x]
+    return x
+
+
 def _payload(html: str) -> dict:
     return json.loads(html.split('id="data">', 1)[1].split("</script>", 1)[0])
 
@@ -451,12 +486,17 @@ class TestRenderE2E(unittest.TestCase):
         self.assertEqual(
             [c["case"] for c in cases], ["qwen3_6_35b_a3b", "llama3_8b", "qwen3_14b"]
         )
-        # Everything collect.py wrote but the machine a case ran on.
+        # Everything collect.py wrote but the machine and the GPU a case ran
+        # on (the GPU's index stays).
         for got, want in zip(cases, e2e["cases"]):
             self.assertNotIn("host", got)
-            self.assertEqual(got, {k: v for k, v in want.items() if k != "host"})
+            self.assertEqual(got, _public(want))
+        self.assertNotIn("GPU-1234abcd", json.dumps(data))
+        self.assertEqual(cases[0]["gpu_index"], "2")
+        self.assertEqual(cases[0]["native"]["gpu_index"], "2")
         self.assertEqual(data["e2e"]["kernels"], e2e["kernels"])
         self.assertEqual(e2e["cases"][0]["host"], "machine-17")  # input untouched
+        self.assertEqual(e2e["cases"][0]["native"]["gpu_uuid"], "GPU-1234abcd")
 
     def test_html_inlines_the_e2e_data(self):
         html = render.render(render.build([], e2e=_e2e())[0])
@@ -558,6 +598,11 @@ class TestTemplateScript(unittest.TestCase):
             " signatures: Object.values(E.cases[0].fallbacks).map(f => P.e2eSignatureText(f.signatures[0])),"
             " noFallback: [P.e2eFallback(E.cases[1], 'moe_router_topk'),"
             "  P.e2eFallback({ fallbacks: { a: { calls: 4, native: 0, backward: 0 } } }, 'a')],"
+            " noise: E.cases.map(P.e2eNoise),"
+            " within: [...E.cases[0].attribution.map(P.e2eWithinNoise), P.e2eWithinNoise(E.cases[0]),"
+            "  P.e2eWithinNoise({ gain_within_noise: true }), P.e2eWithinNoise(null)],"
+            " noiseTip: P.e2eNoiseTip(E.cases[0]),"
+            " fmtNoise: [P.fmtNoise(0.354), P.fmtNoise(1.25)],"
             "}));"
         )
         differs = lambda bad, steps, missing=(): dict(
@@ -696,6 +741,174 @@ class TestTemplateScript(unittest.TestCase):
             ],
         )
         self.assertEqual(got["noFallback"], [None, None])
+        # The noise floor, drift and GPU; older JSON (no fields) has none.
+        self.assertEqual(
+            got["noise"],
+            [
+                {
+                    "floor": 6.0,
+                    "drift": True,
+                    "pairing": "same_gpu",
+                    "gpu": "2",
+                    "text": "\u00b16.0%",
+                },
+                {
+                    "floor": None,
+                    "drift": False,
+                    "pairing": None,
+                    "gpu": None,
+                    "text": None,
+                },
+                {
+                    "floor": None,
+                    "drift": False,
+                    "pairing": "unpaired",
+                    "gpu": None,
+                    "text": None,
+                },
+            ],
+        )
+        self.assertEqual(got["within"], [True, False, False, False, True, False])
+        self.assertTrue(
+            got["noiseTip"].startswith("within this case's noise (\u00b16.0%)")
+        )
+        self.assertEqual(got["fmtNoise"], ["\u00b10.35%", "\u00b11.3%"])
+
+
+# A minimal DOM for the page's UI script in node: elements with attributes,
+# children and text; enough to render the e2e pages and read them back.
+_DOM_SHIM = r"""
+const fs = require("fs");
+const [script, dataPath, hash] = process.argv.slice(2);
+class Txt { constructor(t) { this.textContent = String(t); this.children = []; } }
+class Elem {
+  constructor(tag) {
+    this.tagName = tag; this.attrs = {}; this.children = []; this.style = {}; this.dataset = {};
+    this.className = ""; this.hidden = false; this._text = null;
+    this.classList = { contains: c => this.className.split(/\s+/).includes(c) };
+  }
+  setAttribute(k, v) { if (k === "class") this.className = String(v); else this.attrs[k] = String(v); }
+  getAttribute(k) { return k === "class" ? this.className : k in this.attrs ? this.attrs[k] : null; }
+  get title() { return this.attrs.title || ""; }
+  appendChild(c) { this.children.push(c); c.parentNode = this; return c; }
+  replaceChildren(...cs) { this._text = null; this.children = []; for (const c of cs) this.appendChild(typeof c === "string" ? new Txt(c) : c); }
+  remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(x => x !== this); }
+  addEventListener() {}
+  get textContent() { return this._text != null ? this._text : this.children.map(c => c.textContent).join(""); }
+  set textContent(v) { this._text = String(v); this.children = []; }
+  querySelector() { return null; }
+  getBoundingClientRect() { return { width: 0, height: 0, left: 0, top: 0, right: 0, bottom: 0 }; }
+  focus() {}
+  setSelectionRange() {}
+}
+const ids = {};
+for (const id of ["root", "theme", "subtitle", "tabs", "filters", "view", "tooltip", "data"]) ids[id] = new Elem("div");
+ids.data.textContent = fs.readFileSync(dataPath, "utf8");
+global.document = { getElementById: id => ids[id] || null, createElement: t => new Elem(t),
+  createElementNS: (ns, t) => new Elem(t), createTextNode: t => new Txt(t), documentElement: new Elem("html"), activeElement: null };
+global.window = { addEventListener() {}, scrollTo() {}, innerWidth: 1400, innerHeight: 900 };
+global.location = { hash };
+global.history = { pushState(a, b, h) { location.hash = h; }, replaceState(a, b, h) { location.hash = h; } };
+global.matchMedia = () => ({ matches: false, addEventListener() {} });
+global.getComputedStyle = () => ({ getPropertyValue: () => "#888888" });
+require(script);
+const els = [];
+(function walk(n) {
+  if (!(n instanceof Elem)) return;
+  if (n.title || n.className) els.push([n.tagName, n.className, n.title, n.textContent]);
+  n.children.forEach(walk);
+})(ids.view);
+console.log(JSON.stringify({ text: ids.view.textContent, els }));
+"""
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class TestE2EPageRender(unittest.TestCase):
+    """The e2e pages, rendered in node against a minimal DOM: the noise floor,
+    drift flag and GPU index, and gains within noise grayed out."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        tmp = Path(cls.tmp.name)
+        html = (ROOT / "benchmarks" / "dashboard" / "template.html").read_text()
+        (tmp / "page.js").write_text(
+            html.split("<script>\n", 1)[1].split("</script>", 1)[0]
+        )
+        (tmp / "shim.js").write_text(_DOM_SHIM)
+        data, _ = render.build([], e2e=_e2e())
+        (tmp / "data.json").write_text(json.dumps(data))
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def _render(self, hash_: str) -> dict:
+        tmp = Path(self.tmp.name)
+        out = subprocess.run(
+            [
+                "node",
+                str(tmp / "shim.js"),
+                str(tmp / "page.js"),
+                str(tmp / "data.json"),
+                hash_,
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return json.loads(out.stdout)
+
+    def _find(self, page, cls=None, text=None, title=None):
+        return [
+            e
+            for e in page["els"]
+            if (cls is None or cls in e[1].split())
+            and (text is None or e[3] == text)
+            and (title is None or e[2].startswith(title))
+        ]
+
+    def test_cases_table(self):
+        page = self._render("#/e2e")
+        self.assertIn("Noise", page["text"])
+        # the floor in red, the drift flag, the GPU's index
+        self.assertTrue(self._find(page, "bad", "\u00b16.0%", "Noise floor"))
+        self.assertTrue(
+            self._find(page, "bad", "\u26a0 drift", "The repeats on this GPU")
+        )
+        self.assertTrue(self._find(page, "muted", "GPU 2"))
+        # older runs: unpaired, no floor
+        self.assertTrue(self._find(page, "muted", "unpaired", "Older runs"))
+        # a gain within noise: gray, the noise on hover ("By override")
+        noisy = "within this case's noise (\u00b16.0%)"
+        self.assertTrue(self._find(page, "muted", "100 ms \u00b7 10.0%", noisy))
+        self.assertNotIn("GPU-1234abcd", json.dumps(page))
+
+    def test_case_page(self):
+        page = self._render("#/e2e/case/qwen3_6_35b_a3b")
+        noisy = "within this case's noise (\u00b16.0%)"
+        # the attribution row within noise: its gain in gray
+        self.assertEqual(
+            [e[3] for e in self._find(page, "muted", title=noisy)], ["100", "10.0%"]
+        )
+        self.assertFalse(self._find(page, "slower", "100"))
+        # the step card: GPU, floor, drift, each run's median
+        self.assertIn(
+            "GPU 2 \u00b7 noise floor \u00b16.0% \u00b7 \u26a0 drift", page["text"]
+        )
+        self.assertTrue(self._find(page, "muted", "1,000, 1,004"))
+        self.assertIn("index 2", page["text"])
+        self.assertIn(
+            "gains within twice the case's noise floor (\u00b16.0%) in gray",
+            page["text"],
+        )
+
+    def test_override_page(self):
+        page = self._render("#/e2e/override/moe_router_topk")
+        noisy = "within this case's noise (\u00b16.0%)"
+        self.assertEqual(
+            [e[3] for e in self._find(page, "muted", title=noisy)], ["100", "10.0%"]
+        )
 
 
 if __name__ == "__main__":

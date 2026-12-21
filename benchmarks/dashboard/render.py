@@ -31,8 +31,9 @@ import meta  # noqa: E402
 SCHEMA = 1
 E2E_SCHEMA = "e2e/1"
 # Fields of an e2e case the page doesn't show and a public page shouldn't
-# carry (the machine the case ran on).
-_E2E_DROP = ("host",)
+# carry (the machine and the GPU the case ran on; the page shows the GPU's
+# index), at any depth of the case.
+_E2E_DROP = ("host", "gpu_uuid")
 
 
 def _git(*args: str) -> str:
@@ -48,13 +49,20 @@ def _repo_name() -> str:
     return name or "SherlockNoMad/torchtitan_kernels"
 
 
+def _drop(x):
+    if isinstance(x, dict):
+        return {k: _drop(v) for k, v in x.items() if k not in _E2E_DROP}
+    if isinstance(x, list):
+        return [_drop(v) for v in x]
+    return x
+
+
 def e2e_data(e2e: dict) -> dict:
     """collect.py's e2e JSON as the page carries it: the same, less the fields
     in ``_E2E_DROP``."""
     if e2e.get("schema") != E2E_SCHEMA:
         raise ValueError(f"unknown e2e data schema {e2e.get('schema')!r}")
-    cases = [{k: v for k, v in c.items() if k not in _E2E_DROP} for c in e2e["cases"]]
-    return dict(e2e, cases=cases)
+    return dict(e2e, cases=[_drop(c) for c in e2e["cases"]])
 
 
 def build(
