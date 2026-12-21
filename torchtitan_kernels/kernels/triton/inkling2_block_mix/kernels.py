@@ -35,8 +35,9 @@ intermediate but the output:
   then nvcc's contraction), ``grad_score = grad_scaled * fl(D ** -0.5)``.
   Each state's gradient has two contributions, ``g * probs`` (the output's
   multiply) and then ``grad_score * q`` (the score's), each first summed
-  over the Q queries for Q = 3 (ATen's reduction over a strided dim: query q
-  into accumulator q from +0, then chained). The normed partial block's two
+  over the Q queries for Q = 3 or 4 (ATen's reduction over a strided dim:
+  query q into accumulator q of 4 from +0, then chained; more than 4
+  queries would add twice into some). The normed partial block's two
   are added; a block snapshot's are written as two tensors, which autograd
   adds in that order to what the snapshot's other uses passed before. The
   normed partial block's gradient then runs the RMSNorm's backward:
@@ -92,7 +93,7 @@ from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain, mean_fac
 _VEC = 4  # fp32 elements per 16-byte vector in ATen's row sums
 _MAX_THREADS = 512  # ATen's reduction block for fp32
 MAX_BLOCKS = 8  # block-snapshot pointers a kernel takes
-QUERIES = (1, 3)  # the call sites' query counts
+QUERIES = (1, 3, 4)  # the call sites' query counts (at most 4, _state_grad)
 
 
 def _last_pow2(n: int) -> int:
@@ -333,8 +334,8 @@ def _state_grad(
     # State b's two gradient terms at the columns c, each [BT, W, 4]: g *
     # probs and grad_score * q, each summed over the queries as native's
     # sum_to does. For Q = 1 there is no sum; otherwise ATen's reduction over
-    # a strided dim (query q into accumulator q, from +0, then chained) adds
-    # the queries in turn from +0.
+    # a strided dim (query q into accumulator q of 4, from +0, then chained;
+    # Q <= 4) adds the queries in turn from +0.
     mask = tmask[:, None, None] & cmask[None]
     grad_mix = tl.zeros([BT, W, 4], tl.float32)
     grad_scores = tl.zeros([BT, W, 4], tl.float32)
@@ -708,13 +709,16 @@ GRAD_SCORES_BLOCK = (8, 4, 16)
 GRAD_STATES_BLOCK = (2, 1024, 4)
 # (warps, loop unroll, programs per SM, output columns per step) of the
 # forward, by query count and partial block dtype (tuned at 4k to 64k tokens,
-# 8 blocks); free: ATen's order fixes only what each lane adds in turn. Few
-# programs per SM keep a token's states in L2 until its output reads them.
+# 8 blocks; Q = 4 at 1 block, D = 2304, as 2-mini's message mixes); free:
+# ATen's order fixes only what each lane adds in turn. Few programs per SM
+# keep a token's states in L2 until its output reads them.
 FORWARD_BLOCK = {
     (1, torch.float32): (8, 4, 4, 4096),
     (1, torch.bfloat16): (8, 8, 16, 1024),
     (3, torch.float32): (4, 4, 16, 1024),
     (3, torch.bfloat16): (4, 4, 16, 1024),
+    (4, torch.float32): (4, 1, 32, 512),
+    (4, torch.bfloat16): (4, 1, 32, 512),
 }
 # (columns per program, warps) of the query gradient's column sums; free:
 # ATen's order fixes only which rows each accumulator adds

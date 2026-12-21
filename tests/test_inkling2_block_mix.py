@@ -19,15 +19,18 @@ from torchtitan_kernels.interfaces import inkling2_block_mix as op
 EPS = 1e-6
 
 # Call site -> (queries, the partial block's dtype). Sliding-window layers'
-# attention mix is shaped like the final mix.
+# attention mix is shaped like the final mix. 2-mini's recurrent message mix
+# takes its query as a [4, D] slice of the [core layers, 4, D] message queries.
 SITES = {
     "mlp": (1, torch.float32),
     "full_attention": (3, torch.bfloat16),
     "final": (1, torch.bfloat16),
+    "message": (4, torch.bfloat16),
 }
 
 # (num_tokens, call site, block snapshots, dims): 2-small's 48 layers make 8
-# blocks of 6, so 1 to 8 snapshots.
+# blocks of 6, so 1 to 8 snapshots; 2-mini's message mixes read 1 (its
+# recurrent core's 12 layers make 2 blocks, the first of them the prelude's).
 CASES = [
     (t, site, num_blocks, dims)
     for dims in op.MODEL_DIMS.values()
@@ -35,9 +38,11 @@ CASES = [
         (256, "mlp", 8),
         (256, "full_attention", 7),
         (256, "final", 8),
+        (256, "message", 1),
         (129, "mlp", 1),
         (129, "final", 3),
         (2, "full_attention", 4),
+        (2, "message", 1),
     )
 ]
 
@@ -55,6 +60,8 @@ class TestInkling2BlockMix(OpContract, unittest.TestCase):
         return {"eps": EPS}
 
     def model_case(self, model, dims, num_tokens):
+        if model == "Inkling 2 2-mini":
+            return (num_tokens, "message", 1, dims)
         return (num_tokens, "mlp", 8, dims)
 
     def make_inputs(self, case, seed=0):
@@ -65,7 +72,10 @@ class TestInkling2BlockMix(OpContract, unittest.TestCase):
         kw = dict(device="cuda", dtype=torch.float32)
         # fp32 parameters, zero-initialized; trained queries spread the softmax.
         query_shape = (num_queries, dim) if num_queries > 1 else (dim,)
-        query = torch.randn(query_shape, **kw).requires_grad_(True)
+        if site == "message":
+            query = torch.randn(3, *query_shape, **kw)[1].requires_grad_(True)
+        else:
+            query = torch.randn(query_shape, **kw).requires_grad_(True)
         partial_TD = 4 * torch.randn(num_tokens, dim, **kw)
         partial_TD = partial_TD.to(partial_dtype).requires_grad_(True)
         # Snapshots are bf16 layer inputs, RMS-normalized in fp32.
@@ -88,6 +98,9 @@ class TestInkling2BlockMix(OpContract, unittest.TestCase):
         (query_QD, partial_bf16_TD, *_), (grad_T3D,) = self.make_inputs(
             (256, "full_attention", 2, dims)
         )
+        (message_query_QD, *_), (grad_T4D,) = self.make_inputs(
+            (256, "message", 1, dims)
+        )
         native = op.native_inkling2_block_mix
         kw = self.scalars(CASES[0])
         narrow = [x[..., :-2].contiguous() for x in (query, partial_TD, *blocks_TD)]
@@ -105,6 +118,12 @@ class TestInkling2BlockMix(OpContract, unittest.TestCase):
                 "full attention: bf16 partial, Q = 3",
                 [query_QD, partial_bf16_TD, *blocks_TD[:2]],
                 grad_T3D,
+                False,
+            ),
+            (
+                "message: bf16 partial, Q = 4, a slice of the message queries",
+                [message_query_QD, partial_bf16_TD, blocks_TD[0]],
+                grad_T4D,
                 False,
             ),
             ("9 blocks", [query, partial_TD, *blocks_TD, blocks_TD[0]], grad_TQD, True),
