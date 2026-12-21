@@ -15,15 +15,24 @@ Another value, or a float, raises `ValueError`.
 
 ## Specializations
 
-Compiled with every dim symbolic, so it runs any token count and rank:
+One per `down_TR` layout, the slice's per model rank:
 
-| Name | `down_TR` | Used by |
-|---|---|---|
-| `bf16` | contiguous `[T, R]` | Qwen3.8 Flash Next, Qwen4-MoE |
+| Name | `down_TR` | Symbolic | Used by |
+|---|---|---|---|
+| `bf16` | contiguous `[T, R]` | `T`, `R` | torchtitan's `GatedResidual`; torchtitan_recipes' `FusedGatedResidual` in the last mixer (no inject) |
+| `bf16_strided_r256` | `[T, 256]`, row stride `W != 256`: columns `:256` of a `[T, W]` projection | `T`, `W` | `FusedGatedResidual` in every Qwen4-MoE 35B-A3B layer (`W` = 272) |
+| `bf16_strided_r320` | `[T, 320]`, row stride `W != 320` | `T`, `W` | `FusedGatedResidual` in every Qwen3.8 Flash Next 125B-A6B layer (`W` = 336) |
+| `bf16_strided` | `[T, R]`, row stride `W != R` | `T`, `R`, `W` | other ranks (no model) |
 
-The tensors stay far below 2^31 elements (320 per token), so there is no
-int64-indexed copy. Other dtypes or layouts, and `T < 2` or `R < 2` (Inductor
-compiles a symbolic size as at least 2), raise `ValueError`.
+`FusedGatedResidual` runs `down` and `inject` as one GEMM with its output
+columns padded to a multiple of 16 (`W = round_up(R + S, 16)`), and passes
+`down_TR` as a column slice of that projection. The pinned ranks compile the
+slice's index math with constants; `bf16_strided_r256` runs 1D kernels, the
+others 2D tiles (`recipe.py`). The output and the gradient of `down_TR` are
+contiguous in every specialization, as native's are. The tensors stay far
+below 2^31 elements (336 per token), so there is no int64-indexed copy.
+Other dtypes or layouts, and `T < 2` or `R < 2` (Inductor compiles a symbolic
+size as at least 2), raise `ValueError`.
 
 ## Numerics
 

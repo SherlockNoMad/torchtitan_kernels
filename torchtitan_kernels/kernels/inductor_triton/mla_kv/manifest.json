@@ -33,7 +33,23 @@
     "bf16_kv_lora_slice_h96": {
       "file": "generated/bf16_kv_lora_slice_h96.py",
       "sha256": "145282dc9ae9c13d89bb5776e82177103a908c83c0d39b9cc4808f428cbfc189"
+    },
+    "bf16_ulysses_slice_h3": {
+      "file": "generated/bf16_ulysses_slice_h3.py",
+      "sha256": "6007e2be591848a8479e135551ccb12d56a2b80a8d7a1b4f98cfa63044828505"
+    },
+    "bf16_ulysses_slice_h6": {
+      "file": "generated/bf16_ulysses_slice_h6.py",
+      "sha256": "7cde7af1891fd4c2d6dd5fc08029bf8fc7d61375a54f82bdf2e9358551cd0c0b"
+    },
+    "bf16_ulysses_slice_h12": {
+      "file": "generated/bf16_ulysses_slice_h12.py",
+      "sha256": "4b4946fcc1cd4c5fe75d5e9ba27e5a459a6b9d1f7478f17b5e78bfdda6d6aca2"
+    },
+    "bf16_ulysses_slice_h24": {
+      "file": "generated/bf16_ulysses_slice_h24.py",
+      "sha256": "b895531884e34e6b99a423b84140f1f8c39aa9bccadb2369ce94b3203b047aa8"
     }
   },
-  "tune_cases_sha256": "cd93c5efa736dc3df67475170ab1e7b0ac123d1a97e4b2e2b5dac54823dd1a20"
+  "tune_cases_sha256": "30dd3af4e6c2bf88e895de8255c0a2b1af782eee4beccb1d80243b9925a7634b"
 }
