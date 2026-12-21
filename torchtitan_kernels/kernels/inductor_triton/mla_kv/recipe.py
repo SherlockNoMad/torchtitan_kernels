@@ -12,6 +12,7 @@ from torchtitan_kernels.interfaces.mla_kv import (
     Backend,
     get_numerics,
     MODEL_DIMS,
+    model_layout,
     native_mla_kv_by_nope_dim,
 )
 
@@ -87,14 +88,13 @@ def _case(num_tokens: int, num_heads: int, layout: str) -> dict:
     return dict(num_tokens=num_tokens, num_heads=num_heads, layout=layout)
 
 
-# Each model's k_shared_TR layout and head count. The layouts: mla_qk's
-# rotated key (contiguous, DeepSeek-V3 and Kimi K2.7), or the last R columns
-# of wkv_a's [T, 512 + R] output (Kimi K3).
+# Each model's input layout and head count (interface's model_layout):
+# k_shared_TR as mla_qk's rotated key (contiguous, DeepSeek-V3 and Kimi K2.7)
+# or as the last R columns of wkv_a's [T, 512 + R] output (Kimi K3), or, under
+# Ulysses CP (Kimi K3), kv_THP as the column slice of the packed q/kv
+# all-to-all output with k_shared_TR contiguous.
 _MODEL_LAYOUT_HEADS = sorted(
-    {
-        ("kv_lora_slice" if name.startswith("Kimi K3") else "contiguous", d["H"])
-        for name, d in MODEL_DIMS.items()
-    }
+    {(model_layout(name), d["H"]) for name, d in MODEL_DIMS.items()}
 )
 
 # nope_head_dim compiles as a constant (128 in every model). H and R (64) are
@@ -107,12 +107,13 @@ SPECIALIZATIONS = {
 }
 SPECIALIZATION_STATIC_DIMS = {name: [(0, 1), (1, 1)] for name in SPECIALIZATIONS}
 
-# Every model's heads in its layout at 4k to 256k tokens, up to 2^31 elements
-# per tensor (kv_THP, 256 channels per head, is the largest).
+# Every model's heads in its layout at 4k to 256k tokens (to 1M under Ulysses
+# CP, whose recipes run 16k to 1M-token sequences), up to 2^31 elements per
+# tensor (kv_THP, 256 channels per head, is the largest).
 TUNE_CASES = [
     _case(2**i, h, layout)
     for layout, h in _MODEL_LAYOUT_HEADS
-    for i in range(12, 19)
+    for i in range(12, 21 if layout == "ulysses_slice" else 19)
     if 2**i * h * (_N + _V) <= 2**31
 ]
 
@@ -124,14 +125,24 @@ VERIFY_CASES = [
 
 
 def make_primals(*, num_tokens: int, num_heads: int, layout: str) -> list:
-    """``kv_THP`` (contiguous), ``k_shared_TR`` in ``layout``, and
-    ``nope_head_dim``; both tensors take a gradient."""
+    """``kv_THP`` and ``k_shared_TR`` in ``layout``, and ``nope_head_dim``;
+    both tensors take a gradient."""
     kw = dict(device="cuda", dtype=torch.bfloat16)
-    kv_THP = torch.randn(num_tokens, num_heads, _N + _V, **kw)
+    if layout == "ulysses_slice":
+        # The value part of the packed [T, H, K + P] q/kv tensor.
+        kv_THP = torch.randn(num_tokens, num_heads, _N + _R + _N + _V, **kw)[
+            ..., _N + _R :
+        ]
+    else:
+        kv_THP = torch.randn(num_tokens, num_heads, _N + _V, **kw)
     if layout == "kv_lora_slice":
         k_shared_TR = torch.randn(num_tokens, _KV_LORA_RANK + _R, **kw)[
             :, _KV_LORA_RANK:
         ]
     else:
         k_shared_TR = torch.randn(num_tokens, _R, **kw)
-    return [kv_THP.requires_grad_(True), k_shared_TR.detach().requires_grad_(True), _N]
+    return [
+        kv_THP.detach().requires_grad_(True),
+        k_shared_TR.detach().requires_grad_(True),
+        _N,
+    ]
