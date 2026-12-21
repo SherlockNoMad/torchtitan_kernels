@@ -88,6 +88,7 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`inkling2_message_gate_input`](inkling2_message_gate_input.py) | `inkling2_message_gate_input` (kernel override) | Inkling 2 | yes | no: eager's fp32 sums over D change order with the token count |
 | [`inkling2_dynamic_convolution`](inkling2_dynamic_convolution.py) | `inkling2_dynamic_convolution` (kernel override) | Inkling 2 | yes | yes |
 | [`inkling2_short_convolution`](inkling2_short_convolution.py) | `inkling2_short_convolution` (kernel override) | Inkling 2 | yes | yes |
+| [`inkling2_rms_norm`](inkling2_rms_norm.py) | `inkling2_rms_norm` (kernel override) | Inkling 2 | yes | no: eager's fp32 sums over D change order with the token count |
 | [`cross_entropy_and_logsumexp`](cross_entropy_and_logsumexp.py) | `loss` | every language model, with z-loss on | yes | no: the loss sums over tokens |
 | [`cross_entropy_loss`](cross_entropy_loss.py) | `loss` | every language model | yes | no: sums over tokens |
 | [`mse_loss`](mse_loss.py) | `loss` | Flux | yes | no: sums over images |
