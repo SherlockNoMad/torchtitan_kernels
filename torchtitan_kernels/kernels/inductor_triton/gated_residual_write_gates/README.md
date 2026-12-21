@@ -15,15 +15,21 @@ Another value, or a float, raises `ValueError`.
 
 ## Specializations
 
-Compiled with every dim symbolic, so it runs any token count and stream count:
+One per `inject_TS` layout:
 
-| Name | `inject_TS` | Used by |
-|---|---|---|
-| `bf16` | contiguous `[T, S]` | Qwen3.8 Flash Next, Qwen4-MoE |
+| Name | `inject_TS` | Symbolic | Used by |
+|---|---|---|---|
+| `bf16` | contiguous `[T, S]` | `T`, `S` | torchtitan's `GatedResidual` |
+| `bf16_strided` | `[T, 4]`, row stride `W != 4`, any storage offset: columns `R:R + 4` of a `[T, W]` projection | `T`, `W`, the offset | torchtitan_recipes' `FusedGatedResidual` (`W = round_up(R + 4, 16)`: 272 for Qwen4-MoE, 336 for Qwen3.8 Flash Next) |
 
-The tensors stay far below 2^31 elements (4 per token), so there is no
-int64-indexed copy. Other dtypes or layouts, and `T < 2` or `S < 2` (Inductor
-compiles a symbolic size as at least 2), raise `ValueError`.
+`FusedGatedResidual` runs `down` and `inject` as one GEMM with its output
+columns padded to a multiple of 16, and passes `inject_TS` as a column slice
+of that projection. `bf16_strided` pins `S` to every model's 4 and runs 1D
+kernels over the `T * 4` elements. The output and the gradient of
+`inject_TS` are contiguous in both, as native's are. The tensors stay far
+below 2^31 elements (336 per token), so there is no int64-indexed copy.
+Other dtypes or layouts (a strided `S != 4` included), and `T < 2` or `S < 2`
+(Inductor compiles a symbolic size as at least 2), raise `ValueError`.
 
 ## Numerics
 

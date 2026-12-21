@@ -13,7 +13,9 @@ each residual stream.
 
 Dims: T tokens (dynamic), S streams (``num_streams``, which the op also takes
 as a scalar). ``MODEL_DIMS`` lists the fixed dims of each model that runs the
-op.
+op, and its mixing rank R (``hc_rank``): torchtitan_recipes'
+``FusedGatedResidual`` passes ``inject_TS`` as columns ``R:R + S`` of its
+``[down | inject]`` projection, ``[T, round_up(R + S, 16)]``.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
@@ -36,8 +38,8 @@ IN_UPSTREAM_TORCHTITAN = True  # see README.md
 
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
-    "Qwen3.8 Flash Next 125B-A6B": {"S": 4},
-    "Qwen4-MoE 35B-A3B": {"S": 4},
+    "Qwen3.8 Flash Next 125B-A6B": {"S": 4, "R": 320},
+    "Qwen4-MoE 35B-A3B": {"S": 4, "R": 256},
 }
 
 

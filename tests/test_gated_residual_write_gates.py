@@ -13,14 +13,23 @@ import torch
 
 from contract import OpContract
 from torchtitan_kernels.interfaces import gated_residual_write_gates as op
-from torchtitan_kernels.kernels.inductor_triton.gated_residual_write_gates import REGION
+from torchtitan_kernels.kernels.inductor_triton.gated_residual_write_gates import (
+    recipe,
+    REGION,
+)
 
-# (num_tokens, num_streams): every model's dims at a few token counts.
-CASES = [
-    (t, s)
-    for s in dict.fromkeys(d["S"] for d in op.MODEL_DIMS.values())
-    for t in (256, 129, 2)
-]
+# (num_tokens, num_streams, offset, width): every model's dims at a few token
+# counts, inject_TS columns R:R + S of torchtitan_recipes' FusedGatedResidual
+# projection (width: recipe.padded_width) and contiguous (offset 0, width ==
+# S), then a slice no model uses.
+CASES = list(
+    dict.fromkeys(
+        (t, d["S"], o, w)
+        for d in op.MODEL_DIMS.values()
+        for o, w in ((d["R"], recipe.padded_width(d["R"], d["S"])), (0, d["S"]))
+        for t in (256, 129, 2)
+    )
+) + [(129, 4, 1, 7)]
 
 
 class TestGatedResidualWriteGates(OpContract, unittest.TestCase):
@@ -34,14 +43,19 @@ class TestGatedResidualWriteGates(OpContract, unittest.TestCase):
     COMPILE_OPTIONS = {"strict_pointwise": True}
 
     def model_case(self, model, dims, num_tokens):
-        return (num_tokens, dims["S"])
+        # The models' recipes run FusedGatedResidual, which slices inject_TS.
+        width = recipe.padded_width(dims["R"], dims["S"])
+        return (num_tokens, dims["S"], dims["R"], width)
 
     def make_inputs(self, case, seed=0):
-        num_tokens, num_streams = case
+        num_tokens, num_streams, offset, width = case
         torch.manual_seed(seed)
-        kw = dict(device="cuda", dtype=torch.bfloat16)
-        inject_TS = torch.randn(num_tokens, num_streams, **kw).requires_grad_(True)
-        tangent = torch.randn(num_tokens, num_streams, **kw)
+        inject_TS, _ = recipe.make_primals(
+            num_tokens=num_tokens, streams=num_streams, offset=offset, width=width
+        )
+        tangent = torch.randn(
+            num_tokens, num_streams, device="cuda", dtype=torch.bfloat16
+        )
         return [inject_TS, num_streams], [tangent]
 
     def unsupported_inputs(self, backend):
@@ -49,6 +63,7 @@ class TestGatedResidualWriteGates(OpContract, unittest.TestCase):
         return [
             [torch.randn(64, 4, **kw).half(), 4],
             [torch.randn(4, 64, **kw).t(), 4],  # stream-major
+            [torch.randn(64, 16, **kw)[:, 2:5], 4],  # a slice of 3 streams
             [torch.randn(64, 4, **kw), 2],  # another num_streams
         ]
 
