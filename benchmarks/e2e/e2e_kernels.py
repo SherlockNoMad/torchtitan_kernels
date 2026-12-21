@@ -225,16 +225,7 @@ def declare_all() -> list[str]:
 #: "all" and "except:" runs leave them out, so the case still measures every
 #: other kernel; the page lists them with the issue. Drop an entry once the
 #: issue is fixed.
-KNOWN_FAILURES: dict[str, dict[str, str]] = {
-    **{
-        case: {"gated_residual_write_gates": "torchtitan_kernels#363"}
-        for case in (
-            "qwen3_8_flash_next_125b_a6b_text",
-            "qwen3_8_flash_next_125b_a6b_mm_dist_moe",
-            "qwen4_35b_a3b",
-        )
-    },
-}
+KNOWN_FAILURES: dict[str, dict[str, str]] = {}
 
 
 def kernels_for(variant: str, case: str | None = None) -> dict[str, str]:
