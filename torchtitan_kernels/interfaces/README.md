@@ -121,6 +121,7 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`scatter_vision_embeds`](scatter_vision_embeds.py) | `scatter_vision_embeds` (kernel override) | Kimi K2.7, Kimi K3, Qwen3.5, Qwen3.6, Qwen3.8-Flash-Next | yes | no: the vision gradient keeps a -0.0 only with one image in the batch |
 | [`shared_expert_gate`](shared_expert_gate.py) | `shared_expert_gate` | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`sparse_indexer_scores`](sparse_indexer_scores.py) | `sparse_indexer_scores` | DeepSeek V4, Kimi K3.1 | yes | yes |
+| [`sparse_indexer_topk_scores`](sparse_indexer_topk_scores.py) | `sparse_indexer_topk_scores` (kernel override) | DeepSeek V4, Kimi K3.1 | no: `F.embedding`'s backward adds with float32 atomics for a pool under 4 rows per SM with over 30 slots per row | no: cuBLAS's batched GEMMs don't promise a batch's bits across batch counts |
 
 The language-model loss interfaces cover the full-vocabulary training paths
 at TP1. TorchTitan's vocab-parallel loss uses reductions across the TP group.

@@ -84,6 +84,7 @@ asked for.
 | [`deepseek_v4_q_rms_rescale`](torchtitan_kernels/interfaces/deepseek_v4_q_rms_rescale.py) | `deepseek_v4_q_rms_rescale` (`deepseek_v4.attention._q_rms_rescale`) | `native` |
 | [`complex_vision_rope`](torchtitan_kernels/interfaces/complex_vision_rope.py) | `complex_vision_rope` (`ComplexVisionRoPE.apply_rotary_emb`, SherlockNoMad/torchtitan#39) | `triton`, `inductor_triton`, `native` |
 | [`deepseek_v4_hc_pre_mixes`](torchtitan_kernels/interfaces/deepseek_v4_hc_pre_mixes.py) | `deepseek_v4_hc_pre_mixes` (`deepseek_v4.mhc._hc_pre_mixes`, SherlockNoMad/torchtitan#10) | `triton`, `native` |
+| [`sparse_indexer_topk_scores`](torchtitan_kernels/interfaces/sparse_indexer_topk_scores.py) | `sparse_indexer_topk_scores` (`deepseek_v4.compressor._sparse_indexer_topk_scores`, SherlockNoMad/torchtitan#35) | `native` |
 
 ## Use
 
