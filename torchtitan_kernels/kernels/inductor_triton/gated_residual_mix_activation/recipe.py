@@ -28,13 +28,26 @@ NUM_STREAMS = 4
 # torchtitan_recipes' FusedGatedResidual projects [down | inject] in one GEMM
 # with its R + S output columns padded to a multiple of 16, and passes down_TR
 # as columns :R of that [T, width] projection; with no inject (the last
-# mixer), width is R. One specialization per down_TR layout, every dim
-# symbolic (the strided one's row stride too), so each covers every token
-# count, rank and width. The tensors stay far below 2^31 elements (336 per
-# token), so no int64-indexed copy is needed.
+# mixer), width is R. Contiguous: one specialization, every dim symbolic. The
+# slice (row stride symbolic, so any width): one per model with its R pinned,
+# and an all-symbolic one, compiled at an R no model uses, for other ranks.
+# The tensors stay far below 2^31 elements (336 per token), so no
+# int64-indexed copy is needed.
 SPECIALIZATIONS = {
     "bf16": dict(num_tokens=4096, rank=320, width=320),
-    "bf16_strided": dict(num_tokens=4096, rank=320, width=336),
+    "bf16_strided_r256": dict(num_tokens=4096, rank=256, width=272),
+    "bf16_strided_r320": dict(num_tokens=4096, rank=320, width=336),
+    "bf16_strided": dict(num_tokens=4096, rank=288, width=304),
+}
+SPECIALIZATION_STATIC_DIMS = {
+    "bf16_strided_r256": ((0, 1),),
+    "bf16_strided_r320": ((0, 1),),
+}
+# Measured with bench.py (4k to 256k tokens): the slice's backward at R = 256
+# is fastest as a 1D kernel (8% less time at 64k tokens than 2D tiles), at
+# R = 320 with 2D tiles (5% less at 64k and 256k than 1D).
+SPECIALIZATION_INDUCTOR_CONFIG = {
+    "bf16_strided_r256": {"triton.prefer_nd_tiling": False},
 }
 
 
