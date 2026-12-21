@@ -16,7 +16,9 @@ torchtitan's ``kernel-override`` branch and the fork PRs merged into
 base branch, the rest one fork PR each.
 """
 
+import functools
 import importlib
+from typing import Any
 
 _OPS = {
     # name: op module in torchtitan_kernels.interfaces (its function has the op's name)
@@ -121,20 +123,37 @@ def bound_backend(op: str) -> str | None:
     return None
 
 
-#: name -> the backend its op runs, for every point with a bitwise kernel.
-BACKENDS = {
-    name: b for name, op in _OPS.items() if (b := bound_backend(op)) is not None
-}
+@functools.cache
+def _tables() -> dict[str, Any]:
+    backends = {
+        name: b for name, op in _OPS.items() if (b := bound_backend(op)) is not None
+    }
+    return {
+        "BACKENDS": backends,
+        "NO_KERNEL": _NO_OP + tuple(n for n in _OPS if n not in backends),
+        "KERNELS": {
+            name: f"e2e_bound.{_OPS[name]}__{b}" for name, b in backends.items()
+        },
+    }
 
-#: Declared points with no kernel to run: no op here yet, or an op with no
-#: bitwise kernel backend (``native`` only, for one). Shown as "no kernel".
-NO_KERNEL = _NO_OP + tuple(n for n in _OPS if n not in BACKENDS)
 
-#: name -> ``module.attribute`` path, as torchtitan's ``override.kernels`` takes
-#: it. ``e2e_bound`` builds ``<op>__<backend>``: the op (or its adapter in
-#: e2e_adapters.py, for an op whose signature differs from torchtitan's
-#: function) with ``backend`` bound.
-KERNELS = {name: f"e2e_bound.{_OPS[name]}__{b}" for name, b in BACKENDS.items()}
+def __getattr__(attr: str) -> Any:
+    """The kernel tables, computed on first use: they import the interfaces, which
+    import torchtitan, and run.py imports this module without torchtitan.
+
+    - ``BACKENDS``: name -> the backend its op runs, for every point with a
+      bitwise kernel.
+    - ``NO_KERNEL``: declared points with no kernel to run: no op here yet, or
+      an op with no bitwise kernel backend (``native`` only, for one). Shown
+      as "no kernel".
+    - ``KERNELS``: name -> ``module.attribute`` path, as torchtitan's
+      ``override.kernels`` takes it. ``e2e_bound`` builds ``<op>__<backend>``:
+      the op (or its adapter in e2e_adapters.py, for an op whose signature
+      differs from torchtitan's function) with ``backend`` bound.
+    """
+    if attr in ("BACKENDS", "NO_KERNEL", "KERNELS"):
+        return _tables()[attr]
+    raise AttributeError(f"module {__name__!r} has no attribute {attr!r}")
 
 
 #: torchtitan modules that declare the points. Importing them all first declares
@@ -196,6 +215,7 @@ def kernels_for(variant: str) -> dict[str, str]:
     that interact)."""
     if variant == "native":
         return {}
+    KERNELS = _tables()["KERNELS"]
     if variant == "all":
         return dict(KERNELS)
     if variant.startswith("only:"):
