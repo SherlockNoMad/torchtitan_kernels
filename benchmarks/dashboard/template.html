@@ -1471,6 +1471,9 @@ function e2eHeader() {
         el("li", {}, `Step time: the median over the timed steps, after the first ${WARMUP} (warm-up and accelerator-graph capture). Speedup is native over kernel overrides; gain is the share of the native step saved. `
           + "A model that hits no kernel_override point runs native's code in both, so its two step times differ by noise only: no speedup is shown for it."),
         el("li", {}, "Memory: peak allocated and reserved device memory over all steps."),
+        el("li", {}, "Dist-MoE: under the fake process group every expert-parallel peer routes its tokens the way this rank does, so this rank's experts "
+          + "can get several times the rows of a balanced real run (up to about 25x in the largest expert-parallel configs). Expert GEMMs then take a larger "
+          + "share of the step than in a real run, and the kernels' gains read smaller."),
         el("li", {}, "Bitwise: deterministic runs of native and of every override (4 steps each) give the same loss and grad norm, bit for bit, at every step."),
         el("li", {}, "Attribution: one override at a time; its gain is the native step time minus the step time with only it, over the native step. Standalone gains need not add up to the total."),
         el("li", {}, "Accelerator (CUDA) graphs: the native run tries them first, whatever the recipe sets; if it fails, it retries with a documents bound "

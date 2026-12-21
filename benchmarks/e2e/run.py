@@ -160,7 +160,13 @@ def run_one(
             else dict(meta, steps=[], error=None)
         )
         if rc != 0 and res.get("error") is None:
-            res["error"] = f"exit {rc} (see {log.name})"
+            # A crash before e2e.json exists (e.g. out of memory while building
+            # the model): name an out-of-memory error, so the retry below sees it.
+            tail = log.read_text(errors="replace")[-20000:]
+            oom = "OutOfMemoryError" in tail or "out of memory" in tail.lower()
+            res["error"] = (
+                f"exit {rc}{': out of memory' if oom else ''} (see {log.name})"
+            )
         res["wall_s"] = round(time.time() - t0, 1)
         res["graphs"] = g
         res["max_docs"] = max_docs
