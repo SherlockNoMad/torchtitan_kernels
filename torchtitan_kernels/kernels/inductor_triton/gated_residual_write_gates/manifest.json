@@ -18,7 +18,14 @@
     "bf16": {
       "file": "generated/bf16.py",
       "sha256": "ce80e7009917f68a5242c88bd5e983bf338d235650df92b33523edf7cf72c746"
+    },
+    "bf16_strided": {
+      "file": "generated/bf16_strided.py",
+      "sha256": "da7e1824457f5a9256efcfa30019e15c04fa709ef8829070d38d021c8c5cb86e",
+      "inductor_config": {
+        "triton.prefer_nd_tiling": false
+      }
     }
   },
-  "tune_cases_sha256": "a55d67dd9af518ac1c8347616fbdc006fcd3787766866b0bfd7f3c2e4a4f0110"
+  "tune_cases_sha256": "aa223c84394c6adfb55fc2dcd222b70e2f4e2de1de0204eb3148e5151a75c685"
 }

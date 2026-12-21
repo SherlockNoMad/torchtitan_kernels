@@ -51,6 +51,59 @@ _ADD_TWICE = TritonOp(
 )
 
 
+# The backward's last call: v's tangent and x's gradient.
+_HALVES_SEEN: list[torch.Tensor] = []
+
+
+def _halves_forward(primals: list[torch.Tensor]) -> list[torch.Tensor]:
+    (x,) = primals
+    return [2 * x[:, :8]]
+
+
+def _halves_forward_fake(primals: list[torch.Tensor]) -> list[torch.Tensor]:
+    (x,) = primals
+    return [x.new_empty(x.shape[0], 8)]
+
+
+def _halves_backward(
+    primals: list[torch.Tensor],
+    results: list[torch.Tensor],
+    tangents: list[torch.Tensor],
+) -> list[torch.Tensor]:
+    grad_x = torch.cat([2 * tangents[0], tangents[1]], dim=1)
+    _HALVES_SEEN[:] = [tangents[1], grad_x]
+    return [grad_x]
+
+
+def _halves_backward_fake(
+    primals: list[torch.Tensor],
+    results: list[torch.Tensor],
+    tangents: list[torch.Tensor],
+) -> list[torch.Tensor]:
+    return [tangents[0].new_empty(tangents[0].shape[0], 16)]
+
+
+def _second_half(primals: list[torch.Tensor]) -> torch.Tensor:
+    return primals[0][:, 8:]
+
+
+# x [N, 16] -> (2 * x[:, :8], x[:, 8:]): the second output is a view of x, and
+# the backward writes its tangent into x's gradient. It saves nothing, so an
+# unused view's zero tangent comes from the view's recorded shape.
+_DOUBLE_FIRST_HALF = TritonOp(
+    "test_double_first_half",
+    forward=_halves_forward,
+    forward_fake=_halves_forward_fake,
+    backward=_halves_backward,
+    backward_fake=_halves_backward_fake,
+    num_outputs=1,
+    grads=(0,),
+    saved_primals=(),
+    saved_results=(),
+    view_outputs=(_second_half,),
+)
+
+
 class TestTritonOp(unittest.TestCase):
     def _inputs(self):
         torch.manual_seed(0)
@@ -74,6 +127,56 @@ class TestTritonOp(unittest.TestCase):
                 grads = torch.autograd.grad(compiled(x, y), (x, y), tangent)
                 self.assertTrue(torch.equal(grads[0], tangent))
                 self.assertTrue(torch.equal(grads[1], 2 * tangent))
+
+    def test_view_output(self):
+        # The view aliases x as x[:, 8:] does, eager, compiled and captured in
+        # a CUDA graph; its tangent reaches the backward, whose gradient is x's
+        # (autograd adds none of its own).
+        torch.manual_seed(0)
+        x = torch.randn(5, 24, device="cuda")[:, 4:20].requires_grad_(True)
+        tangents = torch.randn(2, 5, 8, device="cuda").unbind()
+        want_grad = torch.cat([2 * tangents[0], tangents[1]], dim=1)
+
+        def check(fn):
+            out, view = fn(x)
+            self.assertEqual(
+                (view.untyped_storage().data_ptr(), view.storage_offset()),
+                (x.untyped_storage().data_ptr(), x[:, 8:].storage_offset()),
+            )
+            self.assertEqual(view.stride(), x[:, 8:].stride())
+            self.assertTrue(torch.equal(out, 2 * x[:, :8]))
+            (grad_x,) = torch.autograd.grad((out, view), x, tangents)
+            self.assertTrue(torch.equal(_HALVES_SEEN[0], tangents[1]))
+            self.assertTrue(torch.equal(grad_x, want_grad))
+            return grad_x
+
+        grad_x = check(_DOUBLE_FIRST_HALF)
+        self.assertEqual(grad_x.data_ptr(), _HALVES_SEEN[1].data_ptr())
+        for backend in ("aot_eager", "inductor"):
+            with self.subTest(backend=backend):
+                torch._dynamo.reset()
+                check(
+                    torch.compile(_DOUBLE_FIRST_HALF, backend=backend, fullgraph=True)
+                )
+        # Unused, the view's tangent reads as zeros.
+        (out, _) = _DOUBLE_FIRST_HALF(x)
+        torch.autograd.grad(out, x, tangents[0])
+        self.assertTrue(torch.equal(_HALVES_SEEN[0], torch.zeros_like(tangents[1])))
+        # Warm up on a side stream, then capture (a new leaf: x's gradient
+        # node holds the default stream).
+        x = x.detach().requires_grad_(True)
+        stream = torch.cuda.Stream()
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            check(_DOUBLE_FIRST_HALF)
+        torch.cuda.current_stream().wait_stream(stream)
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            out, view = _DOUBLE_FIRST_HALF(x)
+            (grad_x,) = torch.autograd.grad((out, view), x, tangents)
+        graph.replay()
+        self.assertEqual(view.data_ptr(), x[:, 8:].data_ptr())
+        self.assertTrue(torch.equal(grad_x, want_grad))
 
     def test_bad_tangent_gradient_raises(self):
         for bad in [("tangnet", 0), ("tangent", 1), ("tangent", -1), ("tangent",)]:

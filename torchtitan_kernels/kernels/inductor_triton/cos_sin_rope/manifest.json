@@ -18,7 +18,10 @@
   "specializations": {
     "bf16_partial_r64_h8_kv2": {
       "file": "generated/bf16_partial_r64_h8_kv2.py",
-      "sha256": "971567e5a2421bd95cedb65df3d9b05f6ed371293229100ca77dac4184e7a4af"
+      "sha256": "a4c891e6da8f562ef2c6310cf7d542a92941609659e269cec9a30677e9fb0cd3",
+      "inductor_config": {
+        "triton.prefer_nd_tiling": false
+      }
     },
     "bf16_partial_r64_h16_kv2": {
       "file": "generated/bf16_partial_r64_h16_kv2.py",
@@ -30,7 +33,10 @@
     },
     "bf16_partial_r64_h24_kv4": {
       "file": "generated/bf16_partial_r64_h24_kv4.py",
-      "sha256": "b8755d1c946273bfd0da7d3bb5000678aee8494532bd8995ddb8c24ca79d2a98"
+      "sha256": "d1c9f9d5d74529ea379a51b5d64af1b11812b9acad11c926c0bbf61d7a095656",
+      "inductor_config": {
+        "triton.prefer_nd_tiling": false
+      }
     },
     "bf16_partial_r64_h32_kv2": {
       "file": "generated/bf16_partial_r64_h32_kv2.py",
@@ -38,15 +44,24 @@
     },
     "bf16_partial_r64_h64_kv4": {
       "file": "generated/bf16_partial_r64_h64_kv4.py",
-      "sha256": "4a2fd499903a92ebb2acb4e560913929223b7877c421f8eb87e96e26b4210c79"
+      "sha256": "10760f40cf52843a5dd9a49bc898d82e9fe458ff22b6fb87d9bd697f6ec9293c",
+      "inductor_config": {
+        "triton.prefer_nd_tiling": false
+      }
     },
     "bf16_partial_r64_one_kv_head_h6": {
       "file": "generated/bf16_partial_r64_one_kv_head_h6.py",
-      "sha256": "84790a940a76699aa746f89c21b2ccf0c5f57001f351d24c3168efcbdd952f3a"
+      "sha256": "022d012c434ac33b5d79a7174f5368e14054e23aecea81c577eee1742948fdd6",
+      "inductor_config": {
+        "triton.prefer_nd_tiling": false
+      }
     },
     "bf16_partial_r64_one_kv_head_h8": {
       "file": "generated/bf16_partial_r64_one_kv_head_h8.py",
-      "sha256": "ac22ff4296e7cc022ea555568695fbadeba5dc2085d1d4664b0eb03d4330a5ce"
+      "sha256": "1cdccd275cc2f50080f3fab3a790678bfcd033c1add90a06237d978f838c9b25",
+      "inductor_config": {
+        "triton.prefer_nd_tiling": false
+      }
     },
     "bf16_partial_r64_one_kv_head_h16": {
       "file": "generated/bf16_partial_r64_one_kv_head_h16.py",
@@ -58,7 +73,10 @@
     },
     "bf16_r128_h32_kv4": {
       "file": "generated/bf16_r128_h32_kv4.py",
-      "sha256": "8a98198569750a74e94126638e976a640fcbcbe1048a070373438036a4562ec2"
+      "sha256": "e5f3bc705da2d998fd2e5f5088d1beb6b9711cc6af0634a2d1e0ef977cd0049d",
+      "inductor_config": {
+        "triton.prefer_nd_tiling": false
+      }
     },
     "bf16_r128_h32_kv8": {
       "file": "generated/bf16_r128_h32_kv8.py",
@@ -70,15 +88,24 @@
     },
     "bf16_r128_h64_kv4": {
       "file": "generated/bf16_r128_h64_kv4.py",
-      "sha256": "06658276fad9d2c9e119133776503b5e21c389bacb0615797cea064fa85c851a"
+      "sha256": "40d91ff2225a1895629c02a4874ae579078695a6d08a23651d25966370ba3328",
+      "inductor_config": {
+        "triton.prefer_nd_tiling": false
+      }
     },
     "bf16_r128_h64_kv8": {
       "file": "generated/bf16_r128_h64_kv8.py",
-      "sha256": "496f07d3b6e6674a6303ab988188dd2e63099b71ff8cceba2efa2d14e5d2df94"
+      "sha256": "159a4b1df1984a429a474f868655d184279624150723d27d6f84fdb2bdc75d91",
+      "inductor_config": {
+        "triton.prefer_nd_tiling": false
+      }
     },
     "bf16_r64_h64_kv8": {
       "file": "generated/bf16_r64_h64_kv8.py",
-      "sha256": "dd54b55daa2f5f147fbef93341bdb8014d63c881f6fb33abe3574495d1ea98bc"
+      "sha256": "72a92e6005032ab30bb3dd4b9520c66f07e602b59ef4e9c4259cbc9051fe9965",
+      "inductor_config": {
+        "triton.prefer_nd_tiling": false
+      }
     },
     "bf16_r128": {
       "file": "generated/bf16_r128.py",

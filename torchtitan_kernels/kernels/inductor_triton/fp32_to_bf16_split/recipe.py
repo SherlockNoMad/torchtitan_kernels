@@ -42,13 +42,19 @@ def _case(num_tokens: int, num_features: int, num_pieces: int) -> dict:
 
 # num_pieces and dim are compile-time constants: one specialization per pair,
 # every dim symbolic and indexing int64, so each covers every size. Sizes are
-# the hints Inductor picks launch configs for.
+# the hints Inductor picks launch configs for. Muse Spark TP8's LM head
+# (O = 25256, the one model O that isn't a multiple of 16) also gets
+# "hi_mid_columns_o25256", with O static: with O symbolic, Triton can't tell
+# that its rows start 16-byte aligned, loads and stores one element at a time,
+# and ran at 1.14x torch.compile's time from 64k tokens.
 SPECIALIZATIONS = {
     "hi_mid_rows": _case(4096, 50512, 2),
-    "hi_mid_columns": _case(32768, 25256, 2),
+    "hi_mid_columns": _case(32768, 24576, 2),
+    "hi_mid_columns_o25256": _case(32768, 25256, 2),
     "hi_mid_lo_rows": _case(512, 896, 3),
     "hi_mid_lo_columns": _case(4096, 256, 3),
 }
+SPECIALIZATION_STATIC_DIMS = {"hi_mid_columns_o25256": [(0, 1)]}
 
 
 # Every model's case at 4k to 256k tokens, up to 2^31 elements in the output.

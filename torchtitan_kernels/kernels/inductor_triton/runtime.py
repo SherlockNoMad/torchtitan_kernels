@@ -46,8 +46,12 @@ runtime arguments would. Metadata:
   ``("view", i, sizes, strides, storage_offset)`` as in ``OUTPUTS`` if it is
   a view of ``backward``'s output ``i`` that other gradients also view (cat's
   backward slices one buffer into each input's gradient; a custom op can't
-  return aliasing tensors, so ``backward`` returns the buffer once), or
-  ``None``.
+  return aliasing tensors, so ``backward`` returns the buffer once),
+  ``("slice", i, dim, start, length)`` if it is
+  ``tangent_i.narrow(dim, start, length)`` (cat's backward slicing the
+  output's gradient, a tangent, into an input's; rebuilt from the tangent,
+  aliasing it as eager's does), with ``start`` and ``length`` entries as in
+  ``INPUTS``, or ``None``.
 - ``GUARDS``: Python expressions of the symbols that must hold for the
   kernels to be correct: the guards Inductor and Dynamo recorded while
   compiling, such as int32 indexing (``"s47*s50*s77 <= 2147483647"``) or a
@@ -424,13 +428,13 @@ def _match(
 def compile_views(
     module: ModuleType,
 ) -> tuple[Any, dict[int, Any], dict[int, Any]] | None:
-    """A module's ``("view", ...)`` ``OUTPUTS`` and ``GRADS`` entries, each
-    compiled and by position, with the ``INPUTS`` pattern that binds their
-    symbols; None if it has none."""
+    """A module's ``("view", ...)`` ``OUTPUTS`` and ``GRADS`` entries and its
+    ``("slice", ...)`` ``GRADS`` entries, each compiled and by position, with
+    the ``INPUTS`` pattern that binds their symbols; None if it has none."""
     symbols = _symbols(module.INPUTS)
 
     def compiled(entries: Sequence[Any]) -> dict[int, Any]:
-        return {
+        views = {
             j: (
                 e[1],
                 len(e[2]),
@@ -439,6 +443,12 @@ def compile_views(
             for j, e in enumerate(entries)
             if isinstance(e, tuple) and e[0] == "view"
         }
+        slices = {
+            j: (e[1], e[2], [_compile_entry(x, symbols) for x in e[3:]])
+            for j, e in enumerate(entries)
+            if isinstance(e, tuple) and e[0] == "slice"
+        }
+        return {**views, **slices}
 
     outputs, grads = compiled(module.OUTPUTS), compiled(module.GRADS)
     if not (outputs or grads):
@@ -456,11 +466,16 @@ def _view(
     offset counts from ``base_offset``, ``base``'s own, as
     ``reinterpret_tensor``'s does."""
     _, n, entries = view
-    values = [
+    values = _values(entries, symbols)
+    return base.as_strided(values[:n], values[n : 2 * n], base_offset + values[-1])
+
+
+def _values(entries: Sequence[_Entry], symbols: dict[str, int]) -> list[int]:
+    """Compiled entries' values, given the symbols' values."""
+    return [
         e if isinstance(e, int) else symbols[e] if isinstance(e, str) else e(**symbols)
         for e in entries
     ]
-    return base.as_strided(values[:n], values[n : 2 * n], base_offset + values[-1])
 
 
 def function_outputs(
@@ -498,6 +513,12 @@ def gradients(
             result.append(None if g is None else grads[g])
         elif g[0] == "tangent":
             result.append(tangents[g[1]])
+        elif g[0] == "slice":
+            # narrow, not the compiled strides: the tangent can arrive in
+            # another layout, which the backward copies into the compiled one.
+            _, dim, entries = views[2][j]
+            start, length = _values(entries, symbols)
+            result.append(tangents[g[1]].narrow(dim, start, length))
         else:
             # The view's base is a buffer the backward allocated with
             # empty_strided_cuda (generate rejects a gradient that is a view of

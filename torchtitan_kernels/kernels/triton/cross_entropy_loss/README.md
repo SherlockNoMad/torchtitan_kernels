@@ -14,10 +14,15 @@ the logits once per direction and write only what's needed:
 - Forward: one program (1024 lanes) per row. It finds the row's max, sums
   `exp(x - max)` in the order of native's log_softmax, and writes the max,
   `log(sum)` and the label's log-prob, which nll_loss sums over tokens (the
-  same ATen call, so in native's order at every T). Both passes load 4-vectors
-  from 16-byte boundaries, also on fp32 rows that start mid-vector: the max
-  (any order) reads such a row's whole vectors and its < 4 elements at each
-  end, and the sum's vectors start at a boundary by native's order.
+  same ATen call, so in native's order at every T). Both passes load
+  4-vectors from 16-byte boundaries, also on fp32 rows that start mid-vector:
+  the max (any order) reads such a row's whole vectors and its < 4 elements
+  at each end, and the sum's vectors start at a boundary by native's order.
+  The max compares the logits in their own dtype (a bf16 orders as its fp32
+  value) with L2's evict_last priority, and the sum reads them with
+  evict_first, so it finds each row in L2 while the rows in flight fit there
+  (bf16 logits; not 200k fp32 logits per row). The sum loads bf16 logits as
+  int32 pairs, one shift or mask per element to fp32.
 - Backward: elementwise, `fma(-exp((x - max) - log(sum)), s, g_label)` from
   the saved max and `log(sum)`, as native's log_softmax backward rounds it.
 
@@ -79,36 +84,36 @@ every model at 4096 tokens, the non-finite rows, and the label assert.
 
 | Model | V | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| Llama 3 8B | 128256 | 6804.7 / 8549.2 | 1098.9 / 1634.1 | 1075.7 / 1517.7 |
-| Qwen3 32B | 151936 | 7997.5 / 10026.8 | 1222.4 / 2085.0 | 1304.8 / 1805.1 |
-| Qwen3.5 397B-A17B | 248320 | 13048.5 / 16304.3 | 1943.7 / 3148.1 | 2336.0 / 2875.8 |
-| DeepSeek-V3 16B | 102400 | 5418.8 / 6783.7 | 745.0 / 1211.4 | 881.0 / 1175.4 |
-| DeepSeek-V3 671B | 129280 | 6894.8 / 8549.0 | 1013.5 / 1727.6 | 1087.5 / 1521.9 |
-| GPT-OSS 120b | 201088 | 10556.1 / 13213.7 | 1598.1 / 2749.3 | 1870.8 / 2375.7 |
-| Kimi K3.1 Kimi-K3.1-Pro | 163840 | 8611.0 / 10790.0 | 1158.7 / 2016.4 | 1398.2 / 1887.3 |
-| Muse Glimmer 30B (+1), fp32 | 202048 | 7888.0 / 10677.5 | 1878.6 / 3957.2 | 3566.0 / 3816.0 |
-| Inkling2 2-small, fp32 | 200058 | 7914.2 / 10724.8 | 1865.0 / 4714.5 | 3539.2 / 4019.5 |
+| Llama 3 8B | 128256 | 6809.4 / 8555.7 | 1100.7 / 1632.5 | 955.1 / 1516.2 |
+| Qwen3 32B | 151936 | 7993.3 / 10029.9 | 1224.0 / 2081.5 | 1037.3 / 1805.0 |
+| Qwen3.5 397B-A17B | 248320 | 13045.3 / 16291.2 | 1942.9 / 3144.3 | 1644.3 / 2874.4 |
+| DeepSeek-V3 16B | 102400 | 5421.3 / 6787.8 | 746.1 / 1209.5 | 740.2 / 1174.2 |
+| DeepSeek-V3 671B | 129280 | 6895.6 / 8550.3 | 1014.5 / 1725.2 | 968.9 / 1520.6 |
+| GPT-OSS 120b | 201088 | 10554.1 / 13217.0 | 1598.9 / 2744.8 | 1288.7 / 2374.5 |
+| Kimi K3.1 Kimi-K3.1-Pro | 163840 | 8607.8 / 10771.2 | 1159.9 / 2015.0 | 1039.0 / 1884.8 |
+| Muse Glimmer 30B (+1), fp32 | 202048 | 7880.8 / 10680.1 | 1885.1 / 3958.5 | 3203.4 / 3844.9 |
+| Inkling2 2-small, fp32 | 200058 | 7919.7 / 10721.3 | 1870.6 / 4689.7 | 3232.0 / 4022.9 |
 
 Over every model at 4k to 64k tokens (native runs out of memory at 256k):
-- forward: 2.2x to 6.5x native's speed (geomean 4.75x), and 1.29x
-  `torch.compile`'s time (geomean; 0.98x to 1.98x, worst for the fp32
-  logits);
+- forward: 2.4x to 8.6x native's speed (geomean 5.80x), and 1.05x
+  `torch.compile`'s time (geomean; 0.80x to 1.80x). bf16 logits: 0.80x to
+  1.07x (worst DeepSeek-V3 16B at 4k tokens); fp32 logits: 1.66x to 1.80x;
 - backward: 2.7x to 5.8x native's speed (geomean 4.82x), and 0.90x
   `torch.compile`'s time (geomean; 0.83x to 0.98x).
 
-The forward trails `torch.compile`'s because native's order needs each row's
-max before its first `exp`, so it reads each row twice, while
-`torch.compile`'s online softmax reads it once (and takes a cheaper,
-approximate exp; native's `expf` costs about 9 instructions per element). At
-16k tokens the sum pass alone, without the max pass, takes 1317 us at
-V = 248320 (bf16) and 1978 us at V = 202048 (fp32), against
-`torch.compile`'s 1936 us and 1873 us for the whole forward. Reading each row
-once means keeping it on chip between its two passes. A row (0.5 to 0.8 MB)
-is larger than an SM's shared memory, and keeping rows in L2 instead caps
-the rows in flight (L2 holds about 120 bf16 rows at V = 248320) below what
-the 1024-lane order needs to fill the GPU. Bitwise prototypes of both, rows
-in shared memory split over 8 to 16 CTAs that exchange their maxes and L2
-re-reads pipelined across rows, ran slower than this kernel.
+Native's order needs each row's max before its first `exp`, so the forward
+reads each row twice, while `torch.compile`'s online softmax reads it once
+(with a cheaper, approximate exp; native's `expf` costs about 8 instructions
+per element). With bf16 logits the second read comes mostly from L2 and
+the forward is bound by its instructions, which it trims (the max in bf16,
+the sum's int32 loads), so it runs at about `torch.compile`'s time. The fp32
+rows in flight (two programs per SM, 0.8 MB each at V = 200k) are about
+twice L2, so most of their second read comes from DRAM: the forward reads
+about 1.9 times the logits from DRAM, at the DRAM roofline. Bitwise
+prototypes with fewer rows in flight ran slower: a persistent program per
+SM that overlaps a row's sum with the next row's max (123 MB in flight)
+still misses L2, and on 96 SMs it reads 1.2 times the logits but issues
+too slowly; earlier ones kept rows in shared memory across 8 to 16 CTAs.
 
 The label assert costs nothing measurable: the forward with and without it
 runs within 0.4% at 16k tokens (V = 128256, 248320, 202048 and 200058).

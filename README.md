@@ -33,6 +33,9 @@ asked for.
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/attn_output_gate.py) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
 | [`flux_qkv_split_qk_norm`](torchtitan_kernels/interfaces/flux_qkv_split_qk_norm.py) | `flux_qkv_split_qk_norm` (Flux's `_split_qkv_and_qk_norm`, SherlockNoMad/torchtitan#30) | `triton`, `native` |
+| [`mxfp8_linear_quantize_1x32`](torchtitan_kernels/interfaces/mxfp8_linear_quantize_1x32.py) | `mxfp8_linear_quantize_1x32` (`mxfp8.linear._quantize_mxfp8_1x32`) | `triton`, `native` |
+| [`flux_cat_attn_gelu`](torchtitan_kernels/interfaces/flux_cat_attn_gelu.py) | `flux_cat_attn_gelu` (Flux's `_cat_attn_and_gelu`, SherlockNoMad/torchtitan#26) | `inductor_triton`, `native` |
+| [`moe_router_topk`](torchtitan_kernels/interfaces/moe_router_topk.py) | `moe_router_topk` (`_topk_experts`) | `triton`, `native` |
 | [`moe_permute_and_pad`](torchtitan_kernels/interfaces/moe_permute_and_pad.py) | `moe_permute_and_pad` (`_permute_and_pad`) | `triton`, `native` |
 | [`moe_unpermute_and_unpad`](torchtitan_kernels/interfaces/moe_unpermute_and_unpad.py) | `moe_unpermute_and_unpad` (`_unpermute_and_unpad`) | `triton`, `native` |
 | [`flux_apply_rope`](torchtitan_kernels/interfaces/flux_apply_rope.py) | `flux_apply_rope` (Flux's `apply_rope`, SherlockNoMad/torchtitan#25) | `triton`, `inductor_triton`, `native` |
@@ -79,6 +82,7 @@ asked for.
 | [`inkling2_dynamic_convolution`](torchtitan_kernels/interfaces/inkling2_dynamic_convolution.py) | `inkling2_dynamic_convolution` (`inkling2.attention._local_dynamic_convolution`, SherlockNoMad/torchtitan#24) | `native` |
 | [`inkling2_short_convolution`](torchtitan_kernels/interfaces/inkling2_short_convolution.py) | `inkling2_short_convolution` (`inkling2.attention._local_short_convolution`, SherlockNoMad/torchtitan#9) | `native` |
 | [`deepseek_v4_q_rms_rescale`](torchtitan_kernels/interfaces/deepseek_v4_q_rms_rescale.py) | `deepseek_v4_q_rms_rescale` (`deepseek_v4.attention._q_rms_rescale`) | `native` |
+| [`complex_vision_rope`](torchtitan_kernels/interfaces/complex_vision_rope.py) | `complex_vision_rope` (`ComplexVisionRoPE.apply_rotary_emb`, SherlockNoMad/torchtitan#39) | `triton`, `inductor_triton`, `native` |
 
 ## Use
 

@@ -29,8 +29,16 @@ over dim 0 adds. The kernels:
   gradient's launch, one per block of columns and per ATen thread, adding
   the thread's rows in order (pipelined), so these long chains overlap the
   input gradient and read `g` and `x` mostly from L2; then the halving tree
-  in a small kernel. With the partials, their sum over dim 0 in ATen's
-  order (`kernels/triton/column_sum_order.py`).
+  in a small kernel. For D 32 or 64 from 16385 rows, where each thread's
+  chain of over 512 rows would take longest, the input gradient's programs
+  (only the threads that hold values; the others' +0 sums added as ATen's
+  tree does) also write each 8 rows' `g * (x - mean)`, a column's 8 values
+  together, and their rstd (16 MB at 64k rows, D = 64), and a launch of
+  their own adds them: a program per ATen thread, block of columns and
+  gradient, so a chain step is one vector load and 8 fmas. The tree's
+  launch is a programmatic dependent launch of it: it starts at once and
+  waits for the chains to end (`gdc_wait`). With the partials, their sum
+  over dim 0 in ATen's order (`kernels/triton/column_sum_order.py`).
 
 Every op rounds as native's does (no fma contraction besides ATen's own,
 libdevice's rsqrt without flushing denormals). The launch shapes never change

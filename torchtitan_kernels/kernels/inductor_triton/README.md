@@ -38,8 +38,10 @@ specialization in the recipe it:
    hashes in `manifest.json`.
 
 The recipe sets the Inductor config and any extra decompositions. A
-specialization can declare more numerics than the backend
-(`SPECIALIZATION_NUMERICS`), and the tests check each kernel's own claims.
+specialization can replace some of those options for itself
+(`SPECIALIZATION_INDUCTOR_CONFIG`, e.g. no 2D tiling where its 1D kernels
+are faster), and can declare more numerics than the backend
+(`SPECIALIZATION_NUMERICS`); the tests check each kernel's own claims.
 `attn_output_gate` uses `strict_pointwise`, which makes Inductor round and
 compute as eager does. For every recipe, `generate` also:
 
@@ -217,7 +219,9 @@ kernels.
   such as matmuls), with 1D or 2D grids, split scans or mix-order reductions.
 - Outputs that don't alias their inputs, and gradients that don't alias the
   backward's inputs, except a gradient that is a tangent itself (`x`'s in
-  `x + f(y)`), which is passed on as eager autograd does.
+  `x + f(y)`), which is passed on as eager autograd does, or a slice of one
+  (an input's gradient in `cat`'s backward, a slice of the output's), which
+  the runtime narrows from the tangent, aliasing it as eager's does.
 - Gradients that are views of one buffer (`cat`'s backward) are rebuilt from
   it at run time, aliasing as eager's do. So are outputs that are views of an
   input (`split`'s), which the autograd function returns, as AOTAutograd does:

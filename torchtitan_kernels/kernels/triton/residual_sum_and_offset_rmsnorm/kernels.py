@@ -28,6 +28,10 @@ These kernels hold each row in registers:
   accumulator of ATen's (CTA z, warp y, accumulator i), and keeps its running
   sum of the weight's product over its rows; a small kernel reduces each
   CTA's accumulators, and the column-sum module's ``combine`` adds the CTAs.
+  At D = 5120 and 8192 that pass is ``_backward_chain_kernel``: it holds
+  each row in the forward's layout, so the rsqrt's gradient adds in-thread
+  chains instead of rereading the row, and it loads the next row of its
+  accumulator before this row's work.
   Otherwise each program takes one row, and a second kernel recomputes the
   products in the column sum's order.
 
@@ -71,6 +75,10 @@ _MIN_ROWS_PER_ACCUMULATOR = 4
 # Most of a row's reduction chunks per warp in the forward; longer rows
 # spread over more warps (32 was slower at D = 4096, 16 at D = 5120).
 _CHUNKS_PER_WARP = 24
+# The one-pass backward runs _backward_chain_kernel at these D (faster there):
+# (warps splitting a row's chunks, num_warps, keep 1 + w in registers, load
+# grad_h with the next row).
+_CHAIN_LAUNCH = {5120: (4, 4, False, False), 8192: (1, 8, True, True)}
 # No fma contraction, and libdevice's rsqrt without flushing denormals: with
 # eps = 0, a row below about 1e-19 has a denormal mean, whose rsqrt native
 # keeps finite.
@@ -263,6 +271,144 @@ def _backward_kernel(
 
 
 @triton.jit
+def _chain_load(GRAD_OUT, GRAD_H, H, r, ok, cols, m, D, EARLY_H: tl.constexpr):
+    # Row r of the output gradient, h and (EARLY_H) grad_h at columns cols
+    # (zeros where not ok).
+    base = r * D
+    g = tl.load(GRAD_OUT + base + cols, mask=m & ok, other=0.0)
+    x = tl.load(H + base + cols, mask=m & ok, other=0.0)
+    if EARLY_H:
+        grad_h = tl.load(GRAD_H + base + cols, mask=m & ok, other=0.0)
+    else:
+        grad_h = g
+    return g, x, grad_h
+
+
+@triton.jit
+def _backward_chain_kernel(
+    GRAD_OUT,
+    GRAD_H,
+    H,
+    W,
+    RSTD,
+    GRAD_IN,
+    ACC,
+    T,
+    stride,
+    D: tl.constexpr,
+    LANES: tl.constexpr,
+    WARPS: tl.constexpr,
+    NA: tl.constexpr,
+    NB: tl.constexpr,
+    BH: tl.constexpr,
+    KEEP_W: tl.constexpr,
+    EARLY_H: tl.constexpr,
+):
+    # As _backward_kernel with WEIGHT (program p is accumulator i of warp y
+    # of CTA z), holding each row in the forward's layout: lane l holds
+    # columns 4 LANES c + 4 l + e of chunk c, warp w the chunks
+    # [w S, (w + 1) S) in pieces of NA and NB (S = NA + NB, the chunk axis
+    # within the thread), so the rsqrt's gradient sums in-thread chains
+    # (_chain) instead of rereading the row. The next row's output gradient
+    # and h (and with EARLY_H grad_h, else loaded when the row starts) are
+    # loaded before this row's work.
+    R: tl.constexpr = 4 * LANES
+    S: tl.constexpr = NA + NB
+    p = tl.program_id(0)
+    i = p % 4
+    y = (p // 4) % BH
+    z = p // (4 * BH)
+    seg = tl.arange(0, WARPS)[None, :, None, None]
+    seg3 = tl.arange(0, WARPS)[:, None, None]
+    lane = tl.arange(0, LANES)[None, None, :, None] * 4
+    lane += tl.arange(0, 4)[None, None, None, :]
+    c_a = tl.arange(0, NA)[:, None, None, None]
+    col_a = (seg * S + c_a) * R + lane
+    m_a = col_a < D
+    if NB > 0:
+        c_b = tl.arange(0, NB)[:, None, None, None]
+        col_b = (seg * S + NA + c_b) * R + lane
+        m_b = col_b < D
+    else:  # no piece b
+        c_b = c_a
+        col_b = col_a
+        m_b = m_a
+    if KEEP_W:
+        scale_a = 1.0 + _load_f32(W, col_a, m_a)
+        scale_b = 1.0 + _load_f32(W, col_b, m_b)
+    acc_a = tl.zeros(col_a.shape, tl.float32)
+    acc_b = tl.zeros(col_b.shape, tl.float32)
+    r = (y + z * BH + i * stride).to(tl.int64)
+    first = r
+    ok = r < T
+    g_a, x_a, grad_h_a = _chain_load(GRAD_OUT, GRAD_H, H, r, ok, col_a, m_a, D, EARLY_H)
+    g_b, x_b, grad_h_b = g_a, x_a, grad_h_a
+    if NB > 0:
+        g_b, x_b, grad_h_b = _chain_load(
+            GRAD_OUT, GRAD_H, H, r, ok, col_b, m_b, D, EARLY_H
+        )
+    rstd = tl.load(RSTD + r, mask=ok, other=0.0)
+    for _ in range(0, tl.cdiv(T - first, 4 * stride)):
+        rn = r + 4 * stride
+        ok = rn < T
+        ng_a, nx_a, ngh_a = _chain_load(
+            GRAD_OUT, GRAD_H, H, rn, ok, col_a, m_a, D, EARLY_H
+        )
+        ng_b, nx_b, ngh_b = ng_a, nx_a, ngh_a
+        if NB > 0:
+            ng_b, nx_b, ngh_b = _chain_load(
+                GRAD_OUT, GRAD_H, H, rn, ok, col_b, m_b, D, EARLY_H
+            )
+        nrstd = tl.load(RSTD + rn, mask=ok, other=0.0)
+        base = r * D
+        if not EARLY_H:
+            grad_h_a = tl.load(GRAD_H + base + col_a, mask=m_a, other=0.0)
+            if NB > 0:
+                grad_h_b = tl.load(GRAD_H + base + col_b, mask=m_b, other=0.0)
+        if not KEEP_W:
+            scale_a = 1.0 + _load_f32(W, col_a, m_a)
+            scale_b = 1.0 + _load_f32(W, col_b, m_b)
+        gf_a = g_a.to(tl.float32)
+        xf_a = x_a.to(tl.float32)
+        q_a = (gf_a * scale_a) * xf_a
+        if NB > 0:
+            gf_b = g_b.to(tl.float32)
+            xf_b = x_b.to(tl.float32)
+            q_b = (gf_b * scale_b) * xf_b
+        else:
+            q_b = q_a
+        # The chains start from +0, as ATen's accumulators do.
+        ends = _chain(q_a, c_a, q_b, c_b, seg, 0.0, 0, NA, NB, True)
+        for s in tl.static_range(1, WARPS):
+            carry = tl.sum(tl.where(seg3 == s - 1, ends, -0.0), axis=0)[None, None]
+            ends = _chain(q_a, c_a, q_b, c_b, seg, carry, s, NA, NB, True)
+        acc = tl.sum(tl.where(seg3 == WARPS - 1, ends, -0.0), axis=0)
+        coef = (
+            (
+                lane_tree(lane_chain(tl.reshape(acc, [1, R]), 1, LANES, 4), 1, LANES)
+                * -0.5
+            )
+            * ((rstd * rstd) * rstd)
+        ) * (1.0 / D)
+        _input_grad(
+            GRAD_IN, base + col_a, m_a, gf_a, xf_a, grad_h_a, scale_a, rstd, coef
+        )
+        acc_a += gf_a * (xf_a * rstd)
+        if NB > 0:
+            _input_grad(
+                GRAD_IN, base + col_b, m_b, gf_b, xf_b, grad_h_b, scale_b, rstd, coef
+            )
+            acc_b += gf_b * (xf_b * rstd)
+        g_a, x_a, grad_h_a, rstd = ng_a, nx_a, ngh_a, nrstd
+        g_b, x_b, grad_h_b = ng_b, nx_b, ngh_b
+        r = rn
+    out = ACC + p.to(tl.int64) * D
+    tl.store(out + col_a, acc_a, mask=m_a)
+    if NB > 0:
+        tl.store(out + col_b, acc_b, mask=m_b)
+
+
+@triton.jit
 def _fold_kernel(
     ACC, PART, part_strides, D: tl.constexpr, BH: tl.constexpr, CB: tl.constexpr
 ):
@@ -385,6 +531,26 @@ def _forward_layout(d: int) -> dict:
     )
 
 
+def _chain_layout(d: int) -> dict:
+    # _backward_chain_kernel's row layout (as _forward_layout's, the chunks
+    # over the given warps) and options.
+    warps, num_warps, keep_w, early_h = _CHAIN_LAUNCH[d]
+    lanes = row_sum_order.config(row_sum_order.MIN_ROWS, d, 4).lanes
+    per_warp = triton.cdiv(triton.cdiv(d, 4 * lanes), warps)
+    na = 1 << (per_warp.bit_length() - 1)
+    nb = triton.next_power_of_2(per_warp - na) if per_warp > na else 0
+    return dict(
+        D=d,
+        LANES=lanes,
+        WARPS=warps,
+        NA=na,
+        NB=nb,
+        KEEP_W=keep_w,
+        EARLY_H=early_h,
+        num_warps=num_warps,
+    )
+
+
 def forward(residual_TD, delta_TD, weight_D, *, eps: float):
     """``(h_TD, out_TD, rstd_T)``."""
     t, d = residual_TD.shape
@@ -422,21 +588,37 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
         accumulators = ctas * height * 4
         if accumulators >= sm_count and n >= _MIN_ROWS_PER_ACCUMULATOR * accumulators:
             acc = torch.empty(accumulators, d, device=dev, dtype=torch.float32)
-            _backward_kernel[(accumulators,)](
-                grad_out_TD[rows],
-                grad_h_TD[rows],
-                h_TD[rows],
-                weight_D,
-                rstd_T[rows],
-                grad_in[rows],
-                acc,
-                n,
-                stride,
-                BH=height,
-                WEIGHT=True,
-                **layout,
-                **_OPTIONS,
-            )
+            if d in _CHAIN_LAUNCH:
+                _backward_chain_kernel[(accumulators,)](
+                    grad_out_TD[rows],
+                    grad_h_TD[rows],
+                    h_TD[rows],
+                    weight_D,
+                    rstd_T[rows],
+                    grad_in[rows],
+                    acc,
+                    n,
+                    stride,
+                    **_chain_layout(d),
+                    BH=height,
+                    **_OPTIONS,
+                )
+            else:
+                _backward_kernel[(accumulators,)](
+                    grad_out_TD[rows],
+                    grad_h_TD[rows],
+                    h_TD[rows],
+                    weight_D,
+                    rstd_T[rows],
+                    grad_in[rows],
+                    acc,
+                    n,
+                    stride,
+                    BH=height,
+                    WEIGHT=True,
+                    **layout,
+                    **_OPTIONS,
+                )
             _fold_kernel[(triton.cdiv(d, _COLUMNS), ctas)](
                 acc,
                 part,

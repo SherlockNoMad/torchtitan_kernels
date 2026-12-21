@@ -14,18 +14,23 @@ import torch
 from contract import OpContract
 from torchtitan_kernels.interfaces import gated_residual_mix_activation as op
 from torchtitan_kernels.kernels.inductor_triton.gated_residual_mix_activation import (
+    recipe,
     REGION,
 )
 
 NUM_STREAMS = 4
 
-# (num_tokens, rank): every model's dims at a few token counts, then shapes no
-# model uses.
+# (num_tokens, rank, width): every model's dims at a few token counts, down_TR
+# a column slice of torchtitan_recipes' FusedGatedResidual projection
+# (width: recipe.padded_width) and contiguous (width == rank), then shapes no
+# model uses. At 4096 tokens default torch.compile's gradient differs from
+# native in a few elements (test_compile_options).
 CASES = [
-    (t, r)
+    (t, r, w)
     for r in dict.fromkeys(d["R"] for d in op.MODEL_DIMS.values())
-    for t in (256, 129, 2)
-] + [(129, 3), (2, 2)]
+    for w in (recipe.padded_width(r), r)
+    for t in (4096, 256, 129, 2)
+] + [(129, 3, 3), (2, 2, 2), (129, 3, 20)]
 
 
 class TestGatedResidualMixActivation(OpContract, unittest.TestCase):
@@ -35,17 +40,21 @@ class TestGatedResidualMixActivation(OpContract, unittest.TestCase):
     get_numerics = staticmethod(op.get_numerics)
     REGION = REGION
     CASES = CASES
+    # The kernel computes as eager does (accurate exp and division, bf16
+    # rounding between ops); default torch.compile doesn't.
+    COMPILE_OPTIONS = {"strict_pointwise": True}
 
     def model_case(self, model, dims, num_tokens):
-        return (num_tokens, dims["R"])
+        # The models' recipes run FusedGatedResidual: a column slice in every
+        # layer, contiguous only in the last mixer.
+        return (num_tokens, dims["R"], recipe.padded_width(dims["R"]))
 
     def make_inputs(self, case, seed=0):
-        num_tokens, rank = case
+        num_tokens, rank, width = case
         torch.manual_seed(seed)
-        kw = dict(device="cuda", dtype=torch.bfloat16)
-        down_TR = torch.randn(num_tokens, rank, **kw).requires_grad_(True)
-        tangent = torch.randn(num_tokens, rank, **kw)
-        return [down_TR, NUM_STREAMS], [tangent]
+        primals = recipe.make_primals(num_tokens=num_tokens, rank=rank, width=width)
+        tangent = torch.randn(num_tokens, rank, device="cuda", dtype=torch.bfloat16)
+        return primals, [tangent]
 
     def unsupported_inputs(self, backend):
         kw = dict(device="cuda", dtype=torch.bfloat16)

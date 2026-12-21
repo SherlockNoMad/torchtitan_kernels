@@ -173,6 +173,11 @@ class TestFluxApplyRope(OpContract, unittest.TestCase):
         from torchtitan.distributed.kernel_override import override_kernels
         from torchtitan.models.flux.layers import apply_rope
 
+        # apply_rope exists before SherlockNoMad/torchtitan#25 too, so a
+        # reference alone doesn't mean the override point is declared:
+        # @kernel_override wraps it (functools.wraps sets __wrapped__).
+        if not hasattr(apply_rope, "__wrapped__"):
+            self.skipTest("flux_apply_rope is not declared in this torchtitan")
         primals, tangents = self.make_inputs((4, 64, 4, 128, torch.bfloat16))
         triton = op._triton_flux_apply_rope
         with mock.patch.object(op, "_triton_flux_apply_rope", wraps=triton) as spy:

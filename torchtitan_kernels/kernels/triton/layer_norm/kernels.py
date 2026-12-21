@@ -33,7 +33,12 @@ These kernels:
 - weight and bias gradients with one CTA: the input gradient launch's first
   programs, one per block of columns and thread y, pipelined, then the
   halving tree in a small kernel; with partials, their sum over dim 0 in
-  ATen's order.
+  ATen's order. For D 32 or 64 from 16385 rows (``CHAIN``), whose chains
+  of over 512 rows would take the longest, the input gradient's programs
+  also write each 8 rows' ``g * (x - mean)`` with a column's 8 values
+  together and their rstd, and a launch of their own adds them, a program
+  per thread y, block of columns and gradient, then the halving tree (a
+  programmatic dependent launch, started early).
 
 Every op rounds as native's does (no fma contraction besides ATen's own,
 libdevice's rsqrt without flushing denormals).
@@ -45,7 +50,7 @@ Validated environment: torch 2.17.0.dev20261215+cu132, NVIDIA GB300 (sm_103,
 import torch
 import triton
 import triton.language as tl
-from triton.language.extra.cuda import libdevice
+from triton.language.extra.cuda import gdc_launch_dependents, gdc_wait, libdevice
 
 from torchtitan_kernels.kernels.triton import layernorm_order
 from torchtitan_kernels.kernels.triton.column_sum_order import (
@@ -64,7 +69,7 @@ from torchtitan_kernels.kernels.triton.layernorm_order import (
     welford_last_chunk,
     welford_row,
 )
-from torchtitan_kernels.kernels.triton.rmsnorm_order import split8
+from torchtitan_kernels.kernels.triton.rmsnorm_order import halving_tree, split8
 
 # A row's chunks are unrolled; longer rows would spill.
 _MAX_D = 8192
@@ -178,6 +183,20 @@ def _forward_kernel(
 
 
 @triton.jit
+def _row_sum(s, R: tl.constexpr, T: tl.constexpr):
+    # block_sum over ATen's T threads given the first TV (s.shape[1]) of
+    # them: with TV < T = 32, the others' +0 sums reach lanes [0, TV) at the
+    # warp tree's first levels, which only turns a -0 into +0.
+    TV: tl.constexpr = s.shape[1]
+    if TV < T:
+        tl.static_assert(T == 32)
+        out = tl.reshape(halving_tree(s + 0.0, R, 1, TV) + 0.0, [R])
+    else:
+        out = block_sum(s, R)
+    return out
+
+
+@triton.jit
 def _input_grad_rows(
     G,
     X,
@@ -199,12 +218,20 @@ def _input_grad_rows(
     AFFINE: tl.constexpr,
     PARTIALS: tl.constexpr,
     STAGES: tl.constexpr,
+    CHAIN: tl.constexpr,
 ):
     # R rows for row block p of P; with PARTIALS (R = 1), p is ATen's
     # weight-gradient CTA p of P and also adds rows 32 p + i + 32 P j (i <
-    # 32) in order into row p of the [P, D] fp32 partials SW and SB.
+    # 32) in order into row p of the [P, D] fp32 partials SW and SB. With
+    # CHAIN (R = 8), also writes the rows' g * (x - mean) as block p of the
+    # [P, D, 8] fp32 SW (row i last) and their rstd as row p of the [P, 8]
+    # fp32 SB, 0 for rows past the last, for _weight_chain_kernel.
     tl.static_assert(R == 1 or not PARTIALS)
-    col = tl.arange(0, T)[:, None] * 4 + tl.arange(0, 4)[None, :]
+    tl.static_assert(R == 8 or not CHAIN)
+    # The threads that hold values: all T, or with CHAIN for D <= 64 (one
+    # warp) only the first TV, the others' +0 sums added in _row_sum.
+    TV: tl.constexpr = triton.next_power_of_2((D + 3) // 4) if CHAIN and D <= 64 else T
+    col = tl.arange(0, TV)[:, None] * 4 + tl.arange(0, 4)[None, :]
     if PARTIALS:
         steps = 32 * tl.cdiv(rows - 32 * p, 32 * P)
     else:
@@ -229,8 +256,8 @@ def _input_grad_rows(
         gp = G + row[:, None, None] * D + col[None]
         mean = tl.load(MEAN + row, mask=rmask, other=0.0)[:, None]
         rstd = tl.load(RSTD + row, mask=rmask, other=0.0)[:, None]
-        s1 = tl.zeros([R, T], tl.float32)
-        s2 = tl.zeros([R, T], tl.float32)
+        s1 = tl.zeros([R, TV], tl.float32)
+        s2 = tl.zeros([R, TV], tl.float32)
         for k in tl.static_range((D + CHUNK - 1) // CHUNK):
             c = k * CHUNK
             cm = (c + col < D)[None]
@@ -240,8 +267,8 @@ def _input_grad_rows(
                 dy = dy * tl.load(W + c + col[None], mask=cm, other=0.0).to(tl.float32)
             x = tl.load(xp + c, mask=m, other=0.0).to(tl.float32)
             s1, s2 = grad_chunk(dy, x, mean, rstd, s1, s2, R)
-        s1 = block_sum(s1, R)[:, None, None]
-        s2 = block_sum(s2, R)[:, None, None]
+        s1 = _row_sum(s1, R, T)[:, None, None]
+        s2 = _row_sum(s2, R, T)[:, None, None]
         mean = mean[:, :, None]
         rstd = rstd[:, :, None]
         dp = DX + row[:, None, None] * D + col[None]
@@ -258,6 +285,12 @@ def _input_grad_rows(
             x = tl.load(xp + c, mask=m, other=0.0).to(tl.float32)
             dx = input_grad(dy, n_w, x, mean, rstd, s1, s2, 1.0 / D)
             tl.store(dp + c, dx.to(DX.dtype.element_ty), mask=m)
+            if CHAIN:
+                i = tl.arange(0, 8)[:, None, None]
+                off = (p.to(tl.int64) * D + c + col[None]) * 8 + i
+                tl.store(SW + off, dy * (x - mean), mask=cm)
+                if k == 0:
+                    tl.store(SB + p * 8 + tl.arange(0, 8), tl.reshape(rstd, [8]))
             if PARTIALS:
                 # a masked row loads 0: +0 leaves a sum unchanged
                 if k == 0:
@@ -341,12 +374,13 @@ def _input_grad_one_row(
     U: tl.constexpr,
     AFFINE: tl.constexpr,
     PARTIALS: tl.constexpr,
+    STAGES: tl.constexpr,
 ):
-    # Like _input_grad_rows, one row at a time (U per step, unrolled), with
-    # T covering the lanes and warps. A row is two pieces of NA and NB
-    # chunks (powers of 2, the chunks in registers): the weights are loaded
-    # once, and each row's dy and x - mean stay in registers from its sums
-    # to dx (and the partials).
+    # Like _input_grad_rows, one row at a time (U per step, unrolled, the
+    # steps' loads pipelined over STAGES), with T covering the lanes and
+    # warps. A row is two pieces of NA and NB chunks (powers of 2, the
+    # chunks in registers): the weights are loaded once, and each row's dy
+    # and x - mean stay in registers from its sums to dx (and the partials).
     NK: tl.constexpr = (D + CHUNK - 1) // CHUNK
     NA: tl.constexpr = 1 << (NK.bit_length() - 1) if NK > 0 else 1
     NB: tl.constexpr = triton.next_power_of_2(NK - NA) if NK > NA else 0
@@ -369,7 +403,7 @@ def _input_grad_one_row(
         steps = (32 // U) * tl.cdiv(rows - 32 * p, 32 * P)
     else:
         steps = 1
-    for step in tl.range(steps * U, loop_unroll_factor=U):
+    for step in tl.range(steps * U, loop_unroll_factor=U, num_stages=STAGES):
         if PARTIALS:
             r = (32 * p + 32 * P * (step // 32) + step % 32).to(tl.int64)
         else:
@@ -520,6 +554,74 @@ def _weight_rows(
 
 
 @triton.jit
+def _weight_chain_kernel(
+    TP,
+    RP,
+    G,
+    SW,
+    SB,
+    rows,
+    blocks,
+    NCB,
+    D: tl.constexpr,
+    CB: tl.constexpr,
+    MS: tl.constexpr,
+    STAGES: tl.constexpr,
+):
+    # _weight_rows as separate weight and bias programs (the first and the
+    # second NCB * 32): thread y = (pid // NCB) % 32 for columns (pid % NCB)
+    # * CB .. adds its blocks b = m / 8 + y of rows m + 8 y + i in order (MS
+    # per iteration), the weight's from _input_grad_rows' CHAIN blocks (a
+    # lane's 8 rows of a column one vector), the bias's from g. The tree's
+    # launch, a programmatic dependent launch, may start at once (it waits
+    # for this one to end).
+    gdc_launch_dependents()
+    tl.static_assert(D % CB == 0)
+    pid = tl.program_id(0)
+    y = (pid // NCB) % 32
+    cols = (pid % NCB) * CB + tl.arange(0, CB)
+    acc = tl.zeros([1, CB], tl.float32)
+    if pid < NCB * 32:
+        lane = cols[:, None] * 8 + tl.arange(0, 8)[None, :]
+        for b0 in tl.range(0, blocks, 32 * MS, num_stages=STAGES):
+            for k in tl.static_range(MS):
+                b = (b0 + 32 * k + y).to(tl.int64)
+                t = tl.load(TP + b * D * 8 + lane)
+                r = tl.load(RP + b * 8 + tl.arange(0, 8))
+                r = tl.broadcast_to(r[None, :], [CB, 8])
+                t0, t1, t2, t3, t4, t5, t6, t7 = split8(t[None], 1, CB)
+                r0, r1, r2, r3, r4, r5, r6, r7 = split8(r[None], 1, CB)
+                acc = tl.fma(t0, r0, acc)
+                acc = tl.fma(t1, r1, acc)
+                acc = tl.fma(t2, r2, acc)
+                acc = tl.fma(t3, r3, acc)
+                acc = tl.fma(t4, r4, acc)
+                acc = tl.fma(t5, r5, acc)
+                acc = tl.fma(t6, r6, acc)
+                acc = tl.fma(t7, r7, acc)
+        tl.store(SW + y * D + cols[None, :], acc)
+    else:
+        rel = tl.arange(0, 8)[:, None]
+        for b0 in tl.range(0, blocks, 32 * MS, num_stages=STAGES):
+            for k in tl.static_range(MS):
+                row = (b0 + 32 * k + y).to(tl.int64) * 8 + rel
+                g = tl.load(G + row * D + cols[None, :], mask=row < rows, other=0.0)
+                # [8, CB] -> the 8 rows, in order
+                g = tl.trans(g.to(tl.float32))[None]
+                g0, g1, g2, g3, g4, g5, g6, g7 = split8(g, 1, CB)
+                # masked rows load 0: +0 leaves a sum unchanged
+                acc = acc + g0
+                acc = acc + g1
+                acc = acc + g2
+                acc = acc + g3
+                acc = acc + g4
+                acc = acc + g5
+                acc = acc + g6
+                acc = acc + g7
+        tl.store(SB + y * D + cols[None, :], acc)
+
+
+@triton.jit
 def _backward_kernel(
     G,
     X,
@@ -546,6 +648,7 @@ def _backward_kernel(
     WSTAGES: tl.constexpr,
     MS: tl.constexpr,
     ONE_ROW: tl.constexpr,
+    CHAIN: tl.constexpr,
 ):
     # With WEIGHT, the first NCB * BY programs are ATen's one-CTA weight and
     # bias gradient threads (_weight_rows; column block fastest), the rest
@@ -594,6 +697,7 @@ def _backward_kernel(
                 R,
                 AFFINE,
                 PARTIALS,
+                STAGES,
             )
         else:
             _input_grad_rows(
@@ -617,6 +721,7 @@ def _backward_kernel(
                 AFFINE,
                 PARTIALS,
                 STAGES,
+                CHAIN,
             )
     elif ONE_ROW:
         _input_grad_one_row(
@@ -639,6 +744,7 @@ def _backward_kernel(
             R,
             AFFINE,
             PARTIALS,
+            STAGES,
         )
     else:
         _input_grad_rows(
@@ -662,15 +768,26 @@ def _backward_kernel(
             AFFINE,
             PARTIALS,
             STAGES,
+            CHAIN,
         )
 
 
 @triton.jit
 def _thread_tree_kernel(
-    SW, SB, DW, DB, D: tl.constexpr, BY: tl.constexpr, CB: tl.constexpr
+    SW,
+    SB,
+    DW,
+    DB,
+    D: tl.constexpr,
+    BY: tl.constexpr,
+    CB: tl.constexpr,
+    WAIT: tl.constexpr,
 ):
     # ATen's halving tree over its BY threads' sums ([BY, D] fp32), rounded
-    # once into the gradients.
+    # once into the gradients. With WAIT, a programmatic dependent launch of
+    # _weight_chain_kernel, it first waits for that launch to end.
+    if WAIT:
+        gdc_wait()
     cols = tl.program_id(0) * CB + tl.arange(0, CB)
     off = tl.arange(0, BY)[:, None] * D + cols[None, :]
     m = cols[None, :] < D
@@ -861,12 +978,16 @@ def _backward_launch(D: int, *, rows: int, weight: bool, huge: bool) -> dict:
     # program (CB), its stages (WSTAGES) and steps per stage (MS); tuned on
     # GB300 at 4k to 256k rows. They don't change the bits.
     if huge:
+        if D <= 64:
+            return dict(R=2, num_warps=1, ONE_ROW=True, STAGES=3)
         if D <= 128:
             return dict(R=1, num_warps=1, STAGES=4)
         if D <= 256:
             return dict(R=4, num_warps=1, ONE_ROW=True)
+        if D <= 768:
+            return dict(R=1, num_warps=2, ONE_ROW=True, STAGES=5)
         if D <= 1024:
-            return dict(R=1, num_warps=2, ONE_ROW=True)
+            return dict(R=1, num_warps=1, ONE_ROW=True, STAGES=4)
         if D <= 1280:
             return dict(R=2, num_warps=2, ONE_ROW=True)
         return dict(R=4, num_warps=4, ONE_ROW=True)
@@ -874,6 +995,10 @@ def _backward_launch(D: int, *, rows: int, weight: bool, huge: bool) -> dict:
         if D <= 512:
             return dict(R=4 if D <= 128 else 2, num_warps=1)
         return dict(R=1, num_warps=4, ONE_ROW=True)
+    if D <= 64 and D % 32 == 0 and rows > 16384:
+        # weight chains of over 512 rows: the input gradient writes their
+        # inputs per lane, and a launch of their own adds them (CHAIN)
+        return dict(R=8, num_warps=2, CHAIN=True, CB=32, MS=8, WSTAGES=5)
     if D <= 256 and rows < 16384:
         return dict(R=2 if D == 128 else 8, num_warps=1, CB=32, WSTAGES=8)
     if D <= 256:
@@ -903,6 +1028,7 @@ def backward(grad, x, weight, mean, rstd, *, launch: dict | None = None):
     )
     T = layernorm_order.threads(D)
     one_cta = weight is not None and not huge
+    chain = one_cta and launch.get("CHAIN", False)
     if huge:
         programs = min(_MAX_PARTIAL_CTAS // triton.cdiv(D, 32), triton.cdiv(rows, 32))
         # The input gradient's programs are the CTAs, adding their partials
@@ -914,7 +1040,15 @@ def backward(grad, x, weight, mean, rstd, *, launch: dict | None = None):
         programs = 1 if rows < 64 else 8 if rows < 128 else 16 if rows < 256 else 32
         grid = triton.cdiv(rows, launch["R"])
         ncb = triton.cdiv(D, launch["CB"]) if one_cta else 0
-        grid += ncb * programs
+        if chain:
+            # The input gradient's programs are blocks of 8 rows (ATen's
+            # threads' steps), as many as the weight chains' iterations
+            # take; they also write the chains' inputs per lane.
+            grid = triton.cdiv(rows, 256 * launch["MS"]) * 32 * launch["MS"]
+            t_blocks = torch.empty(grid, D, 8, device=dev, dtype=torch.float32)
+            rstd_blocks = torch.empty(grid, 8, device=dev, dtype=torch.float32)
+        else:
+            grid += ncb * programs
     if weight is not None:
         sums_w = torch.empty(programs, D, device=dev, dtype=torch.float32)
         sums_b = torch.empty_like(sums_w)
@@ -927,8 +1061,8 @@ def backward(grad, x, weight, mean, rstd, *, launch: dict | None = None):
         mean,
         rstd,
         grad_x,
-        sums_w,
-        sums_b,
+        t_blocks if chain else sums_w,
+        rstd_blocks if chain else sums_b,
         rows,
         *layout,
         ncb,
@@ -939,14 +1073,32 @@ def backward(grad, x, weight, mean, rstd, *, launch: dict | None = None):
         AFFINE=weight is not None,
         PARTIALS=huge,
         STAGES=launch.get("STAGES", 1),
-        WEIGHT=one_cta,
+        WEIGHT=one_cta and not chain,
         CB=launch.get("CB", 32),
         WSTAGES=launch.get("WSTAGES", 1),
         MS=launch.get("MS", 1),
         ONE_ROW=launch.get("ONE_ROW", False),
+        CHAIN=chain,
         num_warps=launch["num_warps"],
         **_OPTIONS,
     )
+    if chain:
+        _weight_chain_kernel[(2 * 32 * ncb,)](
+            t_blocks,
+            rstd_blocks,
+            grad,
+            sums_w,
+            sums_b,
+            rows,
+            grid,
+            ncb,
+            D=D,
+            CB=launch["CB"],
+            MS=launch["MS"],
+            STAGES=launch["WSTAGES"],
+            num_warps=1,
+            **_OPTIONS,
+        )
     if weight is None:
         return (grad_x,)
     grad_w = torch.empty_like(weight)
@@ -978,7 +1130,18 @@ def backward(grad, x, weight, mean, rstd, *, launch: dict | None = None):
             combine(out_w, grad_w.view(1, D), ctas, accumulate=False)
             combine(out_b, grad_b.view(1, D), ctas, accumulate=False)
         return grad_x, grad_w, grad_b
-    _thread_tree_kernel[(triton.cdiv(D, 64),)](
-        sums_w, sums_b, grad_w, grad_b, D=D, BY=programs, CB=64, **_OPTIONS
+    tree_cb = 16 if chain else 64
+    _thread_tree_kernel[(triton.cdiv(D, tree_cb),)](
+        sums_w,
+        sums_b,
+        grad_w,
+        grad_b,
+        D=D,
+        BY=programs,
+        CB=tree_cb,
+        WAIT=chain,
+        num_warps=1 if chain else 4,
+        launch_pdl=chain,
+        **_OPTIONS,
     )
     return grad_x, grad_w, grad_b
