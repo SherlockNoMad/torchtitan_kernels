@@ -548,19 +548,16 @@ class TestTemplateScript(unittest.TestCase):
                         "reason": "exit 1 (see run_graphs1.log)",
                     },
                 },
-                # This rank records no loss; the default-mode pair decides.
+                # This rank records no loss: a bitwise claim needs both the
+                # loss and the grad norm, so neither pair can decide.
                 {
-                    "kind": "identical",
-                    "bad": [],
-                    "missing": ["loss"],
-                    "steps": 6,
+                    "kind": "unchecked",
+                    "reason": "this rank records no loss; a bitwise check needs both",
                     "mode": "default",
                     "detReason": "RuntimeError: no deterministic kernel",
                     "def": {
-                        "kind": "identical",
-                        "bad": [],
-                        "missing": ["loss"],
-                        "steps": 6,
+                        "kind": "unchecked",
+                        "reason": "this rank records no loss; a bitwise check needs both",
                     },
                 },
             ],
