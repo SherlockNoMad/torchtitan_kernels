@@ -12,11 +12,16 @@ the run's folder: per step the wall time (device synchronized before and
 after), the peak allocated and reserved device memory, the loss and the grad
 norm (exact, as float hex), how often each ``@kernel_override`` point ran, and
 how many of those calls ran native's code instead of the bound kernel
-(``e2e_fallbacks``: forward and backward, with each distinct input signature).
-Deterministic runs also record a hash of each parameter's gradient (this
-rank's shard) as the optimizer receives it: loss and grad norm can match while
-small gradients differ (a few last bits in a [heads, width] scale barely move
-the norm, and Adam's normalized update can hide them from the next losses).
+(``e2e_fallbacks``: forward and backward, with each distinct input signature),
+and the GPU's SM clock, power draw and clock-throttle reasons at the step's
+start and end (nvidia-smi, outside the timed window). The run records the GPU
+it ran on (UUID and ``CUDA_VISIBLE_DEVICES`` index): the same work runs at
+different speeds on different GPUs of a power-capped host, so timings compare
+only on one GPU. Deterministic runs also record a hash of each parameter's
+gradient (this rank's shard) as the optimizer receives it: loss and grad norm
+can match while small gradients differ (a few last bits in a [heads, width]
+scale barely move the norm, and Adam's normalized update can hide them from
+the next losses).
 """
 
 import collections
@@ -94,6 +99,93 @@ def _gpu_neighbors(uuid: str | None) -> tuple[int, float] | None:
     return n, mib / 1024
 
 
+#: nvml.h's clock event (throttle) reason bits, as nvidia-smi names them.
+_THROTTLE_BITS = {
+    0x1: "gpu_idle",
+    0x2: "applications_clocks_setting",
+    0x4: "sw_power_cap",
+    0x8: "hw_slowdown",
+    0x10: "sync_boost",
+    0x20: "sw_thermal_slowdown",
+    0x40: "hw_thermal_slowdown",
+    0x80: "hw_power_brake_slowdown",
+    0x100: "display_clock_setting",
+}
+
+
+def _number(text: str) -> float | None:
+    try:
+        return float(text)
+    except ValueError:
+        return None  # "[N/A]", "[Not Supported]"
+
+
+def _parse_gpu_state(line: str) -> dict | None:
+    """One line of ``--query-gpu=clocks.sm,power.draw,clocks_throttle_reasons.active``
+    (csv, no header, no units): the SM clock (MHz), the board's power draw (W,
+    averaged over the last second on recent GPUs) and the active throttle
+    reasons by name."""
+    parts = [x.strip() for x in line.split(",")]
+    if len(parts) != 3:
+        return None
+    sm, power = _number(parts[0]), _number(parts[1])
+    try:
+        mask = int(parts[2], 16)
+        reasons = [name for bit, name in _THROTTLE_BITS.items() if mask & bit]
+        if mask & ~sum(_THROTTLE_BITS):
+            reasons.append(hex(mask & ~sum(_THROTTLE_BITS)))
+    except ValueError:
+        reasons = None
+    return {
+        "sm_mhz": None if sm is None else int(sm),
+        "power_w": power,
+        "throttle": reasons,
+    }
+
+
+def _gpu_state(uuid: str | None) -> dict | None:
+    """This GPU's SM clock, power draw and throttle reasons now, or None when
+    nvidia-smi can't tell. A power-capped GPU lowers its clock under load,
+    by how much depends on the GPU and the workload."""
+    if uuid is None:
+        return None
+    try:
+        out = subprocess.run(
+            [
+                "nvidia-smi",
+                "-i",
+                uuid,
+                "--query-gpu=clocks.sm,power.draw,clocks_throttle_reasons.active",
+                "--format=csv,noheader,nounits",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=True,
+        ).stdout
+    except Exception:
+        return None
+    lines = out.strip().splitlines()
+    return _parse_gpu_state(lines[0]) if lines else None
+
+
+def _wait_for_free_gpu(uuid: str | None, limit_s: float, poll_s: float = 10.0) -> dict:
+    """Before the timed steps, wait up to ``limit_s`` for other sessions'
+    processes to leave this GPU, then go on either way. Returns how long it
+    waited, how many processes it found first and whether they left (None:
+    nvidia-smi couldn't tell)."""
+    t0 = time.monotonic()
+    first = now = _gpu_neighbors(uuid)
+    while now is not None and now[0] and time.monotonic() - t0 < limit_s:
+        time.sleep(min(poll_s, max(0.0, limit_s - (time.monotonic() - t0))))
+        now = _gpu_neighbors(uuid)
+    return {
+        "s": round(time.monotonic() - t0, 1),
+        "neighbors": None if first is None else first[0],
+        "cleared": None if now is None else not now[0],
+    }
+
+
 def _exact(x: Any) -> tuple[float | None, str | None]:
     if x is None:
         return None, None
@@ -132,7 +224,15 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
         pass
 
     def init(self: Trainer, config: Any) -> None:
-        self._e2e = {"steps": [], "error": None}
+        # The GPU this run lands on: its index as the GPU picker (or run.py's
+        # lane) set it, its UUID once CUDA runs (the first step).
+        visible = os.environ.get("CUDA_VISIBLE_DEVICES")
+        self._e2e = {
+            "steps": [],
+            "error": None,
+            "gpu_index": visible.split(",")[0].strip() if visible else None,
+            "gpu_uuid": None,
+        }
         table = _CountingTable(_ko._ACTIVE)
         _ko._ACTIVE = table  # the declared functions read the module global per call
         self._e2e_table = table
@@ -165,10 +265,24 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
         self._e2e_last = last
 
     def train_step(self: Trainer, data_iterator: Any) -> None:
-        gate = type(self)._e2e_gate
-        if gate is not None and len(self._e2e["steps"]) == WARMUP_STEPS:
-            # warm-up over: let other runs start up between timing phases
-            gate.release() if self.config.debug.deterministic else gate.timed()
+        if not hasattr(self, "_e2e_uuid"):
+            self._e2e_uuid = _gpu_uuid()
+            self._e2e["gpu_uuid"] = self._e2e_uuid
+        if len(self._e2e["steps"]) == WARMUP_STEPS:
+            # Warm-up over. Leave the startup side of the gate, so other runs
+            # can start up meanwhile; a timing run then waits (bounded) for
+            # other sessions' processes to leave its GPU, and enters the timed
+            # side: exclusive with graphs off, nothing with graphs on.
+            gate = type(self)._e2e_gate
+            if gate is not None:
+                gate.release()
+            if not self.config.debug.deterministic:
+                wait = _wait_for_free_gpu(self._e2e_uuid, type(self)._e2e_gpu_wait_s)
+                self._e2e["gpu_wait_s"] = wait["s"]
+                self._e2e["gpu_wait_neighbors"] = wait["neighbors"]
+                self._e2e["gpu_wait_cleared"] = wait["cleared"]
+                if gate is not None:
+                    gate.timed(not self.config.training.disable_accelerator_graphs)
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
         calls_before = collections.Counter(self._e2e_table.calls)
@@ -177,15 +291,19 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
         native_before = collections.Counter(fallbacks.native)
         backward_before = collections.Counter(fallbacks.backward)
         tokens_before = self.engine.ntokens_seen
-        if not hasattr(self, "_e2e_uuid"):
-            self._e2e_uuid = _gpu_uuid()
+        # nvidia-smi outside the timed window: the GPU state is sampled
+        # nearest the step's start and end.
         before = _gpu_neighbors(self._e2e_uuid)
+        state_before = _gpu_state(self._e2e_uuid)
         start = time.perf_counter()
         owner.train_step(self, data_iterator)
         torch.cuda.synchronize()
         ms = (time.perf_counter() - start) * 1e3
+        state_after = _gpu_state(self._e2e_uuid)
         after = _gpu_neighbors(self._e2e_uuid)
         seen = [x for x in (before, after) if x is not None]
+        states = (state_before or {}, state_after or {})
+        reasons = [st["throttle"] for st in states if st.get("throttle") is not None]
         loss, loss_hex = _exact(self._e2e_last.get("loss"))
         grad_norm, grad_norm_hex = _exact(self._e2e_last.get("grad_norm"))
         calls = self._e2e_table.calls - calls_before
@@ -211,6 +329,12 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
                 # other jobs' processes on this GPU at the step's start or end
                 "gpu_neighbors": max(x[0] for x in seen) if seen else None,
                 "gpu_neighbors_gib": max(x[1] for x in seen) if seen else None,
+                # the GPU at the step's start and end (None: no reading)
+                "sm_clock_mhz": [st.get("sm_mhz") for st in states],
+                "power_w": [st.get("power_w") for st in states],
+                "throttle_reasons": (
+                    sorted(set().union(*reasons)) if reasons else None
+                ),
             }
         )
         _dump(self)
@@ -248,6 +372,27 @@ def _dump(trainer: Trainer) -> None:
     os.replace(path + ".tmp", path)
 
 
+def _clean_step(config: Any, steps: int) -> dict[str, Any]:
+    """Turn off what the recipe adds to a step: its profiler (traces, memory
+    snapshots, kernel spans; a torch profiler object left alive slows every
+    step, even between traces) and metrics logging after step 1 (a recipe
+    may log every step). Returns what it changed, for the run's metadata."""
+    profiler = getattr(config, "profiler", None)
+    off = []
+    for name in ("trace", "memory_snapshot", "kernel_spans"):
+        if getattr(profiler, name, None) is not None:
+            off.append(name)
+            setattr(profiler, name, None)
+    recipe_log_freq = config.metrics.log_freq
+    # torchtitan logs at step 1 and at every log_freq-th step: none after 1.
+    config.metrics.log_freq = steps + 1
+    return {
+        "profiler_off": off,  # the recipe's profiler tools these runs turn off
+        "recipe_log_freq": recipe_log_freq,
+        "log_freq": config.metrics.log_freq,
+    }
+
+
 def configure_e2e(
     config: Trainer.Config,
     out_dir: str,
@@ -260,11 +405,15 @@ def configure_e2e(
     max_num_documents: int | None = None,
     gate: Any = None,
     strict_kernels: bool = False,
+    gpu_wait_s: float = 600.0,
 ) -> Trainer.Config:
     """Run ``config`` eagerly for ``steps`` steps with ``kernels`` active.
-    ``gate`` (e2e_host.StartupGate, held exclusively since the process started)
-    turns shared for the timed steps after the warm-up. ``strict_kernels``:
-    raise on the first call whose bound kernel runs native's code."""
+    ``gate`` (e2e_host.StartupGate, held on its startup side since the process
+    started) turns to its timed side after the warm-up. ``strict_kernels``:
+    raise on the first call whose bound kernel runs native's code.
+    ``gpu_wait_s``: how long a timing run waits, before its timed steps, for
+    other sessions' processes to leave its GPU. The step is torchtitan's
+    step and nothing else (``_clean_step``)."""
     owner = type(config)._owner
     assert owner is not None and issubclass(owner, Trainer), owner
     trainer_cls = _e2e_trainer(owner)
@@ -294,6 +443,7 @@ def configure_e2e(
     fallbacks = e2e_fallbacks.install(kernels, strict=strict_kernels)
     config.checkpointer = None
     config.validator = None
+    clean_step = _clean_step(config, steps)
     config.debug.seed = 42
     config.debug.deterministic = deterministic
     trainer_cls._e2e_meta = None  # set per instance below
@@ -326,6 +476,8 @@ def configure_e2e(
         max_num_documents=config.dataloader.max_num_documents,
         deterministic=deterministic,
         recipe_local_compile_regions=recipe_regions,
+        **clean_step,
+        gpu_wait_limit_s=gpu_wait_s,
         gpu=torch.cuda.get_device_name(),
         torch=torch.__version__,
     )
@@ -337,5 +489,6 @@ def configure_e2e(
         pass
     trainer_cls._e2e_meta = meta
     trainer_cls._e2e_gate = gate
+    trainer_cls._e2e_gpu_wait_s = gpu_wait_s
     trainer_cls._e2e_fallbacks = fallbacks
     return config

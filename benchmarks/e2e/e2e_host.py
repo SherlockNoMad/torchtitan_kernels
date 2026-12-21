@@ -14,10 +14,11 @@ first steps). Two measures:
 - ``pin_to_gpu_numa_node``: this process's threads run on the CPUs of its GPU's
   NUMA node (``E2E_PIN=0`` disables).
 - ``StartupGate``: a machine-wide reader-writer lock (``E2E_LOCK_DIR``, default
-  ``/tmp/e2e_locks``; ``E2E_GATE=0`` disables). A run holds it exclusively from
-  its start through its warm-up steps and shared through its timed steps, so no
-  timed step overlaps another run's startup; a waiting startup goes before new
-  timed phases.
+  ``/tmp/e2e_locks``; ``E2E_GATE=0`` disables). Startups (process start through
+  the warm-up steps) share it; the timed steps of a run with graphs off hold it
+  exclusively, so they overlap no startup and no other graphs-off timed phase.
+  The timed steps of a run with graphs on hold nothing: the GPU replays the
+  graphs, and a busy host doesn't move their time.
 """
 
 import fcntl
@@ -90,46 +91,56 @@ def pin_to_gpu_numa_node() -> str | None:
 
 
 class StartupGate:
-    """Keeps runs' startups away from other runs' timed steps, host-wide.
+    """Keeps runs' startups away from host-bound timed steps, host-wide.
 
-    A startup (model build, warm-up and graph capture: CPU-heavy) never overlaps
-    another run's timed steps, which it would slow. Startups may overlap each
-    other, and timed steps may overlap each other (each run has its own GPU). A
-    turnstile queues whichever side arrives, so neither starves the other.
+    A reader-writer lock: a startup (model build, warm-up and graph capture:
+    CPU-heavy) is a reader, the timed phase of a run with accelerator graphs
+    off a writer. So startups overlap each other, and a graphs-off timed
+    phase overlaps no startup and no other graphs-off timed phase. A
+    graphs-on timed phase leaves the lock: its steps replay graphs, which a
+    busy host doesn't slow, so other runs may start up meanwhile.
+
+    A turnstile queues arrivals, so a waiting writer holds off new readers
+    and neither side starves. Deadlock-free: a run takes the turnstile before
+    the lock, never the other way around, and never waits on the lock while
+    holding it (``timed`` leaves the reader side first).
     """
 
     def __init__(self) -> None:
         self.enabled = os.environ.get("E2E_GATE", "1") != "0"
-        self._turnstile = self._starting = self._timed = None
+        self._turnstile = self._lock = None
         if not self.enabled:
             return
         d = Path(os.environ.get("E2E_LOCK_DIR", "/tmp/e2e_locks"))
         d.mkdir(parents=True, exist_ok=True)
-        # New lock names: a run with the older, exclusive gate shares no lock with
-        # this one, so don't mix the two on one host.
-        self._turnstile = open(d / "gate2_turnstile.lock", "a")
-        self._starting = open(d / "gate2_starting.lock", "a")
-        self._timed = open(d / "gate2_timed.lock", "a")
+        # New lock names for each protocol: runs of an older version share no
+        # lock with this one, so don't mix versions on one host.
+        self._turnstile = open(d / "gate3_turnstile.lock", "a")
+        self._lock = open(d / "gate3_rw.lock", "a")
 
-    def _enter(self, mine, other) -> None:
+    def _take(self, kind: int) -> None:
         fcntl.flock(self._turnstile, fcntl.LOCK_EX)  # later arrivals queue behind us
-        fcntl.flock(mine, fcntl.LOCK_SH)
-        fcntl.flock(other, fcntl.LOCK_EX)  # wait for the other side to drain
-        fcntl.flock(other, fcntl.LOCK_UN)
-        fcntl.flock(self._turnstile, fcntl.LOCK_UN)
+        try:
+            fcntl.flock(self._lock, kind)
+        finally:
+            fcntl.flock(self._turnstile, fcntl.LOCK_UN)
 
     def startup(self) -> None:
-        """Wait until no run is in its timed steps; other startups may run."""
+        """Wait until no graphs-off run is in its timed steps; other startups,
+        and graphs-on timed steps, may run."""
         if self.enabled:
-            self._enter(self._starting, self._timed)
+            self._take(fcntl.LOCK_SH)
 
-    def timed(self) -> None:
-        """Leave the startup side; wait until no run is starting up."""
-        if self.enabled:
-            fcntl.flock(self._starting, fcntl.LOCK_UN)
-            self._enter(self._timed, self._starting)
+    def timed(self, graphs: bool) -> None:
+        """Leave the startup side. With graphs off (host-bound), wait until no
+        run is starting up or in graphs-off timed steps, and hold the lock
+        through the timed steps; with graphs on, hold nothing."""
+        if not self.enabled:
+            return
+        fcntl.flock(self._lock, fcntl.LOCK_UN)
+        if not graphs:
+            self._take(fcntl.LOCK_EX)
 
     def release(self) -> None:
         if self.enabled:
-            fcntl.flock(self._starting, fcntl.LOCK_UN)
-            fcntl.flock(self._timed, fcntl.LOCK_UN)
+            fcntl.flock(self._lock, fcntl.LOCK_UN)
