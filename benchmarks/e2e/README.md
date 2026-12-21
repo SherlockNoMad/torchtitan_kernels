@@ -1,7 +1,7 @@
 # End-to-end benchmark: native eager vs kernel overrides
 
-For the production distributed configs of every model variant (tier 1: one per
-variant; tier 2: the others), `run.py` trains a few
+For the production distributed configs of every model variant (tier 1: the
+variant's reference config, one per variant; tier 2: the others), `run.py` trains a few
 steps of one rank of the config's full world on one GPU, under torchtitan's fake
 process group, and compares:
 
