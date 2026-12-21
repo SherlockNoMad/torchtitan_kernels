@@ -32,6 +32,8 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
+
 # Launch shape: 2048 pairs per program, 32 patches by 64 pairs (the best of
 # a sweep over the models' dims at 4k to 256k patches; 64 divides every
 # model's H * F from 64 up), and more patches when a patch has fewer pairs.
@@ -55,6 +57,7 @@ def _rotate(x_ptr, out_ptr, offsets, mask, c, s):
     )
 
 
+@TritonLauncher
 @triton.jit
 def _rotate_kernel(
     query_ptr,
@@ -136,9 +139,9 @@ def rotate(
     num_tokens, num_heads, head_dim = query.shape
     num_pairs = num_heads * head_dim // 2
     if query.numel():
-        block_c = min(_BLOCK_C, triton.next_power_of_2(num_pairs))
+        block_c = min(_BLOCK_C, next_power_of_2(num_pairs))
         block_t = _BLOCK_PAIRS // block_c
-        num_blocks = triton.cdiv(num_tokens, block_t) * triton.cdiv(num_pairs, block_c)
+        num_blocks = cdiv(num_tokens, block_t) * cdiv(num_pairs, block_c)
         _rotate_kernel[(num_blocks,)](
             query,
             key,

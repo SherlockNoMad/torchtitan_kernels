@@ -47,6 +47,7 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.exact_div import silu_gate_bf16
 from torchtitan_kernels.kernels.triton.rmsnorm_order import (
     backward_lanes,
@@ -139,6 +140,7 @@ def _chain_pairs(lo, hi, s):
     return tl.fma(hi1, hi1, s)
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     X, G, W, OUT, RSTD, eps, M, T, H, BM: tl.constexpr, TOKEN_MINOR: tl.constexpr
@@ -233,6 +235,7 @@ def _rows8(t):
     return r0, r1, r2, r3, r4, r5, r6, r7
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(X, G, W, DY, RSTD, DX, DG, PART, M, NPROG):
     # Program b is native's backward block b (see the module docstring).
@@ -301,11 +304,7 @@ def forward(x_THV, gate_THV, weight_V, *, eps):
     rstd_M = torch.empty(num_rows, device=gate_MV.device, dtype=torch.float32)
     # Rows don't interact in the forward: any block of rows.
     block_rows, warps = 16, 4  # tuned for both layouts at 4k and 16k tokens
-    grid = (
-        (triton.cdiv(T, block_rows), H)
-        if token_minor
-        else (triton.cdiv(num_rows, block_rows),)
-    )
+    grid = (cdiv(T, block_rows), H) if token_minor else (cdiv(num_rows, block_rows),)
     _forward_kernel[grid](
         x_THV,
         gate_MV,

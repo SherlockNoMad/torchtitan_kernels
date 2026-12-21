@@ -50,6 +50,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton import row_sum_order
 from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain, tree
 
@@ -107,6 +108,7 @@ def _half(X, M, stride_x, stride_m, D: tl.constexpr):
     return P, stride, half * D
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     X,
@@ -168,6 +170,7 @@ def _forward_kernel(
         )
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     G,
@@ -256,7 +259,7 @@ def covers(x_TD, message_TD, *, eps: float, dtype: torch.dtype) -> bool:
 
 def _launch(lanes: int, d: int, launch: dict) -> dict:
     rows, warps, unroll, out_block = launch.get(lanes, _WIDE_LAUNCH)
-    steps = triton.cdiv(d, 4 * lanes)
+    steps = cdiv(d, 4 * lanes)
     while steps % unroll:
         unroll //= 2
     return dict(
@@ -272,7 +275,7 @@ def forward(x_TD, message_TD, *, eps: float, dtype: torch.dtype):
     rstd = torch.empty(2, t, device=x_TD.device, dtype=torch.float32)
     config = _launch(row_lanes(t, d), d, _FORWARD_LAUNCH)
     # One program per block of rows of each input, the two inputs' interleaved.
-    _forward_kernel[(2 * triton.cdiv(t, config["BM"]),)](
+    _forward_kernel[(2 * cdiv(t, config["BM"]),)](
         x_TD,
         message_TD,
         out,
@@ -294,7 +297,7 @@ def backward(grad_TG, x_TD, message_TD, rstd_2T):
     grad_x = torch.empty(t, d, device=x_TD.device, dtype=torch.float32)
     grad_m = torch.empty(t, d, device=x_TD.device, dtype=torch.float32)
     config = _launch(row_lanes(t, d), d, _BACKWARD_LAUNCH)
-    _backward_kernel[(2 * triton.cdiv(t, config["BM"]),)](
+    _backward_kernel[(2 * cdiv(t, config["BM"]),)](
         grad_TG,
         x_TD,
         message_TD,

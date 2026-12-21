@@ -34,6 +34,8 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
+
 HEAD_DIM = 128
 
 # 16 (token, head) rows of 128 channels per program: 2048 elements of each
@@ -46,6 +48,7 @@ _NUM_WARPS = 4
 _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     XQ,
@@ -87,6 +90,7 @@ def _forward_kernel(
     tl.store(OUT_K + offs_THK, out_k_THK, mask=mask_T11)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     GRAD_Q,
@@ -165,7 +169,7 @@ def _launch(kernel, a_BLHK, b_BLHK, freqs_cis):
     tokens = _ROWS_PER_PROGRAM // heads
     out_a = torch.empty_like(a_BLHK)
     out_b = torch.empty_like(b_BLHK)
-    grid = (triton.cdiv(num_tokens, tokens) * (num_heads // heads),)
+    grid = (cdiv(num_tokens, tokens) * (num_heads // heads),)
     kernel[grid](
         a_BLHK,
         b_BLHK,

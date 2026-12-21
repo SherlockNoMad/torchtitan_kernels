@@ -57,6 +57,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.softmax_order import add_vectors
 
 # Native's log_softmax takes other kernels (another order) for shorter rows.
@@ -171,6 +172,7 @@ def _row_sum_exp(
     return tl.sum(acc, axis=0)
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     X,
@@ -221,6 +223,7 @@ def _forward_kernel(
     tl.store(LABEL_LOGPROB + row, label_logprob)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     X,
@@ -329,7 +332,7 @@ def backward(grad, pred_TV, labels_T, max_T, log_sum_T, *, ignore_index: int):
     grad_TV = torch.empty_like(pred_TV)
     # Launch shape only: tuned on GB300.
     block = 4096 if pred_TV.dtype == torch.bfloat16 else 2048
-    _backward_kernel[(num_tokens, triton.cdiv(vocab_size, block))](
+    _backward_kernel[(num_tokens, cdiv(vocab_size, block))](
         pred_TV,
         labels_T,
         max_T,

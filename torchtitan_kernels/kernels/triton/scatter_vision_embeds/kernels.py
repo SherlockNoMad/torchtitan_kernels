@@ -33,6 +33,8 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
+
 # Every launch: no FMA contraction (nothing here multiplies and adds floats;
 # kept for the rule) and no flush of subnormals, which a copy must keep.
 _OPTIONS = {"enable_fp_fusion": False, "enable_reflect_ftz": False}
@@ -103,6 +105,7 @@ def _find_runs(
     return in_run, vision_row
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     X,
@@ -139,6 +142,7 @@ def _forward_kernel(
         )
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     G,
@@ -264,9 +268,9 @@ def _launch(
     """The grid, the run arguments (``runs`` on the GPU, or as arguments with
     ``fallback`` for the unread table pointer) and the launch's constants."""
     # Launch shape only: tuned on GB300.
-    bd = min(triton.next_power_of_2(d), 1024)
+    bd = min(next_power_of_2(d), 1024)
     bm = max(1, 4096 // bd)
-    grid = (triton.cdiv(num_tokens, bm),)
+    grid = (cdiv(num_tokens, bm),)
     if isinstance(runs, torch.Tensor):
         num_runs = runs.numel() // 3
         args = [runs, (3,), num_runs, num_runs.bit_length()]

@@ -62,6 +62,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
     combine,
@@ -226,6 +227,7 @@ def _load(ptr, mask):
     return tl.load(ptr, mask=mask, other=0.0, eviction_policy="evict_first")
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     X,
@@ -269,6 +271,7 @@ def _forward_kernel(
         tl.store(NORM + rows[:, None], norm, mask=mask)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_rows_kernel(
     DY,
@@ -306,6 +309,7 @@ def _backward_rows_kernel(
     tl.store(DX + off + HW, dx_hi.to(DX.dtype.element_ty), mask=mask)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_columns_kernel(
     DY,
@@ -423,7 +427,7 @@ def forward(
     out = torch.empty_like(x)
     norm = x.new_empty(num_rows if save_norm else 0, dtype=torch.float32)
     rows, warps = _FORWARD[width == 128]
-    _forward_kernel[(triton.cdiv(num_rows, rows),)](
+    _forward_kernel[(cdiv(num_rows, rows),)](
         x,
         x if scale is None else scale,
         out,
@@ -451,7 +455,7 @@ def backward_unscaled(
     num_rows = num_tokens * num_heads
     grad_x = torch.empty_like(x)
     rows, warps = _BACKWARD_ROWS[width == 128]
-    _backward_rows_kernel[(triton.cdiv(num_rows, rows),)](
+    _backward_rows_kernel[(cdiv(num_rows, rows),)](
         grad,
         x,
         norm,
@@ -491,11 +495,11 @@ def backward_scaled(
         dtype=scale.dtype if len(pieces) == 1 else torch.float32,
     )
     block, warps, stages = _COLUMNS[width == 128]
-    block = min(block, triton.next_power_of_2(channels))
+    block = min(block, next_power_of_2(channels))
     for p, (row0, n) in enumerate(pieces):
         height, ctas, stride = column_sum_config(n, channels, device)
         part = partials(1, channels, height, ctas, device)
-        _backward_columns_kernel[(triton.cdiv(channels, block), ctas)](
+        _backward_columns_kernel[(cdiv(channels, block), ctas)](
             grad,
             x,
             scale,

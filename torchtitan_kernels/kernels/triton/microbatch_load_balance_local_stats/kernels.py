@@ -58,6 +58,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
     combine_partials,
@@ -341,6 +342,7 @@ def _split4(acc, R: tl.constexpr, BH: tl.constexpr, C: tl.constexpr):
     return a0, a1, a2, a3
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     X,
@@ -429,6 +431,7 @@ def _forward_kernel(
     )
 
 
+@TritonLauncher
 @triton.jit
 def _final_kernel(
     PART,
@@ -495,6 +498,7 @@ def _load_rows(
     return x, norm, pad
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     X,
@@ -587,6 +591,7 @@ def _load_rows_160(X, NORM, MASK, rows, num_rows, colm, colt, HAS_MASK: tl.const
     return xm, xt, norm, pad
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel_160(
     X,
@@ -671,7 +676,7 @@ def _tile(num_experts: int, num_rows: int) -> tuple[int, int, int, int]:
     """``(vec, lanes, R, C)``: ATen's row order (``row_order``) and the
     ``[R, rows, C]`` tile ``_row_sum`` takes for E padded to a power of 2."""
     vec, lanes = row_order(num_experts, num_rows)
-    ep = triton.next_power_of_2(num_experts)
+    ep = next_power_of_2(num_experts)
     r = ep // (vec * lanes) if vec == 4 else 1
     return vec, lanes, r, ep // r
 
@@ -713,7 +718,7 @@ def forward(scores_TE, routing_map_TE, padding_mask_T):
         )
         # 16 threads per program: latency-bound chains, spread over more SMs.
         cb = min(r * c, max(1, 16 // height), 128)
-        _final_kernel[(triton.cdiv(num_experts, cb), 2)](
+        _final_kernel[(cdiv(num_experts, cb), 2)](
             part,
             counts_E,
             prob_sums_E,
@@ -746,7 +751,7 @@ def backward(grad_prob_sums_E, scores_TE, padding_mask_T, norm_T):
     has_mask = padding_mask_T is not None
     block_rows, num_warps, per_sm = _BWD_CONFIG[num_experts]
     sms = torch.cuda.get_device_properties(scores_TE.device).multi_processor_count
-    programs = min(triton.cdiv(num_rows, block_rows), sms * per_sm)
+    programs = min(cdiv(num_rows, block_rows), sms * per_sm)
     if num_experts == 160:
         _backward_kernel_160[(programs,)](
             scores_TE,

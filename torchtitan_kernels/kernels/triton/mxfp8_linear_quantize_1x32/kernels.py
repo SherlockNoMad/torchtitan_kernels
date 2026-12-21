@@ -34,6 +34,8 @@ import triton
 import triton.language as tl
 from triton.tools.tensor_descriptor import TensorDescriptor
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
+
 # Every launch: no FMA contraction and no flush of subnormals (a bf16
 # subnormal times 2^(127 - e) is exact and must stay so).
 _OPTIONS = {"enable_fp_fusion": False, "enable_reflect_ftz": False}
@@ -73,6 +75,7 @@ def _swizzled(r, c, C_PAD):
     return tile * 512 + (r % 32) * 16 + ((r % 128) // 32) * 4 + c % 4
 
 
+@TritonLauncher
 @triton.jit
 def _cast_kernel(
     X,
@@ -147,9 +150,9 @@ def cast_outputs(
     """The four outputs, allocated as native returns them: an orientation not
     requested gives empty tensors."""
     m, k = x_MK.shape
-    m_pad = triton.cdiv(m, _BLOCK) * _BLOCK
-    r_pad = triton.cdiv(m_pad, 128) * 128
-    k_pad = triton.cdiv(k, 128) * 128
+    m_pad = cdiv(m, _BLOCK) * _BLOCK
+    r_pad = cdiv(m_pad, 128) * 128
+    k_pad = cdiv(k, 128) * 128
     fp8, e8m0 = torch.float8_e4m3fn, torch.float8_e8m0fnu
     device = {"device": x_MK.device}
     if rowwise:
@@ -196,9 +199,9 @@ def cast(
         # Native copies a non-contiguous x too; the values don't change.
         x_MK = x_MK.clone(memory_format=torch.contiguous_format)
     m, k = x_MK.shape
-    m_pad = triton.cdiv(m, _BLOCK) * _BLOCK
-    r_pad = triton.cdiv(m_pad, 128) * 128
-    k_pad = triton.cdiv(k, 128) * 128
+    m_pad = cdiv(m, _BLOCK) * _BLOCK
+    r_pad = cdiv(m_pad, 128) * 128
+    k_pad = cdiv(k, 128) * 128
     outputs = cast_outputs(x_MK, rowwise, colwise)
     q_row, q_col, s_row, s_col = outputs
     bm, bk, num_warps = _launch_shape(rowwise, colwise)

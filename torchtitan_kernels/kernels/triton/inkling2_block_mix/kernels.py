@@ -74,6 +74,7 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
     combine,
@@ -204,6 +205,7 @@ def _variance(PART, row, W: tl.constexpr, D: tl.constexpr, UNROLL: tl.constexpr)
     return _lane_total(acc[None], 1, W)
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     QUERY,
@@ -349,6 +351,7 @@ def _state_grad(
     return grad_mix + grad_scores
 
 
+@TritonLauncher
 @triton.jit
 def _grad_scores_kernel(
     QUERY,
@@ -454,6 +457,7 @@ def _grad_scores_kernel(
         tl.store(GVAR + t64 + tl.arange(0, 1), grad_var)
 
 
+@TritonLauncher
 @triton.jit
 def _grad_states_kernel(
     QUERY,
@@ -507,6 +511,7 @@ def _grad_states_kernel(
             tl.store(ptr, grad_state, mask=mask)
 
 
+@TritonLauncher
 @triton.jit
 def _query_grad_partial_kernel(
     PART,
@@ -648,6 +653,7 @@ def _normed_product(
     return _grad_score(GSCORE, rows, rmask, q, b, Q, M) * x
 
 
+@TritonLauncher
 @triton.jit
 def _query_grad_final_kernel(SUMS, OUT, C, M: tl.constexpr, CB: tl.constexpr):
     # autograd's accumulation of the states' query gradients, as they
@@ -762,10 +768,10 @@ def forward(query, partial_TD, *blocks_TD, eps):
         _fp32(dim**-0.5),
         D=dim,
         Q=num_queries,
-        QP=triton.next_power_of_2(num_queries),
+        QP=next_power_of_2(num_queries),
         NB=num_blocks,
-        MP=max(2, triton.next_power_of_2(num_blocks)),
-        P=triton.next_power_of_2(states),
+        MP=max(2, next_power_of_2(num_blocks)),
+        P=next_power_of_2(states),
         WV=lanes_v,
         WS=lanes_s,
         DB=cols,
@@ -802,10 +808,10 @@ def backward(grad_TQD, query, partial_TD, *blocks_TD, rstd_T, probs):
         _fp32(np.float32(1.0) / np.float32(dim)),
         D=dim,
         Q=num_queries,
-        QP=triton.next_power_of_2(num_queries),
+        QP=next_power_of_2(num_queries),
         NB=num_blocks,
-        MP=max(2, triton.next_power_of_2(num_blocks)),
-        P=triton.next_power_of_2(states),
+        MP=max(2, next_power_of_2(num_blocks)),
+        P=next_power_of_2(states),
         WV=lanes_v,
         WS=lanes_s,
         UNROLL=unroll,
@@ -816,7 +822,7 @@ def backward(grad_TQD, query, partial_TD, *blocks_TD, rstd_T, probs):
     grad_partial = torch.empty_like(partial_TD)
     grad_blocks = [torch.empty_like(b) for b in blocks_TD]
     block, cols, warps = GRAD_STATES_BLOCK
-    _grad_states_kernel[(triton.cdiv(num_tokens, block), triton.cdiv(dim, cols))](
+    _grad_states_kernel[(cdiv(num_tokens, block), cdiv(dim, cols))](
         query,
         partial_TD,
         grad_TQD,
@@ -850,7 +856,7 @@ def _query_grad(query, partial_TD, blocks_TD, rstd_T, grad_score):
     for k, (row0, n) in enumerate(row_pieces(num_tokens, columns, element_size=4)):
         height, ctas, stride = column_sum_config(n, columns, dev)
         part = partials(states, columns, height, ctas, dev)
-        grid = (triton.cdiv(columns, cols_per_program), ctas, states)
+        grid = (cdiv(columns, cols_per_program), ctas, states)
         _query_grad_partial_kernel[grid](
             partial_TD,
             *blocks,
@@ -871,7 +877,7 @@ def _query_grad(query, partial_TD, blocks_TD, rstd_T, grad_score):
         )
         combine(part, sums, ctas, accumulate=k > 0)
     grad_query = torch.empty_like(query)
-    _query_grad_final_kernel[(triton.cdiv(columns, 1024),)](
+    _query_grad_final_kernel[(cdiv(columns, 1024),)](
         sums, grad_query, columns, M=states, CB=1024, num_warps=4, **_LAUNCH
     )
     return grad_query

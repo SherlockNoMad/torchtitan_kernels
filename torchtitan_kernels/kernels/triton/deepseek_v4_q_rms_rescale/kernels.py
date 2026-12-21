@@ -48,6 +48,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
 from torchtitan_kernels.kernels.triton import row_sum_order
 from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain, lane_tree
 
@@ -63,6 +64,7 @@ def _bf16(x):
     return x.to(tl.bfloat16).to(tl.float32)
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     Q,
@@ -106,6 +108,7 @@ def _forward_kernel(
         )
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     Q,
@@ -180,7 +183,7 @@ def _launch(rows: int, d: int) -> tuple[int, int, int, int]:
     """``(BM, LANES, WARPS, num_warps)``: ATen's row layout and the launch
     shape (about 4096 values per program on 4 warps; measured on GB300)."""
     lanes, _, warps = row_sum_order.config(rows, d, element_size=2)
-    bm = max(1, 4096 // triton.next_power_of_2(d))
+    bm = max(1, 4096 // next_power_of_2(d))
     return bm, lanes, warps, 4
 
 
@@ -196,7 +199,7 @@ def forward(q_THD: torch.Tensor, *, eps: float) -> tuple[torch.Tensor, torch.Ten
     out = torch.empty_like(q_THD)
     r = torch.empty(t, h, device=q_THD.device, dtype=q_THD.dtype)
     bm, lanes, warps, num_warps = _launch(rows, d)
-    _forward_kernel[(triton.cdiv(rows, bm),)](
+    _forward_kernel[(cdiv(rows, bm),)](
         q_THD,
         out,
         r,
@@ -221,7 +224,7 @@ def backward(
     rows = t * h
     grad_q = torch.empty_like(q_THD)
     bm, lanes, warps, num_warps = _launch(rows, d)
-    _backward_kernel[(triton.cdiv(rows, bm),)](
+    _backward_kernel[(cdiv(rows, bm),)](
         q_THD,
         r_TH,
         grad_THD,

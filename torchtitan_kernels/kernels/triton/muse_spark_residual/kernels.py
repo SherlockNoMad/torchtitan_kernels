@@ -43,6 +43,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
     combine,
@@ -79,6 +80,7 @@ def _coefficients(GATE, cols, cmask, temperature, eps):
     return alpha, beta, sigmoid_neg, one_plus_beta, alpha_squared
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     STREAM,
@@ -124,6 +126,7 @@ def _gradients(GRAD_STREAM, GRAD_BRANCH, offs, mask, grad, alpha, beta):
     )
 
 
+@TritonLauncher
 @triton.jit
 def _backward_partial_kernel(
     GRAD,
@@ -195,6 +198,7 @@ def _backward_partial_kernel(
     )
 
 
+@TritonLauncher
 @triton.jit
 def _gate_gradient_kernel(
     SUMS, GATE, GRAD_GATE, temperature, eps, D: tl.constexpr, CB: tl.constexpr
@@ -243,7 +247,7 @@ def forward(stream_TD, branch_TD, gate_D, *, temperature: float, eps: float):
     t, d = stream_TD.shape
     out = torch.empty_like(stream_TD)
     # one grid axis: a second one would cap T at 65535 row blocks
-    grid = (triton.cdiv(d, _FORWARD_COLUMNS) * triton.cdiv(t, _FORWARD_ROWS),)
+    grid = (cdiv(d, _FORWARD_COLUMNS) * cdiv(t, _FORWARD_ROWS),)
     _forward_kernel[grid](
         stream_TD,
         branch_TD,
@@ -274,7 +278,7 @@ def backward(grad_TD, stream_TD, branch_TD, gate_D, *, temperature: float, eps: 
         height, ctas, stride = column_sum_config(n, d, dev)
         part = partials(2, d, height, ctas, dev)
         rows = slice(row0, row0 + n)
-        _backward_partial_kernel[(triton.cdiv(d, _COLUMNS), ctas)](
+        _backward_partial_kernel[(cdiv(d, _COLUMNS), ctas)](
             grad_TD[rows],
             stream_TD[rows],
             branch_TD[rows],
@@ -294,7 +298,7 @@ def backward(grad_TD, stream_TD, branch_TD, gate_D, *, temperature: float, eps: 
             **_OPTIONS,
         )
         combine(part, sums, ctas, accumulate=k > 0)
-    _gate_gradient_kernel[(triton.cdiv(d, _COLUMNS),)](
+    _gate_gradient_kernel[(cdiv(d, _COLUMNS),)](
         sums, gate_D, grad_gate, temperature, eps, D=d, CB=_COLUMNS, **_OPTIONS
     )
     return grad_stream, grad_branch, grad_gate

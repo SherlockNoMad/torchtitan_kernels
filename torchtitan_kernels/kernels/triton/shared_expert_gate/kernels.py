@@ -43,6 +43,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton import row_sum_order
 from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain, lane_tree
 
@@ -55,6 +56,7 @@ def _sigmoid(g):
     return s.to(tl.bfloat16).to(tl.float32)
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     GATE, OUT, Y, T, D: tl.constexpr, BM: tl.constexpr, BD: tl.constexpr
@@ -110,6 +112,7 @@ def _chunk_step(GRAD_OUT, offs, mask, dy, x, s, acc):
     return acc + (dy * x.to(tl.float32)).to(tl.bfloat16).to(tl.float32)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     GATE,
@@ -179,7 +182,7 @@ def forward(gate_T1: torch.Tensor, out_TD: torch.Tensor) -> torch.Tensor:
     # masked; 4096 elements per program, on two warps (measured).
     bd = min(d & -d, 256)
     bm = max(1, 4096 // bd)
-    _forward_kernel[(triton.cdiv(t, bm) * (d // bd),)](
+    _forward_kernel[(cdiv(t, bm) * (d // bd),)](
         gate_T1,
         out_TD,
         y,
@@ -202,7 +205,7 @@ def backward(
     grad_out = torch.empty_like(out_TD)
     lanes, vec, warps = row_sum_order.config(t, d, element_size=2)
     chunk = lanes * vec
-    chunks = triton.cdiv(d, chunk)
+    chunks = cdiv(d, chunk)
     # Rows per program: about 256 elements per chunk, 8 a thread (up to 4
     # warps; measured). Chunks loaded per step: as many as divide their
     # number with up to 128 values of dy and of out a thread.
@@ -213,7 +216,7 @@ def backward(
         for g in range(1, chunks + 1)
         if chunks % g == 0 and bm * chunk * g <= 128 * 32 * num_warps
     )
-    _backward_kernel[(triton.cdiv(t, bm),)](
+    _backward_kernel[(cdiv(t, bm),)](
         gate_T1,
         out_TD,
         grad_TD,

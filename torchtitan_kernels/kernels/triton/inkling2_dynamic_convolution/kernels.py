@@ -54,6 +54,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
     combine_partials,
@@ -106,6 +107,7 @@ def _conv_row(x0, x1, x2, x3, ws, taps, t, pos):
     return ((p0 + p2) + (p1 + p3)) + 0.0
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     X,
@@ -175,6 +177,7 @@ def _taps_tree(acc, BT: tl.constexpr, H: tl.constexpr):
     return tl.reshape(w, [BT])
 
 
+@TritonLauncher
 @triton.jit
 def _grad_x_taps_kernel(
     DY,
@@ -247,6 +250,7 @@ def _grad_x_taps_kernel(
         tl.store(GTP + (s * J + j) * K + lag, total.to(tl.bfloat16), mask=smask)
 
 
+@TritonLauncher
 @triton.jit
 def _column_kernel(
     DY,
@@ -316,6 +320,7 @@ def _column_kernel(
         )
 
 
+@TritonLauncher
 @triton.jit
 def _static_grad_kernel(
     PART,
@@ -419,8 +424,8 @@ def forward(
     heads_per_strip = max(1, min(heads, _FORWARD["BC"] // head_dim))
     out = torch.empty_like(x_TD)
     grid = (
-        triton.cdiv(num_tokens, _FORWARD["RP"]),
-        triton.cdiv(heads, heads_per_strip),
+        cdiv(num_tokens, _FORWARD["RP"]),
+        cdiv(heads, heads_per_strip),
     )
     _forward_kernel[grid](
         x_TD,
@@ -434,7 +439,7 @@ def forward(
         N=head_dim,
         J=heads,
         K=TAPS,
-        HB=triton.next_power_of_2(heads_per_strip),
+        HB=next_power_of_2(heads_per_strip),
         RP=_FORWARD["RP"],
         num_warps=_FORWARD["num_warps"],
         enable_fp_fusion=False,
@@ -465,7 +470,7 @@ def backward(
     assert taps_ctas == 1 and taps_height <= 8, "ATen's sum over N <= 128"
     grad_x = torch.empty_like(x_TD)
     grad_taps = torch.empty_like(taps_TJK)
-    _grad_x_taps_kernel[(triton.cdiv(num_tokens, _GRAD_X["BT"]), heads)](
+    _grad_x_taps_kernel[(cdiv(num_tokens, _GRAD_X["BT"]), heads)](
         grad_TD,
         x_TD,
         static_KD,
@@ -494,7 +499,7 @@ def backward(
     for p, (row0, n) in enumerate(pieces):
         height, ctas, stride = column_sum_config(n, channels * TAPS, device)
         part = partials(TAPS, channels, height, ctas, device)
-        _column_kernel[(triton.cdiv(channels, cb), ctas)](
+        _column_kernel[(cdiv(channels, cb), ctas)](
             grad_TD,
             x_TD,
             positions_T,
@@ -508,8 +513,8 @@ def backward(
             **common,
             **_COLUMNS,
         )
-        final_cb = min(triton.next_power_of_2(channels), max(1, 32 // height), 128)
-        _static_grad_kernel[(triton.cdiv(channels, final_cb),)](
+        final_cb = min(next_power_of_2(channels), max(1, 32 // height), 128)
+        _static_grad_kernel[(cdiv(channels, final_cb),)](
             part,
             total,
             grad_static if p == len(pieces) - 1 else total,

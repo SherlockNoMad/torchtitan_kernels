@@ -35,6 +35,8 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
+
 # The forward's expert search compares each row with every expert's row end.
 MAX_EXPERTS = 1024
 
@@ -51,6 +53,7 @@ _BACKWARD = {
 }
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     bias_ptr,
@@ -100,6 +103,7 @@ def _forward_kernel(
         tl.store(dst, bias_RO, mask=mask)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     grad_ptr,
@@ -163,17 +167,19 @@ def forward(
 ) -> torch.Tensor:
     """``bias_RO``: each row its expert's bias, tail rows +0."""
     num_experts, num_features = bias_EO.shape
-    out = bias_EO.new_empty(output_rows, num_features)
+    out = torch.empty(
+        output_rows, num_features, dtype=bias_EO.dtype, device=bias_EO.device
+    )
     if output_rows:
-        num_strips = triton.cdiv(num_features, _FORWARD["BLOCK_O"])
-        num_blocks = triton.cdiv(output_rows, _FORWARD["BLOCK_R"])
+        num_strips = cdiv(num_features, _FORWARD["BLOCK_O"])
+        num_blocks = cdiv(output_rows, _FORWARD["BLOCK_R"])
         _forward_kernel[(num_blocks * num_strips,)](
             bias_EO,
             offsets_E,
             out,
             output_rows,
             E=num_experts,
-            E_POW2=triton.next_power_of_2(num_experts),
+            E_POW2=next_power_of_2(num_experts),
             O=num_features,
             enable_fp_fusion=False,
             enable_reflect_ftz=False,
@@ -188,9 +194,11 @@ def backward(
     """``grad_EO``: each expert's rows of a contiguous ``grad_RO`` added in
     row order, rounding to its dtype after each add."""
     num_features = grad_RO.shape[1]
-    out = grad_RO.new_empty(num_experts, num_features)
+    out = torch.empty(
+        num_experts, num_features, dtype=grad_RO.dtype, device=grad_RO.device
+    )
     config = _BACKWARD[grad_RO.dtype]
-    _backward_kernel[(triton.cdiv(num_features, config["BLOCK_O"]), num_experts)](
+    _backward_kernel[(cdiv(num_features, config["BLOCK_O"]), num_experts)](
         grad_RO,
         offsets_E,
         out,

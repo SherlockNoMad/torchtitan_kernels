@@ -51,6 +51,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
     combine_partials,
@@ -91,6 +92,7 @@ def _flat(N, H: tl.constexpr, BLOCK: tl.constexpr, INT64: tl.constexpr):
     return offs, offs < N, offs % H
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     A,
@@ -110,6 +112,7 @@ def _forward_kernel(
     _gates(A, B, G, BETA, offs, mask, neg_exp, dt)
 
 
+@TritonLauncher
 @triton.jit
 def _forward_tile_kernel(
     A,
@@ -184,6 +187,7 @@ def _grads(GRAD_A, GRAD_B, offs, mask, grad_g, grad_beta, a, beta, dt, neg_exp):
     return grad_g * sp, grad_x
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     GRAD_G,
@@ -239,6 +243,7 @@ def _store_both(
     )
 
 
+@TritonLauncher
 @triton.jit
 def _fused_backward_kernel(
     GRAD_G,
@@ -310,6 +315,7 @@ def _fused_backward_kernel(
     )
 
 
+@TritonLauncher
 @triton.jit
 def _column_partial_kernel(
     P0,
@@ -384,6 +390,7 @@ def _param_grad(A_LOG, GRAD_A_LOG, GRAD_DT, cols, cmask, s, w):
         tl.store(GRAD_DT + cols, s.to(GRAD_DT.dtype.element_ty), mask=cmask)
 
 
+@TritonLauncher
 @triton.jit
 def _column_final_kernel(
     PART,
@@ -462,7 +469,7 @@ def forward(a_TH, b_TH, A_log_H, dt_bias_H):
     if n >= _TILE_MIN:
         cb = min(h & -h, 128)
         rows = (_TILE_ELEMENTS if cb == h else _GROUP_ELEMENTS) // cb
-        _forward_tile_kernel[(triton.cdiv(t, rows),)](
+        _forward_tile_kernel[(cdiv(t, rows),)](
             *args,
             t,
             H=h,
@@ -472,7 +479,7 @@ def forward(a_TH, b_TH, A_log_H, dt_bias_H):
             **opts,
         )
     else:
-        _forward_kernel[(triton.cdiv(n, _FLAT_BLOCK),)](
+        _forward_kernel[(cdiv(n, _FLAT_BLOCK),)](
             *args, n, H=h, BLOCK=_FLAT_BLOCK, **opts
         )
     return g, beta
@@ -496,7 +503,7 @@ def backward(grad_g_TH, grad_beta_TH, a_TH, beta_TH, A_log_H, dt_bias_H):
         prod_sp = torch.empty(t, h, device=device, dtype=torch.float32)
         prod_dt = torch.empty(t, h, device=device, dtype=torch.float32)
         n = t * h
-        _backward_kernel[(triton.cdiv(n, _BLOCK),)](
+        _backward_kernel[(cdiv(n, _BLOCK),)](
             grad_g_TH,
             grad_beta_TH,
             a_TH,
@@ -517,7 +524,7 @@ def backward(grad_g_TH, grad_beta_TH, a_TH, beta_TH, A_log_H, dt_bias_H):
     grad_A_log = torch.empty_like(A_log_H)
     grad_dt = torch.empty_like(dt_bias_H)
     sums = torch.empty(2, h, device=device, dtype=torch.float32)
-    cb = min(triton.next_power_of_2(h), 128)
+    cb = min(next_power_of_2(h), 128)
     for k, ((row0, rows), (warps, ctas, stride)) in enumerate(zip(pieces, configs)):
         part = partials(2, h, warps, ctas, device)
         piece = slice(row0, row0 + rows)
@@ -546,7 +553,7 @@ def backward(grad_g_TH, grad_beta_TH, a_TH, beta_TH, A_log_H, dt_bias_H):
             per_thread = max(1, warps * cb // (32 * num_warps))
             # One CTA and one piece: the partial sums are final.
             tail = ctas == 1 and len(pieces) == 1
-            _column_partial_kernel[(triton.cdiv(h, cb), ctas)](
+            _column_partial_kernel[(cdiv(h, cb), ctas)](
                 prod_sp[piece],
                 prod_dt[piece],
                 part,
@@ -569,7 +576,7 @@ def backward(grad_g_TH, grad_beta_TH, a_TH, beta_TH, A_log_H, dt_bias_H):
         # Narrow column blocks, one chain per thread: each chain of adds over
         # the CTAs is long, so it keeps many loads in flight.
         final_cb = min(cb, max(1, 32 // warps))
-        _column_final_kernel[(triton.cdiv(h, final_cb), 2)](
+        _column_final_kernel[(cdiv(h, final_cb), 2)](
             part,
             sums,
             A_log_H,

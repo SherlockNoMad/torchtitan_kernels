@@ -41,6 +41,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.rmsnorm_order import (
     backward_lanes,
     fma_chain,
@@ -71,6 +72,7 @@ def _x_offsets(rows, col, N, stride_t, stride_n):
     return (t * stride_t + n * stride_n)[:, None, None] + col
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     X,
@@ -128,6 +130,7 @@ def _forward_kernel(
         tl.store(OUT + offs, out.to(OUT.dtype.element_ty), mask=mask)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     GRAD,
@@ -253,7 +256,7 @@ def forward(
     bm, warps = _launch(lanes, 128, 64)
     bm = rows_per_program or bm
     gated = output_gate_TO is not None
-    _forward_kernel[(triton.cdiv(t * n, bm),)](
+    _forward_kernel[(cdiv(t * n, bm),)](
         output_TNH,
         output_gate_TO if gated else out,
         out,
@@ -265,7 +268,7 @@ def forward(
         output_TNH.stride(1),
         H=h,
         L=lanes,
-        K=triton.cdiv(h, _VEC * lanes),
+        K=cdiv(h, _VEC * lanes),
         BM=bm,
         GATED=gated,
         TOKEN_MAJOR=output_TNH.is_contiguous(),
@@ -292,7 +295,7 @@ def backward(
     lanes = backward_lanes(h, 2)
     bm, warps = _launch(lanes, 64, 32)
     bm = rows_per_program or bm
-    _backward_kernel[(triton.cdiv(t * n, bm),)](
+    _backward_kernel[(cdiv(t * n, bm),)](
         grad_TO,
         output_TNH,
         output_gate_TO if gated else grad_x,
@@ -305,7 +308,7 @@ def backward(
         output_TNH.stride(1),
         H=h,
         L=lanes,
-        K=triton.cdiv(h, _VEC * lanes),
+        K=cdiv(h, _VEC * lanes),
         BM=bm,
         GATED=gated,
         TOKEN_MAJOR=output_TNH.is_contiguous(),

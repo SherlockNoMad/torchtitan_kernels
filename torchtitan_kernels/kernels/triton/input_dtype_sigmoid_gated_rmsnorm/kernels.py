@@ -61,6 +61,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
     row_pieces,
@@ -158,6 +159,7 @@ def _bf16x2_mul(a, b):
     )
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(X, G, W, OUT, RSTD, eps, M, BM: tl.constexpr):
     # Rows of 64 int32 (bf16 pairs); lane c holds pairs 2 c + j of each half.
@@ -234,6 +236,7 @@ def _block_fold(acc, Y: tl.constexpr):
         return (t0 + t2) + (t1 + t3)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(X, G, W, DY, RSTD, DX, DG, PART, M, CU, C, Y: tl.constexpr):
     # Program c: ATen's block c in the weight gradient's column sum (module
@@ -288,6 +291,7 @@ def _backward_kernel(X, G, W, DY, RSTD, DX, DG, PART, M, CU, C, Y: tl.constexpr)
     )
 
 
+@TritonLauncher
 @triton.jit
 def _reduce_blocks_kernel(
     PART, OUT, CU, CB: tl.constexpr, U: tl.constexpr, NS: tl.constexpr
@@ -350,7 +354,7 @@ def forward(x_THV, gate_THV, weight_V, *, eps):
     rstd_M = torch.empty(num_rows, device=x_MV.device, dtype=torch.float32)
     # Rows don't interact: any block of rows (tuned at 64k tokens).
     block_rows = 16
-    _forward_kernel[(triton.cdiv(num_rows, block_rows),)](
+    _forward_kernel[(cdiv(num_rows, block_rows),)](
         x_MV,
         gate_MV,
         weight_V,
@@ -382,7 +386,7 @@ def backward(grad_THV, x_THV, gate_THV, weight_V, rstd_M):
         warps, blocks, _ = column_sum_config(rows, V, x_MV.device)
         # The block-sum kernel's lanes read 4 U blocks of a column's y' at a
         # time; the padding past C is zero.
-        cu = triton.cdiv(triton.cdiv(blocks, 4), 4 * _SUM_U) * 4 * _SUM_U
+        cu = cdiv(cdiv(blocks, 4), 4 * _SUM_U) * 4 * _SUM_U
         part = torch.zeros(V, 4, cu, device=x_MV.device, dtype=torch.float32)
         end = row0 + rows
         _backward_kernel[(blocks,)](

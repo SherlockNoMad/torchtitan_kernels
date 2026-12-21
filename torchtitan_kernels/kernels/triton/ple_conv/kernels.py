@@ -56,6 +56,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
     combine,
@@ -70,6 +71,7 @@ MAX_REACH = 64
 _MAX_TAPS = 8
 
 
+@TritonLauncher
 @triton.jit
 def _prep_kernel(
     POSITIONS,
@@ -205,6 +207,7 @@ def _bits(MASK, t, step, T, R: tl.constexpr):
     return bits
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     GATED,
@@ -252,6 +255,7 @@ def _forward_kernel(
             tl.store(OUT + t * C + cols, out, mask=cmask & (t < T))
 
 
+@TritonLauncher
 @triton.jit
 def _grad_conv_kernel(
     GRAD,
@@ -344,6 +348,7 @@ def _normed_grad_row(
     return grad_normed
 
 
+@TritonLauncher
 @triton.jit
 def _grad_normed_kernel(
     GRAD_CONV,
@@ -396,6 +401,7 @@ def _grad_normed_kernel(
             )
 
 
+@TritonLauncher
 @triton.jit
 def _column_kernel(
     GRAD_CONV,
@@ -461,6 +467,7 @@ def _column_kernel(
         )
 
 
+@TritonLauncher
 @triton.jit
 def _tail_kernel(
     SUM,
@@ -552,11 +559,11 @@ def _row_launch(
 ) -> tuple[tuple[int, int], int]:
     """The row kernels' grid and blocks of ``reach + 1`` rows per program."""
     rows = reach + 1
-    column_blocks = triton.cdiv(channels, _ROWS["BC"])
+    column_blocks = cdiv(channels, _ROWS["BC"])
     sms = torch.cuda.get_device_properties(device).multi_processor_count
     row_programs = max(1, 4 * sms // column_blocks)
-    blocks = max(1, min(_MAX_BLOCKS, triton.cdiv(num_tokens, row_programs * rows)))
-    return (triton.cdiv(num_tokens, blocks * rows), column_blocks), blocks
+    blocks = max(1, min(_MAX_BLOCKS, cdiv(num_tokens, row_programs * rows)))
+    return (cdiv(num_tokens, blocks * rows), column_blocks), blocks
 
 
 def forward(
@@ -575,8 +582,8 @@ def forward(
     device = gated_TC.device
     mask = torch.empty(num_tokens, device=device, dtype=torch.uint8)
     weight_wc = torch.empty(width, channels, device=device, dtype=torch.float32)
-    num_mask_blocks = triton.cdiv(num_tokens, _PREP["BT"])
-    _prep_kernel[(num_mask_blocks + triton.cdiv(channels, _PREP["BC"]),)](
+    num_mask_blocks = cdiv(num_tokens, _PREP["BT"])
+    _prep_kernel[(num_mask_blocks + cdiv(channels, _PREP["BC"]),)](
         document_positions_T,
         conv_weight_C1W,
         mask,
@@ -651,7 +658,7 @@ def backward(
     for k, (row0, n) in enumerate(row_pieces(num_tokens, channels, element_size=4)):
         height, ctas, stride = column_sum_config(n, channels, device)
         part = partials(width, channels, height, ctas, device)
-        _column_kernel[(triton.cdiv(channels, cb), ctas)](
+        _column_kernel[(cdiv(channels, cb), ctas)](
             grad_conv,
             normed_TC,
             mask_T,
@@ -666,7 +673,7 @@ def backward(
         )
         combine(part, column_sum, ctas, accumulate=k > 0)
     grad_weight = torch.empty(channels, 1, width, device=device, dtype=torch.bfloat16)
-    _tail_kernel[(triton.cdiv(channels, _TAIL_CB),)](
+    _tail_kernel[(cdiv(channels, _TAIL_CB),)](
         column_sum,
         grad_weight,
         grad_conv,

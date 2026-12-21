@@ -34,6 +34,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain, tree
 
 M = 4  # HC branches
@@ -72,6 +73,7 @@ def _lanes(rows: int, d: int) -> int:
     return min(d0, _MAX_THREADS // height)
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     X,
@@ -106,6 +108,7 @@ def _forward_kernel(
     )
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     G,
@@ -193,7 +196,7 @@ def forward(x_TMD, pre_TM, out_dtype):
     """``sum_m pre[:, m] * x[:, m]``, ``[T, D]`` in ``out_dtype``."""
     t, _, d = x_TMD.shape
     out = x_TMD.new_empty(t, d, dtype=out_dtype)
-    grid = (triton.cdiv(t, _FORWARD_ROWS), triton.cdiv(d, _FORWARD_COLUMNS))
+    grid = (cdiv(t, _FORWARD_ROWS), cdiv(d, _FORWARD_COLUMNS))
     _forward_kernel[grid](
         x_TMD,
         pre_TM,
@@ -214,7 +217,7 @@ def backward(grad_TD, x_TMD, pre_TM):
     t, _, d = x_TMD.shape
     grad_x = torch.empty_like(x_TMD)
     grad_pre = torch.empty_like(pre_TM)
-    _backward_kernel[(triton.cdiv(t, _BACKWARD_TOKENS),)](
+    _backward_kernel[(cdiv(t, _BACKWARD_TOKENS),)](
         grad_TD,
         x_TMD,
         pre_TM,

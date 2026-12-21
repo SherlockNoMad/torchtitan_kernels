@@ -43,6 +43,8 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
+
 # Launch shapes, tuned on GB300 at gpt-oss's F = 2880; they don't change the
 # bits.
 _FORWARD_BLOCK = 1024
@@ -102,6 +104,7 @@ def _block_int64(N, F: tl.constexpr, BLOCK: tl.constexpr):
     return offs, offs % F + (2 * F) * (offs // F), offs < N
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     GU,
@@ -120,6 +123,7 @@ def _forward_kernel(
     tl.store(OUT + offs, tl.fma(s, u, s).to(tl.bfloat16), mask=mask)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     GRAD,
@@ -166,7 +170,7 @@ def covers(gate_up_T2F: torch.Tensor) -> bool:
 
 
 def _grid(num_elements: int, block: int) -> tuple[int]:
-    return (triton.cdiv(num_elements, block),)
+    return (cdiv(num_elements, block),)
 
 
 def forward(gate_up_T2F: torch.Tensor, alpha: float, limit: float) -> torch.Tensor:

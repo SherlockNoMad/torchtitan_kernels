@@ -82,22 +82,15 @@ from typing import Any, TYPE_CHECKING
 import torch
 import triton
 from torch._subclasses.fake_tensor import is_fake
-from triton import knobs
-from triton.runtime.driver import driver
 
 from torchtitan_kernels.kernels.custom_ops import define_op, plain_eager
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 
 if TYPE_CHECKING:
     from torchtitan_kernels.interfaces.numerics import Numerics
 
 _GENERATE = "torchtitan_kernels.kernels.inductor_triton.generate"
 _MAX_Y_GRID = 65535  # torch._inductor.runtime.runtime_utils.get_max_y_grid
-
-
-def _cdiv(a: int, b: int) -> int:
-    # Not triton.cdiv: a ConstexprFunction, about 1 us per call from Python,
-    # and a launch grid takes up to 4.
-    return -(-a // b)
 
 
 # One namespace per backend, so two backends can each implement an op.
@@ -109,11 +102,16 @@ _OP_NAMESPACE = "torchtitan_kernels_inductor_triton"
 # ---------------------------------------------------------------------------
 
 
+# The current CUDA device, as device="cuda" means; a torch.device rather than
+# the string halves empty_strided's host time (about 1.7 us per buffer).
+_CUDA = torch.device("cuda")
+
+
 def empty_strided_cuda(
     size: Sequence[int], stride: Sequence[int], dtype: torch.dtype
 ) -> torch.Tensor:
     """Allocate on the current CUDA device."""
-    return torch.empty_strided(size, stride, dtype=dtype, device="cuda")
+    return torch.empty_strided(size, stride, dtype=dtype, device=_CUDA)
 
 
 def reinterpret_tensor(
@@ -153,21 +151,35 @@ def assert_size_stride_grouped(
     name: str | None = None,
 ) -> None:
     for tensor, size, stride in zip(tensors, sizes, strides, strict=True):
-        assert_size_stride(tensor, size, stride, name)
+        # Compared as given first (a torch.Size equals a tuple of its sizes):
+        # no conversion when they match, as they do on every call that fits.
+        if tensor.shape != size or tensor.stride() != stride:
+            assert_size_stride(tensor, size, stride, name)
+
+
+def _is_fake(tensor: torch.Tensor) -> bool:
+    """``is_fake(tensor)``; for a plain tensor, without its Python checks
+    (about 1 us per launch)."""
+    # TODO: private PyTorch APIs, the checks is_fake makes for such a tensor.
+    if (
+        type(tensor) is torch.Tensor
+        and not torch._C._is_fake_tensor(tensor)
+        and not torch._is_functional_tensor(tensor)
+        and not torch._C._functorch.is_functorch_wrapped_tensor(tensor)
+    ):
+        return False
+    return is_fake(tensor)
 
 
 class FrozenTritonKernel:
     """A ``@triton.jit`` kernel launched with one fixed config.
 
     ``run(*args)`` takes the kernel's non-constexpr arguments, as Inductor's
-    launcher does, and launches on the current stream. With fake tensors (a
-    custom op's fake implementation, tracing) it launches nothing.
-
-    The first launch for each Triton specialization of the arguments (dtypes,
-    pointer alignment, integer ranges and divisibility, which Triton's binder
-    computes) goes through ``JITFunction.run``, which compiles the kernel; later
-    ones launch that compiled kernel directly, as ``JITFunction.run`` would,
-    without its per-call overhead (about 10 us).
+    launcher does, and launches on the current stream through a
+    ``TritonLauncher`` (``kernels/launch.py``): the first launch for each
+    Triton specialization of the arguments compiles the kernel through
+    ``JITFunction.run``; later ones launch it with less host time. With fake
+    tensors (a custom op's fake implementation, tracing) it launches nothing.
     """
 
     def __init__(
@@ -191,25 +203,24 @@ class FrozenTritonKernel:
         self.fn = fn
         self.grid = grid
         self.constexprs = constexprs
-        # Match the options Inductor compiles with (triton_heuristics
-        # _create_compile_options): no overflow sanitizer, and debug asserts
-        # only where ``options`` turns them on (bounds checks on indices).
-        self.launch_kwargs = {
-            **constexprs,
-            "num_warps": num_warps,
-            "num_stages": num_stages,
-            "debug": False,
-            "sanitize_overflow": False,
-            **options,
-        }
         self._numel_index = {
             name: fn.arg_names.index(name)
             for name in ("xnumel", "ynumel", "r0_numel")
             if name in fn.arg_names
         }
-        # Compiled kernels, by device, argument specialization and the knobs
-        # JITFunction.run adds to the compile options.
-        self._compiled: dict[tuple[Any, ...], Any] = {}
+        # Match the options Inductor compiles with (triton_heuristics
+        # _create_compile_options): no overflow sanitizer, and debug asserts
+        # only where ``options`` turns them on (bounds checks on indices).
+        self._launcher = TritonLauncher(
+            fn,
+            **{
+                "num_warps": num_warps,
+                "num_stages": num_stages,
+                "debug": False,
+                "sanitize_overflow": False,
+                **options,
+            },
+        )
 
     def _grid(self, args: Sequence[Any]) -> tuple[int, ...]:
         # As torch._inductor.runtime.triton_heuristics' grid types.
@@ -217,79 +228,37 @@ class FrozenTritonKernel:
             # A program per R0_BLOCK of the scanned dim, per scanned row.
             r = args[self._numel_index["r0_numel"]]
             return (
-                _cdiv(r, self.constexprs["R0_BLOCK"]),
+                cdiv(r, self.constexprs["R0_BLOCK"]),
                 args[self._numel_index["xnumel"]],
             )
         if self.grid == "MixOrderReductionGrid":
             # A program per RSPLIT_SIZE rows; it adds their column partial sums
             # into its row of the wrapper's workspace.
             return (
-                _cdiv(
-                    args[self._numel_index["xnumel"]], self.constexprs["RSPLIT_SIZE"]
-                ),
+                cdiv(args[self._numel_index["xnumel"]], self.constexprs["RSPLIT_SIZE"]),
             )
-        x = _cdiv(args[self._numel_index["xnumel"]], self.constexprs["XBLOCK"])
+        x = cdiv(args[self._numel_index["xnumel"]], self.constexprs["XBLOCK"])
         if self.grid == "Grid1D":
             return (x,)
-        y = _cdiv(args[self._numel_index["ynumel"]], self.constexprs["YBLOCK"])
+        y = cdiv(args[self._numel_index["ynumel"]], self.constexprs["YBLOCK"])
         if self.grid == "Grid2D":
             return (x, y)
         # Grid2DWithYZOverflow: y blocks beyond the CUDA y-grid limit spill
         # into z; the kernel recombines them as program_id(1) + program_id(2) *
         # num_programs(1).
-        z = _cdiv(y, _MAX_Y_GRID)
-        return (x, 0 if z == 0 else _cdiv(y, z), z)
+        z = cdiv(y, _MAX_Y_GRID)
+        return (x, 0 if z == 0 else cdiv(y, z), z)
 
     def run(self, *args: Any) -> None:
         # The arguments are all fake or all real (under fake mode the wrapper
-        # code allocates fake buffers), so the first tensor decides.
-        if is_fake(next(a for a in args if isinstance(a, torch.Tensor))):
+        # code allocates fake buffers), so the first tensor decides: the first
+        # argument, a pointer, in Inductor's kernels.
+        first = args[0]
+        if not isinstance(first, torch.Tensor):
+            first = next(a for a in args if isinstance(a, torch.Tensor))
+        if _is_fake(first):
             return
-        grid = self._grid(args)
-        # What JITFunction.run does per launch (Triton is pinned by the
-        # manifest's target): bind and specialize the arguments, then look the
-        # compiled kernel up by the specialization and compile options.
-        # TODO: this reaches into Triton internals (JITFunction.device_caches,
-        # its binder, CompiledKernel's launcher signature); a public
-        # low-overhead launch API in Triton would replace it.
-        device = driver.active.get_current_device()
-        binder = self.fn.device_caches[device][-1]
-        params, specialization, _ = binder(*args, **self.constexprs)
-        key = (
-            device,
-            *specialization,
-            knobs.runtime.debug,
-            knobs.compilation.instrumentation_mode,
-            knobs.compilation.fpsan_homomorphic_casts,
-        )
-        kernel = self._compiled.get(key)
-        # Hooks that change JITFunction.run's behavior take its path.
-        if (
-            kernel is None
-            or self.fn.pre_run_hooks
-            or knobs.runtime.add_stages_inspection_hook is not None
-        ):
-            self._compiled[key] = self.fn[grid](*args, **self.launch_kwargs)
-            return
-        stream = driver.active.get_current_stream(device)
-        launch_args = params.values()
-        enter_hook = knobs.runtime.launch_enter_hook
-        grid_x, grid_y, grid_z = (*grid, 1, 1)[:3]
-        kernel.run(
-            grid_x,
-            grid_y,
-            grid_z,
-            stream,
-            kernel.function,
-            kernel.packed_metadata,
-            # As CompiledKernel.launch_metadata: None without a hook to read it.
-            None
-            if enter_hook is None
-            else kernel.launch_metadata(grid, stream, *launch_args),
-            enter_hook,
-            knobs.runtime.launch_exit_hook,
-            *launch_args,
-        )
+        self._launcher.run(self._grid(args), args, self.constexprs)
 
 
 def frozen_kernel(
@@ -608,9 +577,10 @@ class _FrozenRegionFunction(torch.autograd.Function):
         results = tuple(
             function_outputs(module, region._views[specialization], primals, outputs)
         )
-        ctx.mark_non_differentiable(
-            *(r for i, r in enumerate(results) if i not in module.TANGENTS)
-        )
+        if len(module.TANGENTS) < len(results):
+            ctx.mark_non_differentiable(
+                *(r for i, r in enumerate(results) if i not in module.TANGENTS)
+            )
         return results
 
     @staticmethod
@@ -874,14 +844,17 @@ class FrozenRegion:
         spec = self.specialization(args, **kwargs)
         primals = [a for a in args if isinstance(a, torch.Tensor)]
         module = self.specializations[spec]
-        needs_grad = torch.is_grad_enabled() and any(p.requires_grad for p in primals)
-        if needs_grad:
+        needs_grad = False
+        if torch.is_grad_enabled():
             for i, (p, grad) in enumerate(zip(primals, module.GRADS)):
-                if p.requires_grad and grad is None:
-                    raise ValueError(
-                        f"{self.package} specialization {spec!r} was generated "
-                        f"without a gradient for input {i}, which requires grad."
-                    )
+                if p.requires_grad:
+                    if grad is None:
+                        raise ValueError(
+                            f"{self.package} specialization {spec!r} was "
+                            f"generated without a gradient for input {i}, which "
+                            "requires grad."
+                        )
+                    needs_grad = True
         if not (needs_grad and module.TANGENTS):
             outputs = self._forward(spec, primals)
             return tuple(function_outputs(module, self._views[spec], primals, outputs))

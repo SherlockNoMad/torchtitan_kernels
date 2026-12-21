@@ -56,9 +56,13 @@ unchanged. Measured on GB300 (sm_103, 152 SMs) with torch
 2.17.0.dev20261215+cu132.
 """
 
+import functools
+
 import torch
 import triton
 import triton.language as tl
+
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
 
 _MAX_THREADS = 512  # ATen's reduction block size limit
 # The last step's chains are dependent adds; each thread keeps this many
@@ -75,10 +79,14 @@ def _last_pow2(n: int) -> int:
     return 1 << (n.bit_length() - 1)
 
 
+# A backward calls it once per call (and row piece) with a few shapes; the
+# bound only stops shapes that change every call from growing the cache.
+@functools.lru_cache(maxsize=256)
 def column_sum_config(t: int, c: int, device: torch.device) -> tuple[int, int, int]:
     """``(height, ctas, stride)`` of ATen's sum over dim 0 of a contiguous
     ``[t, c]``: the warps along T (1 if they don't split the rows), the CTAs
-    along T, and the row stride of a thread's accumulators."""
+    along T, and the row stride of a thread's accumulators. Cached: about
+    3 us per call otherwise (the device's properties)."""
     assert c >= 2, "ATen sums a [T, 1] as a contiguous vector, in another order"
     props = torch.cuda.get_device_properties(device)
     out_vec = 4 if c % 4 == 0 else 2 if c % 2 == 0 else 1
@@ -130,10 +138,10 @@ def partials(
     """The CTAs' results of ``num_sums`` column sums, a strided ``[num_sums,
     c, height, slots]`` fp32 (``slots``: ``ceil(ctas / height)``, padded to
     16 when each chain is contiguous). Kernels take its ``.stride()``."""
-    slots = triton.cdiv(ctas, height)
+    slots = cdiv(ctas, height)
     kw = dict(device=device, dtype=torch.float32)
     if c < _WIDE_C:  # each chain contiguous
-        slots = triton.cdiv(slots, 16) * 16
+        slots = cdiv(slots, 16) * 16
         return torch.empty(num_sums, c, height, slots, **kw)
     # Columns contiguous, CTA z = y + height * slot at row z.
     return torch.empty(num_sums, slots, height, c, **kw).permute(0, 3, 2, 1)
@@ -147,8 +155,8 @@ def combine(part: torch.Tensor, out: torch.Tensor, ctas: int, *, accumulate: boo
     num_sums, c, height, _ = part.shape
     # Narrow column blocks, one chain per thread: each chain over the CTAs is
     # long, so the program keeps many loads in flight.
-    cb = min(triton.next_power_of_2(c), max(1, 32 // height), 128)
-    column_sum_final_kernel[(triton.cdiv(c, cb), num_sums)](
+    cb = min(next_power_of_2(c), max(1, 32 // height), 128)
+    column_sum_final_kernel[(cdiv(c, cb), num_sums)](
         part,
         out,
         ctas,
@@ -253,6 +261,7 @@ def combine_partials(
     return s
 
 
+@TritonLauncher
 @triton.jit
 def column_sum_final_kernel(
     PART,

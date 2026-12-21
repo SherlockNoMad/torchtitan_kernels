@@ -56,6 +56,7 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
+from torchtitan_kernels.kernels.launch import cdiv, next_power_of_2, TritonLauncher
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
     combine,
@@ -147,6 +148,7 @@ def _load_rows(
     return x
 
 
+@TritonLauncher
 @triton.jit
 def _rows_forward_kernel(
     BRES,
@@ -219,6 +221,7 @@ def _pick(x, sel, axis: tl.constexpr):
     return tl.sum(tl.where(sel, x, -0.0), axis=axis)
 
 
+@TritonLauncher
 @triton.jit
 def _output_kernel(
     BRES,
@@ -268,6 +271,7 @@ def _output_kernel(
     tl.store(OUT + t * D + cols, out.to(OUT.dtype.element_ty), mask=cmask)
 
 
+@TritonLauncher
 @triton.jit
 def _grad_probs_kernel(
     BRES,
@@ -306,6 +310,7 @@ def _grad_probs_kernel(
     tl.store(GPROBS + rows, _lane_total(acc, BR, W), mask=rmask)
 
 
+@TritonLauncher
 @triton.jit
 def _grad_values_kernel(
     BRES,
@@ -399,6 +404,7 @@ def _grad_values_kernel(
             tl.store(dptr + c[None], dv, mask=mask)
 
 
+@TritonLauncher
 @triton.jit
 def _score_weight_grad_partial_kernel(
     BRES,
@@ -619,7 +625,7 @@ def forward(
     rstd_R = torch.empty(rows, device=dev, dtype=torch.float32)
     score_R = torch.empty(rows, device=dev, dtype=torch.float32)
     block, warps, unroll = _rows_block(lanes, "forward")
-    _rows_forward_kernel[(triton.cdiv(rows, block),)](
+    _rows_forward_kernel[(cdiv(rows, block),)](
         bres,
         part,
         sw_D,
@@ -644,7 +650,7 @@ def forward(
     probs_R = torch.empty(rows, device=dev, dtype=torch.float32)
     out_TD = torch.empty(num_tokens, dim, device=dev, dtype=bres.dtype)
     cols = 1024
-    _output_kernel[(num_tokens, triton.cdiv(dim, cols))](
+    _output_kernel[(num_tokens, cdiv(dim, cols))](
         bres,
         part,
         score_R,
@@ -656,7 +662,7 @@ def forward(
         sp_t,
         D=dim,
         M=entries,
-        P=triton.next_power_of_2(entries),
+        P=next_power_of_2(entries),
         DB=cols,
         HAS_PARTIAL=has_partial,
         num_warps=4,
@@ -687,7 +693,7 @@ def backward(
     dev = bres.device
     block, warps, unroll = _rows_block(lanes, "grad_probs")
     gprobs_R = torch.empty(rows, device=dev, dtype=torch.float32)
-    _grad_probs_kernel[(triton.cdiv(rows, block),)](
+    _grad_probs_kernel[(cdiv(rows, block),)](
         bres,
         part,
         grad_TD,
@@ -715,7 +721,7 @@ def backward(
     )
     inv_d = float(np.float32(1.0) / np.float32(dim))
     block, warps, unroll = _rows_block(lanes, "grad_values")
-    _grad_values_kernel[(triton.cdiv(rows, block),)](
+    _grad_values_kernel[(cdiv(rows, block),)](
         bres,
         part,
         grad_TD,
@@ -734,7 +740,7 @@ def backward(
         inv_d,
         D=dim,
         M=entries,
-        P=triton.next_power_of_2(entries),
+        P=next_power_of_2(entries),
         W=lanes,
         BR=block,
         UNROLL=unroll,
@@ -766,7 +772,7 @@ def _score_weight_grad(bres, part, sp_t, rstd_R, gscore_R, entries, has_partial)
     for k, (row0, n) in enumerate(row_pieces(rows, dim, element_size=4)):
         height, ctas, stride = column_sum_config(n, dim, bres.device)
         part_sums = partials(1, dim, height, ctas, bres.device)
-        _score_weight_grad_partial_kernel[(triton.cdiv(dim, cols_per_program), ctas)](
+        _score_weight_grad_partial_kernel[(cdiv(dim, cols_per_program), ctas)](
             bres,
             part,
             rstd_R,

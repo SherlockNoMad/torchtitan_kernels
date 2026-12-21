@@ -44,6 +44,7 @@ import triton
 import triton.language as tl
 from triton.language.extra.cuda import libdevice
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
     warp_tree,
@@ -59,6 +60,7 @@ _LAUNCH = dict(BK=128, num_warps=2)
 
 
 # num_heads stays a runtime int (Triton would make a 1 a constant).
+@TritonLauncher
 @triton.jit(do_not_specialize=["num_heads"])
 def _teacher_kernel(
     LOGITS,
@@ -157,7 +159,7 @@ def forward(
     warps, ctas, _ = column_sum_config(h, t * k, logits_THK.device)
     assert ctas == 1 and warps in (1, 4), (warps, ctas)
     out = torch.empty(t, k, device=logits_THK.device, dtype=torch.float32)
-    _teacher_kernel[(t, triton.cdiv(k, _LAUNCH["BK"]))](
+    _teacher_kernel[(t, cdiv(k, _LAUNCH["BK"]))](
         logits_THK,
         attn_lse_TH,
         valid_TK,

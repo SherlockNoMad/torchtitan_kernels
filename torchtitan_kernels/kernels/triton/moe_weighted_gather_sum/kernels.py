@@ -35,6 +35,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton import row_sum_order
 from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain, lane_tree
 
@@ -48,6 +49,7 @@ _BACKWARD_LAYOUT = {32: (4, 1), 512: (1, 4)}
 _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     ROUTED,
@@ -116,6 +118,7 @@ def _forward_kernel(
     tl.store(OUT + out_offs, out.to(OUT.dtype.element_ty), mask=mask)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     GRAD,
@@ -200,9 +203,11 @@ def forward(routed_output_ND, topk_scores_TK, row_of_route_N):
     """``out_TD``, in the dtype of ``routed_output_ND``."""
     t, k = topk_scores_TK.shape
     d = routed_output_ND.shape[1]
-    out = routed_output_ND.new_empty(t, d)
+    out = torch.empty(
+        t, d, dtype=routed_output_ND.dtype, device=routed_output_ND.device
+    )
     layout = _forward_layout(t * k, d, k)
-    grid = (triton.cdiv(t, layout["BLOCK_T"]) * triton.cdiv(d, _FORWARD_BLOCK_D),)
+    grid = (cdiv(t, layout["BLOCK_T"]) * cdiv(d, _FORWARD_BLOCK_D),)
     _forward_kernel[grid](
         routed_output_ND,
         topk_scores_TK,
@@ -226,7 +231,7 @@ def backward(grad_TD, routed_output_ND, topk_scores_TK, row_of_route_N):
     grad_scores = torch.empty_like(topk_scores_TK)
     config = row_sum_order.config(row_sum_order.MIN_ROWS, d, element_size=4)
     routes, warps = _BACKWARD_LAYOUT[config.lanes]
-    _backward_kernel[(triton.cdiv(n, routes),)](
+    _backward_kernel[(cdiv(n, routes),)](
         grad_TD,
         routed_output_ND,
         topk_scores_TK,

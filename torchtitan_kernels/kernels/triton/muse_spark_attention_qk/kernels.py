@@ -46,6 +46,7 @@ import torch
 import triton
 import triton.language as tl
 
+from torchtitan_kernels.kernels.launch import cdiv, TritonLauncher
 from torchtitan_kernels.kernels.triton.rmsnorm_order import (
     backward_lanes,
     fma_chain,
@@ -148,6 +149,7 @@ def _rms_backward(x, dy, eps, H: tl.constexpr, BM: tl.constexpr, L: tl.constexpr
     return (tl.fma(-xh, mean[:, None, None], dy) * rstd).to(tl.bfloat16)
 
 
+@TritonLauncher
 @triton.jit
 def _forward_kernel(
     QKV,
@@ -221,6 +223,7 @@ def _forward_kernel(
         tl.store(VALUE + rows[:, None, None] * H + col, value, mask=mask)
 
 
+@TritonLauncher
 @triton.jit
 def _backward_kernel(
     QKV,
@@ -378,8 +381,8 @@ def forward(
     bm, warps = _launch(lanes, 256, 128)
     bm = rows_per_program or bm
     # The query's row blocks, then the key's and the value's.
-    num_blocks = triton.cdiv(num_tokens * num_kv_heads * heads_per_kv, bm)
-    num_blocks += 2 * triton.cdiv(num_tokens * num_kv_heads, bm)
+    num_blocks = cdiv(num_tokens * num_kv_heads * heads_per_kv, bm)
+    num_blocks += 2 * cdiv(num_tokens * num_kv_heads, bm)
     _forward_kernel[(num_blocks,)](
         qkv_TC,
         positions_T if positions_T is not None else qkv_TC,
@@ -438,8 +441,8 @@ def backward(
     bm, warps = _launch(lanes, 256, 64)
     bm = rows_per_program or bm
     # The query's row blocks, then the key's and the value's.
-    num_blocks = triton.cdiv(num_tokens * num_kv_heads * heads_per_kv, bm)
-    num_blocks += 2 * triton.cdiv(num_tokens * num_kv_heads, bm)
+    num_blocks = cdiv(num_tokens * num_kv_heads * heads_per_kv, bm)
+    num_blocks += 2 * cdiv(num_tokens * num_kv_heads, bm)
     _backward_kernel[(num_blocks,)](
         qkv_TC,
         grad_query_TNH,
