@@ -165,7 +165,13 @@ th.selcol { color: var(--text-primary); box-shadow: inset 0 -2px 0 var(--text-pr
 td.unmet { color: var(--unmet); font-weight: 600; }
 tr.kernelrow td:first-child { padding-left: 20px; }
 .scale { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); }
-.scale .bar { width: 180px; height: 10px; border-radius: 5px; }
+.scale .bar { position: relative; width: 180px; height: 10px; border-radius: 5px; }
+.scale .bar .mark { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--text-primary); }
+/* roofline cells: a bar to 100%, the share filled, a tick at the plain-copy ceiling */
+.heat .rbar { display: block; position: relative; height: 3px; margin-top: 3px; border-radius: 2px; background: color-mix(in srgb, currentColor 25%, transparent); }
+.heat .rbar > span { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 2px; background: currentColor; }
+.heat .rbar > span.cap { top: -2px; bottom: -2px; width: 2px; margin-left: -1px; border-radius: 0; }
+.note-box { margin: 0 0 10px; padding: 8px 10px; border-left: 3px solid var(--axis); background: var(--page); font-size: 12px; color: var(--text-secondary); }
 .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); align-items: center; }
 .legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
 .legend .ln { display: inline-block; width: 14px; height: 2px; margin-right: 5px; vertical-align: 3px; }
@@ -261,6 +267,10 @@ const SECTIONS = [INDUCTOR, TRITON];
 const SERIES_ORDER = [NATIVE, COMPILE, INDUCTOR, TRITON];
 const STD_TOKENS = [4096, 16384, 65536, 262144];
 const BASELINES = { compile: COMPILE, native: NATIVE };
+// The "Kernel vs" switch's third mode: no baseline, each backend's share of
+// the DRAM roofline.
+const ROOFLINE = "roofline";
+const MODES = [...Object.keys(BASELINES), ROOFLINE];
 
 function fmtTokens(t) {
   if (t == null) return "?";
@@ -283,6 +293,23 @@ function geomean(xs) {
   const v = xs.filter(x => x > 0 && isFinite(x));
   if (!v.length) return null;
   return Math.exp(v.reduce((s, x) => s + Math.log(x), 0) / v.length);
+}
+function median(xs) {
+  const v = xs.filter(x => x != null && isFinite(x)).sort((a, b) => a - b);
+  if (!v.length) return null;
+  const h = v.length >> 1;
+  return v.length % 2 ? v[h] : (v[h - 1] + v[h]) / 2;
+}
+// A share of the roofline: "2.5%", "73%".
+function fmtRoof(v) {
+  if (v == null || !isFinite(v)) return "";
+  return (v < 9.95 ? v.toFixed(1) : v.toFixed(0)) + "%";
+}
+function fmtBytes(b) {
+  if (b == null || !isFinite(b)) return "";
+  const [d, u] = b >= 1e9 ? [1e9, "GB"] : b >= 1e6 ? [1e6, "MB"] : b >= 1e3 ? [1e3, "KB"] : [1, "B"];
+  const v = b / d;
+  return (v >= 100 || d === 1 ? v.toFixed(0) : v.toFixed(1)) + " " + u;
 }
 function norm(s) { return String(s || "").toLowerCase().replace(/[-_\s]+/g, " "); }
 
@@ -369,6 +396,75 @@ function makeModel(D) {
           min: sorted[0].speedup, max: sorted[sorted.length - 1].speedup,
           minCase: sorted[0].case, maxCase: sorted[sorted.length - 1].case };
       }
+    }
+    return null;
+  };
+
+  // -- % of the DRAM roofline ----------------------------------------------
+  // bench.py's pct_roofline = 100 * bytes / us / 1e3 / dram_roofline_gbps: the
+  // bytes a pass must move (forward: inputs and outputs; backward: tangents,
+  // inputs and gradients) over its GPU time.
+  M.env = src => (D.sources[src] || {}).environment || {};
+  // The run's measured plain-copy bandwidth as a share of the roofline: the
+  // practical ceiling. Null when the run doesn't record both.
+  M.ceiling = src => {
+    const e = M.env(src);
+    return e.elementwise_gbps > 0 && e.dram_roofline_gbps > 0 ? 100 * e.elementwise_gbps / e.dram_roofline_gbps : null;
+  };
+  M.roofIndex = op => {
+    if (M.byOp[op].roofs) return M.byOp[op].roofs;
+    const roofs = new Map();
+    for (const r of M.byOp[op].records) {
+      if (r.metric !== "pct_roofline" || r.value == null) continue;
+      roofs.set([r.src, r.case, r.tokens, r.series, r.pass].join("\u0001"), r.value);
+    }
+    M.byOp[op].roofs = roofs;
+    return roofs;
+  };
+  // The bytes bench.py counts for a pass, from its % roofline and GPU time;
+  // fwd+bwd sums the two passes'. (Without the run's peak, in units of it: a
+  // share of the roofline doesn't need it.)
+  M.bytes = (op, src, cs, tokens, series, pass) => {
+    if (pass === "fwd+bwd") {
+      const f = M.bytes(op, src, cs, tokens, series, "fwd"), b = M.bytes(op, src, cs, tokens, series, "bwd");
+      return f != null && b != null ? f + b : null;
+    }
+    const k = [src, cs, tokens, series, pass].join("\u0001");
+    const pct = M.roofIndex(op).get(k), us = M.cellIndex(op).get(k);
+    return pct != null && us != null ? pct / 100 * us * 1e3 * (M.env(src).dram_roofline_gbps || 1) : null;
+  };
+  // A case's % of the roofline. fwd+bwd weighs the passes by their bytes:
+  // both passes' bytes over both passes' time.
+  M.roof = (op, src, cs, tokens, series, pass) => {
+    if (pass !== "fwd+bwd") {
+      const v = M.roofIndex(op).get([src, cs, tokens, series, pass].join("\u0001"));
+      return v == null ? null : v;
+    }
+    const b = M.bytes(op, src, cs, tokens, series, pass), us = M.value(op, src, cs, tokens, series, pass);
+    return b != null && us > 0 ? 100 * b / us / 1e3 / (M.env(src).dram_roofline_gbps || 1) : null;
+  };
+  // `series`' geomean % of the roofline over some cases of one run, with the
+  // lowest and highest case (M.pick's shape, the share in place of speedup).
+  M.roofStats = (op, src, cases, tokens, series, pass) => {
+    const items = [];
+    for (const cs of cases) {
+      const pct = M.roof(op, src, cs, tokens, series, pass);
+      if (pct != null) items.push({ case: cs, pct, us: M.value(op, src, cs, tokens, series, pass), bytes: M.bytes(op, src, cs, tokens, series, pass) });
+    }
+    if (!items.length) return null;
+    const sorted = [...items].sort((a, b) => a.pct - b.pct), lo = sorted[0], hi = sorted[sorted.length - 1];
+    return { src, kernel: series, items, n: items.length, geo: geomean(items.map(x => x.pct)) || 0,
+      min: lo.pct, max: hi.pct, minCase: lo.case, maxCase: hi.case };
+  };
+  // `series`' % of the roofline at `tokens`, over the cases of the newest run
+  // that measured it there.
+  M.pickRoof = (op, tokens, pass, filt, series = M.kernel(op)) => {
+    if (filt && filt.keys && !filt.keys.size) return null;
+    const recs = M.byOp[op].records.filter(r => r.tokens === tokens && r.series === series && r.metric === "pct_roofline" && r.value != null);
+    for (const src of M.sourceOrder(recs.map(r => r.src))) {
+      const cases = [...new Set(recs.filter(r => r.src === src).map(r => r.case))].filter(cs => M.caseAllowed(op, cs, filt));
+      const res = M.roofStats(op, src, cases, tokens, series, pass);
+      if (res) return res;
     }
     return null;
   };
@@ -591,7 +687,7 @@ function e2eNoOverride(c) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { makeModel, fmtTokens, fmtX, fmtUs, geomean, STD_TOKENS,
+  module.exports = { makeModel, fmtTokens, fmtX, fmtUs, geomean, median, fmtRoof, fmtBytes, STD_TOKENS, MODES,
     fmtMs, fmtGain, fmtDelta, e2eBitwise, e2eBitwisePair, e2eAttribution, e2eOverrides, e2eSizeFields, e2eTimed, e2eSpread, e2eCallsKnown, e2eNoOverride, e2eModels,
     e2eFallback, e2eFallbackNames, e2eFallbackText, e2eSignatureText, e2eNoise, e2eWithinNoise, e2eNoiseTip, fmtNoise };
 }
@@ -611,7 +707,10 @@ const E = D.e2e || null;
 if (E) for (const c of E.cases) { c.native = c.native || {}; c.kernels = c.kernels || {}; }
 const WARMUP = E && E.warmup_steps != null ? E.warmup_steps : E2E_WARMUP;
 
-const state = { pass: "fwd", base: "compile", tokens: 16384, q: "", family: "", model: "", e2eModel: "" };
+// base: a key of BASELINES, or ROOFLINE. sort: "headroom" orders the roofline
+// view's rows by the selected token count, lowest share first.
+const state = { pass: "fwd", base: "compile", tokens: 16384, q: "", family: "", model: "", e2eModel: "", sort: "" };
+const isRoof = () => state.base === ROOFLINE;
 const sel = () => ({ family: state.family, model: state.model });
 const filtFor = op => ({ q: state.q, keys: M.selKeys(op, sel()) });
 const selLabel = () => state.model || state.family;
@@ -710,6 +809,19 @@ function heatColor(speedup, cap) {
   const mid = css("--div-mid");
   return t >= 0 ? mix(mid, css("--div-faster"), t) : mix(mid, css("--div-slower"), -t);
 }
+// The roofline view's scale: 0% of the roofline full red, 50% neutral, 100%
+// full blue (the speedup views' diverging colors), flat above 100%.
+function roofColor(pct) {
+  const t = Math.max(0, Math.min(1, pct / 100)), mid = css("--div-mid");
+  return t >= 0.5 ? mix(mid, css("--div-faster"), 2 * t - 1) : mix(mid, css("--div-slower"), 1 - 2 * t);
+}
+// The plain-copy ceiling of a run, else of the newest run that records one.
+function ceilingOf(src) {
+  const c = src != null ? M.ceiling(src) : null;
+  if (c != null) return c;
+  for (const s of M.sourceOrder(Object.keys(D.sources))) { const x = M.ceiling(s); if (x != null) return x; }
+  return null;
+}
 
 // -- sources ---------------------------------------------------------------
 function envText(env) {
@@ -735,7 +847,8 @@ function parseHash() {
   const [path, query] = h.split("?");
   const qs = new URLSearchParams(query || "");
   if (qs.has("pass")) state.pass = qs.get("pass");
-  if (qs.has("base")) state.base = qs.get("base");
+  if (qs.has("base")) state.base = MODES.includes(qs.get("base")) ? qs.get("base") : "compile";
+  state.sort = qs.get("sort") === "headroom" ? "headroom" : "";
   if (qs.has("tokens")) state.tokens = Number(qs.get("tokens"));
   state.q = qs.get("q") || "";
   state.family = qs.get("family") || "";
@@ -758,6 +871,7 @@ function hashFor(route) {
   const qs = new URLSearchParams();
   if (state.pass !== "fwd") qs.set("pass", state.pass);
   if (state.base !== "compile") qs.set("base", state.base);
+  if (state.sort && isRoof()) qs.set("sort", state.sort);
   if (state.tokens !== 16384) qs.set("tokens", state.tokens);
   if (state.q) qs.set("q", state.q);
   if (state.family) qs.set("family", state.family);
@@ -828,7 +942,7 @@ function renderFilters() {
   f.replaceChildren(...[
     el("div", { class: "filter" }, el("span", {}, "Model"), modelSel),
     seg("Pass", "pass", [["fwd", "fwd"], ["bwd", "bwd"], ["fwd+bwd", "fwd + bwd"]]),
-    seg("Kernel vs", "base", [["compile", "torch.compile"], ["native", "native (eager)"]]),
+    seg("Kernel vs", "base", [["compile", "torch.compile"], ["native", "native (eager)"], [ROOFLINE, "roofline"]]),
     seg("Tokens", "tokens", toks.map(t => [t, fmtTokens(t)])),
     el("div", { class: "filter" }, search)].filter(Boolean));
   // keep focus in the search box across re-renders
@@ -841,6 +955,10 @@ function heatCell(res, tokens, op, extraTip) {
   const td = el("td", { class: "cell" + (tokens === state.tokens ? " selcol" : "") });
   if (!res) {
     td.appendChild(el("span", { class: "heat empty" }, el("span", { class: "r" }, "no data")));
+    return td;
+  }
+  if (isRoof()) {
+    td.appendChild(roofSpan(res, tokens, op, extraTip));
     return td;
   }
   const bg = heatColor(res.geo, capFor(base)), ink = inkOn(bg);
@@ -872,13 +990,100 @@ function scaleLegend(cap) {
     el("span", {}, `faster ≥${fmtX(cap)}`),
     el("span", { class: "muted" }, " · 1× is parity"));
 }
+// -- roofline view ---------------------------------------------------------------
+// A cell of the roofline view: the geomean share, the lowest–highest case and
+// the case count, and a bar to 100% whose empty part is the headroom, with a
+// tick at the plain-copy ceiling.
+function roofSpan(res, tokens, op, extraTip) {
+  const c = ceilingOf(res.src), bg = roofColor(res.geo), ink = inkOn(bg);
+  const sub = res.n > 1 ? `${fmtRoof(res.min)}–${fmtRoof(res.max)} · ${res.n}` : "1 case";
+  const span = el("span", { class: "heat", style: `background:${bg};color:${ink}` },
+    el("span", { class: "v" }, fmtRoof(res.geo)), el("span", { class: "r" }, sub),
+    el("span", { class: "rbar", "aria-hidden": "true" },
+      el("span", { style: `width:${Math.min(100, res.geo).toFixed(1)}%` }),
+      c ? el("span", { class: "cap", style: `left:${c.toFixed(1)}%` }) : null));
+  tipFocus(span, () => roofTip(op, tokens, res, extraTip));
+  return span;
+}
+// "12 MB in 6.1 µs": what a case moves, when the run records its peak.
+function movedText(src, item) {
+  return M.env(src).dram_roofline_gbps && item && item.bytes != null ? `${fmtBytes(item.bytes)} in ${fmtUs(item.us)} µs` : "";
+}
+function roofTip(op, tokens, res, extra) {
+  const c = ceilingOf(res.src);
+  const item = cs => res.items.find(i => i.case === cs);
+  const moved = cs => { const t = movedText(res.src, item(cs)); return t ? ": " + t : ""; };
+  const out = [el("div", { class: "tv" }, `${fmtRoof(res.geo)} of the DRAM roofline${res.n > 1 ? " (geomean)" : ""}`),
+    el("div", {}, `${op} · ${fmtTokens(tokens)} tokens · ${state.pass} · ${res.kernel}`)];
+  if (extra) out.push(el("div", {}, extra));
+  else if (selLabel()) out.push(el("div", {}, `Only cases on ${selLabel()}'s shapes`));
+  out.push(el("div", { class: "muted" }, res.n > 1
+    ? `${res.n} model cases; lowest ${fmtRoof(res.min)} (${res.minCase}${moved(res.minCase)}), highest ${fmtRoof(res.max)} (${res.maxCase}${moved(res.maxCase)})`
+    : `1 model case: ${res.items[0].case}${moved(res.items[0].case)}`));
+  if (c) out.push(el("div", {}, res.geo < c ? `Up to ${fmtX(c / res.geo)} faster at the plain-copy ceiling (${fmtRoof(c)}), if memory-bound` : `At or above the plain-copy ceiling (${fmtRoof(c)})`));
+  if (D.ops[op].gemm) out.push(el("div", { class: "muted" }, "Its reference multiplies matrices: compute may bound it, not memory."));
+  out.push(el("div", { class: "muted" }, "Source: " + srcLabel(res.src)));
+  return out;
+}
+function roofLegend(ceiling) {
+  const stops = [];
+  for (let i = 0; i <= 10; i++) stops.push(roofColor(i * 10));
+  return el("div", { class: "scale" },
+    el("span", {}, "0% · headroom"),
+    el("span", { class: "bar", style: `background:linear-gradient(90deg,${stops.join(",")})` },
+      ceiling ? el("span", { class: "mark", title: `plain copy: ${fmtRoof(ceiling)} of the roofline`, style: `left:${ceiling.toFixed(1)}%` }) : null),
+    el("span", {}, "100% of DRAM roofline"),
+    ceiling ? el("span", { class: "muted" }, ` · mark: plain copy, ${fmtRoof(ceiling)}`) : null);
+}
+// The DRAM bandwidth the roofline is, as the newest run records it.
+function peakText() {
+  for (const s of M.sourceOrder(Object.keys(D.sources))) {
+    const e = M.env(s);
+    if (e.dram_roofline_gbps) return `${fmtInt(Math.round(e.dram_roofline_gbps))} GB/s${e.gpu ? " on " + e.gpu : ""}`;
+  }
+  return null;
+}
+// What the share means, and when a low one isn't headroom.
+function roofCaveat(op) {
+  const c = ceilingOf(null), peak = peakText();
+  return el("div", { class: "note-box" },
+    el("strong", {}, "Memory roofline only. "),
+    `The share is the bytes bench.py counts (forward: inputs and outputs; backward: tangents, inputs and gradients) over GPU time, against the DRAM bandwidth${peak ? " (" + peak + ")" : ""}. `
+    + (c ? `A plain copy reaches ${fmtRoof(c)}: the practical ceiling. ` : "")
+    + "A low share is headroom only for a memory-bound op: one with a matrix multiply inside (tagged “GEMM inside”), much math per byte, or a few µs of work (launch latency) sits low without memory headroom. "
+    + "Over 100%: the count includes bytes the kernel doesn't move (an input it reads in part, a backward that doesn't read every input).",
+    op && D.ops[op].gemm ? el("div", { style: "margin-top:4px" }, `${op}'s reference multiplies matrices, so its time includes compute the memory roofline doesn't count.`) : null);
+}
+function gemmTag(op) {
+  return D.ops[op].gemm ? el("span", { class: "tag", title: "Its reference multiplies matrices (an einsum or GEMM): compute may bound it, not memory" }, "GEMM inside") : null;
+}
 // The op's shapes in the selected model, as "F=9216" (one per distinct dims).
 function shapesText(op, keys) {
   const md = D.ops[op].model_dims || {};
   const dims = [...new Set([...keys].map(k => Object.entries(md[k] || {}).map(([d, v]) => `${d}=${v}`).join(" ")))];
   return `${keys.size} shape${keys.size > 1 ? "s" : ""}: ${truncate(dims.join(" · "), 60)}`;
 }
+// The roofline view's tiles: the median op, the ops below half the roofline,
+// and the highest and lowest op, at the selected pass and token count.
+function roofKpis(rows, kernel) {
+  const at = rows.map(({ op }) => ({ op, r: M.pickRoof(op, state.tokens, state.pass, filtFor(op), kernel) })).filter(x => x.r)
+    .sort((a, b) => a.r.geo - b.r.geo);
+  const med = median(at.map(x => x.r.geo)), c = ceilingOf(null);
+  const where = `${state.pass} at ${fmtTokens(state.tokens)} tokens`;
+  const tile = (label, value, ...note) => el("div", { class: "kpi" }, el("div", { class: "label" }, label),
+    el("div", { class: "value" }, value), el("div", { class: "note" }, ...note));
+  const opNote = x => x ? [routeLink({ page: "op", op: x.op, kernel }, x.op, "mono"), D.ops[x.op].gemm ? " · GEMM inside" : ""] : [where];
+  const lo = at[0], hi = at[at.length - 1];
+  return el("div", { class: "kpis" },
+    tile("Median % of DRAM roofline", med != null ? fmtRoof(med) : "–",
+      `${where}, over ${at.length} ops' geomeans` + (c ? ` · plain copy ${fmtRoof(c)}` : "")),
+    tile("Ops below 50% of roofline", at.length ? `${at.filter(x => x.r.geo < 50).length} of ${at.length}` : "–",
+      `${where} · headroom, unless compute- or latency-bound`),
+    tile("Highest % of roofline", hi ? fmtRoof(hi.r.geo) : "–", ...opNote(hi)),
+    tile("Lowest % of roofline", lo ? fmtRoof(lo.r.geo) : "–", ...opNote(lo)));
+}
 function kpis(rows, kernel) {
+  if (isRoof()) return roofKpis(rows, kernel);
   const base = BASELINES[state.base];
   const caseSet = new Set();
   for (const { op } of rows) for (const r of M.byOp[op].records)
@@ -900,17 +1105,25 @@ const KERNEL_ABOUT = {
   [INDUCTOR]: "Kernels generated by Inductor from the op's recipe (kernels/inductor_triton).",
 };
 const tokenHeads = () => STD_TOKENS.map(t => el("th", { class: "num" + (t === state.tokens ? " selcol" : "") }, fmtTokens(t) + " tokens"));
-// One section per kernel backend: its ops' speedups over the baseline.
+// One section per kernel backend: its ops' speedups over the baseline, or in
+// the roofline view their share of the DRAM roofline.
 function kernelSection(kernel, used, qMatchOp) {
-  const base = BASELINES[state.base];
+  const base = BASELINES[state.base], roof = isRoof();
   const rows = [];
   for (const op of M.opNames) {
     if (!used(op) || !M.kernelsOf(op).includes(kernel)) continue;
-    const res = STD_TOKENS.map(t => M.pick(op, t, state.pass, base, filtFor(op), kernel));
+    const res = STD_TOKENS.map(t => roof ? M.pickRoof(op, t, state.pass, filtFor(op), kernel) : M.pick(op, t, state.pass, base, filtFor(op), kernel));
     if (!qMatchOp(op) && res.every(r => !r)) continue;
     rows.push({ op, res });
   }
   if (!rows.length) return null;
+  // Most headroom first: the lowest share at the selected token count (ops
+  // without one last, in interface order).
+  const col = STD_TOKENS.indexOf(state.tokens);
+  if (roof && state.sort === "headroom" && col >= 0) {
+    const v = x => (x.res[col] ? x.res[col].geo : Infinity);
+    rows.sort((a, b) => (v(a) - v(b)) || 0);  // (Infinity - Infinity is NaN: a tie)
+  }
   const tbody = el("tbody");
   for (const { op, res } of rows) {
     const info = D.ops[op];
@@ -920,6 +1133,7 @@ function kernelSection(kernel, used, qMatchOp) {
     tbody.appendChild(el("tr", { class: "clickable", onclick: () => go(r) },
       el("td", {}, el("a", { class: "opname", href: hashFor(r), onclick: e => { e.preventDefault(); } }, op),
         numericsTags(op, kernel), other.length ? el("span", { class: "tag", title: `${op} also has a ${other.join(", ")} kernel, in its section` }, `also ${other.join(", ")}`) : null,
+        roof ? gemmTag(op) : null,
         el("div", { class: "small muted", title: info.models }, keys ? shapesText(op, keys) : info.region + " · " + truncate(info.models, 70))),
       ...res.map((r, i) => heatCell(r, STD_TOKENS[i], op))));
   }
@@ -931,7 +1145,7 @@ function kernelSection(kernel, used, qMatchOp) {
     el("h2", { class: "section-title" }, el("span", { class: "key", style: `background:${seriesColor(kernel)}` }), `${kernel} kernels`,
       el("span", { class: "muted small" }, ` · ${rows.length} op${rows.length > 1 ? "s" : ""} · ${KERNEL_ABOUT[kernel]}`)),
     kpis(rows, kernel),
-    el("section", { class: "card" },
+    roof ? roofCard(kernel, table, who) : el("section", { class: "card" },
       el("div", { class: "card-head" },
         el("h2", {}, `Speedup of ${kernel} over ${base}, by sequence length` + (who ? ` · ${who}` : "")),
         el("span", { class: "spacer" }), scaleLegend(capFor(base))),
@@ -939,6 +1153,19 @@ function kernelSection(kernel, used, qMatchOp) {
         (who ? `Interfaces ${who} runs, and only the cases on its shapes. ` : "")
         + `Geomean over the model cases (each model's real dims, rank-local) the newest run measured at that token count; below it the slowest–fastest case and the case count. ${state.pass === "fwd+bwd" ? "fwd + bwd sums each case's two times. " : ""}Click a row for every shape, case and run.`),
       table));
+}
+function roofCard(kernel, table, who) {
+  return el("section", { class: "card" },
+    el("div", { class: "card-head" },
+      el("h2", {}, `% of the DRAM roofline ${kernel} reaches, by sequence length` + (who ? ` · ${who}` : "")),
+      el("span", { class: "spacer" }), roofLegend(ceilingOf(null))),
+    el("div", { class: "card-head" },
+      el("p", { class: "muted small", style: "margin:0;flex:1" },
+        (who ? `Interfaces ${who} runs, and only the cases on its shapes. ` : "")
+        + `Geomean over the model cases the newest run measured at that token count of each case's share of the DRAM roofline; below it the lowest–highest case and the case count. ${state.pass === "fwd+bwd" ? "fwd + bwd: both passes' bytes over both passes' time. " : ""}Click a row for every backend's share.`),
+      seg("Order", "sort", [["", "interface"], ["headroom", `most headroom first (${fmtTokens(state.tokens)})`]])),
+    roofCaveat(null),
+    table);
 }
 function renderOverview() {
   const used = op => { const k = M.selKeys(op, sel()); return k == null || k.size > 0; };
@@ -959,9 +1186,10 @@ function renderOverview() {
   } else if (unmeasured.length) {
     gaps = el("div", { class: "src" }, `No kernel numbers for ${unmeasured.length} interfaces: ${unmeasured.join(", ")}.`);
   }
-  view.replaceChildren(...sections,
+  // (filter: replaceChildren would show a null as the text "null")
+  view.replaceChildren(...[...sections,
     sections.length ? null : el("section", { class: "card" }, el("div", { class: "empty-note" }, "No op or model case matches the filter.")),
-    gaps);
+    gaps].filter(Boolean));
 }
 // Declared numerics (interfaces/numerics.py) as labeled tags: a check mark
 // when the backend (or kernel) claims the property, a cross when it doesn't.
@@ -1127,6 +1355,72 @@ function speedupChart(op, base, title) {
   wrap.appendChild(tableToggle(tbl));
   return wrap;
 }
+// Each backend's share of the DRAM roofline vs tokens: a line per backend,
+// its geomean over the kernel's cases in the run the kernel's numbers come
+// from, so every line covers the same cases.
+function roofChart(op) {
+  const toks = M.tokensFor(op), K = opKernel(op), pass = state.pass;
+  const pts = toks.map(t => ({ t, k: M.pickRoof(op, t, pass, filtFor(op), K) })).filter(p => p.k);
+  const wrap = el("div", {});
+  if (!pts.length) { wrap.appendChild(el("div", { class: "empty-note" }, "No numbers for this pass.")); return wrap; }
+  for (const p of pts) {
+    p.s = {};
+    for (const s of SERIES_ORDER) p.s[s] = s === K ? p.k : M.roofStats(op, p.k.src, p.k.items.map(i => i.case), p.t, s, pass);
+  }
+  const series = SERIES_ORDER.filter(s => pts.some(p => p.s[s]));
+  const geo = (p, s) => (p.s[s] ? p.s[s].geo : null);
+  const c = ceilingOf(pts[pts.length - 1].k.src);
+  const W = 560, H = 230, m = { l: 48, r: 130, t: 14, b: 30 };
+  const top = Math.max(100, ...pts.flatMap(p => series.map(s => geo(p, s))).filter(v => v != null)) * 1.05;
+  const x = i => m.l + (pts.length === 1 ? (W - m.l - m.r) / 2 : i * (W - m.l - m.r) / (pts.length - 1));
+  const y = v => m.t + (top - v) / top * (H - m.t - m.b);
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, width: "100%", role: "img",
+    "aria-label": `${pass} % of the DRAM roofline by token count: ${series.join(", ")}` });
+  for (let v = 0; v <= top; v += top > 200 ? 50 : 25) {
+    svg.appendChild(sv("line", { class: v ? "grid" : "axis", x1: m.l, x2: W - m.r, y1: y(v), y2: y(v) }));
+    svg.appendChild(sv("text", { x: m.l - 6, y: y(v) + 4, "text-anchor": "end", text: v + "%" }));
+  }
+  if (c) {
+    svg.appendChild(sv("line", { class: "ref", x1: m.l, x2: W - m.r, y1: y(c), y2: y(c) }));
+    svg.appendChild(sv("text", { x: m.l + 4, y: y(c) - 5, text: `plain copy ${fmtRoof(c)}` }));
+  }
+  pts.forEach((p, i) => svg.appendChild(sv("text", { x: x(i), y: H - 10, "text-anchor": "middle", text: fmtTokens(p.t) })));
+  const surface = css("--surface-1"), ends = [];
+  for (const s of series) {
+    const line = pts.map((p, i) => [i, geo(p, s)]).filter(q => q[1] != null);
+    if (line.length >= 2) svg.appendChild(sv("path", { d: line.map(([i, v], k) => `${k ? "L" : "M"}${x(i)},${y(v)}`).join(""),
+      fill: "none", stroke: seriesColor(s), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    for (const [i, v] of line) svg.appendChild(sv("circle", { cx: x(i), cy: y(v), r: KERNELS.includes(s) ? 5 : 4.5, fill: seriesColor(s), stroke: surface, "stroke-width": 2 }));
+    const [li, lv] = line[line.length - 1];
+    ends.push({ s, x: x(li), y: y(lv), v: lv });
+  }
+  ends.sort((a, b) => a.y - b.y);
+  if (ends.every((e, i) => i === 0 || e.y - ends[i - 1].y >= 13))
+    for (const e of ends) svg.appendChild(sv("text", { class: "lbl", x: e.x + 8, y: e.y + 4, text: `${e.s} ${fmtRoof(e.v)}` }));
+  const cross = sv("line", { class: "cross", y1: m.t, y2: H - m.b, x1: -10, x2: -10 });
+  svg.appendChild(cross);
+  const hit = sv("rect", { x: m.l - 20, y: 0, width: W - m.l - m.r + 40, height: H, fill: "transparent" });
+  hit.addEventListener("pointermove", e => {
+    const b = svg.getBoundingClientRect(), px = (e.clientX - b.left) * W / b.width;
+    let best = 0; pts.forEach((p, i) => { if (Math.abs(x(i) - px) < Math.abs(x(best) - px)) best = i; });
+    cross.setAttribute("x1", x(best)); cross.setAttribute("x2", x(best));
+    const p = pts[best];
+    showTip(e, () => [el("div", {}, `${fmtTokens(p.t)} tokens · ${pass} · ${plural(p.k.n, "case")}`),
+      ...series.map(s => el("div", { class: "row" }, el("span", { class: "key", style: `background:${seriesColor(s)}` }),
+        el("span", { class: "tv" }, geo(p, s) == null ? "–" : fmtRoof(geo(p, s))), el("span", { class: "muted" }, s))),
+      c ? el("div", { class: "muted" }, `plain copy ${fmtRoof(c)}`) : null].filter(Boolean));
+  });
+  hit.addEventListener("pointerleave", () => { cross.setAttribute("x1", -10); cross.setAttribute("x2", -10); hideTip(); });
+  svg.appendChild(hit);
+  wrap.appendChild(seriesLegend(series));
+  wrap.appendChild(svg);
+  const tbl = el("table", { class: "small" }, el("thead", {}, el("tr", {}, el("th", {}, "Tokens"),
+    ...series.map(s => el("th", { class: "num" }, s)), el("th", { class: "num" }, "Cases"), el("th", {}, "From"))),
+    el("tbody", {}, pts.map(p => el("tr", {}, el("td", {}, fmtTokens(p.t)), ...series.map(s => el("td", { class: "num" }, fmtRoof(geo(p, s)))),
+      el("td", { class: "num" }, String(p.k.n)), el("td", {}, srcLabel(p.k.src))))));
+  wrap.appendChild(tableToggle(tbl));
+  return wrap;
+}
 function tableToggle(tbl) {
   const d = el("details", { class: "table-toggle" }, el("summary", { class: "muted" }, "Table view"), tbl);
   return d;
@@ -1147,6 +1441,21 @@ function dotPlot(values, lo, hi, label) {
     const c = sv("circle", { cx: x(values[s]), cy: H / 2, r: KERNELS.includes(s) ? 5 : 4.5, fill: seriesColor(s), stroke: surface, "stroke-width": 2 });
     svg.appendChild(c);
   }
+  return svg;
+}
+// The roofline view's per-case strip: each backend's share on a linear axis
+// from 0 to `top` (100%, or the table's highest share), a dashed tick at the
+// plain-copy ceiling and a solid one at 100%.
+function roofDots(p, top, ceiling, label) {
+  const W = 260, H = 26, m = { l: 6, r: 6 };
+  const x = v => m.l + Math.max(0, Math.min(v, top)) / top * (W - m.l - m.r);
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img", "aria-label": label });
+  svg.appendChild(sv("line", { class: "grid", x1: x(0), x2: x(top), y1: H / 2, y2: H / 2 }));
+  svg.appendChild(sv("line", { class: "axis", x1: x(100), x2: x(100), y1: 5, y2: H - 5 }));
+  if (ceiling) svg.appendChild(sv("line", { class: "ref", x1: x(ceiling), x2: x(ceiling), y1: 3, y2: H - 3, "stroke-dasharray": "3 2" }));
+  const surface = css("--surface-1");
+  for (const s of SERIES_ORDER.filter(s => p[s] != null))
+    svg.appendChild(sv("circle", { cx: x(p[s]), cy: H / 2, r: KERNELS.includes(s) ? 5 : 4.5, fill: seriesColor(s), stroke: surface, "stroke-width": 2 }));
   return svg;
 }
 function seriesLegend(series) {
@@ -1222,7 +1531,12 @@ function renderOp(op) {
       upstreamTag(op) ? el("span", { class: "props" }, upstreamTag(op)) : null),
     pickKernel,
     numericsTable(op));
-  const charts = el("section", { class: "card" },
+  const charts = isRoof() ? el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, "% of the DRAM roofline across sequence lengths" + (selLabel() ? ` · ${selLabel()}` : "")),
+      el("span", { class: "muted small" }, `${state.pass} · geomean over ${K}'s model cases; every backend on the same cases and run`)),
+    roofCaveat(op),
+    el("div", { style: "max-width:720px" }, roofChart(op)))
+    : el("section", { class: "card" },
     el("div", { class: "card-head" }, el("h2", {}, "Speedup across sequence lengths" + (selLabel() ? ` · ${selLabel()}` : "")),
       el("span", { class: "muted small" }, `${state.pass} · geomean over model cases, with the slowest–fastest band`)),
     el("div", { class: "charts2" }, speedupChart(op, COMPILE, `${K} vs torch.compile`), speedupChart(op, NATIVE, `${K} vs native`)));
@@ -1239,7 +1553,7 @@ function byShapeCard(op) {
   const card = el("section", { class: "card" });
   card.appendChild(el("div", { class: "card-head" },
     el("h2", {}, "By model shape" + (selLabel() ? ` · ${selLabel()}` : "")),
-    el("span", { class: "muted small" }, `each shape a model runs ${op} at (MODEL_DIMS, rank-local), and ${opKernel(op)}'s ${state.pass} speedup over ${base} on the measured case that covers it`)));
+    el("span", { class: "muted small" }, `each shape a model runs ${op} at (MODEL_DIMS, rank-local), and ${opKernel(op)}'s ${state.pass} ${isRoof() ? "% of the DRAM roofline" : "speedup over " + base} on the measured case that covers it`)));
   if (!keys.length) { card.appendChild(el("div", { class: "empty-note" }, "This model doesn't run this op.")); return card; }
   let lastFam = null;
   const tbody = el("tbody");
@@ -1249,7 +1563,8 @@ function byShapeCard(op) {
     if (fam !== lastFam && !selected) { tbody.appendChild(el("tr", { class: "group" }, el("td", { colspan: 2 + STD_TOKENS.length }, fam || "other"))); lastFam = fam; }
     const dims = Object.entries(md[k] || {}).map(([d, v]) => `${d}=${v}`).join(" ");
     const cells = STD_TOKENS.map(t => {
-      const res = M.pick(op, t, state.pass, base, { q: "", keys: new Set([k]) }, opKernel(op));
+      const f = { q: "", keys: new Set([k]) };
+      const res = isRoof() ? M.pickRoof(op, t, state.pass, f, opKernel(op)) : M.pick(op, t, state.pass, base, f, opKernel(op));
       return heatCell(res, t, op, res ? `Shape ${k} (${dims}), measured as “${res.items.map(i => i.case).join("”, “")}”` : null);
     });
     if (cells.some(c => !c.querySelector(".empty"))) measured++;
@@ -1263,31 +1578,38 @@ function byShapeCard(op) {
 }
 
 function casesCard(op) {
-  const tokens = state.tokens, pass = state.pass, base = BASELINES[state.base];
+  const tokens = state.tokens, pass = state.pass, base = BASELINES[state.base], roofMode = isRoof();
   const K = opKernel(op);
-  const res = M.pick(op, tokens, pass, base, filtFor(op), K);
+  const res = roofMode ? M.pickRoof(op, tokens, pass, filtFor(op), K) : M.pick(op, tokens, pass, base, filtFor(op), K);
   const card = el("section", { class: "card" });
   card.appendChild(el("div", { class: "card-head" }, el("h2", {}, `Model cases at ${fmtTokens(tokens)} tokens`),
-    el("span", { class: "muted small" }, `${pass} GPU time per call (µs): CUDA-graph replays, L2 flushed`)));
+    el("span", { class: "muted small" }, roofMode ? `${pass} % of the DRAM roofline per backend: the bytes bench.py counts over GPU time`
+      : `${pass} GPU time per call (µs): CUDA-graph replays, L2 flushed`)));
   if (!res) { card.appendChild(el("div", { class: "empty-note" }, `No ${pass} numbers at ${fmtTokens(tokens)} tokens. Pick another token count above, or see every run's numbers below.`)); return card; }
   const src = res.src;
   const cases = [...new Set(M.byOp[op].records.filter(r => r.src === src && r.tokens === tokens).map(r => r.case))]
     .filter(cs => M.caseAllowed(op, cs, filtFor(op)));
-  const roof = cs => (pass === "fwd+bwd" ? null : M.metric(op, src, cs, tokens, K, pass, "pct_roofline"));
-  const hasRoof = cases.some(cs => roof(cs) != null);
+  // fwd+bwd: both passes' bytes over both passes' time. The roofline view
+  // has a column per backend instead.
+  const roof = cs => M.roof(op, src, cs, tokens, K, pass);
+  const hasRoof = !roofMode && cases.some(cs => roof(cs) != null);
   const hostSeries = SERIES_ORDER.filter(s => cases.some(cs => M.metric(op, src, cs, tokens, s, "fwd", "host_us") != null));
   const rows = cases.map(cs => {
     const v = {}; for (const s of SERIES_ORDER) v[s] = M.value(op, src, cs, tokens, s, pass);
+    const p = {}; if (roofMode) for (const s of SERIES_ORDER) p[s] = M.roof(op, src, cs, tokens, s, pass);
     const h = {}; for (const s of hostSeries) h[s] = M.metric(op, src, cs, tokens, s, "fwd", "host_us");
     const err = M.byOp[op].records.filter(r => r.src === src && r.case === cs && r.tokens === tokens && r.error);
-    return { cs, v, h, roof: roof(cs), vsC: v[COMPILE] && v[K] ? v[COMPILE] / v[K] : null, vsN: v[NATIVE] && v[K] ? v[NATIVE] / v[K] : null, err };
+    return { cs, v, p, h, roof: hasRoof ? roof(cs) : null, vsC: v[COMPILE] && v[K] ? v[COMPILE] / v[K] : null, vsN: v[NATIVE] && v[K] ? v[NATIVE] / v[K] : null, err };
   });
   const all = rows.flatMap(r => SERIES_ORDER.map(s => r.v[s])).filter(x => x > 0);
   const lo = Math.min(...all) / 1.2, hi = Math.max(...all) * 1.2;
+  // The roofline view's strip: 0 to 100% (or the highest share).
+  const top = Math.max(100, ...rows.flatMap(r => SERIES_ORDER.map(s => r.p[s])).filter(x => x != null));
+  const cell = (r, s) => (roofMode ? r.p[s] : r.v[s]);
   // Every backend measured here: an op with both kernels shows both.
-  const shown = SERIES_ORDER.filter(s => rows.some(r => r.v[s] != null));
+  const shown = SERIES_ORDER.filter(s => rows.some(r => cell(r, s) != null));
   const cols = [
-    ["Model case", r => r.cs], ...shown.map(s => [s, r => r.v[s]]),
+    ["Model case", r => r.cs], ...shown.map(s => [s, r => cell(r, s)]),
     [`${K} vs torch.compile`, r => r.vsC], [`${K} vs native`, r => r.vsN]];
   const ncols = cols.length + 1 + (hasRoof ? 1 : 0) + (hostSeries.length ? 1 : 0);
   let sortState = { i: -1, dir: 1 };
@@ -1300,13 +1622,16 @@ function casesCard(op) {
       const tr = el("tr", { class: "clickable" },
         el("td", {}, r.cs, r.err.length ? el("span", { class: "tag" }, r.err.map(e => `${e.series}: ${e.error}`).join(", ")) : null,
           coversNote(op, r.cs), kernelNote(op, src, r.cs, tokens)),
-        ...shown.map(s => el("td", { class: "num" }, fmtUs(r.v[s]))),
+        ...shown.map(s => el("td", { class: "num" }, roofMode ? fmtRoof(r.p[s]) : fmtUs(r.v[s]))),
         el("td", { class: "num" }, fmtX(r.vsC)), el("td", { class: "num" }, fmtX(r.vsN)),
         hasRoof ? el("td", { class: "num" }, fmtPct(r.roof)) : null,
         hostSeries.length ? el("td", { class: "num small muted" }, hostSeries.map(s => fmtUs(r.h[s]) || "–").join(" / ")) : null,
-        el("td", { class: "dotcell" }, dotPlot(r.v, lo, hi, `${r.cs}: ${SERIES_ORDER.map(s => `${s} ${fmtUs(r.v[s])} µs`).join(", ")}`)));
+        el("td", { class: "dotcell" }, roofMode
+          ? roofDots(r.p, top, ceilingOf(src), `${r.cs}: ${SERIES_ORDER.filter(s => r.p[s] != null).map(s => `${s} ${fmtRoof(r.p[s])}`).join(", ")} of the DRAM roofline`)
+          : dotPlot(r.v, lo, hi, `${r.cs}: ${SERIES_ORDER.map(s => `${s} ${fmtUs(r.v[s])} µs`).join(", ")}`)));
       tipFocus(tr.lastChild, () => [el("div", {}, r.cs), ...SERIES_ORDER.filter(s => r.v[s] != null).map(s =>
-        el("div", { class: "row" }, el("span", { class: "key", style: `background:${seriesColor(s)}` }), el("span", { class: "tv" }, fmtUs(r.v[s]) + " µs"), el("span", { class: "muted" }, s)))]);
+        el("div", { class: "row" }, el("span", { class: "key", style: `background:${seriesColor(s)}` }),
+          el("span", { class: "tv" }, fmtUs(r.v[s]) + " µs"), roofMode && r.p[s] != null ? el("span", {}, fmtRoof(r.p[s])) : null, el("span", { class: "muted" }, s)))]);
       tr.addEventListener("click", () => {
         const next = tr.nextSibling;
         if (next && next.classList && next.classList.contains("expand")) { next.remove(); return; }
@@ -1316,13 +1641,22 @@ function casesCard(op) {
     }
   };
   const thead = el("thead", {}, el("tr", {},
-    ...cols.map(([h], i) => el("th", { class: "sortable" + (i ? " num" : ""), title: "Sort", onclick: () => { sortState = { i, dir: sortState.i === i ? -sortState.dir : (i ? -1 : 1) }; drawRows(); } }, h)),
-    hasRoof ? el("th", { class: "num", title: `${K}'s minimum bytes moved over its GPU time, as a share of the DRAM roofline` }, "kernel % roofline") : null,
+    ...cols.map(([h], i) => el("th", { class: "sortable" + (i ? " num" : ""), title: roofMode && i && i <= shown.length ? `${h}'s % of the DRAM roofline · sort` : "Sort",
+      onclick: () => { sortState = { i, dir: sortState.i === i ? -sortState.dir : (i ? -1 : 1) }; drawRows(); } }, h)),
+    hasRoof ? el("th", { class: "num", title: `${K}'s minimum bytes moved over its GPU time, as a share of the DRAM roofline` + (pass === "fwd+bwd" ? " (both passes' bytes over both passes' time)" : "") }, "kernel % roofline") : null,
     hostSeries.length ? el("th", { class: "num", title: "Host time per forward call, µs: " + hostSeries.join(" / ") }, "host fwd µs") : null,
     el("th", {}, seriesLegend(shown))));
   drawRows();
   card.appendChild(el("table", {}, thead, tbody));
-  card.appendChild(el("div", { class: "src" }, `Speedups are ${K}'s. Geomean ${fmtX(res.geo)} vs ${base} over ${res.n} case${res.n > 1 ? "s" : ""}. Click a row for that case across token counts and runs.`));
+  if (roofMode) {
+    const geo = s => { const st = M.roofStats(op, src, res.items.map(i => i.case), tokens, s, pass); return st ? `${s} ${fmtRoof(st.geo)}` : null; };
+    const others = shown.filter(s => s !== K).map(geo).filter(Boolean), c = ceilingOf(src);
+    card.appendChild(el("div", { class: "src" }, `${K}: geomean ${fmtRoof(res.geo)} of the DRAM roofline over ${res.n} case${res.n > 1 ? "s" : ""}`
+      + (others.length ? ` (on the same cases: ${others.join(", ")})` : "") + "."
+      + (c ? ` A plain copy reaches ${fmtRoof(c)} (the strip's dashed tick).` : "") + " Click a row for that case across token counts and runs."));
+  } else {
+    card.appendChild(el("div", { class: "src" }, `Speedups are ${K}'s. Geomean ${fmtX(res.geo)} vs ${base} over ${res.n} case${res.n > 1 ? "s" : ""}. Click a row for that case across token counts and runs.`));
+  }
   card.appendChild(sourceLine(src));
   return card;
 }

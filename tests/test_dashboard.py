@@ -114,6 +114,21 @@ class TestModels(unittest.TestCase):
         for op, info in meta.interface_ops().items():
             self.assertIn(info["in_upstream"], (True, False, None), op)
 
+    def test_gemm(self):
+        # An interface whose module multiplies matrices: the roofline view
+        # tags it as possibly compute-bound.
+        for src, want in (
+            ("s = torch.einsum('qhk,gk->qhg', q, k)", True),
+            ("s = q @ k.T", True),
+            ("y = F.linear(x, w)", True),
+            ("y = x.mm(w)", True),
+            ("y = torch.sigmoid(x) * x  # not a matmul", False),
+        ):
+            self.assertIs(meta._calls_gemm(ast.parse(src)), want, src)
+        ops = meta.interface_ops()
+        self.assertTrue(ops["qsa_selected_block_scores"]["gemm"])
+        self.assertFalse(ops["swiglu"]["gemm"])
+
 
 class TestRenderBenchJson(unittest.TestCase):
     def setUp(self):
@@ -471,6 +486,74 @@ def _public(x):
     return x
 
 
+_PEAK_GBPS, _COPY_GBPS = 8000.0, 7000.0  # the plain-copy ceiling: 87.5%
+
+
+def _roof_run(peak: bool = True) -> dict:
+    """A run with two swiglu cases at 16K tokens: (pass, % roofline, µs) per
+    backend. The bytes are the same for both backends (a case moves what it
+    moves); torch.compile takes twice the time. fwd + bwd, by bytes:
+    case A 50% (not the passes' plain mean, 60%), B 65%; torch.compile 25%
+    and 32.5%. And one qsa_selected_block_scores case (its reference has an
+    einsum)."""
+    src = "bench:2026-12-20T00:00:00+00:00"
+    times = {
+        ("A", "inductor_triton"): {"fwd": (80.0, 10.0), "bwd": (40.0, 30.0)},
+        ("B", "inductor_triton"): {"fwd": (20.0, 5.0), "bwd": (80.0, 15.0)},
+        ("A", "torch.compile"): {"fwd": (40.0, 20.0), "bwd": (20.0, 60.0)},
+        ("B", "torch.compile"): {"fwd": (10.0, 10.0), "bwd": (40.0, 30.0)},
+    }
+    models = {"A": ["Llama 3 8B"], "B": ["Llama 3 70B"]}
+    records = []
+    for (case, series), passes in times.items():
+        for pss, (pct, us) in passes.items():
+            for metric, value in (("gpu_us", us), ("pct_roofline", pct)):
+                records.append(
+                    dict(
+                        op="swiglu",
+                        case=case,
+                        models=models[case],
+                        tokens=16384,
+                        series=series,
+                        src=src,
+                        error=None,
+                        raw=str(value),
+                        **{"pass": pss, "metric": metric, "value": value},
+                    )
+                )
+    for series, pct, us in (("triton", 2.0, 100.0), ("torch.compile", 1.0, 200.0)):
+        for metric, value in (("gpu_us", us), ("pct_roofline", pct)):
+            records.append(
+                dict(
+                    op="qsa_selected_block_scores",
+                    case="Q",
+                    models=["Qwen4 35B-A3B"],
+                    tokens=16384,
+                    series=series,
+                    src=src,
+                    error=None,
+                    raw=str(value),
+                    **{"pass": "fwd", "metric": metric, "value": value},
+                )
+            )
+    env = dict(_ENV, elementwise_gbps=_COPY_GBPS)
+    if peak:
+        env["dram_roofline_gbps"] = _PEAK_GBPS
+    return {
+        "schema": 1,
+        "sources": {
+            src: {
+                "kind": "bench",
+                "label": "bench.py run",
+                "date": "2026-12-20",
+                "started": "2026-12-20T00:00:00+00:00",
+                "environment": env,
+            }
+        },
+        "records": records,
+    }
+
+
 def _payload(html: str) -> dict:
     return json.loads(html.split('id="data">', 1)[1].split("</script>", 1)[0])
 
@@ -774,6 +857,80 @@ class TestTemplateScript(unittest.TestCase):
         )
         self.assertEqual(got["fmtNoise"], ["\u00b10.35%", "\u00b11.3%"])
 
+    def test_roofline_logic(self):
+        # The share of the DRAM roofline per case and over cases; fwd + bwd
+        # weighs the passes by bytes.
+        code = (
+            "const P = require(process.argv[1]);"
+            "const run = D => {"
+            " const M = P.makeModel(D), src = Object.keys(D.sources)[0];"
+            " const pick = s => { const r = M.pickRoof('swiglu', 16384, 'fwd+bwd', null, s);"
+            "  return [r.n, r.geo, r.min, r.minCase, r.max, r.maxCase]; };"
+            " return {"
+            "  roof: ['fwd', 'bwd', 'fwd+bwd'].map(p => M.roof('swiglu', src, 'A', 16384, 'inductor_triton', p)),"
+            "  bytes: ['fwd', 'bwd', 'fwd+bwd'].map(p => M.bytes('swiglu', src, 'A', 16384, 'inductor_triton', p)),"
+            "  kernel: pick('inductor_triton'), compile: pick('torch.compile'),"
+            "  fwd: M.pickRoof('swiglu', 16384, 'fwd', null, 'inductor_triton').geo,"
+            "  speedup: M.pick('swiglu', 16384, 'fwd+bwd', 'torch.compile', null, 'inductor_triton').geo,"
+            "  ceiling: M.ceiling(src),"
+            "  none: M.pickRoof('swiglu', 4096, 'fwd+bwd', null, 'inductor_triton'),"
+            " }; };"
+            "const D = JSON.parse(process.argv[2]), Dnopeak = JSON.parse(process.argv[3]);"
+            "console.log(JSON.stringify({ peak: run(D), nopeak: run(Dnopeak),"
+            " fmt: [P.fmtRoof(2.46), P.fmtRoof(73.4), P.fmtRoof(9.96), P.fmtBytes(64e6), P.fmtBytes(1.5e9)],"
+            " median: [P.median([3, 1, 2]), P.median([4, 1, 2, 3]), P.median([])],"
+            " modes: P.MODES }));"
+        )
+        data = []
+        for peak in (True, False):
+            run = _roof_run(peak)
+            data.append(
+                json.dumps(
+                    {
+                        "ops": {"swiglu": {}},
+                        "sources": run["sources"],
+                        "records": run["records"],
+                    }
+                )
+            )
+        out = subprocess.run(
+            ["node", "-e", code, str(self.script), *data],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        got = json.loads(out.stdout)
+        peak = got["peak"]
+        # Case A: fwd 80% in 10 µs and bwd 40% in 30 µs move 64 MB and 96 MB:
+        # 160 MB in 40 µs is 50% of 8000 GB/s, not the passes' mean, 60%.
+        for want, have in zip([80.0, 40.0, 50.0], peak["roof"]):
+            self.assertAlmostEqual(have, want)
+        for want, have in zip([64e6, 96e6, 160e6], peak["bytes"]):
+            self.assertAlmostEqual(have / 1e6, want / 1e6)
+        # Over cases: the geomean (B is 65%), the lowest and highest case.
+        n, geo, lo, lo_case, hi, hi_case = peak["kernel"]
+        self.assertEqual((n, lo_case, hi_case), (2, "A", "B"))
+        self.assertAlmostEqual(geo, (50 * 65) ** 0.5)
+        self.assertAlmostEqual(lo, 50.0)
+        self.assertAlmostEqual(hi, 65.0)
+        self.assertAlmostEqual(peak["compile"][1], (25 * 32.5) ** 0.5)
+        # Same bytes per case: the two geomean shares are the geomean speedup
+        # apart.
+        self.assertAlmostEqual(peak["speedup"], 2.0)
+        self.assertAlmostEqual(peak["kernel"][1] / peak["compile"][1], peak["speedup"])
+        self.assertAlmostEqual(peak["fwd"], (80 * 20) ** 0.5)
+        self.assertAlmostEqual(peak["ceiling"], 87.5)
+        self.assertIsNone(peak["none"])
+        # A run without its peak: the same shares (the peak cancels), bytes in
+        # units of the peak, no ceiling.
+        for want, have in zip(peak["roof"], got["nopeak"]["roof"]):
+            self.assertAlmostEqual(have, want)
+        self.assertAlmostEqual(got["nopeak"]["kernel"][1], peak["kernel"][1])
+        self.assertIsNone(got["nopeak"]["ceiling"])
+        self.assertEqual(got["fmt"], ["2.5%", "73%", "10%", "64.0 MB", "1.5 GB"])
+        self.assertEqual(got["median"], [2, 2.5, None])
+        self.assertEqual(got["modes"], ["compile", "native", "roofline"])
+
 
 # A minimal DOM for the page's UI script in node: elements with attributes,
 # children and text; enough to render the e2e pages and read them back.
@@ -908,6 +1065,172 @@ class TestE2EPageRender(unittest.TestCase):
         noisy = "within this case's noise (\u00b16.0%)"
         self.assertEqual(
             [e[3] for e in self._find(page, "muted", title=noisy)], ["100", "10.0%"]
+        )
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class TestRooflineView(unittest.TestCase):
+    """The rendered page in node, on tests/dashboard_dom.js: the "Kernel vs:
+    roofline" view of the overview and the op page, and the speedup views
+    around it."""
+
+    def setUp(self):
+        data, _ = render.build([_roof_run()])
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.page = Path(tmp.name) / "page.html"
+        self.page.write_text(render.render(data))
+
+    def _page(self, hash_: str, steps: str) -> dict:
+        """Loads the page at ``hash_`` and runs ``steps`` (JS with ``page``,
+        ``text``, ``all`` in scope), which sets ``out``."""
+        code = (
+            "const fs = require('fs');"
+            f"const {{ loadPage }} = require({json.dumps(str(ROOT / 'tests' / 'dashboard_dom.js'))});"
+            f"const page = loadPage(fs.readFileSync(process.argv[1], 'utf8'), {json.dumps(hash_)});"
+            "const text = n => (n ? page.text(n) : null);"
+            "const all = sel => page.view.querySelectorAll(sel).map(text);"
+            "const out = {};"
+            f"{steps};"
+            "console.log(JSON.stringify(out));"
+        )
+        res = subprocess.run(
+            ["node", "-e", code, str(self.page)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return json.loads(res.stdout)
+
+    def test_overview(self):
+        got = self._page(
+            "#/?base=roofline&pass=fwd%2Bbwd",
+            "out.pressed = page.button('roofline').getAttribute('aria-pressed');"
+            "out.kpis = all('div.kpi');"
+            "out.cells = all('span.heat');"
+            "out.legend = all('div.scale');"
+            "out.note = all('div.note-box');"
+            "out.titles = all('h2');"
+            "out.gemm = all('span.tag');"
+            # back to the speedups, then most headroom first
+            "page.click(page.button('torch.compile'));"
+            "out.compileHash = page.location.hash;"
+            "out.compileCells = all('span.heat');"
+            "out.compileTitles = all('h2');"
+            "page.click(page.button('roofline'));"
+            "page.click(page.button('most headroom first (16K)'));"
+            "out.sortHash = page.location.hash;",
+        )
+        self.assertEqual(got["pressed"], "true")
+        # The inductor_triton section: swiglu at 57%, the geomean of 50% and
+        # 65%. (The triton section's qsa_selected_block_scores has no
+        # backward, so no fwd + bwd share.)
+        self.assertEqual(
+            got["kpis"][:4],
+            [
+                "Median % of DRAM roofline57%fwd+bwd at 16K tokens, over 1 ops' geomeans · plain copy 88%",
+                "Ops below 50% of roofline0 of 1fwd+bwd at 16K tokens · headroom, unless compute- or latency-bound",
+                "Highest % of roofline57%swiglu",
+                "Lowest % of roofline57%swiglu",
+            ],
+        )
+        self.assertIn("57%50%–65% · 2", got["cells"])
+        self.assertEqual(
+            got["legend"][0],
+            "0% · headroom100% of DRAM roofline · mark: plain copy, 88%",
+        )
+        self.assertIn("Memory roofline only.", got["note"][0])
+        self.assertIn(
+            "% of the DRAM roofline inductor_triton reaches, by sequence length",
+            got["titles"],
+        )
+        # Its row is there all the same, with the GEMM tag.
+        self.assertIn("GEMM inside", got["gemm"])
+        # The speedup view: unchanged by the roofline view.
+        self.assertEqual(got["compileHash"], "#/?pass=fwd%2Bbwd")
+        self.assertIn("2.00×2.00×–2.00× · 2", got["compileCells"])
+        self.assertIn(
+            "Speedup of inductor_triton over torch.compile, by sequence length",
+            got["compileTitles"],
+        )
+        self.assertEqual(
+            got["sortHash"], "#/?pass=fwd%2Bbwd&base=roofline&sort=headroom"
+        )
+
+    def test_overview_fwd_tiles(self):
+        got = self._page(
+            "#/?base=roofline",
+            "out.kpis = all('div.kpi').map(t => t.split('fwd at')[0]);"
+            "out.cells = all('span.heat');",
+        )
+        # fwd: swiglu at sqrt(80 * 20) = 40%, below half the roofline; the
+        # triton section's qsa_selected_block_scores at 2.0%.
+        self.assertIn("Ops below 50% of roofline1 of 1", got["kpis"])
+        self.assertIn(
+            "Lowest % of roofline2.0%qsa_selected_block_scores · GEMM inside",
+            got["kpis"],
+        )
+        self.assertIn("40%20%–80% · 2", got["cells"])
+        self.assertIn("2.0%1 case", got["cells"])
+
+    def test_op_page(self):
+        got = self._page(
+            "#/op/swiglu?base=roofline&pass=fwd%2Bbwd",
+            "const cases = () => page.view.children[3];"
+            "const rows = () => cases().querySelector('tbody').children.map(tr => tr.children.slice(0, 6).map(text));"
+            "out.heads = cases().querySelectorAll('th').map(text);"
+            "out.rows = rows();"
+            "out.foot = cases().querySelectorAll('div.src').map(text)[0];"
+            "out.chart = text(page.view.children[1].querySelector('table'));"
+            # the speedup view of the same page: kernel % roofline, fwd + bwd too
+            "page.click(page.button('torch.compile'));"
+            "out.compileHeads = cases().querySelectorAll('th').map(text);"
+            "out.compileRows = cases().querySelector('tbody').children.map(tr => tr.children.slice(0, 6).map(text));",
+        )
+        # Every backend's share, side by side, and the kernel's speedups.
+        self.assertEqual(
+            got["heads"][:5],
+            [
+                "Model case",
+                "torch.compile",
+                "inductor_triton",
+                "inductor_triton vs torch.compile",
+                "inductor_triton vs native",
+            ],
+        )
+        self.assertNotIn("kernel % roofline", got["heads"])
+        self.assertEqual(
+            [r[1:4] for r in got["rows"]],
+            [["25%", "50%", "2.00×"], ["33%", "65%", "2.00×"]],
+        )
+        self.assertIn(
+            "inductor_triton: geomean 57% of the DRAM roofline over 2 cases (on the same cases: torch.compile 29%)",
+            got["foot"],
+        )
+        self.assertIn("A plain copy reaches 88%", got["foot"])
+        # The chart's table: each backend's geomean at 16K, on the same cases.
+        self.assertEqual(
+            got["chart"],
+            "Tokenstorch.compileinductor_tritonCasesFrom16K29%57%2bench.py run · 2026-12-20",
+        )
+        # µs, speedups, then the kernel's share: fwd + bwd by bytes.
+        self.assertEqual(
+            got["compileHeads"][:6],
+            [
+                "Model case",
+                "torch.compile",
+                "inductor_triton",
+                "inductor_triton vs torch.compile",
+                "inductor_triton vs native",
+                "kernel % roofline",
+            ],
+        )
+        self.assertEqual(
+            [r[1:] for r in got["compileRows"]],
+            [
+                ["80.0", "40.0", "2.00×", "", "50%"],
+                ["40.0", "20.0", "2.00×", "", "65%"],
+            ],
         )
 
 
