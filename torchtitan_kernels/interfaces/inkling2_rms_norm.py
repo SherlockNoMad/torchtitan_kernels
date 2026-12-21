@@ -42,7 +42,20 @@ each model that runs the op, per input layout.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
+    - TRITON: hand-written Triton kernels (``kernels/triton/inkling2_rms_norm``)
+      that add each row's sums over D in the order of ATen's row reduction
+      and the weight's gradient over T in the order of its column reduction,
+      round every op as native does, and hand autograd an fp32 ``x_TD``'s
+      gradient as native's two terms, which it adds to ``x_TD``'s other
+      gradients in native's order. Bitwise with native on GB300 (sm_103)
+      with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or
+      GPUs can change native's order. Nothing checks the target at run time.
+      Default, so a kernel override (which passes no ``backend``) runs it.
+      Takes an fp32 or bf16 ``x_TD`` ``[T, D]`` with unit stride over D
+      (rows at any stride), any T >= 1, D a multiple of 4 from 128 to 16384
+      (below 16 rows, up to where ATen splits a row across warps), and a
+      contiguous fp32 or bf16 ``weight_D``; raises ``ValueError`` for other
+      inputs.
 """
 
 import enum
@@ -50,6 +63,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.inkling2_rms_norm import (
+    inkling2_rms_norm as _triton_inkling2_rms_norm,
+)
 
 # Its @kernel_override point is declared by SherlockNoMad/torchtitan#12,
 # not yet in upstream torchtitan (see README.md).
@@ -71,14 +87,19 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 # Not batch invariant: below 16 tokens, eager's fp32 sums over D spread a row
 # over more lanes and add in another order.
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Bitwise on the target above, so batch variant as native is.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
@@ -114,7 +135,7 @@ def inkling2_rms_norm(
         x_TD: The input, ``[T, D]``, fp32 or bf16.
         weight_D: The norm's weight, ``[D]``.
         eps: Added to the mean square before the reciprocal square root.
-        backend: ``"native"``.
+        backend: ``"triton"`` or ``"native"``.
 
     Returns:
         ``weight_D * x_TD * rsqrt(mean(x_TD^2, -1) + eps)`` computed in fp32,
@@ -122,8 +143,12 @@ def inkling2_rms_norm(
         numerics ``get_numerics(backend)`` declares.
 
     Raises:
-        ValueError: An unknown backend.
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_inkling2_rms_norm(x_TD, weight_D, eps)
+    if backend == Backend.NATIVE.value:
+        return native_inkling2_rms_norm(x_TD, weight_D, eps)
+    _NUMERICS[backend].check()
+    return _triton_inkling2_rms_norm(x_TD, weight_D, eps)
