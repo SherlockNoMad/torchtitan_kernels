@@ -34,6 +34,23 @@ R)``, where ``max_k`` is the attention metadata's maximum document length.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
+    - TRITON: a Triton kernel gathers the key rows
+      (``kernels/triton/sparse_indexer_topk_scores``), native's einsum takes
+      the logits (the same cuBLAS GEMM; autograd runs its backward), and the
+      ``sparse_indexer_scores`` interface's triton backend runs the region.
+      The gather's backward sums each key row's slot gradients as ATen's
+      ``embedding_dense_backward`` does: in its order, or as its float-float
+      sums under deterministic algorithms. Bitwise with native on GB300
+      (sm_103) with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0, except
+      where native isn't deterministic (a pool under 608 rows; the kernels
+      give ATen's two-pass result there); other builds or GPUs can change
+      native's order. Nothing checks the target at run time. It
+      raises ``ValueError`` for inputs it doesn't take (``covers``: other
+      dtypes or layouts, D not a power of 2 in [16, 256], an empty pool, or
+      at most 3072 slots, which ATen sums with another kernel). For an
+      (H, K) the region's kernels don't take (a microbatch's smaller K),
+      ``sparse_indexer_scores`` runs the region's native ops. Default: a
+      kernel override calls the op without ``backend``.
 """
 
 import enum
@@ -44,6 +61,10 @@ import torch.nn.functional as F
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.interfaces.sparse_indexer_scores import (
     native_sparse_indexer_scores,
+    sparse_indexer_scores,
+)
+from torchtitan_kernels.kernels.triton.sparse_indexer_topk_scores import (
+    sparse_indexer_topk_logits as _triton_sparse_indexer_topk_logits,
 )
 
 # Its @kernel_override point is declared by SherlockNoMad/torchtitan#35,
@@ -63,9 +84,10 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     # F.embedding's backward sorts the slots by key row and sums each row's in
@@ -76,6 +98,12 @@ _NUMERICS: dict[str, Numerics] = {
     # promise a batch's bits across batch counts.
     Backend.NATIVE.value: Numerics(
         is_deterministic=False, is_bitwise=True, is_batch_invariant=False
+    ),
+    # Bitwise on the target above where native is deterministic, with or
+    # without deterministic algorithms; native's GEMMs, so batch variant as
+    # native is.
+    Backend.TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=False
     ),
 }
 
@@ -126,7 +154,7 @@ def sparse_indexer_topk_scores(
         topk_indices: The selections, ``[T, K]`` int32, -1 in unusable slots.
         gather_indices_TK: Each selection's row of ``idx_k``, ``[T, K]``
             int32 (0 in unusable slots).
-        backend: ``"native"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         The scores, ``[T, K]`` bf16, -inf in unusable slots, forward and
@@ -134,10 +162,19 @@ def sparse_indexer_topk_scores(
         numerics ``get_numerics(backend)`` declares.
 
     Raises:
-        ValueError: An unknown backend.
+        ValueError: An unknown backend, a mode the backend doesn't support
+            (deterministic, batch invariant), or inputs it doesn't support.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_sparse_indexer_topk_scores(
+    if backend == Backend.NATIVE.value:
+        return native_sparse_indexer_topk_scores(
+            idx_q, idx_k, idx_w, topk_indices, gather_indices_TK
+        )
+    _NUMERICS[backend].check()
+    logits_THK, valid_TK = _triton_sparse_indexer_topk_logits(
         idx_q, idx_k, idx_w, topk_indices, gather_indices_TK
     )
+    # Its triton kernels for the models' (H, K), the region's native ops for
+    # others.
+    return sparse_indexer_scores(logits_THK, idx_w, valid_TK, backend="triton")
