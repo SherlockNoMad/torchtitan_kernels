@@ -237,15 +237,6 @@ KNOWN_FAILURES: dict[str, dict[str, str]] = {
             "qwen4_35b_a3b",
         )
     },
-    **{
-        case: {"mla_kv": "torchtitan_kernels#365"}
-        for case in (
-            "kimi_k3_256_16k_pp_first",
-            "kimi_k3_512_64k_pp_first",
-            "kimi_k3_512_256k",
-            "kimi_k3_512_1m",
-        )
-    },
 }
 
 
