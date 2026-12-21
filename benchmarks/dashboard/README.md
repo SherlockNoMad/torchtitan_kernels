@@ -62,12 +62,13 @@ Without it the page is the kernels' alone, as before.
   config's world under the fake process group (collectives do nothing, so
   the gains are upper bounds for a real run). Summary tiles, then one row per
   case: model, layout and world size, tokens per step, accelerator graphs,
-  step time of both and the speedup and gain, peak allocated and reserved
-  memory of both, the bitwise check of loss and grad norm against eager (a
-  check mark, in red what differs, or "not checked"), and the overrides it
-  calls. A model that calls no override (`no_override_called`) runs native's
-  code in both runs: it shows both step times but "— (no override called)"
-  in gray for the speedup, and the overall geomean leaves it out. A case's page (`#/e2e/case/<case>`) has its config (training sizes,
+  step time of both and the speedup (colored on the kernels' diverging
+  scale, capped at 1.5x), peak allocated and reserved memory of both (an
+  increase over native highlighted in red), the bitwise check of loss and
+  grad norm against eager (a check mark, in red what differs, or "not
+  checked"), and the overrides it calls. A model that calls no override
+  (`no_override_called`) runs native's code in both runs: it shows both step
+  times but "no override called" in gray for the speedup, and the overall geomean leaves it out. A case's page (`#/e2e/case/<case>`) has its config (training sizes,
   trainer, graphs with the documents bound or why they fell back, the
   recipe's `local_compile` regions, every parallelism and training setting),
   every step's time, memory, the bitwise check (the deterministic runs' result,
