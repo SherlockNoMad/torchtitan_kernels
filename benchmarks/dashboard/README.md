@@ -37,12 +37,40 @@ Without it the page is the kernels' alone, as before.
   row per op and one column per token count (4K, 16K, 64K, 256K). Each cell
   holds the geomean speedup of that backend over the model cases measured
   there, the slowest-to-fastest case, and the case count. Filters set the model, the pass (fwd, bwd, or fwd + bwd summed per case),
-  the baseline, the token count, and a search. Next to each op name, tags
+  the baseline ("Kernel vs": torch.compile, native, or roofline, below), the
+  token count, and a search. Next to each op name, tags
   give its kernel's declared numerics (`interfaces/numerics.py`):
   deterministic, bitwise with native, batch-invariant (a check mark when it
   claims one, a cross in red when it doesn't; a backend that doesn't claim
   one counts its kernels that do). Interfaces with no kernel numbers are
   listed below the sections.
+- **Roofline view** ("Kernel vs: roofline"). Each cell is the kernel's share
+  of the DRAM roofline instead of a speedup: bench.py's `pct_roofline`, `100 *
+  bytes / us / 1e3 / dram_roofline_gbps`, where the bytes are what a pass must
+  move (forward: inputs and outputs; backward: tangents, inputs and gradients)
+  and the peak is the run's `environment.dram_roofline_gbps`. fwd + bwd weighs
+  the passes by bytes: `(fwd_bytes + bwd_bytes) / (fwd_us + bwd_us)` per case,
+  each pass's bytes recovered from its own run as `pct / 100 * us * peak *
+  1e3` (µs times GB/s is kB). Over cases the cell takes the geomean, as the
+  speedups do: a case moves the same bytes on every backend, so two backends'
+  geomean shares are their geomean speedup apart. The scale is sequential, one
+  hue from 0% (headroom) to the plain-copy ceiling, `elementwise_gbps /
+  dram_roofline_gbps` (a measured copy, about 88% on GB300: the practical
+  maximum), and flat above it; the legend and a bar in each cell mark the
+  ceiling. The tiles give the median op, the ops below 50%, and the highest
+  and lowest op at the selected pass and token count; "most headroom first"
+  orders the rows by the selected token count. On an op page the chart and the
+  case table show every backend's share (native, torch.compile and the kernel,
+  on the same cases), and the speedup views' "kernel % roofline" column covers
+  fwd + bwd too, weighed the same way.
+  The roofline is memory only. An op whose time includes real compute (a
+  matrix multiply inside, much math per byte) or is a few µs (launch latency)
+  sits far below it without memory headroom: the view says so, and tags "GEMM
+  inside" an interface whose module multiplies matrices (`einsum`, `matmul`,
+  `@`, ...; `meta._calls_gemm`). bench.py records no flop counts, so other
+  compute-bound ops aren't tagged. Over 100% means the byte count includes
+  bytes the kernel doesn't move (an input it reads in part, a backward that
+  doesn't read every input).
 - **Model filter.** It keeps only the interfaces the model runs (from
   `MODEL_DIMS`), including those with no numbers yet, and only the cases that
   cover its shapes.
