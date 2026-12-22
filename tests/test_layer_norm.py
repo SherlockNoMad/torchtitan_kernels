@@ -106,6 +106,49 @@ class TestLayerNorm(OpContract, unittest.TestCase):
                     forward_backward(type(self).NATIVE, primals, tangents, **kw),
                 )
 
+    def test_triton_d128_values_and_layouts(self):
+        # D = 128 runs a forward of its own (one asm block per lane, 16-byte
+        # loads; 8 lanes per row up to 8192 rows, else 4), with and without a
+        # weight: every bf16 value of x, Inf and NaN included (the forward;
+        # shuffled and in order), and the output and gradients (which read its
+        # mean and rstd) on rows past the last full program, both lane
+        # counts, strided rows (row r at (r // S1) * sx0 + (r % S1) * sx1) and
+        # an x only 8-byte aligned, which takes the general kernel.
+        kw = dict(device="cuda", dtype=torch.bfloat16)
+        torch.manual_seed(0)
+        every = torch.arange(-(2**15), 2**15, device="cuda", dtype=torch.int32)
+        every = every.to(torch.int16).view(torch.bfloat16)
+        shuffled = every[torch.randperm(65536, device="cuda")]
+        weight = (1 + 0.1 * torch.randn(128, **kw)).requires_grad_(True)
+        bias = (0.1 * torch.randn(128, **kw)).requires_grad_(True)
+        scalars = {"normalized_shape": (128,), "eps": 1e-5}
+        for params in ((weight, bias), (None, None)):
+            for name, x in (("in order", every), ("shuffled", shuffled)):
+                with self.subTest(values=name, affine=params[0] is not None):
+                    x = x.view(512, 128)
+                    self.assert_bitwise(
+                        (self._op(x, *params, **scalars),),
+                        (type(self).NATIVE(x, *params, **scalars),),
+                    )
+            unaligned = torch.randn(300 * 128 + 4, **kw)[4:].view(300, 128)
+            layouts = {
+                "1001 rows": torch.randn(1001, 128, **kw),
+                "8193 rows": torch.randn(8193, 128, **kw),
+                "strided": torch.randn(40, 6, 128, **kw).transpose(0, 1),
+                "sliced": torch.randn(6, 40, 256, **kw)[..., 64:192],
+                "8-byte aligned": unaligned,
+            }
+            for name, x in layouts.items():
+                with self.subTest(layout=name, affine=params[0] is not None):
+                    primals = [x.requires_grad_(True), *params]
+                    tangents = [torch.randn(x.shape, **kw)]
+                    self.assert_bitwise(
+                        forward_backward(self._op, primals, tangents, **scalars),
+                        forward_backward(
+                            type(self).NATIVE, primals, tangents, **scalars
+                        ),
+                    )
+
     def test_override_kernels_routes_to_kernel(self):
         # torchtitan's _layer_norm runs the kernel inside override_kernels
         # (the op's default backend) and its own body outside it. Both give
