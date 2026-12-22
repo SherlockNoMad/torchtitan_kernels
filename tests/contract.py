@@ -40,6 +40,16 @@ where native reads the parameter by type promotion in an fp32 op
 (``A_log.float()``). A kernel must hand on the same bits. Plain bf16 leaves,
 as the other checks use, round native's gradient to bf16 too.
 
+The bitwise check runs once more on the CASES with another use of every
+primal that takes a gradient (``p * 1.5``, made after the op, so autograd adds
+its gradient to the primal's first), as a model's residual or tied weight
+does. Native can hand autograd an input's gradient as several terms, one per
+op that reads it (``x.square()`` and ``x * rstd``), which autograd adds one by
+one: ``(other + a) + b``. A kernel that returns ``a + b`` is bitwise with
+native alone, but rounds ``other + (a + b)`` differently.
+``OTHER_USE_ORDER_EXCEPTIONS`` lists the interfaces known to differ, and why;
+the check fails for a listed interface that no longer differs.
+
 ``COMPILE_OPTIONS`` records the Inductor options that ``torch.compile`` of the
 native reference takes in benchmarks/bench.py, its baseline for the op's
 kernels: the options of the kernel's recipe (such as ``strict_pointwise``,
@@ -129,16 +139,48 @@ FSDP_BF16_PARAMETERS: dict[str, tuple[str, ...]] = {
     "sigmoid_gated_rmsnorm": ("weight_V",),
 }
 
+# Interfaces whose bitwise backends differ from native once another use of an
+# input adds its gradient first (see the module docstring): native hands the
+# input these terms one by one, the kernel their sum. Whether to hand them on
+# separately (slower backward, e.g. #348) is decided per interface; one that
+# does is removed from here.
+OTHER_USE_ORDER_EXCEPTIONS: dict[str, str] = {
+    "cross_entropy_and_logsumexp": "fp32 logits: logsumexp and the target gather",
+    "deepseek_v4_q_rms_rescale": "q: q.square() and q * rstd",
+    "inkling2_block_mix": (
+        "each block: its score and its mix; an fp32 partial: x.square() and x * rstd"
+    ),
+    "inkling2_dynamic_convolution": "x: x.float() for the windows and the residual",
+    "inkling2_l2_clip": "fp32 x without a scale: the norm and x * factor",
+    "inkling2_message_gate_input": "fp32 x and message: x.square() and x * rstd",
+    "inkling2_short_convolution": "x: x.float() for the windows and the residual",
+    "microbatch_load_balance_local_stats": "scores: normalize's norm and division",
+    "ple_conv": "normed: one gather per tap",
+    "qwen3_8_flash_next_rope": "query and key: x * cos and the rotated halves * sin",
+}
+
 
 def as_tuple(outputs):
     return (outputs,) if isinstance(outputs, torch.Tensor) else tuple(outputs)
 
 
-def forward_backward(fn, primals, tangents, *, fsdp_params=(), **kwargs):
+def _same_bits(got, want):
+    return torch.equal(
+        got.reshape(-1).contiguous().view(torch.uint8),
+        want.reshape(-1).contiguous().view(torch.uint8),
+    )
+
+
+def forward_backward(
+    fn, primals, tangents, *, fsdp_params=(), other_use_first=False, **kwargs
+):
     """Outputs, then the gradient of every primal that requires grad.
 
     ``fsdp_params``: the indices of primals that stand for FSDP's unsharded
-    parameters, whose ``grad_dtype`` is the fp32 reduce dtype."""
+    parameters, whose ``grad_dtype`` is the fp32 reduce dtype.
+    ``other_use_first``: every primal that requires grad has another use,
+    ``p * 1.5`` (with a seeded random tangent), whose gradient autograd adds
+    to the primal's first."""
     # detach, not clone: a clone of a strided view is contiguous.
     primals = [
         p.detach().requires_grad_(p.requires_grad) if isinstance(p, torch.Tensor) else p
@@ -150,6 +192,14 @@ def forward_backward(fn, primals, tangents, *, fsdp_params=(), **kwargs):
     diff = [p for p in primals if isinstance(p, torch.Tensor) and p.requires_grad]
     diff_outputs = [o for o in outputs if o.requires_grad]
     diff_tangents = [t for o, t in zip(outputs, tangents) if o.requires_grad]
+    if other_use_first:
+        # Made after fn's nodes, so autograd runs their backward first.
+        for i, p in enumerate(diff):
+            generator = torch.Generator(p.device).manual_seed(i)
+            diff_outputs.append(p * 1.5)
+            diff_tangents.append(
+                torch.randn(p.shape, generator=generator, device=p.device).to(p.dtype)
+            )
     grads = (
         torch.autograd.grad(diff_outputs, diff, diff_tangents) if diff_outputs else ()
     )
@@ -210,10 +260,7 @@ class OpContract:
     def assert_bitwise(self, got, want):
         for g, w in zip(got, want, strict=True):
             self.assertEqual((g.shape, g.dtype), (w.shape, w.dtype))
-            same = torch.equal(
-                g.reshape(-1).contiguous().view(torch.uint8),
-                w.reshape(-1).contiguous().view(torch.uint8),
-            )
+            same = _same_bits(g, w)
             mismatched = (g != w).float().mean().item() if not same else 0.0
             self.assertTrue(same, f"{mismatched:.2e} of elements differ")
 
@@ -384,6 +431,38 @@ class OpContract:
                             want,
                         )
         self.assertEqual(checked, set(params), "a parameter no case passes in bf16")
+
+    def test_bitwise_with_other_use_first(self):
+        # The bitwise check, with another use of every primal that takes a
+        # gradient, whose gradient autograd adds first (see the module
+        # docstring).
+        op_name = type(self).OP.__module__.rsplit(".", 1)[1]
+        listed = op_name in OTHER_USE_ORDER_EXCEPTIONS
+        if not listed and not self._claimed("is_bitwise"):
+            self.skipTest("no backend or kernel besides native claims bitwise")
+        for case in self.CASES:
+            primals, tangents = self.make_inputs(case)
+            if not any(
+                isinstance(p, torch.Tensor) and p.requires_grad for p in primals
+            ):
+                continue
+            kw = self.scalars(case)
+            run = dict(kw, other_use_first=True)
+            want = None
+            for backend in self._accelerated_backends():
+                for kernel in self._kernels(backend, "is_bitwise", primals, kw):
+                    if want is None:
+                        want = forward_backward(
+                            type(self).NATIVE, primals, tangents, **run
+                        )
+                    got = self._run(kernel, primals, tangents, backend=backend, **run)
+                    if not listed:
+                        with self.subTest(backend=backend, kernel=kernel, case=case):
+                            self.assert_bitwise(got, want)
+                    elif not all(map(_same_bits, got, want)):
+                        return  # differs, as listed
+        if listed:
+            self.fail("bitwise with native: remove it from OTHER_USE_ORDER_EXCEPTIONS")
 
     def test_native_matches_torchtitan(self):
         in_upstream = importlib.import_module(
