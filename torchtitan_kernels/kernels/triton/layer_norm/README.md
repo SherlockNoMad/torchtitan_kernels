@@ -24,7 +24,10 @@ over dim 0 adds. The kernels:
   keeping the row's `dy * weight` and `x - mean` in registers from the sums
   to `dx`. With the partials, program b is ATen's CTA b: it takes that
   CTA's rows one at a time, in order, and adds its partials as it goes, so
-  `g` and `x` are read once.
+  `g` and `x` are read once. These CTAs are few (910 at D = 1152, 2 warps
+  each), so the rows' loads are pipelined a few rows ahead, and a partial
+  last chunk (D = 1152: 32 of the 128 threads hold values) is a piece of
+  its own on only the thread repeats that hold them.
 - Weight and bias gradients with one CTA: the first programs of the input
   gradient's launch, one per block of columns and per ATen thread, adding
   the thread's rows in order (pipelined), so these long chains overlap the
@@ -75,6 +78,9 @@ gradients): D in {4, 8, 12, 60, 64, 128, 132, 200, 252, 256, 260, 384, 508,
 256, 768, 1024, 1152, 1536, 2400, 2432, 3072} at 65536, 65537, 100000 and
 262144 rows (the partials from 65537 rows below D = 2432), with and without
 a weight, contiguous and sliced `x`, normal inputs and inputs offset by 50
-and scaled by 1e4. `tests/test_layer_norm.py` checks each claim at every
+and scaled by 1e4; and D in {32, 64, 128, 192, 256, 384, 512, 640, 768,
+1024, 1152, 1280, 1536, 2048, 2304} at 65537, 70001, 131072, 262147 and
+416952 rows (with a weight; also Kimi's `[T / 4, 4, D]` projector view and
+subnormal output gradients), in default and deterministic mode. `tests/test_layer_norm.py` checks each claim at every
 call site's dims, every call site at 4096 tokens, and each of the weight
 gradients' row-count regimes.

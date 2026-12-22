@@ -14,6 +14,9 @@ import torch
 
 from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import qsa_selected_block_scores as op
+from torchtitan_kernels.kernels.triton.qsa_selected_block_scores import (
+    kernels as triton_kernels,
+)
 
 # Distinct dims (Flash Next and Qwen4 share their indexer).
 DIMS = list({tuple(d.items()): d for d in op.MODEL_DIMS.values()}.values())
@@ -89,37 +92,52 @@ class TestQsaSelectedBlockScores(OpContract, unittest.TestCase):
         return dict(scale=dims["K"] ** -0.5)
 
     def test_triton_falls_back_to_native(self):
-        # The model shapes run the kernels; inputs they don't take (64 heads,
+        # The model shapes run the fused forward; from Q * H <= 16 (where
+        # cuBLAS sums in another order) and at other head counts, native's
+        # einsum and the kernels after it; inputs no kernel takes (64 heads,
         # whose sum ATen splits across warps, or a strided key) run native,
-        # through the triton backend too.
+        # through the triton backend too. The gradients have native's strides
+        # (the key's is transposed), so the ops after them see native's
+        # layouts.
         native = op.native_qsa_selected_block_scores
         many_heads = dict(DIMS[0], H=64)
-        for case, uses_native, transpose_key in [
-            (CASES[0], False, False),
-            ((129, NUM_CANDIDATE_BLOCKS, many_heads), True, False),
-            ((129, NUM_CANDIDATE_BLOCKS, DIMS[0]), True, True),
+        two_heads = dict(DIMS[0], H=2)
+        for case, path, transpose_key in [
+            (CASES[0], "fused", False),
+            ((5, NUM_CANDIDATE_BLOCKS, DIMS[0]), "fused", False),
+            ((4, NUM_CANDIDATE_BLOCKS, DIMS[0]), "einsum", False),
+            ((129, NUM_CANDIDATE_BLOCKS, two_heads), "einsum", False),
+            ((129, NUM_CANDIDATE_BLOCKS, many_heads), "native", False),
+            ((129, NUM_CANDIDATE_BLOCKS, DIMS[0]), "native", True),
         ]:
             primals, tangents = self.make_inputs(case)
             if transpose_key:
                 primals[1] = primals[1].detach().t().contiguous().t().requires_grad_()
             kw = self.scalars(case)
-            with self.subTest(
-                case=case, transpose_key=transpose_key
-            ), mock.patch.object(
-                op, "native_qsa_selected_block_scores", wraps=native
-            ) as spy:
+            with (
+                self.subTest(case=case, transpose_key=transpose_key),
+                mock.patch.object(
+                    op, "native_qsa_selected_block_scores", wraps=native
+                ) as native_spy,
+                mock.patch.object(
+                    triton_kernels, "fused_forward", wraps=triton_kernels.fused_forward
+                ) as fused_spy,
+            ):
                 got = forward_backward(
                     self._op, primals, tangents, backend="triton", **kw
                 )
-                self.assertEqual(spy.called, uses_native)
-                self.assert_bitwise(
-                    got, forward_backward(native, primals, tangents, **kw)
-                )
+                self.assertEqual(native_spy.called, path == "native")
+                self.assertEqual(fused_spy.called, path == "fused")
+                want = forward_backward(native, primals, tangents, **kw)
+                self.assert_bitwise(got, want)
+                self.assertEqual([g.stride() for g in got], [w.stride() for w in want])
 
     def test_nonfinite_scores(self):
         # Scores that are +-inf, NaN, exact zeros (the ReLU's edge) or
-        # tiny, and NaN, inf and -0 tangents: every bitwise backend matches
-        # native byte for byte, outputs and gradients.
+        # tiny, and NaN, inf, -0 and subnormal tangents (native's atomic
+        # scatter-add flushes those outside deterministic mode): every
+        # bitwise backend matches native byte for byte, outputs and
+        # gradients.
         inf, nan = float("inf"), float("nan")
         backends = [b for b in self._backends("is_bitwise") if b != "native"]
         if not backends:
@@ -138,6 +156,8 @@ class TestQsaSelectedBlockScores(OpContract, unittest.TestCase):
                 key_GK[5] = 0.0
                 key_GK[6, 3] = nan
                 grad_QB[7, :4] = torch.tensor([inf, nan, -0.0, -inf])
+                grad_QB[8] *= 1e-40
+                grad_QB[9, :2] = torch.tensor([1e-45, -1e-45])
             kw = self.scalars(case)
             want = forward_backward(type(self).NATIVE, primals, tangents, **kw)
             for backend in backends:

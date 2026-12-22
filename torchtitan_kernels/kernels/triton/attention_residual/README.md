@@ -15,15 +15,21 @@ kernels read the bf16 entries in place, never write an fp32 `[T, N, D]`, and
 keep every rounding and every order of native's:
 
 - Forward: per row (token, entry), the variance's mean and the score, each a
-  row sum over D in ATen's order. Per token, the softmax over the entries and
-  the softmax-weighted sum of the entries. It saves the per-row `rstd` and
+  row sum over D in ATen's order; the row stays in registers between the two
+  sums, so it is read once. Per token, the softmax over the entries and the
+  softmax-weighted sum of the entries. It saves the per-row `rstd` and
   probabilities.
 - Backward: per row, the probabilities' gradient (a row sum). Then, per row,
-  the softmax backward, the rstd's gradient (a row sum) and the entry's
-  gradient, which adds autograd's three contributions in the order they
-  arrive. Last, the score weight's gradient, a sum over the T * N rows in the
-  order of ATen's column sum (the same configuration as
-  `grouped_offset_rmsnorm`'s, imported from there).
+  the softmax backward and the rstd's gradient (a row sum), written with the
+  row's rstd and probability as one 16-byte record. Then one pass over the
+  values in the order of ATen's column sum (the same configuration as
+  `grouped_offset_rmsnorm`'s, imported from there) computes the score
+  weight's gradient, a sum over the T * N rows, and, as it visits each value
+  once, the entry's gradient, which adds autograd's three contributions in
+  the order they arrive. ATen splits a large column sum into row pieces;
+  pieces of one size run in one launch. Last, one small kernel adds the
+  pieces' sums and computes both weights' gradients (ATen's multiplies and
+  casts).
 
 The orders, from ATen's kernels (`kernels.py`'s docstring spells out each
 rounding):
@@ -39,7 +45,10 @@ rounding):
 - `rsqrt` is ATen's `rsqrtf` (`rsqrt.approx.f32`, denormals kept).
 
 The launch shapes (rows per program, warps, columns per program) never change
-the bits.
+the bits. Neither does how the elementwise fp32 math is issued: on pairs of
+adjacent values, one instruction per pair (bf16 unpacking, and Blackwell's
+packed fp32 multiply and add, `mul/add.rn.f32x2`, which round each element as
+the scalar instructions do; they need sm_100 or newer).
 
 ## Inputs
 
@@ -87,16 +96,28 @@ and a partial block: 9 entries), microseconds:
 
 | tokens | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|
-| 4k | 3199.1 / 6494.8 | 901.5 / 674.0 | 282.9 / 778.7 |
-| 16k | 12629.6 / 25730.3 | 3559.8 / 14010.5 | 1047.1 / 2871.6 |
-| 64k | 50365.0 / 102764.2 | 13803.9 / 73848.5 | 4092.6 / 11245.1 |
-| 256k | out of memory | out of memory | 16263.4 / 44767.2 |
+| 4k | 3152.8 / 6432.1 | 899.8 / 673.4 | 187.1 / 389.8 |
+| 16k | 12429.9 / 25452.9 | 3554.0 / 13995.2 | 694.4 / 1373.8 |
+| 64k | 49589.5 / 101637.6 | 13789.6 / 74510.6 | 2712.5 / 5333.3 |
+| 256k | out of memory | out of memory | 10768.5 / 21181.0 |
 
 At 4k to 64k tokens:
-- forward: 11.3x to 12.3x native's speed (geomean 11.9x), and 0.30x
-  `torch.compile`'s time (geomean, up to 0.31x);
-- backward: 8.3x to 9.1x native's speed (geomean 8.8x), and 0.33x
-  `torch.compile`'s time (geomean, up to 1.16x at 4k tokens).
+- forward: 16.8x to 18.3x native's speed (geomean 17.7x), and 0.20x
+  `torch.compile`'s time (geomean, up to 0.21x);
+- backward: 16.5x to 19.1x native's speed (geomean 18.0x), and 0.16x
+  `torch.compile`'s time (geomean, up to 0.58x at 4k tokens).
+
+The forward at an RL generator's sizes (`--regime rl`, inference mode),
+microseconds:
+
+| tokens | native | torch.compile | triton |
+|---|---|---|---|
+| 16 | 74.2 | 20.9 | 14.8 |
+| 64 | 100.2 | 29.0 | 16.9 |
+| 256 | 254.2 | 72.2 | 25.1 |
+| 1k | 830.4 | 244.2 | 58.6 |
+| 2k | 1611.4 | 477.7 | 103.3 |
+| 8k | 6264.6 | 1786.3 | 356.4 |
 
 Native and `torch.compile` hold fp32 `[T, N, D]` intermediates (68 GB each
 at 256k tokens and 9 entries); these kernels hold only per-row scalars.

@@ -107,6 +107,22 @@ class TestSparseIndexerTeacher(OpContract, unittest.TestCase):
                 self.assertEqual(spy.called, uses_native)
                 self.assert_bitwise([got.detach()], [native(*primals, **kw).detach()])
 
+    def test_triton_masked_blocks(self):
+        # The models' chunks fill every step of 4 x warps heads and every
+        # block of 128 slots; these shapes leave a partial block (K = 1000),
+        # a partial step (H = 100) or both, and run the kernel bitwise.
+        native = op.native_sparse_indexer_teacher
+        scale = 512**-0.5
+        for t, h, k in [(37, 96, 1000), (37, 100, 2048), (37, 100, 1000)]:
+            primals = make_primals(t, h, k, scale)
+            kw = dict(softmax_scale=scale, num_heads=h)
+            with self.subTest(t=t, h=h, k=k), mock.patch.object(
+                op, "native_sparse_indexer_teacher", wraps=native
+            ) as spy:
+                got = self._op(*primals, backend="triton", **kw)
+                self.assertFalse(spy.called)
+                self.assert_bitwise([got.detach()], [native(*primals, **kw).detach()])
+
     def torchtitan_reference(self):
         from torchtitan.models.deepseek_v4.compressor import (
             _sparse_indexer_teacher_chunk,
