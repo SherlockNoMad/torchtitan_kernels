@@ -91,6 +91,27 @@ class TestSiluGatedRMSNorm(OpContract, unittest.TestCase):
                     got, forward_backward(native, primals, tangents, **kw)
                 )
 
+    def test_triton_odd_row_counts(self):
+        # Fewer rows than 16 per SM, an odd number: native's weight gradient
+        # takes one block per row, and the backward's last program runs one
+        # block where the others run two. No model's H is odd.
+        kw = self.scalars(CASES[0])
+        for num_tokens, heads in [(1, 1), (17, 3), (129, 5)]:
+            (x_THV, gate_THV, weight_V), tangents = self.make_inputs(
+                (num_tokens, {"H": heads, "V": 128})
+            )
+            for name, x in [("token-minor", x_THV), ("contiguous", x_THV.contiguous())]:
+                with self.subTest(num_tokens=num_tokens, heads=heads, x=name):
+                    primals = [x, gate_THV, weight_V]
+                    self.assert_bitwise(
+                        forward_backward(
+                            self._op, primals, tangents, backend="triton", **kw
+                        ),
+                        forward_backward(
+                            op.native_silu_gated_rmsnorm, primals, tangents, **kw
+                        ),
+                    )
+
     def torchtitan_reference(self):
         from torchtitan.models.common.activation import SiLU
         from torchtitan.models.common.norm import GatedRMSNorm

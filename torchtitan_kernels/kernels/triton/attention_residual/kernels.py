@@ -44,6 +44,16 @@ of D:
   the SM count), recomputing the product; the two weights' gradients are
   ATen's own [D] multiplies and casts.
 
+The kernels (their launch shapes never change the bits):
+
+- Forward: per row, rstd and the score, the row held in registers between
+  its two sums (one read); per token and block of columns, the softmax and
+  the output.
+- Backward: per row, grad_probs; per row, the softmax backward, grad_rstd
+  and grad_var; then the column sum, which visits each (row, column) once
+  and so also computes and stores the values' gradient there. The row pieces
+  of one size run in one launch.
+
 Validated environment: torch 2.17.0.dev20261215+cu132, NVIDIA GB300 (sm_103,
 152 SMs), Triton 3.9.0. The orders are ATen's (and the reduction layouts its
 choices for the row count and the GPU's SM count); other torch builds or GPUs
@@ -131,30 +141,44 @@ def _row_offsets(rows, M, N, sb_t, sb_m, sp_t):
 
 
 @triton.jit
-def _load_rows(
-    BPTR, PPTR, in_part, mask, HAS_PARTIAL: tl.constexpr, EVICT: tl.constexpr
-):
-    # Each row's values from its own source: each source loads masked to its
-    # rows, then a select picks the values. Through a select of the two
-    # pointers instead the compiler can't see the rows' alignment, and loads
-    # one value at a time.
+def _row_pointer(BRES, PART, M, N, sb_t, sb_m, sp_t, HAS_PARTIAL: tl.constexpr):
+    # This program's row (one per program): its first value, in the block
+    # residual or the partial block. Scalars, so the compiler sees the
+    # strides' divisibility and loads 16-byte vectors.
+    boffs, poffs, in_part = _row_offsets(tl.program_id(0), M, N, sb_t, sb_m, sp_t)
     if HAS_PARTIAL:
-        x = tl.load(BPTR, mask=mask & ~in_part, other=0.0, eviction_policy=EVICT)
-        p = tl.load(PPTR, mask=mask & in_part, other=0.0, eviction_policy=EVICT)
-        x = tl.where(in_part, p, x)
-    else:
-        x = tl.load(BPTR, mask=mask, other=0.0, eviction_policy=EVICT)
-    return x
+        return tl.where(in_part, PART + poffs, BRES + boffs)
+    return BRES + boffs
+
+
+@triton.jit
+def _load_vectors(ptr, k, W: tl.constexpr, D: tl.constexpr, EVEN: tl.constexpr):
+    # Each lane's k-th vector of the row at ptr, [1, W, 4]
+    c, cmask = _chunk(k, W, D)
+    if EVEN:
+        return tl.load(ptr + c[None])
+    return tl.load(ptr + c[None], mask=cmask[None], other=0.0)
+
+
+@triton.jit
+def _bf16_bits_to_f32(x):
+    # bf16 -> fp32 exactly, by its bits (a bf16 is an fp32's high half).
+    # Written apart from .to() so that the compiler keeps the bf16 values in
+    # registers, not both conversions' fp32 results.
+    return (x.to(tl.int16, bitcast=True).to(tl.int32) << 16).to(
+        tl.float32, bitcast=True
+    )
 
 
 @triton.jit
 def _rows_forward_kernel(
     BRES,
     PART,
+    PW,
+    NW,
     SW,
     RSTD,
     SCORE,
-    R,
     M,
     N,
     sb_t,
@@ -164,43 +188,71 @@ def _rows_forward_kernel(
     eps,
     D: tl.constexpr,
     W: tl.constexpr,
-    BR: tl.constexpr,
-    UNROLL: tl.constexpr,
     HAS_PARTIAL: tl.constexpr,
+    EVEN: tl.constexpr,
+    FUSE_SW: tl.constexpr,
 ):
-    # Per row: rstd from the mean of squares, then the score, each a row sum
-    # in ATen's order (see the module docstring).
-    rows = tl.program_id(0) * BR + tl.arange(0, BR)
-    rmask = rows < R
-    boffs, poffs, in_part = _row_offsets(rows, M, N, sb_t, sb_m, sp_t)
-    bptr = BRES + boffs[:, None, None]
-    pptr = PART + poffs[:, None, None]
-    in_part = in_part[:, None, None]
+    # One row: rstd from the mean of squares, then the score, each a row sum
+    # in ATen's order (see the module docstring). The row stays in registers
+    # between the two sums: it is read once, every load issued at once. With
+    # FUSE_SW (few rows, where a launch costs more than the multiplies) each
+    # row computes the score weight from the two weights, and the first
+    # program stores it for the backward; else SW holds it.
+    row = tl.program_id(0) + tl.arange(0, 1)
+    ptr = _row_pointer(BRES, PART, M, N, sb_t, sb_m, sp_t, HAS_PARTIAL)
     V: tl.constexpr = D // 4
     K: tl.constexpr = (V + W - 1) // W
-    acc = tl.zeros([BR, W, 4], tl.float32)
-    for k in tl.range(K, loop_unroll_factor=UNROLL):
-        c, cmask = _chunk(k, W, D)
-        mask = rmask[:, None, None] & cmask[None]
-        x = _load_rows(
-            bptr + c[None], pptr + c[None], in_part, mask, HAS_PARTIAL, "evict_last"
-        )
+    xs = ()
+    acc = tl.zeros([1, W, 4], tl.float32)
+    for k in tl.static_range(K):
+        x = _load_vectors(ptr, k, W, D, EVEN)
+        xs = xs + (x,)
         x = x.to(tl.float32)
         acc += x * x
-    var = _lane_total(acc, BR, W) * factor
+    var = _lane_total(acc, 1, W) * factor
     rstd = _rsqrt(var + eps)
-    tl.store(RSTD + rows, rstd, mask=rmask)
-    acc = tl.zeros([BR, W, 4], tl.float32)
-    for k in tl.range(K, loop_unroll_factor=UNROLL):
-        c, cmask = _chunk(k, W, D)
-        mask = rmask[:, None, None] & cmask[None]
-        x = _load_rows(
-            bptr + c[None], pptr + c[None], in_part, mask, HAS_PARTIAL, "evict_first"
-        )
-        sw = tl.load(SW + c, mask=cmask, other=0.0)
-        keys = x.to(tl.float32) * rstd[:, None, None]
+    tl.store(RSTD + row, rstd)
+    acc = tl.zeros([1, W, 4], tl.float32)
+    for k in tl.static_range(K):
+        keys = _bf16_bits_to_f32(xs[k]) * rstd[:, None, None]
+        if FUSE_SW:
+            sw = _score_weight(PW, NW, k, W, D, EVEN)
+        else:
+            c, cmask = _chunk(k, W, D)
+            if EVEN:
+                sw = tl.load(SW + c)
+            else:
+                sw = tl.load(SW + c, mask=cmask, other=0.0)
         acc += keys * sw[None]
-    tl.store(SCORE + rows, _lane_total(acc, BR, W), mask=rmask)
+    tl.store(SCORE + row, _lane_total(acc, 1, W))
+    # after every load: a load after a store the compiler can't prove apart
+    # from it would wait for the store
+    if FUSE_SW and tl.program_id(0) == 0:
+        for k in tl.static_range(K):
+            c, cmask = _chunk(k, W, D)
+            tl.store(SW + c, _score_weight(PW, NW, k, W, D, EVEN), mask=cmask)
+
+
+@triton.jit
+def _score_weight_kernel(PW, NW, SW, D, BLOCK: tl.constexpr):
+    # the score weight: ATen's multiply of the two fp32 weights, as native
+    # runs it
+    c = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    cmask = c < D
+    nw = tl.load(NW + c, mask=cmask, other=0.0).to(tl.float32)
+    sw = nw * tl.load(PW + c, mask=cmask, other=0.0).to(tl.float32)
+    tl.store(SW + c, sw, mask=cmask)
+
+
+@triton.jit
+def _score_weight(PW, NW, k, W: tl.constexpr, D: tl.constexpr, EVEN: tl.constexpr):
+    # the score weight at each lane's k-th vector, [W, 4]: ATen's multiply of
+    # the two fp32 weights, as native runs it
+    c, cmask = _chunk(k, W, D)
+    if EVEN:
+        return tl.load(NW + c).to(tl.float32) * tl.load(PW + c).to(tl.float32)
+    nw = tl.load(NW + c, mask=cmask, other=0.0).to(tl.float32)
+    return nw * tl.load(PW + c, mask=cmask, other=0.0).to(tl.float32)
 
 
 @triton.jit
@@ -254,7 +306,9 @@ def _output_kernel(
         if HAS_PARTIAL and m == M - 1:
             x = tl.load(PART + t * sp_t + cols, mask=cmask, other=0.0)
         else:
-            x = tl.load(BRES + t * sb_t + m * sb_m + cols, mask=cmask, other=0.0)
+            # 64-bit offsets: m * sb_m alone could overflow 32 bits
+            offs = t * sb_t + tl.full([], m, tl.int64) * sb_m
+            x = tl.load(BRES + offs + cols, mask=cmask, other=0.0)
         y = _pick(probs, j == m, 0) * x.to(tl.float32)
         if m % 4 == 0:
             a0 += y
@@ -274,7 +328,6 @@ def _grad_probs_kernel(
     PART,
     GRAD,
     GPROBS,
-    R,
     M,
     N,
     sb_t,
@@ -282,43 +335,34 @@ def _grad_probs_kernel(
     sp_t,
     D: tl.constexpr,
     W: tl.constexpr,
-    BR: tl.constexpr,
-    UNROLL: tl.constexpr,
     HAS_PARTIAL: tl.constexpr,
+    EVEN: tl.constexpr,
 ):
-    # grad_probs = sum over D of float(grad) * v, in ATen's row order
-    rows = tl.program_id(0) * BR + tl.arange(0, BR)
-    rmask = rows < R
-    boffs, poffs, in_part = _row_offsets(rows, M, N, sb_t, sb_m, sp_t)
-    bptr = BRES + boffs[:, None, None]
-    pptr = PART + poffs[:, None, None]
-    in_part = in_part[:, None, None]
-    gptr = (GRAD + (rows // M).to(tl.int64) * D)[:, None, None]
+    # One row: grad_probs = sum over D of float(grad) * v, in ATen's row
+    # order; every load issued at once
+    row = tl.program_id(0) + tl.arange(0, 1)
+    ptr = _row_pointer(BRES, PART, M, N, sb_t, sb_m, sp_t, HAS_PARTIAL)
+    gptr = GRAD + (tl.program_id(0) // M).to(tl.int64) * D
     V: tl.constexpr = D // 4
     K: tl.constexpr = (V + W - 1) // W
-    acc = tl.zeros([BR, W, 4], tl.float32)
-    for k in tl.range(K, loop_unroll_factor=UNROLL):
-        c, cmask = _chunk(k, W, D)
-        mask = rmask[:, None, None] & cmask[None]
-        x = _load_rows(bptr + c[None], pptr + c[None], in_part, mask, HAS_PARTIAL, "")
-        g = tl.load(gptr + c[None], mask=mask, other=0.0)
+    acc = tl.zeros([1, W, 4], tl.float32)
+    for k in tl.static_range(K):
+        x = _load_vectors(ptr, k, W, D, EVEN)
+        g = _load_vectors(gptr, k, W, D, EVEN)
         acc += g.to(tl.float32) * x.to(tl.float32)
-    tl.store(GPROBS + rows, _lane_total(acc, BR, W), mask=rmask)
+    tl.store(GPROBS + row, _lane_total(acc, 1, W))
 
 
 @triton.jit
-def _grad_values_kernel(
+def _grad_rstd_kernel(
     BRES,
     PART,
-    GRAD,
     SW,
     RSTD,
     PROBS,
     GPROBS,
     GSCORE,
-    GBRES,
-    GPART,
-    R,
+    GVAR,
     N,
     sb_t,
     sb_m,
@@ -328,83 +372,58 @@ def _grad_values_kernel(
     M: tl.constexpr,
     P: tl.constexpr,
     W: tl.constexpr,
-    BR: tl.constexpr,
-    UNROLL: tl.constexpr,
     HAS_PARTIAL: tl.constexpr,
+    EVEN: tl.constexpr,
 ):
-    # Per row: the softmax backward for its entry, grad_rstd (a row sum in
-    # ATen's order), then the values' gradient.
-    rows = tl.program_id(0) * BR + tl.arange(0, BR)
-    rmask = rows < R
-    t = (rows // M).to(tl.int64)
-    m = rows % M
-    boffs, poffs, in_part = _row_offsets(rows, M, N, sb_t, sb_m, sp_t)
-    bptr = BRES + boffs[:, None, None]
-    pptr = PART + poffs[:, None, None]
-    in_part = in_part[:, None, None]
-    gbase = GRAD + t * D
+    # One row: the softmax backward for its entry, then grad_rstd (a row sum
+    # in ATen's order) and grad_var, the factor of the rstd's contribution to
+    # the values' gradient; every load issued at once.
+    row = tl.program_id(0) + tl.arange(0, 1)
+    t = (row // M).to(tl.int64)
+    m = row % M
+    ptr = _row_pointer(BRES, PART, M, N, sb_t, sb_m, sp_t, HAS_PARTIAL)
     # ATen's softmax backward over the token's entries
     j = tl.arange(0, P)
-    tmask = rmask[:, None] & (j < M)[None, :]
+    tmask = (j < M)[None, :]
     toffs = t[:, None] * M + j[None, :]
     probs_all = tl.load(PROBS + toffs, mask=tmask, other=0.0)
     tmp = tl.load(GPROBS + toffs, mask=tmask, other=0.0) * probs_all
-    total = tree(tmp, BR, P)
+    total = tree(tmp, 1, P)
     # nvcc's fma(-probs, sum, tmp); a multiply negates zeros too (Triton's
     # unary minus is 0 - x)
     gscore_all = tl.fma(probs_all * -1.0, total[:, None], tmp)
-    sel = j[None, :] == m[:, None]
-    gscore = _pick(gscore_all, sel, 1)
-    prob = _pick(probs_all, sel, 1)
-    tl.store(GSCORE + rows, gscore, mask=rmask)
-    rstd = tl.load(RSTD + rows, mask=rmask, other=0.0)
-    gptr = gbase[:, None, None]
+    gscore = _pick(gscore_all, j[None, :] == m[:, None], 1)
+    tl.store(GSCORE + row, gscore)
     V: tl.constexpr = D // 4
     K: tl.constexpr = (V + W - 1) // W
-    acc = tl.zeros([BR, W, 4], tl.float32)
-    for k in tl.range(K, loop_unroll_factor=UNROLL):
+    acc = tl.zeros([1, W, 4], tl.float32)
+    for k in tl.static_range(K):
+        x = _load_vectors(ptr, k, W, D, EVEN)
         c, cmask = _chunk(k, W, D)
-        mask = rmask[:, None, None] & cmask[None]
-        x = _load_rows(
-            bptr + c[None], pptr + c[None], in_part, mask, HAS_PARTIAL, "evict_last"
-        )
-        sw = tl.load(SW + c, mask=cmask, other=0.0)
+        if EVEN:
+            sw = tl.load(SW + c)
+        else:
+            sw = tl.load(SW + c, mask=cmask, other=0.0)
         grad_keys = gscore[:, None, None] * sw[None]
         acc += grad_keys * x.to(tl.float32)
-    grad_rstd = _lane_total(acc, BR, W)
+    grad_rstd = _lane_total(acc, 1, W)
+    rstd = tl.load(RSTD + row)
     r3 = (rstd * rstd) * rstd
-    grad_pow = ((grad_rstd * -0.5) * r3) * inv_d
-    # Like the loads, each destination stores masked to its own rows.
-    dptr = (GBRES + (t * N + m) * D)[:, None, None]
-    pdptr = (GPART + t * D)[:, None, None]
-    for k in tl.range(K, loop_unroll_factor=UNROLL):
-        c, cmask = _chunk(k, W, D)
-        mask = rmask[:, None, None] & cmask[None]
-        x = _load_rows(
-            bptr + c[None], pptr + c[None], in_part, mask, HAS_PARTIAL, "evict_first"
-        )
-        x = x.to(tl.float32)
-        g = tl.load(gptr + c[None], mask=mask, other=0.0)
-        sw = tl.load(SW + c, mask=cmask, other=0.0)
-        grad_keys = gscore[:, None, None] * sw[None]
-        g1 = g.to(tl.float32) * prob[:, None, None]
-        g2 = grad_keys * rstd[:, None, None]
-        g3 = grad_pow[:, None, None] * (x * 2.0)
-        dv = (g1 + g2) + g3
-        dv = dv.to(tl.bfloat16)
-        if HAS_PARTIAL:
-            tl.store(dptr + c[None], dv, mask=mask & ~in_part)
-            tl.store(pdptr + c[None], dv, mask=mask & in_part)
-        else:
-            tl.store(dptr + c[None], dv, mask=mask)
+    tl.store(GVAR + row, ((grad_rstd * -0.5) * r3) * inv_d)
 
 
 @triton.jit
-def _score_weight_grad_partial_kernel(
+def _grad_columns_kernel(
     BRES,
-    PART,
+    pdelta,
+    GRAD,
+    SW,
     RSTD,
+    PROBS,
     GSCORE,
+    GVAR,
+    GBRES,
+    gdelta,
     OUTPART,
     row0,
     R,
@@ -419,25 +438,39 @@ def _score_weight_grad_partial_kernel(
     BH: tl.constexpr,
     CB: tl.constexpr,
     HAS_PARTIAL: tl.constexpr,
+    ALIGN: tl.constexpr,
+    STAGES: tl.constexpr,
 ):
     # One CTA z of ATen's column sum over R rows (from row0) of the fp32
     # product grad_scores * (v * rstd): warp y adds rows y + z * BH +
-    # (4 j + i) * stride into accumulator i.
+    # (4 j + i) * stride into accumulator i. It visits each (row, column)
+    # once, so it computes and stores the values' gradient there too.
+    # Equal row pieces run in one launch: piece program_id(2) starts at row0
+    # + program_id(2) * R and has its own partial sums.
     cols = tl.program_id(0) * CB + tl.arange(0, CB)
     z = tl.program_id(1)
+    row0 += tl.program_id(2) * R
+    OUTPART += tl.program_id(2).to(tl.int64) * part_strides[0]
     cmask = cols < D
+    sw = tl.load(SW + cols, mask=cmask, other=0.0)
     start = tl.arange(0, BH) + z * BH
     a0 = tl.zeros([BH, CB], tl.float32)
     a1 = tl.zeros([BH, CB], tl.float32)
     a2 = tl.zeros([BH, CB], tl.float32)
     a3 = tl.zeros([BH, CB], tl.float32)
-    for j in range(0, tl.cdiv(R, 4 * stride)):
+    for j in tl.range(0, tl.cdiv(R, 4 * stride), num_stages=STAGES):
         r = start + 4 * j * stride
-        a0 += _product(
+        a0 += _product_and_grad(
             BRES,
-            PART,
+            pdelta,
+            GRAD,
+            sw,
             RSTD,
+            PROBS,
             GSCORE,
+            GVAR,
+            GBRES,
+            gdelta,
             row0 + r,
             r < R,
             cols,
@@ -447,14 +480,22 @@ def _score_weight_grad_partial_kernel(
             sb_t,
             sb_m,
             sp_t,
+            D,
             HAS_PARTIAL,
+            ALIGN,
         )
         r = r + stride
-        a1 += _product(
+        a1 += _product_and_grad(
             BRES,
-            PART,
+            pdelta,
+            GRAD,
+            sw,
             RSTD,
+            PROBS,
             GSCORE,
+            GVAR,
+            GBRES,
+            gdelta,
             row0 + r,
             r < R,
             cols,
@@ -464,14 +505,22 @@ def _score_weight_grad_partial_kernel(
             sb_t,
             sb_m,
             sp_t,
+            D,
             HAS_PARTIAL,
+            ALIGN,
         )
         r = r + stride
-        a2 += _product(
+        a2 += _product_and_grad(
             BRES,
-            PART,
+            pdelta,
+            GRAD,
+            sw,
             RSTD,
+            PROBS,
             GSCORE,
+            GVAR,
+            GBRES,
+            gdelta,
             row0 + r,
             r < R,
             cols,
@@ -481,14 +530,22 @@ def _score_weight_grad_partial_kernel(
             sb_t,
             sb_m,
             sp_t,
+            D,
             HAS_PARTIAL,
+            ALIGN,
         )
         r = r + stride
-        a3 += _product(
+        a3 += _product_and_grad(
             BRES,
-            PART,
+            pdelta,
+            GRAD,
+            sw,
             RSTD,
+            PROBS,
             GSCORE,
+            GVAR,
+            GBRES,
+            gdelta,
             row0 + r,
             r < R,
             cols,
@@ -498,17 +555,25 @@ def _score_weight_grad_partial_kernel(
             sb_t,
             sb_m,
             sp_t,
+            D,
             HAS_PARTIAL,
+            ALIGN,
         )
     store_partials(OUTPART, a0, a1, a2, a3, z, cols, cmask, part_strides, BH, CB)
 
 
 @triton.jit
-def _product(
+def _product_and_grad(
     BRES,
-    PART,
+    pdelta,
+    GRAD,
+    sw,
     RSTD,
+    PROBS,
     GSCORE,
+    GVAR,
+    GBRES,
+    gdelta,
     rows,
     row_mask,
     cols,
@@ -518,26 +583,72 @@ def _product(
     sb_t,
     sb_m,
     sp_t,
+    D: tl.constexpr,
     HAS_PARTIAL: tl.constexpr,
+    ALIGN: tl.constexpr,
 ):
-    # native's score-weight-gradient product: grad_scores * keys, keys = v * rstd
+    # The rows' values' gradient, stored, adding autograd's three
+    # contributions in the order they arrive; returns native's
+    # score-weight-gradient product grad_scores * keys, keys = v * rstd.
     mask = row_mask[:, None] & cmask[None, :]
-    boffs, poffs, in_part = _row_offsets(rows, M, N, sb_t, sb_m, sp_t)
-    bptr = BRES + boffs[:, None] + cols[None, :]
-    pptr = PART + poffs[:, None] + cols[None, :]
-    x = _load_rows(bptr, pptr, in_part[:, None], mask, HAS_PARTIAL, "")
+    t = (rows // M).to(tl.int64)
+    m = rows % M
+    # One load and one store per value: a partial block's row is addressed
+    # from the block residual's base (pdelta, gdelta: the distances in
+    # elements from the block residual and its gradient to the partial block
+    # and its gradient). A select hides the offsets' divisibility from the
+    # compiler, which then loads one value at a time; ALIGN (checked on the
+    # host) restores it.
+    offs = t * sb_t + m.to(tl.int64) * sb_m  # m * sb_m can pass 32 bits
+    doffs = (t * N + m) * D
+    if HAS_PARTIAL:
+        in_part = m == N
+        offs = tl.multiple_of(tl.where(in_part, pdelta + t * sp_t, offs), ALIGN)
+        doffs = tl.multiple_of(tl.where(in_part, gdelta + t * D, doffs), ALIGN)
+    x = tl.load(BRES + offs[:, None] + cols[None, :], mask=mask, other=0.0)
     x = x.to(tl.float32)
     rstd = tl.load(RSTD + rows, mask=row_mask, other=0.0)
     gscore = tl.load(GSCORE + rows, mask=row_mask, other=0.0)
+    prob = tl.load(PROBS + rows, mask=row_mask, other=0.0)
+    gvar = tl.load(GVAR + rows, mask=row_mask, other=0.0)
+    g = tl.load(GRAD + t[:, None] * D + cols[None, :], mask=mask, other=0.0)
+    g1 = g.to(tl.float32) * prob[:, None]
+    g2 = (gscore[:, None] * sw[None, :]) * rstd[:, None]
+    g3 = gvar[:, None] * (x * 2.0)
+    dv = ((g1 + g2) + g3).to(tl.bfloat16)
+    tl.store(GBRES + doffs[:, None] + cols[None, :], dv, mask=mask)
     return gscore[:, None] * (x * rstd[:, None])
+
+
+@triton.jit
+def _sum_pieces_kernel(SUMS, OUT, PIECES, C, CB: tl.constexpr):
+    # The row pieces' sums added in order, as ATen adds each piece's sum into
+    # the output: ((s0 + s1) + s2) + ...
+    cols = tl.program_id(0) * CB + tl.arange(0, CB)
+    cmask = cols < C
+    s = tl.load(SUMS + cols, mask=cmask, other=0.0)
+    for k in range(1, PIECES):
+        s = s + tl.load(SUMS + k * C + cols, mask=cmask, other=0.0)
+    tl.store(OUT + cols, s, mask=cmask)
 
 
 # No compiler contraction: every multiply and add rounds on its own, as ATen's
 # kernels do (the one fma above is nvcc's in the softmax backward).
 _LAUNCH = dict(enable_fp_fusion=False)
-# (columns per program, warps) of the score weight's column sum; free: ATen's
-# order fixes only which rows each accumulator adds
-COLUMN_SUM_BLOCK = (512, 4)
+
+
+# Launch shapes; free: ATen's orders fix only what each lane or accumulator
+# adds in turn. Tuned on GB300 at 4k to 256k tokens.
+# Warps per row of the row kernels, at 32 lanes per row (more lanes, below 16
+# rows, scale them): each holds its row's loads in registers.
+ROW_WARPS = {"forward": 2, "grad_probs": 1, "grad_rstd": 2}
+# (columns per program, warps) of the output kernel
+OUTPUT_BLOCK = (256, 1)
+# (columns per program, warps, pipeline stages) of the column kernel
+COLUMN_BLOCK = (128, 2, 3)
+# Up to this many rows the forward's rows kernel computes the score weight
+# itself, saving a launch; past it, a kernel computes it once.
+FUSE_SW_ROWS = 4096
 
 
 def covers(
@@ -592,14 +703,12 @@ def _values(partial_block_TD, block_residual_TND):
     return block_residual_TND, partial_block_TD, partial_block_TD.stride(0)
 
 
-# (rows per program, warps, loop unroll) of each row kernel at 32 lanes per
-# row (tuned at 4k, 16k and 64k tokens); free: ATen's order fixes only what
-# each lane adds in turn
-ROWS_BLOCK = {"forward": (16, 8, 8), "grad_probs": (8, 4, 8), "grad_values": (8, 8, 1)}
+def _row_warps(lanes, kernel):
+    return ROW_WARPS[kernel] * lanes // 32
 
 
-def _rows_block(lanes, kernel):
-    return ROWS_BLOCK[kernel] if lanes == 32 else (1, lanes // 32, 1)
+def _unit_stride(x):
+    return x if x.stride(0) == 1 else x.contiguous()
 
 
 def forward(
@@ -613,19 +722,27 @@ def forward(
     entries = num_blocks + has_partial
     rows = num_tokens * entries
     lanes = row_lanes(rows, dim)
-    # ATen's [D] multiply of the two fp32 weights, as native runs it
-    sw_D = norm_weight_D.float() * projection_weight_1D.squeeze(0).float()
     dev = bres.device
+    # the score weight, ATen's [D] multiply of the two fp32 weights as native
+    # runs it
+    proj_D = _unit_stride(projection_weight_1D.reshape(dim))
+    norm_D = _unit_stride(norm_weight_D)
+    sw_D = torch.empty(dim, device=dev, dtype=torch.float32)
+    fuse_sw = rows <= FUSE_SW_ROWS
+    if not fuse_sw:
+        _score_weight_kernel[(triton.cdiv(dim, 1024),)](
+            proj_D, norm_D, sw_D, dim, BLOCK=1024, num_warps=4, **_LAUNCH
+        )
     rstd_R = torch.empty(rows, device=dev, dtype=torch.float32)
     score_R = torch.empty(rows, device=dev, dtype=torch.float32)
-    block, warps, unroll = _rows_block(lanes, "forward")
-    _rows_forward_kernel[(triton.cdiv(rows, block),)](
+    _rows_forward_kernel[(rows,)](
         bres,
         part,
+        proj_D,
+        norm_D,
         sw_D,
         rstd_R,
         score_R,
-        rows,
         entries,
         num_blocks,
         bres.stride(0),
@@ -635,15 +752,15 @@ def forward(
         eps,
         D=dim,
         W=lanes,
-        BR=block,
-        UNROLL=unroll,
         HAS_PARTIAL=has_partial,
-        num_warps=warps,
+        EVEN=dim % (4 * lanes) == 0,
+        FUSE_SW=fuse_sw,
+        num_warps=_row_warps(lanes, "forward"),
         **_LAUNCH,
     )
     probs_R = torch.empty(rows, device=dev, dtype=torch.float32)
     out_TD = torch.empty(num_tokens, dim, device=dev, dtype=bres.dtype)
-    cols = 1024
+    cols, warps = OUTPUT_BLOCK
     _output_kernel[(num_tokens, triton.cdiv(dim, cols))](
         bres,
         part,
@@ -659,7 +776,7 @@ def forward(
         P=triton.next_power_of_2(entries),
         DB=cols,
         HAS_PARTIAL=has_partial,
-        num_warps=4,
+        num_warps=warps,
         **_LAUNCH,
     )
     return out_TD, rstd_R, probs_R, sw_D
@@ -685,14 +802,13 @@ def backward(
     lanes = row_lanes(rows, dim)
     grad_TD = grad_TD.contiguous()
     dev = bres.device
-    block, warps, unroll = _rows_block(lanes, "grad_probs")
+    even = dim % (4 * lanes) == 0
     gprobs_R = torch.empty(rows, device=dev, dtype=torch.float32)
-    _grad_probs_kernel[(triton.cdiv(rows, block),)](
+    _grad_probs_kernel[(rows,)](
         bres,
         part,
         grad_TD,
         gprobs_R,
-        rows,
         entries,
         num_blocks,
         bres.stride(0),
@@ -700,50 +816,56 @@ def backward(
         sp_t,
         D=dim,
         W=lanes,
-        BR=block,
-        UNROLL=unroll,
         HAS_PARTIAL=has_partial,
-        num_warps=warps,
+        EVEN=even,
+        num_warps=_row_warps(lanes, "grad_probs"),
         **_LAUNCH,
     )
     gscore_R = torch.empty(rows, device=dev, dtype=torch.float32)
+    gvar_R = torch.empty(rows, device=dev, dtype=torch.float32)
+    _grad_rstd_kernel[(rows,)](
+        bres,
+        part,
+        sw_D,
+        rstd_R,
+        probs_R,
+        gprobs_R,
+        gscore_R,
+        gvar_R,
+        num_blocks,
+        bres.stride(0),
+        bres.stride(1),
+        sp_t,
+        float(np.float32(1.0) / np.float32(dim)),
+        D=dim,
+        M=entries,
+        P=triton.next_power_of_2(entries),
+        W=lanes,
+        HAS_PARTIAL=has_partial,
+        EVEN=even,
+        num_warps=_row_warps(lanes, "grad_rstd"),
+        **_LAUNCH,
+    )
     grad_bres = torch.empty(num_tokens, num_blocks, dim, device=dev, dtype=bres.dtype)
     grad_part = (
         torch.empty(num_tokens, dim, device=dev, dtype=bres.dtype)
         if has_partial
         else grad_bres
     )
-    inv_d = float(np.float32(1.0) / np.float32(dim))
-    block, warps, unroll = _rows_block(lanes, "grad_values")
-    _grad_values_kernel[(triton.cdiv(rows, block),)](
+    grad_sw = _columns(
         bres,
         part,
+        sp_t,
         grad_TD,
         sw_D,
         rstd_R,
         probs_R,
-        gprobs_R,
         gscore_R,
+        gvar_R,
         grad_bres,
         grad_part,
-        rows,
-        num_blocks,
-        bres.stride(0),
-        bres.stride(1),
-        sp_t,
-        inv_d,
-        D=dim,
-        M=entries,
-        P=triton.next_power_of_2(entries),
-        W=lanes,
-        BR=block,
-        UNROLL=unroll,
-        HAS_PARTIAL=has_partial,
-        num_warps=warps,
-        **_LAUNCH,
-    )
-    grad_sw = _score_weight_grad(
-        bres, part, sp_t, rstd_R, gscore_R, entries, has_partial
+        entries,
+        has_partial,
     )
     # ATen's [D] multiplies and casts, as native's autograd runs them
     grad_norm = (grad_sw * projection_weight_1D.squeeze(0).float()).to(
@@ -758,19 +880,61 @@ def backward(
     )
 
 
-def _score_weight_grad(bres, part, sp_t, rstd_R, gscore_R, entries, has_partial):
+def _distance(base: torch.Tensor, other: torch.Tensor) -> int:
+    # elements from base's first to other's (both of base's dtype)
+    nbytes = other.data_ptr() - base.data_ptr()
+    assert nbytes % base.element_size() == 0
+    return nbytes // base.element_size()
+
+
+def _columns(
+    bres,
+    part,
+    sp_t,
+    grad_TD,
+    sw_D,
+    rstd_R,
+    probs_R,
+    gscore_R,
+    gvar_R,
+    grad_bres,
+    grad_part,
+    entries,
+    has_partial,
+):
+    # The values' gradients (into grad_bres and grad_part) and the score
+    # weight's gradient, ATen's column sum, in row pieces (row_pieces); pieces
+    # of one size, which share a configuration, run in one launch.
     num_tokens, num_blocks, dim = bres.shape
     rows = num_tokens * entries
-    out = torch.empty(1, dim, device=bres.device, dtype=torch.float32)
-    cols_per_program, col_warps = COLUMN_SUM_BLOCK
-    for k, (row0, n) in enumerate(row_pieces(rows, dim, element_size=4)):
+    cols, warps, stages = COLUMN_BLOCK
+    pieces = row_pieces(rows, dim, element_size=4)
+    groups = []  # [first row, rows per piece, pieces]
+    for row0, n in pieces:
+        if groups and groups[-1][1] == n and groups[-1][0] + groups[-1][2] * n == row0:
+            groups[-1][2] += 1
+        else:
+            groups.append([row0, n, 1])
+    pdelta = _distance(bres, part)
+    gdelta = _distance(grad_bres, grad_part)
+    offsets = (bres.stride(0), bres.stride(1), sp_t, dim, pdelta, gdelta)
+    align = 8 if all(o % 8 == 0 for o in offsets) else 1
+    sums = torch.empty(len(pieces), dim, device=bres.device, dtype=torch.float32)
+    k = 0
+    for row0, n, count in groups:
         height, ctas, stride = column_sum_config(n, dim, bres.device)
-        part_sums = partials(1, dim, height, ctas, bres.device)
-        _score_weight_grad_partial_kernel[(triton.cdiv(dim, cols_per_program), ctas)](
+        part_sums = partials(count, dim, height, ctas, bres.device)
+        _grad_columns_kernel[(triton.cdiv(dim, cols), ctas, count)](
             bres,
-            part,
+            pdelta,
+            grad_TD,
+            sw_D,
             rstd_R,
+            probs_R,
             gscore_R,
+            gvar_R,
+            grad_bres,
+            gdelta,
             part_sums,
             row0,
             n,
@@ -783,10 +947,19 @@ def _score_weight_grad(bres, part, sp_t, rstd_R, gscore_R, entries, has_partial)
             part_sums.stride(),
             D=dim,
             BH=height,
-            CB=cols_per_program,
+            CB=cols,
             HAS_PARTIAL=has_partial,
-            num_warps=col_warps,
+            ALIGN=align,
+            STAGES=stages,
+            num_warps=warps,
             **_LAUNCH,
         )
-        combine(part_sums, out, ctas, accumulate=k > 0)
-    return out[0]
+        combine(part_sums, sums[k : k + count], ctas, accumulate=False)
+        k += count
+    if len(pieces) == 1:
+        return sums[0]
+    out = torch.empty(dim, device=bres.device, dtype=torch.float32)
+    _sum_pieces_kernel[(triton.cdiv(dim, 1024),)](
+        sums, out, len(pieces), dim, CB=1024, num_warps=4, **_LAUNCH
+    )
+    return out

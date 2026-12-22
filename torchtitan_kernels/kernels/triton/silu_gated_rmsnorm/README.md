@@ -14,11 +14,17 @@ backward, plus a small sum for the weight gradient:
 
 - Forward: a program takes a few rows (one per token and head). It sums each
   row's squares, writes `out` and the per-row `rstd`, which the custom op
-  saves with `x`, the gate and the weight for the backward.
-- Backward: native's persistent grid. Each program computes `grad_x` and
+  saves with `x`, the gate and the weight for the backward. It issues all its
+  loads (`x`, the gate, the weight) before it uses any of them.
+- Backward: native's persistent grid of blocks, two blocks per program side by
+  side (16 consecutive rows per step). Each program computes `grad_x` and
   `grad_gate` for its rows and accumulates the weight gradient over them as
-  native's kernel does. A second kernel adds the programs' partial sums in
-  native's order.
+  native's kernel does, each block in its own slots. A second kernel adds the
+  blocks' partial sums in native's order.
+
+Each thread holds one lane of a row (its 8 columns, as bf16 pairs), so a
+lane's fma chains run in its registers and a row's 16 lanes combine by warp
+shuffles, with no shared memory except to transpose a token-minor `x`.
 
 The norm adds in the CuTe-DSL kernel's order, which
 [`rmsnorm_order.py`](../rmsnorm_order.py) spells out:
@@ -27,8 +33,8 @@ The norm adds in the CuTe-DSL kernel's order, which
 - The lanes combine by halving trees.
 - `rstd = rsqrt.approx.ftz(div.rn(sum, V) + eps)`, and the input gradient's
   multiply is folded into the subtraction.
-- The weight gradient takes native's grid of `min(rows, 16 * SMs)` programs,
-  its 8 row slots per program and its final sum's layout.
+- The weight gradient takes native's grid of `min(rows, 16 * SMs)` blocks,
+  its 8 row slots per block and its final sum's layout.
 
 The gating rounds as ATen's elementwise kernels do: CUDA's `expf` and IEEE
 division in the SiLU, and in its backward the one multiply-add nvcc contracts
@@ -38,7 +44,9 @@ the bits.
 [`exact_div.py`](../exact_div.py) issues that `expf` and the division's
 fast path itself, packed two elements per instruction, and the full
 division only when an element is outside the fast path's exact range
-(one check per call of 4 to 16 elements).
+(one check per call of 4 to 16 elements). The backward gets the SiLU and
+the sigmoid of each gate from one `expf` and one reciprocal, with the same
+fast path and check.
 
 ## Inputs
 
@@ -77,25 +85,31 @@ every model at 4096 tokens.
 
 ## Performance
 
-`python benchmarks/bench.py silu_gated_rmsnorm --compile-tries 3` on
+`python benchmarks/bench.py silu_gated_rmsnorm --tokens 4096 16384 65536` on
 GB300 (token-minor `x_THV`), microseconds at 16k tokens:
 
 | Models | H | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| Qwen3.6 27B (TP4), Qwen3.8 27B (TP4) | 12 | 209.2 / 284.1 | 49.9 / 164.4 | 48.0 / 111.1 |
-| Qwen3.5 0.8B and 2B, Qwen3.6 35B-A3B (TP2) | 16 | 275.0 / 373.8 | 62.0 / 224.9 | 60.0 / 139.8 |
-| Qwen3.5 4B, 9B and 35B-A3B, Qwen3.6 35B-A3B, Qwen3.8 2.4T-A95B (TP4) | 32 | 529.9 / 725.8 | 104.9 / 517.7 | 109.0 / 260.6 |
-| Qwen3.5 27B, Qwen3.6 27B, Qwen3.8 27B | 48 | 781.7 / 1068.1 | 160.2 / 783.2 | 157.3 / 382.0 |
-| Qwen3.5 122B-A10B and 397B-A17B | 64 | 1040.7 / 1425.3 | 194.9 / 1030.1 | 206.3 / 496.7 |
-| Qwen3.8 2.4T-A95B | 128 | 2049.8 / 2810.5 | 374.6 / 3521.6 | 401.9 / 975.2 |
+| Qwen3.6 27B (TP4), Qwen3.8 27B (TP4) | 12 | 207.0 / 283.4 | 54.0 / 164.8 | 37.6 / 74.7 |
+| Qwen3.5 0.8B and 2B, Qwen3.6 35B-A3B (TP2) | 16 | 273.7 / 373.2 | 66.3 / 226.0 | 47.9 / 94.1 |
+| Qwen3.5 4B, 9B and 35B-A3B, Qwen3.6 35B-A3B, Qwen3.8 2.4T-A95B (TP4) | 32 | 529.0 / 726.4 | 106.4 / 518.6 | 82.7 / 164.6 |
+| Qwen3.5 27B, Qwen3.6 27B, Qwen3.8 27B | 48 | 779.6 / 1072.9 | 163.2 / 785.1 | 119.5 / 237.5 |
+| Qwen3.5 122B-A10B and 397B-A17B | 64 | 1043.4 / 1428.3 | 196.5 / 1034.4 | 156.3 / 307.1 |
+| Qwen3.8 2.4T-A95B | 128 | 2048.5 / 2814.0 | 375.5 / 3810.5 | 299.7 / 602.7 |
 
-Over every model at 4k to 256k tokens:
-- forward: 2.9x to 5.1x native's speed (geomean 4.65x), and 0.99x
-  `torch.compile`'s time (geomean, 0.80x to 1.07x);
-- backward: 1.9x to 2.9x native's speed (geomean 2.71x), and 0.43x
-  `torch.compile`'s time (geomean, 0.22x to 0.75x).
+Over every model at 4k to 64k tokens:
+- forward: 3.4x to 6.9x native's speed (geomean 5.86x), and 0.74x
+  `torch.compile`'s time (geomean, 0.65x to 0.80x);
+- backward: 2.4x to 4.8x native's speed (geomean 4.07x), and 0.30x
+  `torch.compile`'s time (geomean, 0.13x to 0.58x).
+
+At 16k and 64k tokens with H = 16 to 64, the forward reaches 67% of the DRAM
+roofline and the backward 56% (bytes-weighted). A token-minor `x_THV`'s
+backward includes its transposing copy, which the roofline doesn't count.
+With a contiguous `x_THV` the forward reaches 78% and the backward 77% (61%
+to 80% and 59% to 79% per case; at 2M rows, T * H, 258.5 us and 436.6 us).
+The backward's time includes the weight gradient's final sum
+(`reduce_rows_kernel`, 8 to 13 us).
 
 `torch.compile` doesn't match native's bits: it uses approximate `exp` and
-division, and adds each row in its own order. The exact SiLU's arithmetic
-(libdevice's `expf` and a correctly rounded division) takes most of the
-forward's gap to it.
+division, and adds each row in its own order.
