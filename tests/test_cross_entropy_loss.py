@@ -87,8 +87,11 @@ class TestCrossEntropyLoss(OpContract, unittest.TestCase):
         # -inf row's label is its -inf logit); ignored, the loss stays finite
         # and their gradient rows are NaN. Also fp32 rows that start
         # mid-vector (V % 4 != 0, from a chunk view). The triton backend
-        # runs a program per row at 256 tokens and splits each row across
-        # programs at 17 (few rows) and 609 (many fp32 rows).
+        # runs a program per row at 256, 257 and 610 tokens (and 1100, where
+        # nll_loss sums the loss), splits each fp32 row across programs at 18
+        # (few rows), and runs its small-batch kernel on bf16 rows at 17
+        # tokens (each row in registers) and 64 (V = 248320: part of each row
+        # read twice).
         inf, nan = float("inf"), float("nan")
         backends = [b for b in self._backends("is_bitwise") if b != "native"]
         if not backends:
@@ -97,6 +100,8 @@ class TestCrossEntropyLoss(OpContract, unittest.TestCase):
             ((256, op.MODEL_DIMS["Llama 3 8B"], torch.bfloat16), False),
             ((257, op.MODEL_DIMS["Inkling2 2-small"], torch.float32), True),
             ((17, op.MODEL_DIMS["Llama 3 8B"], torch.bfloat16), False),
+            ((64, op.MODEL_DIMS["Qwen3.5 397B-A17B"], torch.bfloat16), False),
+            ((1100, op.MODEL_DIMS["Kimi K3.1 Kimi-K3.1-Pro"], torch.bfloat16), False),
             ((18, op.MODEL_DIMS["Inkling2 2-small"], torch.float32), True),
             ((610, op.MODEL_DIMS["Inkling2 2-small"], torch.float32), True),
         ]
@@ -128,13 +133,15 @@ class TestCrossEntropyLoss(OpContract, unittest.TestCase):
 
     def test_cuda_graph_split_rows(self):
         # test_cuda_graph runs 256 tokens: a program per row. The triton
-        # backend splits rows across programs (a cooperative launch) at 17
-        # tokens and at 609 fp32 rows; captured, they match native too.
+        # backend splits rows across programs (cooperative launches) at 17
+        # and 64 bf16 rows (the small-batch kernel) and at 18 fp32 rows;
+        # captured, they match native too.
         if "triton" not in self._accelerated_backends():
             self.skipTest("no triton backend")
         for case in [
             (17, op.MODEL_DIMS["Llama 3 8B"], torch.bfloat16),
-            (609, op.MODEL_DIMS["Inkling2 2-small"], torch.float32),
+            (64, op.MODEL_DIMS["Qwen3.5 397B-A17B"], torch.bfloat16),
+            (18, op.MODEL_DIMS["Inkling2 2-small"], torch.float32),
         ]:
             primals, tangents = self.make_inputs(case)
             static = [primals[0].detach().requires_grad_(True), primals[1]]
@@ -154,28 +161,59 @@ class TestCrossEntropyLoss(OpContract, unittest.TestCase):
                     captured, forward_backward(type(self).NATIVE, primals, tangents)
                 )
 
+    def test_unaligned_bf16_logits(self):
+        # bf16 logits that start at an odd element (a view of a flat buffer):
+        # native's order is the aligned one (it reads a fresh fp32 copy), and
+        # the triton kernels load the logits without assuming 4-byte
+        # alignment. A program per row at 256 tokens, the small-batch kernel
+        # at 17.
+        if "triton" not in self._accelerated_backends():
+            self.skipTest("no triton backend")
+        vocab_size = op.MODEL_DIMS["Llama 3 8B"]["V"]
+        for num_tokens in (256, 17):
+            with self.subTest(num_tokens=num_tokens):
+                torch.manual_seed(num_tokens)
+                buffer = torch.randn(
+                    num_tokens * vocab_size + 1, device="cuda", dtype=torch.bfloat16
+                ).mul_(4)
+                pred_TV = buffer[1:].view(num_tokens, vocab_size).requires_grad_(True)
+                labels_T = make_labels(num_tokens, vocab_size)
+                primals = [pred_TV, labels_T]
+                tangents = [torch.rand((), device="cuda")]
+                self.assert_bitwise(
+                    forward_backward(self._op, primals, tangents, backend="triton"),
+                    forward_backward(type(self).NATIVE, primals, tangents),
+                )
+
     def test_out_of_range_label_asserts(self):
         # The triton kernels assert that each label is in [0, V) or
         # IGNORE_INDEX, as native's nll_loss does, rather than read outside
         # the row. A device assert ends the CUDA context: run in a subprocess.
-        code = (
-            "import torch\n"
-            "from torchtitan_kernels.interfaces import cross_entropy_loss as op\n"
-            "pred_TV = torch.zeros(4, 16384, device='cuda')\n"
-            "labels_T = torch.tensor([0, 16384, 1, op.IGNORE_INDEX], device='cuda')\n"
-            "op.cross_entropy_loss(pred_TV, labels_T, backend='triton')\n"
-            "torch.cuda.synchronize()\n"
-        )
-        result = subprocess.run(
-            [sys.executable, "-c", code],
-            cwd=Path(__file__).resolve().parents[1],
-            capture_output=True,
-            text=True,
-            timeout=600,
-        )
-        # Without the assert, label V reads the next row and the call passes.
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("device-side assert triggered", result.stderr)
+        # fp32 rows split across programs at 4 rows, the bf16 small-batch
+        # kernel at 4, and a program per row at 256.
+        for dtype, num_tokens in (("float32", 4), ("bfloat16", 4), ("bfloat16", 256)):
+            code = (
+                "import torch\n"
+                "from torchtitan_kernels.interfaces import cross_entropy_loss as op\n"
+                f"pred_TV = torch.zeros({num_tokens}, 16384, device='cuda',"
+                f" dtype=torch.{dtype})\n"
+                f"labels_T = torch.zeros({num_tokens}, device='cuda', dtype=torch.long)\n"
+                "labels_T[1:4] = torch.tensor([16384, 1, op.IGNORE_INDEX])\n"
+                "op.cross_entropy_loss(pred_TV, labels_T, backend='triton')\n"
+                "torch.cuda.synchronize()\n"
+            )
+            result = subprocess.run(
+                [sys.executable, "-c", code],
+                cwd=Path(__file__).resolve().parents[1],
+                capture_output=True,
+                text=True,
+                timeout=600,
+            )
+            # Without the assert, label V reads the next row and the call
+            # passes.
+            with self.subTest(dtype=dtype, num_tokens=num_tokens):
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("device-side assert triggered", result.stderr)
 
     def torchtitan_reference(self):
         from torchtitan.components.loss import cross_entropy_loss
