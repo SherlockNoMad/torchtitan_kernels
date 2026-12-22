@@ -22,7 +22,8 @@ KERNEL = (
 # (num_tokens, dims): every model's dims at a few token counts; then D <= 32
 # (the gather's backward sums in float32 there) and D = 33 (it rounds after
 # each add), more experts than int16 holds
-# (int64 sort keys), and ids with repeats within a token (ties by route).
+# (int64 sort keys), ids with repeats within a token (ties by route), and
+# padding tokens' ids -1 (negative int16 sort keys).
 CASES = [
     (t, dims)
     for dims in {tuple(d.items()): d for d in op.MODEL_DIMS.values()}.values()
@@ -32,6 +33,7 @@ CASES = [
     (77, {"D": 33, "K": 3, "E": 5}),
     (64, {"D": 64, "K": 2, "E": 40000}),
     (200, {"D": 128, "K": 8, "E": 6, "repeats": True}),
+    (200, {"D": 128, "K": 8, "E": 300, "repeats": True, "padding": True}),
 ]
 
 
@@ -55,6 +57,8 @@ class TestMoeSortRoutesByExpert(OpContract, unittest.TestCase):
         else:
             # A router's top-k: distinct experts per token.
             ids_TK = torch.rand(num_tokens, e, device="cuda").topk(k, dim=-1).indices
+        if dims.get("padding"):
+            ids_TK[torch.rand(num_tokens, device="cuda") < 0.25] = -1
         grad_ND = torch.randn(num_tokens * k, d, device="cuda", dtype=torch.bfloat16)
         return [x_TD.requires_grad_(True), ids_TK], [grad_ND, None]
 

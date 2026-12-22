@@ -26,8 +26,12 @@ These kernels hold each row in registers:
   With many rows (an accumulator program per SM or more, with 4 rows each or
   more) the pass visits them in the column sum's order, one program per
   accumulator of ATen's (CTA z, warp y, accumulator i), and keeps its running
-  sum of the weight's product over its rows; a small kernel reduces each
-  CTA's accumulators, and the column-sum module's ``combine`` adds the CTAs.
+  sum of the weight's product over its rows; L2 prefetches the program's
+  next row while it works on this one (``cp.async.bulk.prefetch``, no
+  registers). A small kernel reduces each CTA's accumulators, and a last one
+  adds the CTAs as the column-sum module's ``combine`` does, storing the
+  weight's dtype; both start as programmatic dependent launches, waiting on
+  the kernel before (``gdc_wait``), so their launch overlaps its end.
   At D = 5120 and 8192 that pass is ``_backward_chain_kernel``: it holds
   each row in the forward's layout, so the rsqrt's gradient adds in-thread
   chains instead of rereading the row, and it loads the next row of its
@@ -52,12 +56,12 @@ Validated environment: torch 2.17.0.dev20261215+cu132, NVIDIA GB300 (sm_103,
 import torch
 import triton
 import triton.language as tl
-from triton.language.extra.cuda import libdevice
+from triton.language.extra.cuda import gdc_wait, libdevice
 
 from torchtitan_kernels.kernels.triton import row_sum_order
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
-    combine,
+    combine_partials,
     partials,
     row_pieces,
     store_partials,
@@ -79,10 +83,36 @@ _CHUNKS_PER_WARP = 24
 # (warps splitting a row's chunks, num_warps, keep 1 + w in registers, load
 # grad_h with the next row).
 _CHAIN_LAUNCH = {5120: (4, 4, False, False), 8192: (1, 8, True, True)}
+# The weight gradient's last step (_combine_kernel): chains per load in
+# flight, as the column-sum module's.
+_COMBINE_UNROLL = 16
+# The one-pass _backward_kernel's options by D (FIXED_OFFSETS, LATE_GRAD_H,
+# register cap so 4 programs fit an SM, or None); others take neither.
+_ONE_PASS = {
+    1024: (True, True, None),
+    2560: (True, True, 128),
+    3072: (True, False, None),
+    4096: (True, True, 128),
+}
 # No fma contraction, and libdevice's rsqrt without flushing denormals: with
 # eps = 0, a row below about 1e-19 has a denormal mean, whose rsqrt native
 # keeps finite.
 _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
+
+
+# Thread 0 asks L2 for $2 bytes from address $1 (16-byte aligned, a multiple
+# of 16 bytes), without waiting; no registers hold the data.
+_PREFETCH_L2 = tl.constexpr(
+    "{ .reg .pred p; .reg .b32 t; mov.u32 t, %tid.x; setp.eq.u32 p, t, 0; "
+    "@p cp.async.bulk.prefetch.L2.global [$1], $2; mov.u32 $0, 0; }"
+)
+
+
+@triton.jit
+def _prefetch_l2(ptr, nbytes):
+    return tl.inline_asm_elementwise(
+        _PREFETCH_L2, "=r,l,r", [ptr, nbytes], dtype=tl.int32, is_pure=False, pack=1
+    )
 
 
 @triton.jit
@@ -212,12 +242,20 @@ def _backward_kernel(
     BH: tl.constexpr,
     UNROLL: tl.constexpr,
     WEIGHT: tl.constexpr,
+    PREFETCH: tl.constexpr,
+    FIXED_OFFSETS: tl.constexpr,
+    LATE_GRAD_H: tl.constexpr,
 ):
     # With WEIGHT, program p is accumulator i of warp y of CTA z in ATen's
     # column sum: it visits rows y + z * BH + (4 j + i) * stride in order and
-    # adds each row's weight product into ACC[p] ([ctas, BH, 4, D]).
-    # Otherwise program p takes row p alone. A row is held as two power-of-2
-    # pieces [0, P0) and [P0, P0 + P1).
+    # adds each row's weight product into ACC[p] ([ctas, BH, 4, D]); with
+    # PREFETCH, L2 gets its next row while it works on this one. Otherwise
+    # program p takes row p alone. A row is held as two power-of-2 pieces
+    # [0, P0) and [P0, P0 + P1). The output gradient and h stay in cache for
+    # the reduction's chunks; grad_h, read once, is evicted first. With
+    # FIXED_OFFSETS the chunks load at constant offsets from per-row pointers
+    # (fewer address instructions); with LATE_GRAD_H grad_h loads after the
+    # reduction (fewer registers live during it).
     p = tl.program_id(0)
     if WEIGHT:
         first = p % (4 * BH) // 4 + p // (4 * BH) * BH + p % 4 * stride
@@ -235,25 +273,53 @@ def _backward_kernel(
     acc_1 = tl.zeros([P1], tl.float32)
     for r in range(first, T, step):
         base = r.to(tl.int64) * D
+        if PREFETCH:
+            if r + step < T:
+                nxt = (r + step).to(tl.int64) * D
+                _prefetch_l2(GRAD_OUT + nxt, D * 2)
+                _prefetch_l2(H + nxt, D * 2)
+                _prefetch_l2(GRAD_H + nxt, D * 2)
         rstd = tl.load(RSTD + r)
         # Loaded first: the reduction's chunks reread them from cache.
         g_0 = tl.load(GRAD_OUT + base + c_0, mask=m_0, other=0.0)
         g_1 = tl.load(GRAD_OUT + base + c_1, mask=m_1, other=0.0)
         x_0 = tl.load(H + base + c_0, mask=m_0, other=0.0)
         x_1 = tl.load(H + base + c_1, mask=m_1, other=0.0)
-        grad_h_0 = tl.load(GRAD_H + base + c_0, mask=m_0, other=0.0)
-        grad_h_1 = tl.load(GRAD_H + base + c_1, mask=m_1, other=0.0)
+        if not LATE_GRAD_H:
+            grad_h_0 = tl.load(
+                GRAD_H + base + c_0, mask=m_0, other=0.0, eviction_policy="evict_first"
+            )
+            grad_h_1 = tl.load(
+                GRAD_H + base + c_1, mask=m_1, other=0.0, eviction_policy="evict_first"
+            )
         # The rsqrt's gradient: (g * scale) . x in ATen's row order.
         s = tl.zeros([1, R], tl.float32)
-        for c0 in tl.range(0, D, R, loop_unroll_factor=UNROLL):
-            m = c0 + lc < D
-            gc = _load_f32(GRAD_OUT, base + c0 + lc, m)
-            sc = 1.0 + _load_f32(W, c0 + lc, m)
-            s += (gc * sc) * _load_f32(H, base + c0 + lc, m)
+        if FIXED_OFFSETS:
+            pg = GRAD_OUT + base + lc
+            ph = H + base + lc
+            pw = W + lc
+            for c0 in tl.static_range(0, D, R):
+                m = c0 + lc < D
+                gc = tl.load(pg + c0, mask=m, other=0.0).to(tl.float32)
+                sc = 1.0 + tl.load(pw + c0, mask=m, other=0.0).to(tl.float32)
+                s += (gc * sc) * tl.load(ph + c0, mask=m, other=0.0).to(tl.float32)
+        else:
+            for c0 in tl.range(0, D, R, loop_unroll_factor=UNROLL):
+                m = c0 + lc < D
+                gc = _load_f32(GRAD_OUT, base + c0 + lc, m)
+                sc = 1.0 + _load_f32(W, c0 + lc, m)
+                s += (gc * sc) * _load_f32(H, base + c0 + lc, m)
         coef = (
             (lane_tree(lane_chain(s, 1, LANES, 4), 1, LANES) * -0.5)
             * ((rstd * rstd) * rstd)
         ) * (1.0 / D)
+        if LATE_GRAD_H:
+            grad_h_0 = tl.load(
+                GRAD_H + base + c_0, mask=m_0, other=0.0, eviction_policy="evict_first"
+            )
+            grad_h_1 = tl.load(
+                GRAD_H + base + c_1, mask=m_1, other=0.0, eviction_policy="evict_first"
+            )
         g_0 = g_0.to(tl.float32)
         g_1 = g_1.to(tl.float32)
         x_0 = x_0.to(tl.float32)
@@ -412,7 +478,9 @@ def _backward_chain_kernel(
 def _fold_kernel(
     ACC, PART, part_strides, D: tl.constexpr, BH: tl.constexpr, CB: tl.constexpr
 ):
-    # CTA z's result for its columns from its 4 * BH accumulators.
+    # CTA z's result for its columns from its 4 * BH accumulators. Launched
+    # dependent on the backward (programmatic dependent launch): waits for it.
+    gdc_wait()
     cols = tl.program_id(0) * CB + tl.arange(0, CB)
     z = tl.program_id(1)
     cmask = cols < D
@@ -481,6 +549,31 @@ def _weight_partial_kernel(
     store_partials(PART, a0, a1, a2, a3, z, cols, cmask, part_strides, BH, CB)
 
 
+@triton.jit
+def _combine_kernel(
+    PART,
+    OUT,
+    ctas,
+    part_strides,
+    D: tl.constexpr,
+    BH: tl.constexpr,
+    CB: tl.constexpr,
+    UNROLL: tl.constexpr,
+    ACCUMULATE: tl.constexpr,
+):
+    # The column-sum module's last step (column_sum_final_kernel, one sum):
+    # OUT[cols] = the CTAs' results added in ATen's order, plus OUT with
+    # ACCUMULATE; the store rounds to OUT's dtype (the weight's, with one row
+    # piece). Launched dependent on the kernel writing PART: waits for it.
+    gdc_wait()
+    cols = tl.program_id(0) * CB + tl.arange(0, CB)
+    cmask = cols < D
+    s = combine_partials(PART, ctas, cols, cmask, part_strides, BH, CB, UNROLL)
+    if ACCUMULATE:
+        s = tl.load(OUT + cols, mask=cmask, other=0.0) + s
+    tl.store(OUT + cols, s, mask=cmask)
+
+
 def covers(residual_TD, delta_TD, weight_D) -> bool:
     """Whether these kernels take the inputs: contiguous bf16 ``residual_TD``
     and ``delta_TD`` [T, D] and bf16 ``weight_D`` [D], where ATen's row order
@@ -531,6 +624,12 @@ def _forward_layout(d: int) -> dict:
     )
 
 
+def _one_pass_options(d: int) -> dict:
+    fixed, late, regs = _ONE_PASS.get(d, (False, False, None))
+    opts = {"FIXED_OFFSETS": fixed, "LATE_GRAD_H": late}
+    return opts if regs is None else opts | {"maxnreg": regs}
+
+
 def _chain_layout(d: int) -> dict:
     # _backward_chain_kernel's row layout (as _forward_layout's, the chunks
     # over the given warps) and options.
@@ -579,9 +678,20 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
     dev = h_TD.device
     grad_in = torch.empty_like(h_TD)
     layout = _row_layout(d)
-    sums = torch.empty(1, d, device=dev, dtype=torch.float32)
+    pieces = row_pieces(t, d, element_size=4)
+    # With one row piece the last step stores the weight's dtype directly.
+    grad_weight = torch.empty_like(weight_D)
+    sums = (
+        grad_weight
+        if len(pieces) == 1
+        else torch.empty(d, device=dev, dtype=torch.float32)
+    )
     sm_count = torch.cuda.get_device_properties(dev).multi_processor_count
-    for k, (row0, n) in enumerate(row_pieces(t, d, element_size=4)):
+    # The L2 prefetch takes 16-byte aligned rows of a multiple of 16 bytes.
+    prefetch = d % 8 == 0 and all(
+        x.data_ptr() % 16 == 0 for x in (grad_out_TD, grad_h_TD, h_TD)
+    )
+    for k, (row0, n) in enumerate(pieces):
         height, ctas, stride = column_sum_config(n, d, dev)
         part = partials(1, d, height, ctas, dev)
         rows = slice(row0, row0 + n)
@@ -616,6 +726,8 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
                     stride,
                     BH=height,
                     WEIGHT=True,
+                    PREFETCH=prefetch,
+                    **_one_pass_options(d),
                     **layout,
                     **_OPTIONS,
                 )
@@ -627,6 +739,7 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
                 BH=height,
                 CB=_COLUMNS,
                 num_warps=max(1, height * _COLUMNS // 128),
+                launch_pdl=True,
                 **_OPTIONS,
             )
         else:
@@ -644,6 +757,9 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
                 0,
                 BH=1,
                 WEIGHT=False,
+                PREFETCH=False,
+                FIXED_OFFSETS=False,
+                LATE_GRAD_H=False,
                 **layout,
                 **_OPTIONS,
             )
@@ -661,5 +777,23 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
                 num_warps=max(1, height * _COLUMNS // 128),
                 **_OPTIONS,
             )
-        combine(part, sums, ctas, accumulate=k > 0)
-    return grad_in, sums[0].to(weight_D.dtype)
+        # As column_sum_order.combine: one chain per thread, narrow column
+        # blocks.
+        cb = min(triton.next_power_of_2(d), max(1, 32 // height), 128)
+        _combine_kernel[(triton.cdiv(d, cb),)](
+            part,
+            sums,
+            ctas,
+            part.stride(),
+            D=d,
+            BH=height,
+            CB=cb,
+            UNROLL=_COMBINE_UNROLL,
+            ACCUMULATE=k > 0,
+            num_warps=max(1, min(16, height * cb // 32)),
+            launch_pdl=True,
+            **_OPTIONS,
+        )
+    if len(pieces) > 1:
+        grad_weight.copy_(sums)
+    return grad_in, grad_weight
