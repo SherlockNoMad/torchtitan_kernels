@@ -25,7 +25,11 @@ a kernel that sums the partials), and autograd adds the input gradient to
   each row's input gradient plus `h`'s gradient (the gradient of both
   `residual` and `delta`), and keeps its weight partial in registers. The
   partials' sum is `rmsnorm_order.reduce_rows_kernel`, which casts it to
-  bf16.
+  bf16. Each row's sum over its warps is one exchange through shared memory
+  (every thread adds the warps' sums in the halving tree's order) instead of
+  one per halving step. Past D = 5120 each row starts the L2 prefetch of the
+  program's next row (one bulk prefetch per tensor, no registers) and loads
+  `h`'s gradient only after its fma chain.
 
 Native's add and norm read and write 10 bytes per element forward and 12
 backward; these kernels move 8 each way.
@@ -104,27 +108,25 @@ microseconds at 16k tokens:
 
 | Models | D | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| Qwen3 0.6B | 1024 | 31.2 / 47.5 | 27.1 / 43.8 | 27.1 / 33.4 |
-| Llama 3 1B (+5) | 2048 | 58.6 / 83.6 | 45.6 / 66.8 | 47.4 / 53.7 |
-| Qwen3 4B | 2560 | 73.2 / 109.8 | 55.8 / 86.7 | 55.8 / 63.8 |
-| gpt-oss 20b (+1) | 2880 | 80.4 / 118.1 | 62.0 / 92.9 | 62.2 / 69.1 |
-| Llama 3 3B | 3072 | 84.4 / 121.0 | 65.3 / 93.5 | 66.0 / 73.6 |
-| Llama 3 8B (+2) | 4096 | 105.3 / 159.6 | 85.0 / 110.4 | 84.4 / 92.6 |
-| Qwen3 14B (+2) | 5120 | 129.5 / 181.8 | 102.9 / 155.0 | 102.9 / 113.1 |
-| DeepSeek-V3 671B (+1) | 7168 | 176.6 / 224.1 | 139.9 / 186.7 | 139.8 / 163.2 |
-| Llama 3 70B | 8192 | 196.9 / 248.1 | 160.2 / 195.3 | 158.9 / 185.7 |
-| Llama 3 405B | 16384 | 387.0 / 497.5 | 311.8 / 593.3 | 316.4 / 379.5 |
+| Qwen3 0.6B | 1024 | 31.2 / 46.3 | 27.1 / 42.6 | 27.1 / 33.3 |
+| Llama 3 1B (+5) | 2048 | 58.3 / 82.4 | 45.6 / 66.2 | 45.9 / 52.8 |
+| Qwen3 4B | 2560 | 72.8 / 110.0 | 55.8 / 87.3 | 55.8 / 61.0 |
+| gpt-oss 20b (+1) | 2880 | 80.4 / 117.5 | 61.6 / 92.6 | 62.1 / 67.2 |
+| Llama 3 3B | 3072 | 84.0 / 120.3 | 65.0 / 92.7 | 66.1 / 71.0 |
+| Llama 3 8B (+2) | 4096 | 105.0 / 159.0 | 84.5 / 110.3 | 83.7 / 90.4 |
+| Qwen3 14B (+2) | 5120 | 129.6 / 180.7 | 102.9 / 154.1 | 103.0 / 111.7 |
+| DeepSeek-V3 671B (+1) | 7168 | 176.6 / 223.5 | 140.0 / 185.8 | 139.8 / 145.4 |
+| Llama 3 70B | 8192 | 195.6 / 246.9 | 159.4 / 195.1 | 158.2 / 164.4 |
+| Llama 3 405B | 16384 | 387.5 / 500.1 | 311.2 / 597.4 | 314.8 / 319.3 |
 
-Over every model at 4k to 256k tokens:
+Over every model, forward at 4k to 256k tokens and backward at 4k to 64k:
 - forward: 1.15x to 1.39x native's speed (geomean 1.25x), and 0.99x
   `torch.compile`'s time (geomean; 0.85x to 1.07x, the slowest D = 3072 at
   4k tokens, 23.0 against 21.5 us). Both run at about 90% of the DRAM
   roofline from 64k tokens. Native's add and norm move 10 bytes per element
   and these kernels 8: at equal bandwidth, 1.25x native's speed;
-- backward: 1.14x to 1.97x native's speed (geomean 1.55x), and 0.65x
-  `torch.compile`'s time (geomean; 0.82x without the seven cases where
-  `torch.compile` takes 24 to 134 ms, D >= 5120 at 256k tokens; at most
-  0.97x).
+- backward: 1.22x to 1.93x native's speed (geomean 1.57x), and 0.78x
+  `torch.compile`'s time (geomean; 0.53x to 0.92x).
 
 bench.py times an idle GPU at full clock. In a training step the forward
 runs right after GEMMs, with the SM clock lowered under the GPU's power
@@ -141,6 +143,27 @@ at D = 2880, which loses up to 3% next to a copy) and loses up to 3% on an
 idle GPU, so past 8192 rows those widths keep holding them.
 
 The backward's grid is native's weight-gradient grid (2 to 8 programs per
-SM), so each program keeps rows in flight with Triton's software pipelining
-(1 to 4 stages by D); up to D = 3072 the weight stays in registers across
-rows, and narrow rows run their lanes on 1 or 2 warps.
+SM). Up to D = 5120 each program keeps rows in flight with Triton's
+software pipelining (3 or 4 stages by D); up to D = 3072 the weight stays in
+registers across rows, and narrow rows run their lanes on 1 or 2 warps.
+Past D = 5120 the pipelined rows' shared memory leaves one program of four
+warps per SM (D = 7168: 209 KB for 4 stages), so the backward runs one stage
+and each row instead starts the L2 prefetch of the program's next row
+(`cp.async.bulk.prefetch`, one per tensor, issued by one thread): two
+programs per SM, each row's loads L2 hits. At D = 16384 a program's 255
+registers (its fp32 weight partial takes 64) leave one program of 8 warps
+per SM in two waves of the grid, and the prefetch is what keeps DRAM busy
+while a program reduces a row. Up to 32k rows the pipelined loads read with
+`evict_first` (up to 5% faster at 4k and 16k rows, 1-3% slower at 64k).
+
+Right after ~30 ms of bf16 GEMMs (the SM clock lowered under the power cap,
+as in a training step), against the backward before these changes, on one
+GB300 (A/B/A): 0.73x to 0.74x its time at D = 7168, 0.83x at 8192 and
+0.80x to 0.86x at 16384 from 4k to 64k tokens, and 0.89x to 1.00x from
+D = 1024 to 5120; on an idle GPU (bench.py) 0.83x to 0.92x, 0.85x to 0.90x
+and 0.84x to 0.85x, and 0.91x to 1.00x. In the DeepSeek-V3 training step (`benchmarks/e2e`,
+`deepseek_v3_671b_dist_moe_mxfp8_pp_first`: D = 7168, 4096 tokens per call,
+60 calls, the same GPU for both runs) the backward kernel went from 45.1 to
+35.6 us per call and the partials' sum from 5.8 to 4.7 us (native's fused
+backward: 33.8 and 3.9 us, plus its separate add), with the step's
+gradients still bitwise with native's.

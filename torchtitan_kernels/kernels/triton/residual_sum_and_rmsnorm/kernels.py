@@ -54,6 +54,7 @@ from torchtitan_kernels.kernels.triton.rmsnorm_order import (
     backward_lanes,
     fma_chain,
     forward_lanes,
+    halving_tree,
     reduce_rows_kernel,
     reduce_rows_layout,
     row_sum,
@@ -79,6 +80,10 @@ _REREAD_MAX_ROWS = 8192
 # by 10% when the SM clock drops, as right after a training step's GEMMs
 # (GB300: 0.90-0.93x time there, 1.00-1.02x on an idle GPU from 12k rows).
 _HOLD_MAX_VECTORS = 15
+# Up to this many rows the backward's pipelined loads (no prefetch) read
+# their rows with evict_first: up to 5% faster at 4k and 16k rows, 1-3%
+# slower at 64k from D = 2880 (GB300).
+_EVICT_FIRST_MAX_ROWS = 32768
 
 
 @triton.jit
@@ -165,6 +170,51 @@ def _forward_kernel(
 
 
 @triton.jit
+def _row_sum_one_exchange(s, L: tl.constexpr):
+    # rmsnorm_order.row_sum's sum (a halving tree within each warp, then one
+    # over the warps' sums), with the warps' sums gathered into every thread
+    # at once: one shared-memory exchange and barrier instead of one per
+    # halving step. Same additions, same bits.
+    LANES: tl.constexpr = 32 if L > 32 else L
+    W: tl.constexpr = L // LANES
+    s = halving_tree(s, 1, W, LANES)  # [1, W]: warp w's sum
+    if W == 8:
+        # [1, c, b, a] for warp 4 a + 2 b + c: s[w] + s[w + 4], then + 2, + 1
+        v = tl.permute(tl.reshape(s, [1, 2, 2, 2]), (0, 3, 2, 1))
+        a0, a1 = tl.split(v)
+        b0, b1 = tl.split(a0 + a1)
+        c0, c1 = tl.split(b0 + b1)
+        v = c0 + c1
+    elif W == 4:
+        v = tl.permute(tl.reshape(s, [1, 2, 2]), (0, 2, 1))
+        a0, a1 = tl.split(v)
+        b0, b1 = tl.split(a0 + a1)
+        v = b0 + b1
+    elif W == 2:
+        a0, a1 = tl.split(tl.reshape(s, [1, 2]))
+        v = a0 + a1
+    else:
+        v = tl.reshape(s, [1])
+    return v
+
+
+@triton.jit
+def _prefetch_l2(P, NBYTES: tl.constexpr):
+    # Thread 0 starts a bulk copy of NBYTES at P (16-byte aligned) into L2:
+    # no registers, no wait.
+    return tl.inline_asm_elementwise(
+        "{\n\t.reg .pred p;\n\t.reg .u32 t;\n\tmov.u32 t, %tid.x;\n\t"
+        "setp.eq.u32 p, t, 0;\n\t"
+        "@p cp.async.bulk.prefetch.L2.global [$1], $2;\n\tmov.u32 $0, 0;\n\t}",
+        "=r,l,r",
+        [P, tl.full([1], NBYTES, tl.int32)],
+        dtype=tl.int32,
+        is_pure=False,
+        pack=1,
+    )
+
+
+@triton.jit
 def _backward_kernel(
     GRAD_OUT,
     GRAD_H,
@@ -181,10 +231,16 @@ def _backward_kernel(
     FOLD_XH: tl.constexpr,
     STAGES: tl.constexpr,
     W_IN_REGS: tl.constexpr,
+    PREFETCH: tl.constexpr,
+    EVICT: tl.constexpr,
 ):
     # Program b is the fused kernel's weight-gradient program b: it visits
     # rows b, b + programs, ... in order, writes each row's input gradient
-    # and keeps the running fma of dy * xh per column, its partial.
+    # and keeps the running fma of dy * xh per column, its partial. With
+    # PREFETCH, each row starts the next one's L2 prefetch, and h's gradient
+    # loads after the row's chain (the registers held across the chain go to
+    # the chain's loads instead). EVICT: the rows' eviction policy (each is
+    # read once).
     pid = tl.program_id(0)
     accs = ()
     ws = ()
@@ -202,9 +258,32 @@ def _backward_kernel(
         for k in tl.static_range(K):
             col = _cols(k, L)
             mask = col < D
-            xs = xs + (tl.load(H + base + col, mask=mask, other=0.0),)
-            dys = dys + (tl.load(GRAD_OUT + base + col, mask=mask, other=0.0),)
-            ghs = ghs + (tl.load(GRAD_H + base + col, mask=mask, other=0.0),)
+            xs = xs + (
+                tl.load(H + base + col, mask=mask, other=0.0, eviction_policy=EVICT),
+            )
+            dys = dys + (
+                tl.load(
+                    GRAD_OUT + base + col,
+                    mask=mask,
+                    other=0.0,
+                    eviction_policy=EVICT,
+                ),
+            )
+            if not PREFETCH:
+                ghs = ghs + (
+                    tl.load(
+                        GRAD_H + base + col,
+                        mask=mask,
+                        other=0.0,
+                        eviction_policy=EVICT,
+                    ),
+                )
+        if PREFETCH:
+            if r + programs < T:
+                nxt = (r + programs).to(tl.int64) * D
+                _prefetch_l2(H + nxt, D * 2)
+                _prefetch_l2(GRAD_OUT + nxt, D * 2)
+                _prefetch_l2(GRAD_H + nxt, D * 2)
         # Only the bf16 loads stay live across the row sum: xh and wdy are
         # recomputed after it (the same bits).
         s = tl.zeros([1, L], tl.float32)
@@ -212,7 +291,18 @@ def _backward_kernel(
             w = ws[k] if W_IN_REGS else _load_weight(W, k, D, L)
             xh = xs[k].to(tl.float32) * r3
             s = fma_chain(xh, dys[k].to(tl.float32) * w, s, 1, L, _VEC)
-        mean = tl.math.div_rn(row_sum(s, 1, L), tl.full([1], D, tl.float32))
+        if PREFETCH:
+            for k in tl.static_range(K):
+                col = _cols(k, L)
+                ghs = ghs + (
+                    tl.load(
+                        GRAD_H + base + col,
+                        mask=col < D,
+                        other=0.0,
+                        eviction_policy=EVICT,
+                    ),
+                )
+        mean = tl.math.div_rn(_row_sum_one_exchange(s, L), tl.full([1], D, tl.float32))
         mean = mean[:, None, None]
         new_accs = ()
         for k in tl.static_range(K):
@@ -282,21 +372,23 @@ def forward(residual_TD, delta_TD, weight_D, *, eps: float):
     return h, out, rstd
 
 
-def _backward_launch(d: int) -> tuple[int, int]:
-    # (warps, stages) per program, tuned on GB300 at 4k to 256k rows; launch
+def _backward_launch(d: int) -> tuple[int, int, bool]:
+    # (warps, stages, prefetch) per program, tuned on GB300 at 4k to 64k
+    # rows, on an idle GPU and right after a training step's GEMMs; launch
     # shape only. Stages: loads in flight (Triton's software pipelining).
+    # Prefetch: the next row's L2 prefetch instead, past D = 5120 (from 6144
+    # the pipelined loads' shared memory leaves one program per SM).
     # A narrow row runs its lanes on fewer warps, more lanes per thread.
     for limit, launch in (
-        (1024, (1, 3)),
-        (2048, (2, 3)),
-        (3072, (4, 4)),
-        (5120, (4, 3)),
-        (7168, (4, 4)),
-        (8192, (4, 2)),
+        (1024, (1, 3, False)),
+        (2048, (2, 3, False)),
+        (3072, (4, 4, False)),
+        (5120, (4, 3, False)),
+        (8192, (4, 1, True)),
     ):
         if d <= limit:
             return launch
-    return 8, 1
+    return 8, 1, True
 
 
 def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
@@ -310,7 +402,12 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
     programs = weight_grad_programs(t, d, sm_count)
     part = torch.empty(programs, d, device=dev, dtype=torch.float32)
     vectors = triton.cdiv(d, _VEC.value * lanes)
-    warps, stages = _backward_launch(d)
+    warps, stages, prefetch = _backward_launch(d)
+    # The bulk prefetch faults on an address that isn't 16-byte aligned (a
+    # gradient can be; rows are whole 16-byte units).
+    prefetch = (
+        prefetch and grad_out_TD.data_ptr() % 16 == 0 and grad_h_TD.data_ptr() % 16 == 0
+    )
     _backward_kernel[(programs,)](
         grad_out_TD,
         grad_h_TD,
@@ -329,6 +426,8 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
         # Up to 3 vectors per lane the weight stays in registers across
         # rows; past that it costs more registers than its loads.
         W_IN_REGS=vectors <= _MAX_VECTORS_IN_REGS,
+        PREFETCH=prefetch,
+        EVICT="evict_first" if prefetch or t <= _EVICT_FIRST_MAX_ROWS else "",
         num_warps=warps,
         **_OPTIONS,
     )
