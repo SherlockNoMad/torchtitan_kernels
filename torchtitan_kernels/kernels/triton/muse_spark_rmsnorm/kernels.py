@@ -77,17 +77,24 @@ _MAX_ELEMENTS_IN_REGISTERS = 16
 # weight (tuned on GB300 at the models' D inside a training step):
 # - each thread's vectors of a lane;
 # - a register cap that fits more rows per SM, where the kernel shares the
-#   SMs with FSDP's copies: five 256-thread rows per SM at fp32 D = 8192, six
-#   at bf16 D = 8192 with a weight (nine 128-thread rows without one);
+#   SMs with FSDP's copies: five 256-thread rows per SM at fp32 D = 8192
+#   (nine 128-thread rows at bf16 without a weight);
 # - whether the rows go last first: faster after the residual add that writes
 #   the fp32 stream, slower after the matmul that writes pre_expert_norm's
 #   input (which fits in L2).
 _FORWARD_SHAPES = {
     (4, True): (8, 48, True),
     (4, False): (8, 48, True),
-    (2, True): (4, 40, False),
+    (2, True): (4, None, False),
     (2, False): (8, None, True),
 }
+# fp32 x with fewer rows than this per SM (decode, the RL generator's row
+# counts) takes four of a lane's vectors per thread, no cap and the rows in
+# order: there latency, not rows in flight, sets the time, and the shape
+# above is up to 2 us slower below it (measured crossover on GB300: 1280 to
+# 1520 rows).
+_MIN_FP32_ROWS_PER_SM = 10
+_FEW_FP32_ROWS_SHAPE = (4, None, False)
 
 
 @triton.jit
@@ -151,6 +158,7 @@ def _forward_kernel(
     J: tl.constexpr,
     HAS_WEIGHT: tl.constexpr,
     REVERSE: tl.constexpr,
+    W_APART: tl.constexpr,
 ):
     # One row per program; REVERSE: the last row first (the rows the kernel
     # before wrote last are still in L2, and the rows written last here are
@@ -177,11 +185,14 @@ def _forward_kernel(
             w = tl.load(W + col, mask=col < D, other=0.0).to(tl.float32) + gain_center
             w = w.to(W.dtype.element_ty).to(X.dtype.element_ty)
             y = y * w.to(tl.float32)
+            if not W_APART:
+                tl.store(W_EFF + col, w, mask=(col < D) & (row == 0))
         tl.store(OUT + offs + col, y.to(OUT.dtype.element_ty), mask=col < D)
-    if HAS_WEIGHT:
+    if HAS_WEIGHT and W_APART:
         if tl.program_id(0) == 0:
-            # w for the backward, by the first program (not the last one to
-            # finish), apart from the loop above: fewer registers there
+            # w for the backward under a register cap: by the first program
+            # (not the last one to finish), apart from the loop above, which
+            # then doesn't spill
             for j in tl.static_range(J):
                 col = _split_cols(j, H, J, L, V)
                 w = (
@@ -329,11 +340,16 @@ def _groups(num_vectors: int) -> int:
     return h if num_vectors % 4 == 0 and h in (1, 2, 4) else 1
 
 
-def _forward_shape(num_vectors: int, element_size: int, has_weight: bool):
+def _forward_shape(
+    num_vectors: int, element_size: int, has_weight: bool, rows_per_sm: float
+):
     """``(groups, maxnreg, reverse)`` of the forward (launch shape only):
-    ``_FORWARD_SHAPES`` where a lane's vectors split evenly, else one group
-    and no register cap."""
+    ``_FORWARD_SHAPES`` (``_FEW_FP32_ROWS_SHAPE`` for fp32 x with few rows)
+    where a lane's vectors split evenly, else one group and no register
+    cap."""
     per_thread, maxnreg, reverse = _FORWARD_SHAPES[element_size, has_weight]
+    if element_size == 4 and rows_per_sm < _MIN_FP32_ROWS_PER_SM:
+        per_thread, maxnreg, reverse = _FEW_FP32_ROWS_SHAPE
     h = num_vectors // per_thread
     if num_vectors % per_thread == 0 and h in (1, 2, 4):
         return h, maxnreg, reverse
@@ -379,7 +395,10 @@ def forward(x_TD, weight_D, *, gain_center: float, eps: float):
     lanes = forward_lanes(d)
     vec = vector_width(x_TD.element_size())
     k = triton.cdiv(d, vec * lanes)
-    h, maxnreg, reverse = _forward_shape(k, x_TD.element_size(), weight_D is not None)
+    sm_count = torch.cuda.get_device_properties(x_TD.device).multi_processor_count
+    h, maxnreg, reverse = _forward_shape(
+        k, x_TD.element_size(), weight_D is not None, t / sm_count
+    )
     _forward_kernel[(t,)](
         x_TD,
         x_TD if weight_D is None else weight_D,
@@ -396,6 +415,7 @@ def forward(x_TD, weight_D, *, gain_center: float, eps: float):
         J=k // h,
         HAS_WEIGHT=weight_D is not None,
         REVERSE=reverse,
+        W_APART=maxnreg is not None,
         num_warps=max(1, h * lanes // 32),
         maxnreg=maxnreg,
         **_LAUNCH,
