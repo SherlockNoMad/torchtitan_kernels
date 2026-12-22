@@ -74,6 +74,11 @@ _MAX_VECTORS_IN_REGS = 3
 # few rows, rows in flight matter more than the extra cache reads (tuned on
 # GB300: 2-10% faster at 4k rows, even at 8k, 1% slower at 16k).
 _REREAD_MAX_ROWS = 8192
+# Past this many vectors per lane (D = 16384) it rereads at any row count:
+# holding h and the weight there spills (255 registers), and the kernel slows
+# by 10% when the SM clock drops, as right after a training step's GEMMs
+# (GB300: 0.90-0.93x time there, 1.00-1.02x on an idle GPU from 12k rows).
+_HOLD_MAX_VECTORS = 15
 
 
 @triton.jit
@@ -258,6 +263,7 @@ def forward(residual_TD, delta_TD, weight_D, *, eps: float):
     out = torch.empty_like(residual_TD)
     rstd = torch.empty(t, device=residual_TD.device, dtype=torch.float32)
     lanes = forward_lanes(d)
+    vectors = triton.cdiv(d, _VEC.value * lanes)
     _forward_kernel[(t,)](
         residual_TD,
         delta_TD,
@@ -268,8 +274,8 @@ def forward(residual_TD, delta_TD, weight_D, *, eps: float):
         eps,
         D=d,
         L=lanes,
-        K=triton.cdiv(d, _VEC.value * lanes),
-        REREAD=t <= _REREAD_MAX_ROWS,
+        K=vectors,
+        REREAD=t <= _REREAD_MAX_ROWS or vectors > _HOLD_MAX_VECTORS,
         num_warps=lanes // 32,
         **_OPTIONS,
     )

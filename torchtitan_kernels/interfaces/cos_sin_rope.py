@@ -34,6 +34,11 @@ Backends:
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
       frozen (``kernels/inductor_triton/cos_sin_rope``). Needs
       ``key_TKR`` and ``positions_T``, which torchtitan's models pass.
+    - TRITON: a hand-written Triton kernel (``kernels/triton/cos_sin_rope``),
+      one launch forward and one backward for the query and key, each thread
+      rotating 8 columns of a head's halves together. Bitwise with native.
+      Needs ``positions_T`` too; takes any T, N and K (1 included), any even
+      R and any strides; other inputs raise ``ValueError``.
 
 Example:
     >>> query_TNR, key_TKR = cos_sin_rope(query_TNR, key_TKR, positions_T, cache_PC)
@@ -46,6 +51,9 @@ import torch
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.cos_sin_rope import (
     REGION as _INDUCTOR_TRITON_REGION,
+)
+from torchtitan_kernels.kernels.triton.cos_sin_rope import (
+    cos_sin_rope as _triton_cos_sin_rope,
 )
 
 IN_UPSTREAM_TORCHTITAN = True  # see README.md
@@ -86,6 +94,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 class Backend(enum.Enum):
     NATIVE = "native"
     INDUCTOR_TRITON = "inductor_triton"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -95,6 +104,9 @@ _NUMERICS: dict[str, Numerics] = {
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
     Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -162,7 +174,7 @@ def cos_sin_rope(
             then sin, of its angles (each frequency twice).
         inverse: Must be False: like torchtitan's ``CosSinRoPE``, the op has
             no inverse rotation.
-        backend: ``"native"`` or ``"inductor_triton"``.
+        backend: ``"native"``, ``"inductor_triton"`` or ``"triton"``.
 
     Returns:
         The rotated query ``[T, N, R]`` if ``key_TKR`` is ``None``, else the
@@ -173,7 +185,8 @@ def cos_sin_rope(
     Raises:
         ValueError: An unknown backend, a mode the backend doesn't support
             (deterministic, batch invariant), or inputs it doesn't support
-            (``inductor_triton``: no ``key_TKR`` or ``positions_T``).
+            (``inductor_triton``: no ``key_TKR`` or ``positions_T``;
+            ``triton``: no ``positions_T``, see its ``kernels.covers``).
         NotImplementedError: ``inverse``, as torchtitan raises.
     """
     if backend not in _NUMERICS:
@@ -185,6 +198,9 @@ def cos_sin_rope(
     _NUMERICS[backend].check()
     if inverse:
         raise NotImplementedError("CosSinRoPE does not support inverse rotation.")
+    if backend == Backend.TRITON.value:
+        outputs = _triton_cos_sin_rope(query_TNR, key_TKR, positions_T, cache_PC)
+        return outputs[0] if key_TKR is None else outputs
     if key_TKR is None or positions_T is None:
         raise ValueError(
             f"The {backend} backend needs key_TKR and positions_T; torchtitan's "
