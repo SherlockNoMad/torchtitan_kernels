@@ -48,9 +48,11 @@ one-override run. A one-override gain smaller than ``NOISE_MULT`` noise floors
 is ``within_noise`` (rows paired on one GPU). With a profile, every row also
 carries the profile's figures (``attributed_ms``, ``attributed_pct``; native's
 and the kernel's device time by phase, ``native_fwd_ms`` ... ``kernel_rc_ms``,
-and the kernel's total, ``kernel_ms``) and the share of the override's native
-device time that queued behind other device work (``queued_pct``: low where
-the host bounded its kernels). The case's ``profile`` gives how the device
+and the kernel's total, ``kernel_ms``; the kernels behind them, ``kernels``:
+per side and phase the longest kernels by full name with their device time
+and launches per step, null for older attribution.json) and the share of the
+override's native device time that queued behind other device work
+(``queued_pct``: low where the host bounded its kernels). The case's ``profile`` gives how the device
 time no override's tags cover changed, all minus native
 (``unattributed_change_ms``; positive: the other kernels slowed, as under a
 lower clock), and its largest changes by kernel (``unattributed_delta_ms``).
@@ -776,6 +778,8 @@ def summarize(case_dirs: list[Path]) -> dict:
                 for ph in ("fwd", "bwd", "rc")
             },
             "kernel_ms": p["kernel_ms"],
+            # [{side, phase, name, ms, calls}] (not in older attribution.json)
+            "kernels": p.get("kernels"),
         }
         r = measured.get(name)
         if name in untrusted or (r is not None and r.get("gain_ms") is not None):

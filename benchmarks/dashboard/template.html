@@ -233,6 +233,15 @@ details > summary::marker { color: var(--text-secondary); }
 .legend .sw.sq { border-radius: 2px; }
 .expand .abar { --abar-gap: var(--page); }
 .atable td.num { white-space: nowrap; }
+/* an override's kernels by phase, below its row of the attribution table */
+.kexpand > td { background: var(--page); padding: 4px 8px 10px 24px; }
+.expand .kexpand > td { background: var(--surface-1); }
+.ktable { width: auto; min-width: 60%; }
+.ktable th, .ktable td { font-size: 12px; padding: 2px 8px; border-bottom: 0; }
+.ktable tr.kphase > td { border-top: 1px solid var(--grid); padding-top: 6px; }
+.ktable tr.kside > td { padding-top: 6px; }
+.ktable td.kph { font-weight: 600; }
+.ktable td.kname { overflow-wrap: anywhere; }
 .kv { width: auto; }
 .kv th { font-weight: 400; font-size: 13px; color: var(--text-secondary); white-space: normal; vertical-align: top; min-width: 180px; }
 .kv td { vertical-align: top; }
@@ -754,7 +763,7 @@ const E2E_BAR_SEGMENTS = 5;
 // the device time no override's tags cover changed (ms, all minus native)
 // and its largest changes by kernel; the bar's segments (the largest
 // positive attributed gains, then "other overrides"); whether the rows split
-// the kernel's time by phase.
+// the kernel's time by phase, and whether they list their kernels.
 function e2eAttributionSummary(E, c) {
   const p = c.profile;
   if (!p) return null;
@@ -778,17 +787,45 @@ function e2eAttributionSummary(E, c) {
     change: p.unattributed_change_ms != null ? p.unattributed_change_ms : null,
     top: Object.entries(p.unattributed_delta_ms || {}),
     hostSyncPct: p.host_sync_pct != null ? p.host_sync_pct : null,
-    segments, phases: rows.some(r => r.kernel_fwd_ms != null),
+    segments, phases: rows.some(r => r.kernel_fwd_ms != null), kernels: rows.some(r => r.kernels && r.kernels.length),
   };
   out.gapPct = out.measuredPct != null && out.sumPct != null ? out.measuredPct - out.sumPct : null;
   return out;
+}
+// A kernel's name for display (attribute.py stores it in full): without
+// "void ", "(anonymous namespace)::", template arguments and the parameter
+// list. A template keeps its first argument that names something, as an
+// identifier (the functor of an elementwise kernel, the kernel inside
+// cutlass's wrapper), so native's elementwise kernels tell apart:
+// "at::native::vectorized_elementwise_kernel<…, BinaryFunctor, …>".
+function shortKernelName(name) {
+  const s = String(name).replace(/^void /, "").replace(/\(anonymous namespace\)::/g, "");
+  let base = "", depth = 0, parens = 0, cur = "", prev = "";
+  const args = [];
+  for (const ch of s) {
+    if (!depth && ch === "(" && /[\w>\]]/.test(prev)) break;  // the parameter list
+    prev = ch;
+    if (depth) parens += ch === "(" ? 1 : ch === ")" ? -1 : 0;
+    if (ch === "<") { if (depth++) cur += ch; continue; }
+    if (ch === ">" && depth) { if (--depth) cur += ch; else { args.push(cur.trim()); cur = ""; } continue; }
+    if (ch === "," && depth === 1 && !parens) { args.push(cur.trim()); cur = ""; continue; }
+    if (depth) cur += ch; else base += ch;
+  }
+  base = base.trim();
+  // a number, a bool or a scalar type names nothing
+  const plain = a => /^-?[\d.]+[a-z]*$|^(true|false)$/i.test(a)
+    || /^(const )?((un)?signed )?(char|short|int|long( long)?|float|double|bool|void|half|__half|__nv_bfloat16|c10::\w+|at::\w+)\s*\**$/.test(a);
+  const i = args.findIndex(a => a && !plain(a));
+  if (i < 0) return base;
+  const id = shortKernelName(args[i]).replace(/<.*$/, "").split("::").pop();
+  return id ? `${base}<${i ? "\u2026, " : ""}${id}${i < args.length - 1 ? ", \u2026" : ""}>` : base;
 }
 
 if (typeof module !== "undefined") {
   module.exports = { makeModel, fmtTokens, fmtX, fmtUs, geomean, median, fmtRoof, fmtBytes, STD_TOKENS, RL_TOKENS, MODES,
     fmtMs, fmtGain, fmtDelta, e2eBitwise, e2eBitwisePair, e2eAttribution, e2eOverrides, e2eSizeFields, e2eTimed, e2eSpread, e2eCallsKnown, e2eNoOverride, e2eModels,
     e2eFallback, e2eFallbackNames, e2eFallbackText, e2eSignatureText, e2eNoise, e2eWithinNoise, e2eNoiseTip, fmtNoise, e2eGainSource,
-    e2eAttributedWithinNoise, e2eAttributionSummary, fmtPct2, fmtMs1 };
+    e2eAttributedWithinNoise, e2eAttributionSummary, fmtPct2, fmtMs1, shortKernelName };
 }
 
 // ===========================================================================
@@ -2474,6 +2511,63 @@ function attributedCells(r, c) {
       r.untrusted ? el("div", { class: "small muted", title: `The profiles can't attribute it here: ${r.untrusted}` }, "not used: " + r.untrusted.split(":")[0]) : null),
     oneOverrideCell(r, c)];
 }
+// -- the kernels behind an override's figures (attribute.py's per-kernel list)
+const PHASE_LABEL = { fwd: "fwd", bwd: "bwd", rc: "recompute" };
+// The overrides whose kernels show below their row ("<case>\u0000<name>"),
+// kept when the cases list redraws.
+const kernelsOpen = new Set();
+// ms per step: a kernel under 1 ms to the hundredth ("0.07").
+const fmtKernelMs = v => (v != null && isFinite(v) && Math.abs(v) < 1 ? v.toFixed(2) : fmtMs1(v));
+// An override's kernels by phase (fwd, bwd, recompute), native's then the
+// kernel's in each: name (shortened; in full on hover), ms and calls per
+// step, the longest first, the tail as "other kernels (k)".
+function kernelBreakdown(r) {
+  const ks = r.kernels || [], backend = (E.kernel_backends || {})[r.name];
+  const sides = [["native", "Native's code for this point, in the native runs"],
+    ["kernel", `The kernel override${backend ? ` (${backend})` : ""}, in the kernel-overrides runs`]];
+  const rows = [];
+  for (const p of PHASES) {
+    const lists = sides.map(([side]) => ks.filter(k => k.side === side && k.phase === p));
+    if (!lists.some(l => l.length)) continue;
+    sides.forEach(([side, why], si) => (lists[si].length ? lists[si] : [null]).forEach((k, i) => {
+      const head = !si && !i;
+      rows.push(el("tr", { class: head ? "kphase" : !i ? "kside" : null },
+        el("td", { class: "kph" }, head ? PHASE_LABEL[p] : null),
+        el("td", { class: "muted", title: !i ? why : null }, !i ? side : null),
+        ...(!k ? [el("td", { class: "muted", colspan: 3 }, "no kernels")]
+          : [k.other ? el("td", { class: "muted", title: `The ${plural(k.other, "other kernel")} of this phase, summed` }, k.name)
+            : el("td", { class: "kname" }, el("span", { class: "mono", title: k.name }, truncate(shortKernelName(k.name), 90))),
+          el("td", { class: "num" }, fmtKernelMs(k.ms)), el("td", { class: "num" }, fmtInt(k.calls))])));
+    }));
+  }
+  return el("table", { class: "ktable" },
+    el("thead", {}, el("tr", {}, el("th", {}, "Phase"), el("th", {}, "Side"), el("th", {}, "Kernel"),
+      el("th", { class: "num", title: "Device time per step, the mean over the profiled step of the side's two runs" }, "ms / step"),
+      el("th", { class: "num", title: "Launches per step (a replayed graph's kernel counts once per replay)" }, "calls / step"))),
+    el("tbody", {}, rows));
+}
+// An override's row of the attribution table; with its kernels, a toggle
+// below its name that shows them in a row under it.
+function attributionRow(c, r, ncols) {
+  const has = !!(r.kernels && r.kernels.length), key = c.case + "\u0000" + r.name;
+  const detail = () => el("tr", { class: "kexpand" }, el("td", { colspan: ncols }, kernelBreakdown(r)));
+  let open = has && kernelsOpen.has(key) ? detail() : null;
+  const label = () => (open ? "\u25be" : "\u25b8") + " kernels";
+  const toggle = has ? el("button", { class: "link small", "aria-expanded": String(!!open),
+    title: "The kernels behind its figures: native's and the kernel's, forward, backward and recompute",
+    onclick: e => {
+      e.stopPropagation();
+      if (open) { open.remove(); open = null; kernelsOpen.delete(key); }
+      else { open = detail(); row.after(open); kernelsOpen.add(key); }
+      toggle.setAttribute("aria-expanded", String(!!open));
+      toggle.textContent = label();
+    } }, label()) : null;
+  const row = el("tr", {},
+    el("td", {}, el("span", { title: joined([r.op, (E.kernel_backends || {})[r.name], r.calls != null ? `${fmtInt(r.calls)} calls per step` : null], " \u00b7 ").join("") || null },
+      routeLink(overrideRoute(r.name), r.name, "mono")), fallbackNote(r.fallback), toggle ? el("div", {}, toggle) : null),
+    ...attributedCells(r, c));
+  return [row, open];
+}
 const ATTRIBUTED_HEADS = phases => [
   ["Native fwd / bwd / recompute (ms)", "Device time per step of native's code for this point: forward, backward, and recompute under activation remat"],
   [phases ? "Kernel fwd / bwd / recompute (ms)" : "Kernel (ms)", "The same for the kernel override"],
@@ -2558,10 +2652,7 @@ function attributionTable(c, S) {
   const n = e2eNoise(c);
   return el("table", { class: "atable" },
     el("thead", {}, el("tr", {}, el("th", {}, "Override"), ...ATTRIBUTED_HEADS(S.phases))),
-    el("tbody", {}, S.rows.map(r => el("tr", {},
-      el("td", {}, el("span", { title: joined([r.op, (E.kernel_backends || {})[r.name], r.calls != null ? `${fmtInt(r.calls)} calls per step` : null], " \u00b7 ").join("") || null },
-        routeLink(overrideRoute(r.name), r.name, "mono")), fallbackNote(r.fallback)),
-      ...attributedCells(r, c))),
+    el("tbody", {}, S.rows.flatMap(r => attributionRow(c, r, 6)),
     el("tr", { class: "total" }, el("td", {}, counted.length ? `Sum of ${plural(counted.length, "attributed override")}` : "Sum",
       S.untrusted ? el("div", { class: "small muted" }, `${S.untrusted} not used: the profiles can't attribute ${S.untrusted === 1 ? "it" : "them"}`) : null),
       el("td", { class: "num" }, sumPhases("native")), el("td", { class: "num" }, sumPhases("kernel")),
@@ -2583,7 +2674,8 @@ function e2eAttributionDetail(c) {
     el("div", { class: "src" }, "Attributed: the device time each override's tagged kernels save per step (forward, backward and recompute; the mean over the profiled step of the two native and the two kernel-overrides runs"
       + (c.profile.graphs != null ? (c.profile.graphs ? ", a replay of the CUDA graph" : ", CUDA graphs off") : "")
       + "), over the timed native step. An upper bound: with memory-bound kernels gone, the power-capped GPU lowers its clock and the other kernels slow down. "
-      + "One-override run: the native step time minus the step time with only that override, made where the profiles can't attribute it.")];
+      + "One-override run: the native step time minus the step time with only that override, made where the profiles can't attribute it."
+      + (S.kernels ? " \u25b8 kernels: the kernels behind an override's figures, native's and the kernel's, by phase (the longest per side and phase, the rest summed; hover a name for it in full)." : ""))];
 }
 function e2eAttributionCard(c) {
   if (c.profile) return e2eProfiledAttributionCard(c);

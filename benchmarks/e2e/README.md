@@ -259,6 +259,20 @@ time in kernels that started more than 50 us after their launch: they waited
 behind other device work, so the device, not the host, bounded the step
 there.
 
+Per override, `attribution.json` also lists the kernels behind each figure
+(`kernels`): native's kernels in the native runs, the kernel's in the all
+runs, by phase, each with its full name and its device time and launches per
+step (`side`, `phase`, `name`, `ms`, `calls`; the mean over the side's runs,
+as the figures). Per side and phase it keeps the 8 longest (`KERNELS_TOP`)
+and merges the rest into one `other kernels (k)` row (`other`: k), so the
+rows add up to `native_<phase>_ms` and `kernel_<phase>_ms`. On Kimi K3 (last
+pipeline stage, graphs on), sigmoid_gated_rmsnorm's native forward (20.8 ms)
+is five kernels, seven launches per call (dtype casts, a multiply, the
+RMSNorm, a sigmoid); the kernel's forward is `_forward_kernel` (3.2 ms, 60
+launches, one per call), its backward `_backward_kernel` (5.5 ms) plus a row
+reduction and two casts (0.6 ms), its recompute `_forward_kernel` again (3.1
+ms).
+
 **One-override runs where the profiles can't attribute a gain.** With
 accelerator graphs on, the timed step replays its kernels and the host can't
 hold it up: the profiles attribute every override. With graphs off, the host
@@ -278,12 +292,12 @@ or its trace can't be read, every override runs alone. `--no-attribution`
 profiles nothing and runs no one-override run. `collect.py` records per
 override the gain (`gain_ms`, `gain_pct`), its source (`profile` or
 `only-run`, with why the profiles couldn't), the profile's figures (native's
-and the kernel's device time by phase, the saved time and its share), its
-noise (`attribution_noise_pct`) and the queued share, and per case how the
-untagged device time changed (`unattributed_change_ms`, its largest kernels
-in `unattributed_delta_ms`); the page shows them per case as a table by
-saved time against the measured gain
-([dashboard README](../dashboard/README.md)).
+and the kernel's device time by phase, the kernels behind them, the saved
+time and its share), its noise (`attribution_noise_pct`) and the queued
+share, and per case how the untagged device time changed
+(`unattributed_change_ms`, its largest kernels in `unattributed_delta_ms`);
+the page shows them per case as a table by saved time against the measured
+gain ([dashboard README](../dashboard/README.md)).
 
 **Agreement with one-override runs** (13-step `only:<name>` runs, A/B/A on one
 GPU; gains in points of the native step; "rank" is Spearman's):
