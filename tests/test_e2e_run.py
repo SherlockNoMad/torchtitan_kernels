@@ -336,6 +336,60 @@ class TestRunOneResume(unittest.TestCase):
         self.assertEqual(json.loads(env["E2E_META"])["repeat"], 2)
         self.assertEqual(len(launches), 2)  # the failed all ran again
 
+    def _failing_launch(self, first_log):
+        """subprocess.run for run_one: the first launch writes ``first_log``
+        and exits 1; later launches succeed."""
+        launches = []
+
+        def launch(cmd, **kw):
+            if "env" not in kw:  # git, for the commit in the run's metadata
+                return subprocess.CompletedProcess(cmd, 0, stdout="")
+            launches.append(kw["env"])
+            if len(launches) == 1:
+                kw["stdout"].write(first_log)
+                return subprocess.CompletedProcess(cmd, 1)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        return launches, launch
+
+    def test_out_of_memory_keeps_graphs_on(self):
+        # Another job's memory on the GPU: no fallback to graphs off; the
+        # error goes back to run_with_retries, which runs it again.
+        launches, launch = self._failing_launch(
+            "torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 2.00 GiB\n"
+        )
+        with mock.patch.object(run.subprocess, "run", side_effect=launch):
+            res = run.run_one(A, "native", self.out, 13, "4", picker=False)
+        self.assertEqual([e["E2E_GRAPHS"] for e in launches], ["1"])
+        self.assertTrue(res["graphs"])
+        self.assertIn("out of memory", res["error"])
+        self.assertNotIn("graphs_fallback", res)
+
+    def test_a_graphs_failure_falls_back_to_graphs_off(self):
+        launches, launch = self._failing_launch(
+            "ValueError: Accelerator graph tensor inputs must keep the same shape\n"
+        )
+        with mock.patch.object(run.subprocess, "run", side_effect=launch):
+            res = run.run_one(A, "native", self.out, 13, "4", picker=False)
+        self.assertEqual([e["E2E_GRAPHS"] for e in launches], ["1", "0"])
+        self.assertFalse(res["graphs"])
+        self.assertIsNone(res["error"])
+        self.assertEqual(len(res["graphs_fallback"]), 1)
+
+    def test_out_of_memory_runs_again_with_graphs(self):
+        launches, launch = self._failing_launch("CUDA out of memory\n")
+        with (
+            mock.patch.object(run.subprocess, "run", side_effect=launch),
+            mock.patch.object(run, "SHARED_RETRIES", 1),
+        ):
+            res = run.run_with_retries(
+                A, "native", self.out, 13, "4", None, lambda m: None, "4", picker=False
+            )
+        self.assertEqual([e["E2E_GRAPHS"] for e in launches], ["1", "1"])
+        self.assertTrue(res["graphs"])
+        self.assertIsNone(res["error"])
+        self.assertTrue(run.run_dir(self.out, A, "native.shared1").is_dir())
+
     def test_the_per_run_picker(self):
         with mock.patch.object(
             run.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
