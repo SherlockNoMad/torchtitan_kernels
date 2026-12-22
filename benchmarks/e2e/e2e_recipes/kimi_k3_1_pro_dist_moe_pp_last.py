@@ -81,6 +81,11 @@ def build():
     )
     config.training.num_tokens_per_microbatch_per_dp_rank = model.max_context_length
     config.training.num_tokens_per_train_step = -1
+    # The test recipe turns accelerator graphs off (its image batches change
+    # shape every step; at EP > 1 its all-to-all dispatcher also syncs with
+    # the CPU). Packed text with the documents bound below and Dist-MoE
+    # capture.
+    config.training.disable_accelerator_graphs = False
     # Fit: with the test recipe's default remat (save everything but the routed
     # w13) the first PP rank holds 8 model-part forwards (4 microbatches x 2
     # parts, ~96 decoder layers) before its first backward and OOMed at 274 GiB

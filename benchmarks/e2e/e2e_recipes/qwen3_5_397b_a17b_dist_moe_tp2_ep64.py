@@ -80,6 +80,10 @@ def build():
         dataset=ConcatThenSplitPackingConfig(dataset=DATASETS["c4_test"]),
     )
     config.training.num_tokens_per_train_step = -1
+    # The test recipe turns accelerator graphs off (its image batches change
+    # shape every step, and its all-to-all EP dispatcher syncs with the CPU).
+    # Packed text with the documents bound above and Dist-MoE capture.
+    config.training.disable_accelerator_graphs = False
     # Dist-MoE runtime as the qwen-family Dist-MoE recipes under full remat
     # (qwen4_35b_a3b): no activation slot, the annex recomputes expert
     # intermediates (it still keeps the minimum slot: every MoE layer's input,
