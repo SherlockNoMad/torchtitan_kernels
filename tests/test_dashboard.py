@@ -208,6 +208,32 @@ class TestRenderBenchJson(unittest.TestCase):
             data["ops"]["swiglu"]["key_models"]["Qwen3.5 9B"], ["Qwen3.5", "Qwen3.5 9B"]
         )
 
+    def test_debug_models_left_out(self):
+        # A debug model's case (older runs measured them) and its MODEL_DIMS
+        # keys stay off the page: not a perf target.
+        rec = dict(
+            self.run["records"][0], case="debug case", models=["Qwen3.6 debugmodel"]
+        )
+        data, _ = render.build([dict(self.run, records=self.run["records"] + [rec])])
+        self.assertEqual(data["records"], self.run["records"])
+        self.assertFalse(
+            [
+                k
+                for i in data["ops"].values()
+                for k in i["model_dims"] or {}
+                if render.is_debug_model(k)
+            ]
+        )
+        self.assertFalse(
+            [
+                m
+                for ms in data["families"].values()
+                for m in ms
+                if render.is_debug_model(m)
+            ]
+        )
+        self.assertIn("Qwen3.5 9B", data["ops"]["swiglu"]["model_dims"])
+
     def test_html_inlines_the_data(self):
         data, _ = render.build([self.run])
         data["description"] = "</script><script>alert(1)</script> <!-- x"
@@ -1241,7 +1267,7 @@ class TestRooflineView(unittest.TestCase):
 
     def test_overview(self):
         got = self._page(
-            "#/?base=roofline&pass=fwd%2Bbwd",
+            "#/?base=roofline&pass=bwd",
             "out.pressed = page.button('roofline').getAttribute('aria-pressed');"
             "out.kpis = all('div.kpi');"
             "out.cells = all('span.heat');"
@@ -1259,19 +1285,19 @@ class TestRooflineView(unittest.TestCase):
             "out.sortHash = page.location.hash;",
         )
         self.assertEqual(got["pressed"], "true")
-        # The inductor_triton section: swiglu at 57%, the geomean of 50% and
-        # 65%. (The triton section's qsa_selected_block_scores has no
-        # backward, so no fwd + bwd share.)
+        # The inductor_triton section: swiglu's backward at 57%, the geomean of
+        # 40% and 80%. (The triton section's qsa_selected_block_scores has no
+        # backward.)
         self.assertEqual(
             got["kpis"][:4],
             [
-                "Median % of DRAM roofline57%fwd+bwd at 16K tokens, over 1 ops' geomeans · plain copy 88%",
-                "Ops below 50% of roofline0 of 1fwd+bwd at 16K tokens · headroom, unless compute- or latency-bound",
+                "Median % of DRAM roofline57%bwd at 16K tokens, over 1 ops' geomeans · plain copy 88%",
+                "Ops below 50% of roofline0 of 1bwd at 16K tokens · headroom, unless compute- or latency-bound",
                 "Highest % of roofline57%swiglu",
                 "Lowest % of roofline57%swiglu",
             ],
         )
-        self.assertIn("57%50%–65% · 2", got["cells"])
+        self.assertIn("57%40%–80% · 2", got["cells"])
         self.assertEqual(
             got["legend"][0],
             "0% · headroom100% of DRAM roofline · mark: plain copy, 88%",
@@ -1284,15 +1310,13 @@ class TestRooflineView(unittest.TestCase):
         # Its row is there all the same, with the GEMM tag.
         self.assertIn("GEMM inside", got["gemm"])
         # The speedup view: unchanged by the roofline view.
-        self.assertEqual(got["compileHash"], "#/?pass=fwd%2Bbwd")
+        self.assertEqual(got["compileHash"], "#/?pass=bwd")
         self.assertIn("2.00×2.00×–2.00× · 2", got["compileCells"])
         self.assertIn(
             "Speedup of inductor_triton over torch.compile, by sequence length",
             got["compileTitles"],
         )
-        self.assertEqual(
-            got["sortHash"], "#/?pass=fwd%2Bbwd&base=roofline&sort=headroom"
-        )
+        self.assertEqual(got["sortHash"], "#/?pass=bwd&base=roofline&sort=headroom")
 
     def test_overview_fwd_tiles(self):
         got = self._page(
@@ -1310,16 +1334,27 @@ class TestRooflineView(unittest.TestCase):
         self.assertIn("40%20%–80% · 2", got["cells"])
         self.assertIn("2.0%1 case", got["cells"])
 
+    def test_no_fwd_plus_bwd_view(self):
+        # The pass is fwd or bwd; an older link's fwd+bwd shows fwd.
+        got = self._page(
+            "#/?base=roofline&pass=fwd%2Bbwd",
+            "out.kpis = all('div.kpi');" "out.text = page.text(page.view);",
+        )
+        self.assertIn(
+            "Ops below 50% of roofline1 of 1fwd at 16K tokens", got["kpis"][1]
+        )
+        self.assertNotIn("fwd + bwd", got["text"])
+
     def test_op_page(self):
         got = self._page(
-            "#/op/swiglu?base=roofline&pass=fwd%2Bbwd",
+            "#/op/swiglu?base=roofline&pass=bwd",
             "const cases = () => page.view.children[3];"
             "const rows = () => cases().querySelector('tbody').children.map(tr => tr.children.slice(0, 6).map(text));"
             "out.heads = cases().querySelectorAll('th').map(text);"
             "out.rows = rows();"
             "out.foot = cases().querySelectorAll('div.src').map(text)[0];"
             "out.chart = text(page.view.children[1].querySelector('table'));"
-            # the speedup view of the same page: kernel % roofline, fwd + bwd too
+            # the speedup view of the same page: kernel % roofline
             "page.click(page.button('torch.compile'));"
             "out.compileHeads = cases().querySelectorAll('th').map(text);"
             "out.compileRows = cases().querySelector('tbody').children.map(tr => tr.children.slice(0, 6).map(text));",
@@ -1338,19 +1373,19 @@ class TestRooflineView(unittest.TestCase):
         self.assertNotIn("kernel % roofline", got["heads"])
         self.assertEqual(
             [r[1:4] for r in got["rows"]],
-            [["25%", "50%", "2.00×"], ["33%", "65%", "2.00×"]],
+            [["20%", "40%", "2.00×"], ["40%", "80%", "2.00×"]],
         )
         self.assertIn(
-            "inductor_triton: geomean 57% of the DRAM roofline over 2 cases (on the same cases: torch.compile 29%)",
+            "inductor_triton: geomean 57% of the DRAM roofline over 2 cases (on the same cases: torch.compile 28%)",
             got["foot"],
         )
         self.assertIn("A plain copy reaches 88%", got["foot"])
         # The chart's table: each backend's geomean at 16K, on the same cases.
         self.assertEqual(
             got["chart"],
-            "Tokenstorch.compileinductor_tritonCasesFrom16K29%57%2bench.py run · 2026-12-20",
+            "Tokenstorch.compileinductor_tritonCasesFrom16K28%57%2bench.py run · 2026-12-20",
         )
-        # µs, speedups, then the kernel's share: fwd + bwd by bytes.
+        # µs, speedups, then the kernel's share of the roofline.
         self.assertEqual(
             got["compileHeads"][:6],
             [
@@ -1365,8 +1400,8 @@ class TestRooflineView(unittest.TestCase):
         self.assertEqual(
             [r[1:] for r in got["compileRows"]],
             [
-                ["80.0", "40.0", "2.00×", "", "50%"],
-                ["40.0", "20.0", "2.00×", "", "65%"],
+                ["60.0", "30.0", "2.00×", "", "40%"],
+                ["30.0", "15.0", "2.00×", "", "80%"],
             ],
         )
 

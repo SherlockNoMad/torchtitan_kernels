@@ -871,7 +871,8 @@ function parseHash() {
   const h = location.hash.replace(/^#\/?/, "");
   const [path, query] = h.split("?");
   const qs = new URLSearchParams(query || "");
-  if (qs.has("pass")) state.pass = qs.get("pass");
+  // fwd or bwd (an older link's fwd+bwd, or anything else, shows fwd).
+  if (qs.has("pass")) state.pass = qs.get("pass") === "bwd" ? "bwd" : "fwd";
   state.shapes = qs.get("shapes") === "rl" ? "rl" : "train";
   if (state.shapes === "rl") state.pass = "fwd";  // the generator runs no backward
   if (qs.has("base")) state.base = MODES.includes(qs.get("base")) ? qs.get("base") : "compile";
@@ -981,7 +982,7 @@ function renderFilters() {
   f.replaceChildren(...[
     el("div", { class: "filter" }, el("span", {}, "Model"), modelSel),
     hasRlShapes() ? seg("Shapes", "shapes", [["train", "training"], ["rl", "RL generator"]]) : null,
-    seg("Pass", "pass", state.shapes === "rl" ? [["fwd", "fwd"]] : [["fwd", "fwd"], ["bwd", "bwd"], ["fwd+bwd", "fwd + bwd"]]),
+    seg("Pass", "pass", state.shapes === "rl" ? [["fwd", "fwd"]] : [["fwd", "fwd"], ["bwd", "bwd"]]),
     seg("Kernel vs", "base", [["compile", "torch.compile"], ["native", "native (eager)"], [ROOFLINE, "roofline"]]),
     seg("Tokens", "tokens", toks.map(t => [t, fmtTokens(t)])),
     el("div", { class: "filter" }, search)].filter(Boolean));
@@ -1191,7 +1192,7 @@ function kernelSection(kernel, used, qMatchOp) {
         el("span", { class: "spacer" }), scaleLegend(capFor(base))),
       el("p", { class: "muted small", style: "margin:0 0 8px" },
         (who ? `Interfaces ${who} runs, and only the cases on its shapes. ` : "")
-        + `Geomean over the model cases (each model's real dims, rank-local) the newest run measured at that token count; below it the slowest–fastest case and the case count. ${state.pass === "fwd+bwd" ? "fwd + bwd sums each case's two times. " : ""}Click a row for every shape, case and run.`),
+        + `Geomean over the model cases (each model's real dims, rank-local) the newest run measured at that token count; below it the slowest–fastest case and the case count. Click a row for every shape, case and run.`),
       table));
 }
 function roofCard(kernel, table, who) {
@@ -1202,7 +1203,7 @@ function roofCard(kernel, table, who) {
     el("div", { class: "card-head" },
       el("p", { class: "muted small", style: "margin:0;flex:1" },
         (who ? `Interfaces ${who} runs, and only the cases on its shapes. ` : "")
-        + `Geomean over the model cases the newest run measured at that token count of each case's share of the DRAM roofline; below it the lowest–highest case and the case count. ${state.pass === "fwd+bwd" ? "fwd + bwd: both passes' bytes over both passes' time. " : ""}Click a row for every backend's share.`),
+        + `Geomean over the model cases the newest run measured at that token count of each case's share of the DRAM roofline; below it the lowest–highest case and the case count. Click a row for every backend's share.`),
       seg("Order", "sort", [["", "interface"], ["headroom", `most headroom first (${fmtTokens(state.tokens)})`]])),
     roofCaveat(null),
     table);
@@ -1629,8 +1630,7 @@ function casesCard(op) {
   const src = res.src;
   const cases = [...new Set(M.byOp[op].records.filter(r => r.src === src && r.tokens === tokens).map(r => r.case))]
     .filter(cs => M.caseAllowed(op, cs, filtFor(op)));
-  // fwd+bwd: both passes' bytes over both passes' time. The roofline view
-  // has a column per backend instead.
+  // The roofline view has a column per backend instead.
   const roof = cs => M.roof(op, src, cs, tokens, K, pass);
   const hasRoof = !roofMode && cases.some(cs => roof(cs) != null);
   const hostSeries = SERIES_ORDER.filter(s => cases.some(cs => M.metric(op, src, cs, tokens, s, "fwd", "host_us") != null));
@@ -1683,7 +1683,7 @@ function casesCard(op) {
   const thead = el("thead", {}, el("tr", {},
     ...cols.map(([h], i) => el("th", { class: "sortable" + (i ? " num" : ""), title: roofMode && i && i <= shown.length ? `${h}'s % of the DRAM roofline · sort` : "Sort",
       onclick: () => { sortState = { i, dir: sortState.i === i ? -sortState.dir : (i ? -1 : 1) }; drawRows(); } }, h)),
-    hasRoof ? el("th", { class: "num", title: `${K}'s minimum bytes moved over its GPU time, as a share of the DRAM roofline` + (pass === "fwd+bwd" ? " (both passes' bytes over both passes' time)" : "") }, "kernel % roofline") : null,
+    hasRoof ? el("th", { class: "num", title: `${K}'s minimum bytes moved over its GPU time, as a share of the DRAM roofline` }, "kernel % roofline") : null,
     hostSeries.length ? el("th", { class: "num", title: "Host time per forward call, µs: " + hostSeries.join(" / ") }, "host fwd µs") : null,
     el("th", {}, seriesLegend(shown))));
   drawRows();
