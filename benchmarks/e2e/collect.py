@@ -23,13 +23,30 @@ GPUs measures the GPUs. Per case, among the GPUs (by UUID) that ran both
 one with the most runs (then the lowest noise floor) gives the baseline: native
 is the mean of its native runs' step times there, all the mean of its all runs.
 The noise floor is the larger relative spread of the two pairs ((max - min) /
-mean); above ``DRIFT_PCT`` the case is flagged (``drift``). Attribution: native
-step time minus the step time with that one override, over native, against the
-native runs on the override run's GPU; a gain smaller than ``NOISE_MULT`` noise
-floors is ``within_noise`` (rows paired on one GPU). Each comparison says how
-it paired (``pairing``): ``same_gpu``; ``cross_gpu`` when no native ran on that
-GPU (a fallback to the case's baseline); ``unpaired`` for runs that don't
-record their GPU (older data: as before, the fastest repeat across OUT dirs).
+mean); above ``DRIFT_PCT`` the case is flagged (``drift``). Each comparison
+says how it paired (``pairing``): ``same_gpu``; ``cross_gpu`` when no native
+ran on that GPU (a fallback to the case's baseline); ``unpaired`` for runs that
+don't record their GPU (older data: as before, the fastest repeat across OUT
+dirs).
+
+Timing runs may profile steps after their timed ones (``profiled_steps``): no
+timing figure reads them (``profiled_step_ms`` and ``profile_s`` record them
+apart).
+
+Attribution, a row per override (``source``): ``profile``, the device time its
+kernels save per step (the mean over the profiled steps of the two native and
+the two all runs) and its share of the native step time (run.py's
+``attribution.json``, attribute.py), within its noise (``within_noise``) when
+smaller than ``NOISE_MULT`` times ``attribution_noise_pct`` (the larger spread
+of its device time between the two runs of a side); ``only-run``,
+native step time minus the step time with that one override, over native,
+against the native runs on the override run's GPU, for the overrides the
+profiles can't attribute (``untrusted``: why) or any with a completed
+one-override run. A one-override gain smaller than ``NOISE_MULT`` noise floors
+is ``within_noise`` (rows paired on one GPU). With a profile, every row also
+carries the profile's figures (``attributed_ms``, ``attributed_pct``) and the
+share of the override's native device time that queued behind other device
+work (``queued_pct``: low where the host bounded its kernels).
 """
 
 import collections
@@ -90,6 +107,10 @@ def _timing(res: dict | None) -> dict:
         "max_allocated_gib": max((s["max_allocated_gib"] for s in steps), default=None),
         "max_reserved_gib": max((s["max_reserved_gib"] for s in steps), default=None),
         "tokens_per_step": steps[-1]["tokens"] if steps else None,
+        # the steps profiled after the timed ones (attribution), apart from
+        # every timing figure, and the time they and the trace export added
+        "profiled_step_ms": [round(s["ms"], 2) for s in res.get("profiled_steps", [])],
+        "profile_s": res.get("profile_s"),
     }
     out["max_docs"] = res.get("max_docs")
     out["recipe_graphs"] = res.get("recipe_graphs")
@@ -484,6 +505,16 @@ def _wall_s(case_dirs: list[Path]) -> float | None:
     return round(best, 1) if best else None
 
 
+def _profile(case_dirs: list[Path]) -> dict | None:
+    """The case's attribution from its timing runs' profiles (run.py's
+    ``attribution.json``), from the first root that has one."""
+    for d in case_dirs:
+        p = d / "attribution.json"
+        if p.exists():
+            return json.loads(p.read_text())
+    return None
+
+
 def _within_noise(gain_pct: float, floor: float | None) -> bool | None:
     """|gain| < NOISE_MULT x the noise floor; None when the floor is unknown."""
     return None if floor is None else abs(gain_pct) < NOISE_MULT * floor
@@ -630,6 +661,57 @@ def summarize(case_dirs: list[Path]) -> dict:
             if pairing == "same_gpu":
                 row["within_noise"] = _within_noise(row["gain_pct"], floor)
         attribution.append(row)
+    # The timing runs' profiles: a row's gain where they give it and no
+    # one-override run completed.
+    prof = _profile(case_dirs)
+    out["profile"] = prof and {
+        "steps": prof["steps"],  # per run
+        "runs": prof["runs"],
+        "pairing": prof["pairing"],
+        "graphs": prof["graphs"],
+        "native_device_busy_ms": prof["native"]["device_busy_ms"],
+        "host_sync_pct": prof["host_sync_pct"],
+    }
+    pct = lambda ms: (  # noqa: E731
+        None if ms is None or not nt.get("step_ms") else 100 * ms / nt["step_ms"]
+    )
+    untrusted = (prof or {}).get("only_runs", {})
+    measured = {r["name"]: r for r in attribution}
+    for name, p in (prof or {}).get("overrides", {}).items():
+        if name not in e2e_kernels.BACKENDS:
+            continue
+        fields = {
+            "attributed_ms": p["saved_ms"],
+            # of the timed native step, as a one-override gain
+            "attributed_pct": pct(p["saved_ms"]),
+            "attribution_noise_ms": p["noise_ms"],
+            "attribution_noise_pct": pct(p["noise_ms"]),
+            "queued_pct": p["queued_pct"],
+        }
+        r = measured.get(name)
+        if name in untrusted or (r is not None and r.get("gain_ms") is not None):
+            if r is not None:
+                r.update(fields)
+            continue
+        if r is not None:
+            attribution.remove(r)  # a failed one-override run gives way
+        attribution.append(
+            dict(
+                name=name,
+                op=_OPS.get(name),
+                source="profile",
+                gain_ms=fields["attributed_ms"],
+                gain_pct=fields["attributed_pct"],
+                within_noise=(
+                    None
+                    if fields["attributed_pct"] is None
+                    else _within_noise(
+                        fields["attributed_pct"], fields["attribution_noise_pct"]
+                    )
+                ),
+                **fields,
+            )
+        )
     have = {r["name"] for r in attribution}
     for name in sorted(out["overrides_called"] or {}):
         if name not in have:
@@ -641,6 +723,10 @@ def summarize(case_dirs: list[Path]) -> dict:
                     "error": "not run",
                 }
             )
+    for r in attribution:
+        r.setdefault("source", "only-run")
+        if r["name"] in untrusted and r["source"] == "only-run":
+            r["untrusted"] = untrusted[r["name"]]
     out["attribution"] = sorted(attribution, key=lambda r: -(r.get("gain_ms") or 0))
     return out
 

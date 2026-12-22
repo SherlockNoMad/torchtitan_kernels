@@ -6,10 +6,13 @@
 
 """benchmarks/e2e/collect.py's timing: native and all compared on one GPU (the
 mean of each A/B/A pair), the case's noise floor and drift flag, attribution
-within noise, and older results without a GPU, unpaired. CPU only: run
-results written as JSON."""
+within noise, and older results without a GPU, unpaired; attribute.py's
+attribution from a synthetic profiler trace, and collect.py's rows from it.
+CPU only: run results and traces written as JSON."""
 
+import gzip
 import json
+import statistics
 import sys
 import tempfile
 import unittest
@@ -18,6 +21,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "benchmarks" / "e2e"))
 
+import attribute  # noqa: E402
 import collect  # noqa: E402
 import e2e_kernels  # noqa: E402
 
@@ -286,6 +290,280 @@ class TestCollectTiming(unittest.TestCase):
         legacy = collect._timing(_result(100.0))
         self.assertIsNone(legacy["sm_clock_mhz"])
         self.assertIsNone(legacy["gpu_uuid"])
+
+    def test_attribution_from_the_profiles(self):
+        runs = self._aba("GPU-a", "0", (100.0, 100.0), (90.0, 90.0))
+        for name in ("native", "native.rep2"):  # a slow profiled step each
+            runs[name]["profiled_steps"] = [dict(runs[name]["steps"][-1], ms=400.0)]
+        runs[f"only_{K2}"] = _result(97.0, "GPU-a", "0")  # the untrusted one
+        d = self._write("out", runs)
+        runs_read = {"native": ["native", "native.rep2"], "all": ["all", "all.rep2"]}
+        prof = {
+            "steps": 1,
+            "runs": runs_read,
+            "pairing": "same_gpu",
+            "graphs": True,
+            "native": {"device_busy_ms": 95.0},
+            "host_sync_pct": 0.0,
+            "overrides": {
+                n: {"saved_ms": ms, "noise_ms": e, "queued_pct": q}
+                for n, ms, e, q in ((K1, 4.75, 0.25, 99.0), (K2, 1.0, 0.5, 20.0))
+            },
+            "only_runs": {K2: "host-bound: 20% of its native device time queued"},
+        }
+        (d / "attribution.json").write_text(json.dumps(prof))
+        c = collect.summarize([d])
+        self.assertEqual(
+            c["profile"],
+            {
+                "steps": 1,
+                "runs": runs_read,
+                "pairing": "same_gpu",
+                "graphs": True,
+                "native_device_busy_ms": 95.0,
+                "host_sync_pct": 0.0,
+            },
+        )
+        rows = {r["name"]: r for r in c["attribution"]}
+        # K1: the profile's gain and noise, of the timed native step (100
+        # ms; the profile's own share is of its device-busy step), not within
+        # its noise (4.75 > 2 x 0.25); no step of its own.
+        self.assertEqual(rows[K1]["source"], "profile")
+        self.assertEqual((rows[K1]["gain_ms"], rows[K1]["gain_pct"]), (4.75, 4.75))
+        self.assertEqual(rows[K1]["attribution_noise_pct"], 0.25)
+        self.assertIs(rows[K1]["within_noise"], False)
+        self.assertEqual(rows[K1]["queued_pct"], 99.0)
+        self.assertNotIn("step_ms", rows[K1])
+        # The timing runs' profiled steps stay out of their step times.
+        self.assertEqual(c["native"]["step_ms"], 100.0)
+        self.assertEqual(c["noise_floor_pct"], 0.0)
+        self.assertEqual(c["native"]["profiled_step_ms"], [400.0])
+        # K2: its one-override run, with the profile's figures and why.
+        self.assertEqual(rows[K2]["source"], "only-run")
+        self.assertAlmostEqual(rows[K2]["gain_pct"], 3.0)
+        self.assertEqual(
+            (rows[K2]["attributed_ms"], rows[K2]["queued_pct"]), (1.0, 20.0)
+        )
+        self.assertTrue(rows[K2]["untrusted"].startswith("host-bound"))
+        # The untrusted override's run missing: not run, not the profile's gain.
+        (d / f"only_{K2}" / "e2e.json").unlink()
+        (d / f"only_{K2}").rmdir()
+        rows = {r["name"]: r for r in collect.summarize([d])["attribution"]}
+        self.assertEqual(
+            (rows[K2]["source"], rows[K2]["error"]), ("only-run", "not run")
+        )
+        # Older data, no profile: every row a one-override run.
+        (d / "attribution.json").unlink()
+        c = collect.summarize([d])
+        self.assertIsNone(c["profile"])
+        self.assertEqual({r["source"] for r in c["attribution"]}, {"only-run"})
+
+
+def _trace(path: Path, steps: list[dict], graph: bool = False) -> Path:
+    """A profiler trace (chrome JSON, gzipped) with one profiled step per
+    entry of ``steps`` (each override phase's kernel time, us).
+
+    Eager, per step: on the main thread a ``ko::swiglu`` range launching a
+    kernel (``fwd``), an op outside any range, a host sync and a pageable
+    copy (syncs) and a device copy (none); on the autograd thread a
+    ``ko::swiglu:bwd`` range (the backward hooks of a node the call created)
+    launching a kernel (``bwd``), then the engine's gradient accumulation
+    outside it (``acc``), and inside a checkpoint node a ``ko::swiglu:rc``
+    range (``rc``) and an op outside it. ``graph``: one graph launch replays
+    the kernels instead, each with its node's annotation."""
+    ev = []
+    for k, t in enumerate(steps):
+        t0, c = 10000.0 * k, 100 * k  # this step's time and correlation ids
+
+        def x(cat, name, ts, dur, tid=1, **args):
+            ev.append(
+                dict(
+                    ph="X", cat=cat, name=name, ts=t0 + ts, dur=dur, tid=tid, args=args
+                )
+            )
+
+        def kernel(corr, ts, dur, cat="kernel", node=None, **annotation):
+            """A kernel (or copy) of launch ``corr``; ``node``: replayed as that
+            graph node, with its annotation."""
+            # the profiler gives an eager kernel graph node id 0
+            x(cat, "k", ts, dur, tid=7, correlation=c + corr, **{"graph node id": 0})
+            if node is not None:
+                ev[-1]["args"].update({"graph node id": (2 << 32) | node}, **annotation)
+
+        x("user_annotation", f"e2e_step#{4 + k}", 0, 5000)
+        if graph:
+            x("cuda_runtime", "cudaGraphLaunch", 10, 5, correlation=c + 1)
+            kernel(1, 20, t["fwd"], node=0, name="ko::swiglu")
+            kernel(1, 1200, 300, node=1)  # no annotation
+            bwd = dict(name="ko::swiglu", autograd_phase="backward")
+            kernel(1, 1700, t["bwd"], node=2, **bwd)
+            kernel(1, 1800, t["acc"], node=3)
+            kernel(1, 1900, t["rc"], node=4, name="ko::swiglu", phase="rc")
+            continue
+        x("user_annotation", "ko::swiglu", 10, 50)
+        x("cpu_op", "aten::mul", 12, 20)
+        x("cuda_runtime", "cudaLaunchKernel", 14, 5, correlation=c + 1)
+        kernel(1, 20, t["fwd"])  # starts 6 us after its launch: not queued
+        x("cpu_op", "aten::mm", 100, 20)
+        x("cuda_runtime", "cudaLaunchKernel", 105, 5, correlation=c + 2)
+        kernel(2, 1200, 300)  # no override
+        x("cuda_runtime", "cudaStreamSynchronize", 200, 30, correlation=c + 9)
+        x("cuda_runtime", "cudaMemcpyAsync", 240, 40, correlation=c + 10)
+        kernel(10, 1600, 2, "gpu_memcpy")
+        ev[-1]["name"] = "Memcpy DtoH (Device -> Pageable)"
+        x("cuda_runtime", "cudaMemcpyAsync", 290, 100, correlation=c + 11)
+        kernel(11, 1610, 4, "gpu_memcpy")
+        ev[-1]["name"] = "Memcpy DtoD (Device -> Device)"
+        x("cpu_op", "autograd::engine::evaluate_function: MulBackward0", 300, 60, 2)
+        x("user_annotation", "ko::swiglu:bwd", 301, 40, 2)
+        x("cpu_op", "MulBackward0", 302, 38, 2)
+        x("cuda_runtime", "cudaLaunchKernel", 305, 5, 2, correlation=c + 3)
+        kernel(3, 1700, t["bwd"])  # queued
+        x("cuda_runtime", "cudaLaunchKernel", 350, 5, 2, correlation=c + 4)
+        kernel(4, 1800, t["acc"])
+        x("cpu_op", "CheckpointFunctionBackward", 400, 100, 2)
+        x("user_annotation", "ko::swiglu:rc", 410, 30, 2)
+        x("cuda_runtime", "cudaLaunchKernel", 414, 5, 2, correlation=c + 5)
+        kernel(5, 1900, t["rc"])
+        x("cuda_runtime", "cudaLaunchKernel", 452, 5, 2, correlation=c + 6)
+        kernel(6, 2000, 5)  # a forward op replayed outside the range: none
+    with gzip.open(path, "wt") as f:
+        json.dump({"traceEvents": ev}, f)
+    return path
+
+
+class TestAttribute(unittest.TestCase):
+    """attribute.py on synthetic profiler traces: forward, backward and
+    recompute assignment from the tags (eager ranges, replayed kernels'
+    graph annotations), the host sync, and the saved time, a mean over the
+    timing runs' profiled steps, with its noise."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def test_phases_of_one_override(self):
+        phases = dict(fwd=100, bwd=40, acc=10, rc=20)
+        for graph in (False, True):
+            s = attribute.summarize(_trace(self.tmp / "n.json.gz", [phases], graph))
+            o = s["overrides"]["swiglu"]
+            self.assertEqual(o["device_fwd_ms"], [0.1], graph)
+            # the node's own kernels: the accumulation after it is untagged
+            self.assertEqual(o["device_bwd_ms"], [0.04], graph)
+            self.assertEqual(o["device_rc_ms"], [0.02], graph)
+            self.assertEqual(s["attributed_ms"], [0.16], graph)
+        # eager
+        s = attribute.summarize(_trace(self.tmp / "n.json.gz", [phases]))
+        o = s["overrides"]["swiglu"]
+        self.assertEqual((o["calls_fwd"], o["calls_rc"]), ([1], [1]))
+        self.assertEqual(o["queued_ms"], [0.06])  # all but the forward kernel
+        self.assertEqual(s["device_ms"], [0.481])
+        # a stream sync and a pageable copy; the device copy is no sync
+        self.assertEqual(s["host_sync_ms"], [0.07])
+        # 20-120, 1200-1500, 1600-1602, 1610-1614, 1700-1740, 1800-1810, ...
+        self.assertEqual(s["device_busy_ms"], [0.481])
+        self.assertEqual(s["graph_kernels"], 0)
+        # replayed: one graph launch; nothing queues behind it
+        s = attribute.summarize(_trace(self.tmp / "g.json.gz", [phases], graph=True))
+        self.assertEqual(s["graph_kernels"], 5)
+        self.assertEqual(s["overrides"]["swiglu"]["eager_ms"], [0.0])
+
+    def test_saved_time_is_the_mean_over_runs_with_their_spread(self):
+        # One profiled step per run; the second native run's forward kernel
+        # runs 20 us longer.
+        nat = [
+            dict(fwd=100, bwd=40, acc=10, rc=20),
+            dict(fwd=120, bwd=40, acc=10, rc=20),
+        ]
+        ker = dict(fwd=30, bwd=15, acc=5, rc=0)
+        for graph in (False, True):
+            native = [
+                attribute.summarize(_trace(self.tmp / f"n{i}.json.gz", [t], graph))
+                for i, t in enumerate(nat)
+            ]
+            kernels = [
+                attribute.summarize(_trace(self.tmp / f"k{i}.json.gz", [ker], graph))
+                for i in range(2)
+            ]
+            cmp = attribute.compare(native, kernels, {"swiglu", "other"})
+            r = cmp["overrides"]["swiglu"]
+            self.assertEqual(cmp["steps"], 1)
+            self.assertAlmostEqual(r["saved_ms"], 0.17 - 0.045)
+            self.assertAlmostEqual(r["noise_ms"], 0.02)  # native's spread
+            self.assertAlmostEqual(r["kernel_ms"], 0.045)
+            self.assertAlmostEqual(r["native_fwd_ms"], 0.11)
+            self.assertEqual(list(cmp["overrides"]), ["swiglu"])  # "other" never ran
+            # one run a side: no spread to read
+            one = attribute.compare(native[:1], kernels[:1], {"swiglu"})
+            self.assertIsNone(one["overrides"]["swiglu"]["noise_ms"])
+            if graph:  # replayed kernels: no queued share
+                self.assertIsNone(r["queued_pct"])
+                continue
+            busy = (0.481, 0.501)
+            self.assertAlmostEqual(r["saved_pct"], 100 * 0.125 / statistics.fmean(busy))
+            # queued: 60 us of 160 and of 180
+            self.assertAlmostEqual(r["queued_pct"], 100 * 0.12 / 0.34)
+            self.assertAlmostEqual(
+                cmp["host_sync_pct"], 100 * statistics.fmean(0.07 / b for b in busy)
+            )
+
+    def test_attribute_case_reads_the_timing_runs(self):
+        case = self.tmp / "case"
+        steps = {
+            "native": dict(fwd=100, bwd=40, acc=10, rc=20),
+            "native.rep2": dict(fwd=120, bwd=40, acc=10, rc=20),
+            "all": dict(fwd=30, bwd=15, acc=5, rc=0),
+            "all.rep2": dict(fwd=30, bwd=15, acc=5, rc=0),
+        }
+        for run_name, t in steps.items():
+            d = case / run_name
+            d.mkdir(parents=True)
+            _trace(d / "trace.json.gz", [t])
+            meta = {"graphs": False, "gpu_uuid": "GPU-a", "kernels": {"swiglu": "x"}}
+            (d / "e2e.json").write_text(json.dumps(meta))
+        cmp = attribute.attribute_case(case, called=["swiglu"], graphs=False)
+        self.assertEqual(
+            cmp["runs"],
+            {"native": ["native", "native.rep2"], "all": ["all", "all.rep2"]},
+        )
+        self.assertEqual(cmp["pairing"], "same_gpu")
+        self.assertAlmostEqual(cmp["overrides"]["swiglu"]["saved_ms"], 0.125)
+        # the host-sync rule reads the first pair: 0.07 of 0.481 ms > 1%
+        self.assertEqual(list(cmp["only_runs"]), ["swiglu"])
+        self.assertEqual(json.loads((case / "attribution.json").read_text()), cmp)
+        # before the repeats: the first pair alone
+        for run_name in ("native.rep2", "all.rep2"):
+            (case / run_name / "trace.json.gz").unlink()
+        cmp = attribute.attribute_case(case, called=["swiglu"], graphs=False)
+        self.assertEqual(cmp["runs"], {"native": ["native"], "all": ["all"]})
+        # no profiled step on a side: why, from the run
+        (case / "native" / "trace.json.gz").unlink()
+        (case / "native" / "e2e.json").write_text(
+            json.dumps({"profile_skipped": "no CUDA graph annotations"})
+        )
+        with self.assertRaisesRegex(ValueError, "native runs .no CUDA graph"):
+            attribute.attribute_case(case, called=["swiglu"], graphs=True)
+
+    def test_only_runs(self):
+        cmp = {
+            "host_sync_pct": 0.5,
+            "overrides": {"a": {"queued_pct": 95.0}, "b": {"queued_pct": 30.0}},
+        }
+        called = ["a", "b", "c"]
+        # graphs on: the replay has no host in the way
+        self.assertEqual(
+            attribute.only_runs(cmp, called, graphs=True), {"c": "not in the profiles"}
+        )
+        # graphs off: the override whose kernels the host bounded
+        self.assertEqual(
+            set(attribute.only_runs(cmp, called, graphs=False)), {"b", "c"}
+        )
+        # graphs off with a host sync: every one
+        cmp["host_sync_pct"] = 2.0
+        why = attribute.only_runs(cmp, called, graphs=False)
+        self.assertEqual(set(why), set(called))
+        self.assertTrue(why["a"].startswith("host sync"))
 
 
 if __name__ == "__main__":

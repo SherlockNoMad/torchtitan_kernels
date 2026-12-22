@@ -227,8 +227,10 @@ def _run(steps_ms, **kw):
 
 def _e2e():
     """collect.py's JSON for three cases: one with every section (a loss that
-    differs, an attribution row that failed and one not run, a declared point
-    with no kernel, graphs on after a retry, kernels that fell back to native);
+    differs, an attribution row from the profiles, one from a one-override run
+    the profiles couldn't replace, one that failed and one not run, a declared
+    point with no kernel, graphs on after a retry, kernels that fell back to
+    native);
     one whose kernel run failed (calls unknown) and whose deterministic kernel
     run diverged; one that calls no override (its gain is noise) and whose
     bitwise verdict is the default-mode runs', the deterministic ones unable to
@@ -247,6 +249,7 @@ def _e2e():
             "moe_router_topk": "moe_router_topk",
             "qwen3_5_attn_output_gate": "attn_output_gate",
             "moe_weighted_gather_sum": "moe_weighted_gather_sum",
+            "offset_rmsnorm": "offset_rmsnorm",
         },
         "no_kernel": ["gpt_oss_attention_sink_rescale"],
         "cases": [
@@ -281,6 +284,17 @@ def _e2e():
                 "drift": True,
                 "gain_within_noise": False,
                 "wall_s": 1234.5,
+                "profile": {
+                    "steps": 1,
+                    "runs": {
+                        "native": ["native", "native.rep2"],
+                        "all": ["all", "all.rep2"],
+                    },
+                    "pairing": "same_gpu",
+                    "graphs": True,
+                    "native_device_busy_ms": 990.0,
+                    "host_sync_pct": 0.0,
+                },
                 "native": _run(
                     [5000.0, 1200.0, 1100.0, 1000.0, 1010.0, 990.0],
                     gpu_uuid="GPU-1234abcd",
@@ -301,6 +315,7 @@ def _e2e():
                     "moe_router_topk": 40,
                     "qwen3_5_attn_output_gate": 20,
                     "moe_weighted_gather_sum": 80,
+                    "offset_rmsnorm": 16,
                 },
                 "declared_without_kernel_called": ["gpt_oss_attention_sink_rescale"],
                 "fallbacks": {
@@ -381,6 +396,24 @@ def _e2e():
                         "pairing": "same_gpu",
                         "gpu_index": "2",
                         "native_step_ms": 1000.0,
+                        "source": "only-run",
+                        "attributed_ms": 120.0,
+                        "attributed_pct": 12.1,
+                        "queued_pct": 30.0,
+                        "untrusted": "host-bound: 30% of its native device time queued",
+                    },
+                    {
+                        "name": "offset_rmsnorm",
+                        "op": "offset_rmsnorm",
+                        "source": "profile",
+                        "gain_ms": 50.0,
+                        "gain_pct": 5.0,
+                        "attributed_ms": 50.0,
+                        "attributed_pct": 5.0,
+                        "attribution_noise_ms": 1.0,
+                        "attribution_noise_pct": 0.1,
+                        "within_noise": False,
+                        "queued_pct": 99.4,
                     },
                     {
                         "name": "qwen3_5_attn_output_gate",
@@ -687,6 +720,7 @@ class TestTemplateScript(unittest.TestCase):
             " within: [...E.cases[0].attribution.map(P.e2eWithinNoise), P.e2eWithinNoise(E.cases[0]),"
             "  P.e2eWithinNoise({ gain_within_noise: true }), P.e2eWithinNoise(null)],"
             " noiseTip: P.e2eNoiseTip(E.cases[0]),"
+            " source: [...E.cases[0].attribution.map(P.e2eGainSource), P.e2eGainSource(null)],"
             " fmtNoise: [P.fmtNoise(0.354), P.fmtNoise(1.25)],"
             "}));"
         )
@@ -742,6 +776,7 @@ class TestTemplateScript(unittest.TestCase):
             got["attribution"],
             [
                 ["moe_router_topk", "moe_router_topk", 40, False, None],
+                ["offset_rmsnorm", "offset_rmsnorm", 16, False, None],
                 [
                     "qwen3_5_attn_output_gate",
                     "attn_output_gate",
@@ -763,6 +798,7 @@ class TestTemplateScript(unittest.TestCase):
             got["overrides"],
             [
                 ["moe_router_topk", "moe_router_topk", False, [[q, True]]],
+                ["offset_rmsnorm", "offset_rmsnorm", False, [[q, True]]],
                 ["qwen3_5_attn_output_gate", "attn_output_gate", False, [[q, True]]],
                 [
                     "moe_weighted_gather_sum",
@@ -809,6 +845,7 @@ class TestTemplateScript(unittest.TestCase):
             got["fellBack"],
             [
                 "fell back to native in 30 of 120 calls",
+                None,
                 "backward ran native's ops in 2 calls",
                 None,
             ],
@@ -817,7 +854,9 @@ class TestTemplateScript(unittest.TestCase):
             got["fellBackNames"],
             [["moe_router_topk", "qwen3_5_attn_output_gate"], [], []],
         )
-        self.assertEqual(got["fellBackUses"], [[True], [True], [False], [False]])
+        self.assertEqual(
+            got["fellBackUses"], [[True], [False], [True], [False], [False]]
+        )
         self.assertEqual(
             got["signatures"],
             [
@@ -853,7 +892,17 @@ class TestTemplateScript(unittest.TestCase):
                 },
             ],
         )
-        self.assertEqual(got["within"], [True, False, False, False, True, False])
+        self.assertEqual(got["within"], [True, False, False, False, False, True, False])
+        # Where a gain comes from, on hover: the profiles (an upper bound), or
+        # a one-override run and why the profiles couldn't give it; nothing
+        # for rows from before the profiles.
+        source = got["source"]
+        self.assertTrue(source[0].startswith("Measured: "))
+        self.assertIn("can't attribute it: host-bound: 30%", source[0])
+        self.assertTrue(source[1].startswith("From the profiled step"))
+        self.assertIn("99% of its native device time queued", source[1])
+        self.assertIn("An upper bound", source[1])
+        self.assertEqual(source[2:], [None, None, None])
         self.assertTrue(
             got["noiseTip"].startswith("within this case's noise (\u00b16.0%)")
         )
@@ -1092,6 +1141,32 @@ class TestE2EPageRender(unittest.TestCase):
         self.assertEqual(
             [e[3] for e in self._find(page, "muted", title=noisy)], ["100", "10.0%"]
         )
+        # its source after the noise
+        self.assertIn("Measured: ", self._find(page, "muted", title=noisy)[0][2])
+        page = self._render("#/e2e/override/offset_rmsnorm")
+        self.assertTrue(self._find(page, "muted", "profiled", "From the profiled step"))
+        self.assertTrue(self._find(page, text="5.0%", title="From the profiled step"))
+
+    def test_profiled_attribution(self):
+        page = self._render("#/e2e/case/qwen3_6_35b_a3b")
+        self.assertIn(
+            "from the profiled step of the timing runs (CUDA graphs on)",
+            page["text"],
+        )
+        # the profiled row: no step of its own, the gain with its source
+        self.assertTrue(self._find(page, "muted", "profiled", "From the profiled step"))
+        self.assertEqual(
+            [
+                e[3]
+                for e in self._find(page, title="From the profiled step")
+                if e[0] == "span"
+            ],
+            ["50.0", "5.0%"],
+        )
+        # "By override" on both e2e tabs: the chip says where its gain comes from
+        for tab in ("#/e2e", "#/e2e/priority"):
+            chip = self._find(self._render(tab), "chip", title="Qwen3.6 35B-A3B")
+            self.assertTrue(any("From the profiled step" in e[2] for e in chip), tab)
 
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
