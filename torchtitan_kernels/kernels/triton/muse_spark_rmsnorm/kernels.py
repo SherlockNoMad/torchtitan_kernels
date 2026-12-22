@@ -73,6 +73,21 @@ _MAX_ROW_BYTES = 32 * 1024
 # the models' D: past it, registers spill or allow one program per SM); past
 # it, it prefetches the next row into L2 and reads the weight from cache.
 _MAX_ELEMENTS_IN_REGISTERS = 16
+# The forward's launch shape, by x's element size and whether there is a
+# weight (tuned on GB300 at the models' D inside a training step):
+# - each thread's vectors of a lane;
+# - a register cap that fits more rows per SM, where the kernel shares the
+#   SMs with FSDP's copies: five 256-thread rows per SM at fp32 D = 8192, six
+#   at bf16 D = 8192 with a weight (nine 128-thread rows without one);
+# - whether the rows go last first: faster after the residual add that writes
+#   the fp32 stream, slower after the matmul that writes pre_expert_norm's
+#   input (which fits in L2).
+_FORWARD_SHAPES = {
+    (4, True): (8, 48, True),
+    (4, False): (8, 48, True),
+    (2, True): (4, 40, False),
+    (2, False): (8, None, True),
+}
 
 
 @triton.jit
@@ -128,15 +143,21 @@ def _forward_kernel(
     W_EFF,
     gain_center,
     eps,
+    T,
     D: tl.constexpr,
     V: tl.constexpr,
     L: tl.constexpr,
     H: tl.constexpr,
     J: tl.constexpr,
     HAS_WEIGHT: tl.constexpr,
+    REVERSE: tl.constexpr,
 ):
-    # One row per program.
+    # One row per program; REVERSE: the last row first (the rows the kernel
+    # before wrote last are still in L2, and the rows written last here are
+    # the ones the next kernel reads first).
     row = tl.program_id(0)
+    if REVERSE:
+        row = T - 1 - row
     offs = row.to(tl.int64) * D
     xs = ()
     for j in tl.static_range(J):
@@ -156,8 +177,19 @@ def _forward_kernel(
             w = tl.load(W + col, mask=col < D, other=0.0).to(tl.float32) + gain_center
             w = w.to(W.dtype.element_ty).to(X.dtype.element_ty)
             y = y * w.to(tl.float32)
-            tl.store(W_EFF + col, w, mask=(col < D) & (row == 0))
         tl.store(OUT + offs + col, y.to(OUT.dtype.element_ty), mask=col < D)
+    if HAS_WEIGHT:
+        if tl.program_id(0) == 0:
+            # w for the backward, by the first program (not the last one to
+            # finish), apart from the loop above: fewer registers there
+            for j in tl.static_range(J):
+                col = _split_cols(j, H, J, L, V)
+                w = (
+                    tl.load(W + col, mask=col < D, other=0.0).to(tl.float32)
+                    + gain_center
+                )
+                w = w.to(W.dtype.element_ty).to(X.dtype.element_ty)
+                tl.store(W_EFF + col, w, mask=col < D)
 
 
 @triton.jit
@@ -290,11 +322,22 @@ def _backward_weighted_kernel(
 
 
 def _groups(num_vectors: int) -> int:
-    """Groups of warps per row in the one-row-per-program kernels (launch
+    """Groups of warps per row in the input gradient without a weight (launch
     shape only, tuned on GB300 at the models' D): four of a lane's vectors per
     thread where that splits evenly."""
     h = num_vectors // 4
     return h if num_vectors % 4 == 0 and h in (1, 2, 4) else 1
+
+
+def _forward_shape(num_vectors: int, element_size: int, has_weight: bool):
+    """``(groups, maxnreg, reverse)`` of the forward (launch shape only):
+    ``_FORWARD_SHAPES`` where a lane's vectors split evenly, else one group
+    and no register cap."""
+    per_thread, maxnreg, reverse = _FORWARD_SHAPES[element_size, has_weight]
+    h = num_vectors // per_thread
+    if num_vectors % per_thread == 0 and h in (1, 2, 4):
+        return h, maxnreg, reverse
+    return 1, None, reverse
 
 
 def covers(x_TD, weight_D) -> bool:
@@ -336,7 +379,7 @@ def forward(x_TD, weight_D, *, gain_center: float, eps: float):
     lanes = forward_lanes(d)
     vec = vector_width(x_TD.element_size())
     k = triton.cdiv(d, vec * lanes)
-    h = _groups(k)
+    h, maxnreg, reverse = _forward_shape(k, x_TD.element_size(), weight_D is not None)
     _forward_kernel[(t,)](
         x_TD,
         x_TD if weight_D is None else weight_D,
@@ -345,13 +388,16 @@ def forward(x_TD, weight_D, *, gain_center: float, eps: float):
         w_eff,
         gain_center,
         eps,
+        t,
         D=d,
         V=vec,
         L=lanes,
         H=h,
         J=k // h,
         HAS_WEIGHT=weight_D is not None,
+        REVERSE=reverse,
         num_warps=max(1, h * lanes // 32),
+        maxnreg=maxnreg,
         **_LAUNCH,
     )
     return (out, rstd) if w_eff is None else (out, rstd, w_eff)
