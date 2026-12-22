@@ -10,6 +10,9 @@ Tier 1 (``CASES_TIER1``) is one config per model variant; tier 2
 (``CASES_TIER2``) holds the other verified configs (other precisions, CP/TP
 layouts, multimodal, first pipeline stages). MoE models run their routed
 experts on Dist-MoE only: a MoE variant without a Dist-MoE recipe has no case.
+``PRIORITY_CASES`` names the configs that matter most, in order: run.py runs
+only them unless asked for every case (then them first), and the dashboard
+gives them their own tab.
 
 Each case runs one rank of its full logical world on one GPU under the fake
 process group (``--comm-backend fake``, ``NGPU`` = world size): real per-rank
@@ -78,7 +81,14 @@ class Case:
 
 
 CASES_TIER1 = [
-    Case("deepseek_v3_671b_pp_last", "DeepSeek V3 671B", pp=4, dp_shard=128, ep=64),
+    Case(
+        "deepseek_v3_671b_dist_moe_mxfp8_pp_last",
+        "DeepSeek V3 671B",
+        pp=4,
+        dp_shard=64,
+        ep=64,
+        note="MXFP8 Dist-MoE",
+    ),
     Case("flux_flux_dev", "Flux dev", dp_shard=8),
     Case("inkling2_2_mini_dist_moe_ep16", "Inkling 2 mini", dp_shard=64, ep=16),
     Case("inkling2_2_small_dist_moe_ep64", "Inkling 2 small", dp_shard=256, ep=64),
@@ -89,7 +99,13 @@ CASES_TIER1 = [
     Case("llama3_405b", "Llama 3 405B", dp_shard=64, tp=8),
     Case("llama3_8b", "Llama 3 8B", dp_shard=8),
     Case("muse_glimmer1_5_30b", "Muse Glimmer 1.5 30B", dp_shard=64),
-    Case("muse_glimmer_30b", "Muse Glimmer 30B", dp_shard=64),
+    Case(
+        "muse_glimmer_30b_ulysses_varlen_cp2",
+        "Muse Glimmer 30B",
+        dp_shard=32,
+        cp=2,
+        note="Ulysses CP 2, varlen",
+    ),
     Case("muse_spark_816b_a42b", "Muse Spark 816B-A42B", dp_shard=8, cp=8, ep=64),
     Case("qwen3_14b", "Qwen3 14B", dp_shard=8),
     Case("qwen3_235b_a22b_dist_moe_ep32", "Qwen3 235B-A22B", dp_shard=64, ep=32),
@@ -112,10 +128,11 @@ CASES_TIER1 = [
         ep=64,
     ),
     Case(
-        "qwen3_8_flash_next_125b_a6b_text",
+        "qwen3_8_flash_next_125b_a6b_mm_dist_moe",
         "Qwen3.8 Flash-Next 125B-A6B",
         dp_shard=16,
         ep=16,
+        note="multimodal, Dist-MoE",
     ),
     Case("qwen4_35b_a3b", "Qwen4 35B-A3B", dp_shard=4, ep=4),
 ]
@@ -145,11 +162,11 @@ CASES_TIER2 = [
         pp_rank=0,
     ),
     _t2(
-        "deepseek_v3_671b_dist_moe_mxfp8_pp_last",
+        "deepseek_v3_671b_pp_last",
         "DeepSeek V3 671B",
-        "MXFP8 Dist-MoE",
+        "BF16 Dist-MoE",
         pp=4,
-        dp_shard=64,
+        dp_shard=128,
         ep=64,
     ),
     _t2("flux_dev_mxfp8", "Flux dev", "MXFP8", dp_shard=8),
@@ -214,13 +231,7 @@ CASES_TIER2 = [
         dp_shard=32,
         cp=2,
     ),
-    _t2(
-        "muse_glimmer_30b_ulysses_varlen_cp2",
-        "Muse Glimmer 30B",
-        "Ulysses CP 2, varlen",
-        dp_shard=32,
-        cp=2,
-    ),
+    _t2("muse_glimmer_30b", "Muse Glimmer 30B", "no CP", dp_shard=64),
     _t2(
         "muse_spark_816b_a42b_dist_moe_spmd_256",
         "Muse Spark 816B-A42B",
@@ -254,9 +265,9 @@ CASES_TIER2 = [
         ep=16,
     ),
     _t2(
-        "qwen3_8_flash_next_125b_a6b_mm_dist_moe",
+        "qwen3_8_flash_next_125b_a6b_text",
         "Qwen3.8 Flash-Next 125B-A6B",
-        "multimodal, Dist-MoE",
+        "text only",
         dp_shard=16,
         ep=16,
     ),
@@ -265,3 +276,34 @@ CASES_TIER2 = [
 CASES = CASES_TIER1 + CASES_TIER2
 BY_ID = {c.id: c for c in CASES}
 assert len(BY_ID) == len(CASES)
+# Exactly one tier-1 (reference) case per model variant.
+assert sorted(c.model for c in CASES_TIER1) == sorted({c.model for c in CASES})
+
+# The configs that matter most, most important first (case ids).
+PRIORITY_CASES = [
+    "llama3_405b",
+    "qwen3_235b_a22b_dist_moe_ep32",
+    "qwen3_5_397b_a17b_dist_moe_tp2_ep64",
+    "qwen3_6_35b_a3b_dist_moe_tp2_ep8",
+    "qwen4_35b_a3b",
+    "deepseek_v3_671b_dist_moe_mxfp8_pp_last",
+    "kimi_k3_512_4k_pp_last",
+    "kimi_k3_1_pro_dist_moe_pp_last",
+    "kimi_vl_a3b_dist_moe_mm_packed",
+    "inkling2_2_small_dist_moe_ep64",
+    "muse_glimmer1_5_30b",
+    "muse_spark_816b_a42b",
+    "deepseek_v3_671b_dist_moe_mxfp8_pp_first",
+    "kimi_k3_512_4k_pp_first",
+    "kimi_k3_256_16k_pp_first",
+    "llama3_405b_tp8_cp4_flex",
+    "muse_glimmer1_5_30b_mm_text_images",
+    "muse_glimmer_30b_ulysses_varlen_cp2",
+    "muse_spark_816b_a42b_dist_moe_spmd_256",
+    "muse_spark_816b_a42b_dist_moe_spmd_512",
+    "muse_spark_816b_a42b_lora_cp16_128k",
+    "muse_spark_816b_a42b_slake_full_vision_lora",
+    "qwen3_8_flash_next_125b_a6b_mm_dist_moe",
+]
+assert set(PRIORITY_CASES) <= BY_ID.keys(), set(PRIORITY_CASES) - BY_ID.keys()
+assert len(set(PRIORITY_CASES)) == len(PRIORITY_CASES), "a priority case twice"

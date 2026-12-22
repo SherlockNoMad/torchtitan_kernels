@@ -232,7 +232,7 @@ def _e2e():
     one whose kernel run failed (calls unknown) and whose deterministic kernel
     run diverged; one that calls no override (its gain is noise) and whose
     bitwise verdict is the default-mode runs', the deterministic ones unable to
-    decide."""
+    decide. The first and third are priority configs, ranked 2 and 1."""
     return {
         "schema": "e2e/1",
         "generated": "2026-12-20T10:00:00-0800",
@@ -256,6 +256,7 @@ def _e2e():
                 "layout": "PP 2 x FSDP 4 x EP 8 (last stage)",
                 "world": 8,
                 "fake_pp_rank": 1,
+                "priority": 2,
                 "host": "machine-17",  # older collect.py; render.py drops it
                 "trainer": "Trainer",
                 "model_config": "Qwen35Model.Config",
@@ -440,6 +441,7 @@ def _e2e():
                 "layout": "FSDP 8",
                 "world": 8,
                 "fake_pp_rank": None,
+                "priority": 1,
                 "trainer": "Trainer",
                 "native": _run([4000.0, 2000.0, 1100.0, 1000.0, 1001.0, 999.0]),
                 "kernels": _run([4100.0, 2100.0, 1050.0, 984.0, 990.0, 980.0]),
@@ -975,7 +977,7 @@ const els = [];
   if (n.title || n.className) els.push([n.tagName, n.className, n.title, n.textContent]);
   n.children.forEach(walk);
 })(ids.view);
-console.log(JSON.stringify({ text: ids.view.textContent, els }));
+console.log(JSON.stringify({ text: ids.view.textContent, tabs: ids.tabs.textContent, els }));
 """
 
 
@@ -995,19 +997,26 @@ class TestE2EPageRender(unittest.TestCase):
         (tmp / "shim.js").write_text(_DOM_SHIM)
         data, _ = render.build([], e2e=_e2e())
         (tmp / "data.json").write_text(json.dumps(data))
+        # older data: no priority ranks
+        e2e = _e2e()
+        for c in e2e["cases"]:
+            c.pop("priority", None)
+        (tmp / "data_no_priority.json").write_text(
+            json.dumps(render.build([], e2e=e2e)[0])
+        )
 
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def _render(self, hash_: str) -> dict:
+    def _render(self, hash_: str, data: str = "data.json") -> dict:
         tmp = Path(self.tmp.name)
         out = subprocess.run(
             [
                 "node",
                 str(tmp / "shim.js"),
                 str(tmp / "page.js"),
-                str(tmp / "data.json"),
+                str(tmp / data),
                 hash_,
             ],
             check=True,
@@ -1040,6 +1049,23 @@ class TestE2EPageRender(unittest.TestCase):
         noisy = "within this case's noise (\u00b16.0%)"
         self.assertTrue(self._find(page, "muted", "100 ms \u00b7 10.0%", noisy))
         self.assertNotIn("GPU-1234abcd", json.dumps(page))
+        # the priority configs have their own tab; this one is as without them
+        self.assertEqual(page["tabs"], "KernelsEnd-to-endEnd-to-end (Pri)")
+        old = self._render("#/e2e", "data_no_priority.json")
+        self.assertEqual(old["tabs"], "KernelsEnd-to-end")
+        self.assertEqual(page["text"], old["text"])
+
+    def test_priority_tab(self):
+        page = self._render("#/e2e/priority")
+        t = page["text"]
+        # the priority cases alone, by rank, and the geomean over them
+        self.assertNotIn("Llama 3 8B", t)
+        self.assertLess(t.index("Qwen3 14B"), t.index("Qwen3.6 35B-A3B"))
+        self.assertIn("Geomean end-to-end speedup, priority configs1.25\u00d7", t)
+        self.assertIn("1 priority config, one per config", t)
+        # older data: no such tab, its link shows every case
+        old = self._render("#/e2e/priority", "data_no_priority.json")
+        self.assertIn("Llama 3 8B", old["text"])
 
     def test_case_page(self):
         page = self._render("#/e2e/case/qwen3_6_35b_a3b")
