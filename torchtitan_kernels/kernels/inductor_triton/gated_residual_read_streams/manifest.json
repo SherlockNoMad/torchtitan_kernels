@@ -4,7 +4,10 @@
     "strict_pointwise": true,
     "avoid_32bit_indexing_guards": true
   },
-  "decompositions": [],
+  "decompositions": [
+    "aten.mean.dim",
+    "aten.sigmoid_backward.default"
+  ],
   "target": {
     "gpu": "NVIDIA GB300",
     "compute_capability": [
@@ -17,11 +20,11 @@
   "specializations": {
     "bf16_2048": {
       "file": "generated/bf16_2048.py",
-      "sha256": "333848858c41dd33710fe4bc891917bc5da20154ecb023bf2159d34525efea9c"
+      "sha256": "3732a0bbaeca49ed27fb26ec03eda93ec58cc15f5fe83e9f10fd7bf19904c544"
     },
     "bf16_2560": {
       "file": "generated/bf16_2560.py",
-      "sha256": "4e2034ae463ad34fb44ce58c5bf53973aad8ae694f24ea98512ba5d4e32bcd0f"
+      "sha256": "3c490fed6c5abd3e0dc92d4f75be1ea7a72fbbda719f5dc6d885af50e2b47ebb"
     }
   },
   "tune_cases_sha256": "75fa4617e43f7f3d53982241b97d1b639776c38b967b609dcb3de83926eb66ad"

@@ -29,8 +29,7 @@ GUARDS = []
 SCALARS = {2: 4}
 
 
-# Topologically Sorted Source Nodes: [sigmoid, read_TSD, unflatten_1, mul, mean], Original ATen: [aten.sigmoid, aten.view, aten.mul, aten.mean]
-@frozen_kernel(grid='Grid1D', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=1024)
+@frozen_kernel(grid='Grid1D', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=1024)
 @triton.jit
 def triton_poi_fused_mean_mul_sigmoid_view_0(in_ptr0, in_ptr1, out_ptr0, xnumel: tl.int64, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
@@ -94,15 +93,17 @@ def triton_poi_fused_mean_mul_sigmoid_view_0(in_ptr0, in_ptr1, out_ptr0, xnumel:
     tmp52 = tmp51.to(tl.float32)
     tmp53 = tmp52.to(tl.float32)
     tmp54 = tmp40 + tmp53
-    tmp55 = tl.full([1], 4.0, tl.float32)
-    tmp56 = triton.language.div_rn(tmp54, tmp55)
-    tmp57 = tmp56.to(tl.float32)
-    tmp58 = tmp57.to(tl.bfloat16)
-    tmp59 = tmp58.to(tl.float32)
-    tl.store(out_ptr0 + (x2), tmp59, xmask)
+    tmp55 = tl.full([1], 0.0, tl.float32)
+    tmp56 = tmp54 == tmp55
+    tmp57 = tl.where(tmp56, tmp55, tmp54)
+    tmp58 = tl.full([1], 0.25, tl.float32)
+    tmp59 = tmp57 * tmp58
+    tmp60 = tmp59.to(tl.bfloat16)
+    tmp61 = tmp60.to(tl.float32)
+    tl.store(out_ptr0 + (x2), tmp61, xmask)
 
 
-@frozen_kernel(grid='Grid1D', num_warps=1, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512)
+@frozen_kernel(grid='Grid1D', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=512)
 @triton.jit
 def triton_poi_fused_div_expand_mul_sigmoid_sigmoid_backward_unsqueeze_view_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, out_ptr1, xnumel: tl.int64, XBLOCK : tl.constexpr):
     xoffset = tl.program_id(0).to(tl.int64) * XBLOCK
@@ -146,8 +147,8 @@ def triton_poi_fused_div_expand_mul_sigmoid_sigmoid_backward_unsqueeze_view_0(in
     tmp31 = tmp14.to(tl.float32)
     tmp32 = tl.full([1], 1.0, tl.float32)
     tmp33 = tmp32 - tmp31
-    tmp34 = tmp31 * tmp33
-    tmp35 = tmp30 * tmp34
+    tmp34 = tmp30 * tmp33
+    tmp35 = tmp34 * tmp31
     tmp36 = tmp35.to(tl.bfloat16)
     tmp37 = tmp36.to(tl.float32)
     tl.store(out_ptr0 + (x4), tmp17, xmask)
@@ -159,10 +160,10 @@ def forward(primals):
     s0 = primals_2.size(0)
     s17 = s0
     assert_size_stride_grouped((primals_2, primals_3), ((s0, 10240), (s0, 10240)), ((10240, 1), (10240, 1)), 'input')
-    buf0 = empty_strided_cuda((s0, 2560), (2560, 1), torch.bfloat16)
+    buf2 = empty_strided_cuda((s0, 2560), (2560, 1), torch.bfloat16)
     triton_poi_fused_mean_mul_sigmoid_view_0_xnumel = 2560 * s0
-    triton_poi_fused_mean_mul_sigmoid_view_0.run(primals_2, primals_3, buf0, triton_poi_fused_mean_mul_sigmoid_view_0_xnumel)
-    return [buf0]
+    triton_poi_fused_mean_mul_sigmoid_view_0.run(primals_2, primals_3, buf2, triton_poi_fused_mean_mul_sigmoid_view_0_xnumel)
+    return [buf2]
 
 
 def backward(primals, forward_outputs, tangents):

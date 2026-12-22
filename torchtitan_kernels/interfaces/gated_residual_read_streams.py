@@ -19,7 +19,9 @@ Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
       Default.
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
-      frozen (``kernels/inductor_triton/gated_residual_read_streams``).
+      frozen (``kernels/inductor_triton/gated_residual_read_streams``), with
+      ATen's mean (its +0 start) and sigmoid backward (its product order)
+      decomposed in the recipe, so bitwise with native.
     - TRITON: hand-written Triton kernels
       (``kernels/triton/gated_residual_read_streams``) that round as native's
       bf16 ops do, with ATen's fp32 sigmoid bit for bit
