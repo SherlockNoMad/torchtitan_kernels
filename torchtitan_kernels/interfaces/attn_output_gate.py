@@ -18,7 +18,9 @@ dims of each model that runs the op.
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
-      frozen (``kernels/inductor_triton/attn_output_gate``). Default.
+      frozen (``kernels/inductor_triton/attn_output_gate``), with ATen's
+      sigmoid backward (its product order) decomposed in the recipe, so
+      bitwise with native. Default.
     - TRITON: hand-written Triton kernels
       (``kernels/triton/attn_output_gate``) that round as native's bf16 ops
       do, with ATen's fp32 sigmoid bit for bit
