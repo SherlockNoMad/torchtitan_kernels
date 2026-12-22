@@ -1172,6 +1172,9 @@ class TestE2EPageRender(unittest.TestCase):
     def test_case_page(self):
         page = self._render("#/e2e/case/qwen3_6_35b_a3b")
         self.assertIn("cuDNN9.29.0", page["text"])  # the config card's row
+        self.assertNotIn(
+            "native and the kernel overrides on the same GPU", page["text"]
+        )
         noisy = "within this case's noise (\u00b16.0%)"
         # the attribution row within noise: its gain in gray
         self.assertEqual(

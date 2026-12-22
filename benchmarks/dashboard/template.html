@@ -2206,8 +2206,6 @@ function e2eConfigCard(c) {
       ...e2eSizeFields(t).map(([key, v]) => [el("span", { class: "mono" }, "training." + key), fmtInt(v)]),
       steps != null ? ["Steps per run", `${steps}` + (timedN ? ` (the step time is the median of the last ${timedN}`
         + ((n.step_ms_runs || []).length > 1 ? "; with repeats, the mean of the runs' medians)" : ")") : "")] : null,
-      c.pairing ? ["GPU", el("span", { class: c.pairing === "cross_gpu" ? "bad" : "muted" }, c.pairing === "same_gpu"
-        ? "native and the kernel overrides on the same GPU" : PAIRING_WHY[c.pairing])] : null,
       ["cuDNN", c.cudnn != null ? fmtCudnn(c.cudnn) : el("span", { class: "muted" }, "not recorded (an older run)")],
       ["Trainer", el("span", { class: "mono" }, c.trainer || "–")],
       ["Accelerator graphs", graphsSummary(c),
