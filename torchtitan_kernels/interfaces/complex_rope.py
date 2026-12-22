@@ -30,6 +30,14 @@ Backends:
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
       frozen (``kernels/inductor_triton/complex_rope``). Needs
       ``positions_T``, which torchtitan's models pass.
+    - TRITON: a hand-written Triton kernel (``kernels/triton/complex_rope``)
+      with eager's FMAs, one launch forward and one backward for the query
+      and key, loading and storing whole bf16 pairs. Bitwise with native.
+      About 2x INDUCTOR_TRITON's speed from 16k tokens, and no slower at
+      any model's dims (both at the launch floor for DeepSeek-V4's
+      compressor backward at 4k and 16k tokens). Needs ``positions_T`` too;
+      takes any T, N and K (1 included), any even R and any strides; other
+      inputs raise ``ValueError``.
 """
 
 import enum
@@ -39,6 +47,9 @@ import torch
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.complex_rope import (
     REGION as _INDUCTOR_TRITON_REGION,
+)
+from torchtitan_kernels.kernels.triton.complex_rope import (
+    complex_rope as _triton_complex_rope,
 )
 
 IN_UPSTREAM_TORCHTITAN = True  # see README.md
@@ -79,6 +90,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 class Backend(enum.Enum):
     NATIVE = "native"
     INDUCTOR_TRITON = "inductor_triton"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -88,6 +100,9 @@ _NUMERICS: dict[str, Numerics] = {
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
     Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -149,7 +164,7 @@ def complex_rope(
         cache_PF: The complex64 RoPE cache, ``[P, R / 2]``: ``cis`` of each
             position's angles.
         inverse: Rotate by the opposite angles (the conjugate cache).
-        backend: ``"native"`` or ``"inductor_triton"``.
+        backend: ``"native"``, ``"inductor_triton"`` or ``"triton"``.
 
     Returns:
         The rotated query ``[T, N, R]`` if ``key_TKR`` is ``None``, else the
@@ -168,6 +183,11 @@ def complex_rope(
             query_TNR, key_TKR, positions_T, cache_PF, inverse=inverse
         )
     _NUMERICS[backend].check()
+    if backend == Backend.TRITON.value:
+        outputs = _triton_complex_rope(
+            query_TNR, key_TKR, positions_T, cache_PF, inverse=inverse
+        )
+        return outputs[0] if key_TKR is None else outputs
     outputs = _INDUCTOR_TRITON_REGION(
         query_TNR, key_TKR, positions_T, cache_PF, inverse=inverse
     )
