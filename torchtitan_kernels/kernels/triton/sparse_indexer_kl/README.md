@@ -24,11 +24,33 @@ runs their gradients and log_softmax's backward. These kernels:
   first kernel's order, so each slot is read from DRAM once. A CTA takes
   its chunks in pairs: the pair's rows' stats, one row per warp, then the
   two chunks' terms in order. Its ticket counter is zeroed by a memset.
-  Larger K keep the two kernels, which are faster there.
+  K = 1024 keeps the two kernels, which are faster there.
+- Forward at K = 2048, where a chunk of ATen's sum is one row, in the same
+  orders. Slots past a row's last valid slot add nothing to any sum, so
+  these kernels skip them, and read the logits, `t` and `w` only where a
+  4-vector, a tile or a block has a valid slot:
+  - CTAs of up to 4 rows (up to ~2.4k tokens): one kernel. A CTA's program
+    (8 warps) computes its 4 rows' stats with 2 warps per row (lane l's
+    chain runs through the row's two warps in turn), then adds the rows'
+    terms in order; `t` is prefetched into L2 first.
+  - More rows per CTA: two kernels. The first takes one warp per row in 4
+    tiles of 16 iterations, skips the tiles past the row's last valid slot
+    and writes that slot. The second adds each CTA's rows in order:
+    - up to 8 rows per CTA (up to ~4.8k tokens), one program per CTA, which
+      reads each row up to its last valid slot (as main's CTA sum, plus
+      the skip);
+    - more rows, 4 programs per CTA, one per block of 512 slots, that read
+      4 rows' slots at once and skip a row with no valid slot in the
+      block. The CTA's last block program to finish runs the CTA's halving
+      tree; the last CTA adds the CTAs' sums.
+  - Their ticket counters are reset by the kernels (one buffer per device
+    and stream), not by a memset.
 - Backward: one warp per row (K <= 1024) or 8 warps (K = 2048). It sums
   log_softmax's output gradient `-g * w` over the row's valid slots in the
   order of native's log_softmax backward, then writes
-  `fma(-exp(log_q), S, -g * w)` on valid slots, 0 elsewhere.
+  `fma(-exp(log_q), S, -g * w)` on valid slots, 0 elsewhere. At K = 2048
+  it reads each slot once, and `w` and the logits only in 4-vectors with a
+  valid slot.
 
 The orders, which `kernels.py`'s docstring spells out:
 - The row sums of the forward, and the backward's sum for K <= 1024: lane l
@@ -47,8 +69,8 @@ The orders, which `kernels.py`'s docstring spells out:
 
 The row max needs no particular NaN handling: a NaN logit in a valid slot
 makes the row's sum, and so every log-prob, NaN, whatever the max. A row
-with no valid slot gets a NaN log-sum, which nothing reads: its terms and
-gradients are all masked to 0.
+with no valid slot gets a NaN (or, at K = 2048, -inf) log-sum, which
+nothing reads: its terms and gradients are all masked to 0.
 
 ## Inputs
 
@@ -94,14 +116,55 @@ tokens:
 
 | Model | K | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| DeepSeek-V4 deepseek_v4_flash | 512 | 159.8 / 115.2 | 37.4 / 25.4 | 33.3 / 26.2 |
-| DeepSeek-V4 deepseek_v4_pro | 1024 | 332.5 / 254.7 | 55.8 / 43.5 | 59.9 / 45.6 |
-| Kimi K3.1 Kimi-K3.1-Pro | 2048 | 700.4 / 574.0 | 111.1 / 73.5 | 105.5 / 76.3 |
+| DeepSeek-V4 deepseek_v4_flash | 512 | 158.6 / 115.5 | 28.2 / 26.2 | 31.7 / 25.4 |
+| DeepSeek-V4 deepseek_v4_pro | 1024 | 331.5 / 256.7 | 57.0 / 43.7 | 59.9 / 45.6 |
+| Kimi K3.1 Kimi-K3.1-Pro | 2048 | 700.2 / 576.4 | 99.4 / 74.5 | 80.3 / 49.6 |
 
-Over every model at 4k to 256k tokens:
-- forward: 4.0x to 11.3x native's speed (geomean 6.81x), and 1.00x
-  `torch.compile`'s time (geomean; 0.83x to 1.14x, worst at 4k tokens,
-  where the forward's two launches and its CTAs' chunk-by-chunk order
-  cost more than `torch.compile`'s two kernels);
-- backward: 3.6x to 10.6x native's speed (geomean 6.71x), and 1.00x
-  `torch.compile`'s time (geomean; 0.91x to 1.07x).
+Kimi K3.1 (K = 2048), microseconds, training (forward / backward) and the
+RL generator's forward (`--regime rl`):
+
+| tokens | native | torch.compile | triton |
+|---|---|---|---|
+| 4k | 164.1 / 116.7 | 34.7 / 25.8 | 35.3 / 18.9 |
+| 64k | 3340.7 / 2754.2 | 323.0 / 258.2 | 247.3 / 174.8 |
+| RL 16 | 49.4 | 32.2 | 18.9 |
+| RL 64 | 55.1 | 13.0 | 12.8 |
+| RL 256 | 55.5 | 13.0 | 12.8 |
+| RL 1k | 73.8 | 30.9 | 16.9 |
+| RL 8k | 337.1 | 56.4 | 49.0 |
+
+Below ~256 tokens bench's times move in ~2 us steps, so small differences
+there are within one step. Warm (50 back-to-back calls in one CUDA graph),
+the RL forward takes 9.1 / 6.6 / 6.5 / 8.6 / 38.0 us per call at 16 / 64 /
+256 / 1k / 8k tokens, and `torch.compile`'s 21.3 / 4.6 / 5.2 / 14.6 / 49.0
+us.
+
+Over every model at 4k to 64k tokens:
+- forward: 4.0x to 13.5x native's speed (geomean 6.26x), and 0.98x
+  `torch.compile`'s time (geomean; 0.77x to 1.13x, worst at K = 512 and
+  4k tokens; K = 2048 0.77x to 1.02x);
+- backward: 3.6x to 15.8x native's speed (geomean 6.58x), and 0.88x
+  `torch.compile`'s time (geomean; 0.67x to 1.04x; K = 2048 0.67x to
+  0.73x).
+
+The K = 2048 kernels' gains depend on how many slots they can skip.
+bench's inputs (the tests') give each row a random prefix of valid slots,
+about half the row, and make the last 1/8 of the rows padding. Time
+against the kernels without the skipping, with other masks too (bench's
+timer, A/B/A on one GPU), at 4k / 6k / 8k / 16k / 64k tokens:
+
+| valid slots | forward | backward |
+|---|---|---|
+| bench's | 0.90 / 0.81 / 0.78 / 0.76 / 0.73 | 0.70 / 0.64 / 0.66 / 0.66 / 0.65 |
+| causal (1) | 0.92 / 0.90 / 0.93 / 0.94 / 0.91 | 0.79 / 0.75 / 0.80 / 0.79 / 0.80 |
+| all | 1.00 / 1.08 / 1.07 / 1.04 / 1.01 | 0.87 / 0.86 / 0.88 / 0.91 / 0.93 |
+
+(1) As in Kimi K3.1's 4096-token training sequences: token p has
+min(p + 1, 2048) valid slots.
+
+With every slot valid there is nothing to skip, and from ~5k to ~16k
+tokens the forward takes longer than the kernels without the skipping
+(at 4k, 1.00x to 1.04x across runs and GPUs): its per-row stats wait for
+the valid mask before reading the logits, with fewer rows in flight (91
+registers against 80), and its 4 block programs per CTA take 2 waves
+where one program per CTA takes one.

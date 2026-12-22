@@ -11,10 +11,10 @@ import unittest
 from unittest import mock
 
 import torch
-
 from contract import forward_backward, HAS_TORCHTITAN, OpContract
 from torchtitan_kernels.interfaces import attn_output_gate as op
 from torchtitan_kernels.kernels.inductor_triton.attn_output_gate import recipe, REGION
+from torchtitan_kernels.kernels.triton.attn_output_gate import kernels as triton_kernels
 
 KERNEL = "torchtitan_kernels.interfaces.attn_output_gate.attn_output_gate"
 
@@ -81,6 +81,8 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
         return inspect.unwrap(Qwen35Attention._apply_output_gate)
 
     def unsupported_inputs(self, backend):
+        if backend == "triton":
+            return []  # the triton backend runs native on inputs its kernels don't take
         primals, _ = self.make_inputs((64, 4, 64, "packed"))
         out_HTV = torch.randn(4, 64, 64, device="cuda", dtype=torch.bfloat16)
         return [
@@ -93,6 +95,132 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
             self.make_inputs((1, 4, 64, "packed"))[0],
             self.make_inputs((64, 1, 64, "packed"))[0],
         ]
+
+    def test_triton_falls_back_to_native(self):
+        # Both model layouts, one token, one head, head dims no model uses and
+        # the layouts no model passes run the kernels; inputs they don't take
+        # run native, through the triton backend too.
+        native = op.native_attn_output_gate
+        (out_THV, gate_THV), (grad_TD,) = self.make_inputs((64, 4, 64, "packed"))
+        (qsa_out_THV, qsa_gate_THV), _ = self.make_inputs((64, 4, 64, "qsa"))
+        cases = [
+            ("Qwen3.5", self.make_inputs((256, 32, 256, "packed")), False),
+            ("Qwen4-MoE", self.make_inputs((256, 16, 256, "qsa")), False),
+            ("one token", self.make_inputs((1, 16, 256, "packed")), False),
+            ("one head", self.make_inputs((64, 1, 256, "qsa")), False),
+            ("V = 40", self.make_inputs((129, 3, 40, "qsa")), False),
+            (
+                "head-major out, packed gate",
+                ([qsa_out_THV, gate_THV], [grad_TD]),
+                False,
+            ),
+            (
+                "both contiguous",
+                ([out_THV, gate_THV.contiguous().requires_grad_()], [grad_TD]),
+                False,
+            ),
+            (
+                "fp16",
+                self.make_inputs((64, 4, 64, "packed"), dtype=torch.float16),
+                True,
+            ),
+            ("V = 2048", self.make_inputs((3, 2, 2048, "packed")), True),
+        ]
+        for name, (primals, tangents), uses_native in cases:
+            with (
+                self.subTest(name),
+                mock.patch.object(op, "native_attn_output_gate", wraps=native) as spy,
+            ):
+                self.assertEqual(triton_kernels.covers(*primals), not uses_native)
+                got = forward_backward(self._op, primals, tangents, backend="triton")
+                self.assertEqual(spy.called, uses_native)
+                self.assert_bitwise(got, forward_backward(native, primals, tangents))
+
+    def test_every_bf16_value(self):
+        # Every bf16 gate value (NaNs, infinities, subnormals, both zeros),
+        # then every bf16 out_THV value and output gradient, in both model
+        # layouts at the model head dim: bitwise with native, on each backend
+        # that claims it. Then subnormal gate gradients, which round as ATen's
+        # sigmoid backward orders its products: the triton backend (the
+        # inductor_triton kernels order them as Inductor does,
+        # a * (b * (1 - b)), which rounds differently in 3e-4 of these).
+        native = op.native_attn_output_gate
+        backends = [b for b in self._backends("is_bitwise") if b != "native"]
+        kw = dict(device="cuda", dtype=torch.bfloat16)
+        num_heads, head_dim = 16, 256
+        dim = num_heads * head_dim
+        num_tokens = -(-(2**16) // dim)
+        every = torch.arange(num_tokens * dim, device="cuda") % 2**16 - 2**15
+        every_THV = (
+            every.to(torch.int16)
+            .view(torch.bfloat16)
+            .view(num_tokens, num_heads, head_dim)
+        )
+        torch.manual_seed(0)
+        random_THV = torch.randn(num_tokens, num_heads, head_dim, **kw)
+        # sigmoid'(g) ~ 3e-7 times grad_sig ~ 4e-32: subnormal
+        tiny = 256
+        tiny_gate_THV = (
+            (torch.randn(tiny, num_heads, head_dim, **kw).float() - 15)
+            .clamp(-17, -13)
+            .to(torch.bfloat16)
+        )
+        tiny_out_THV = (torch.randn(tiny, num_heads, head_dim, **kw).float() * 1e-9).to(
+            torch.bfloat16
+        )
+        tiny_grad_TD = (torch.randn(tiny, dim, **kw).float() * 4e-23).to(torch.bfloat16)
+
+        def placed(out_values, gate_values, layout):
+            # the values, in the layout's out_THV and gate_THV
+            if layout == "qsa":
+                out = out_values.transpose(0, 1).contiguous().transpose(0, 1)
+                gate = gate_values
+            else:
+                out = out_values
+                xq_gate_THC = torch.cat(
+                    [torch.randn_like(gate_values), gate_values], -1
+                )
+                gate = xq_gate_THC[..., head_dim:]
+            return [out.detach().requires_grad_(), gate.detach().requires_grad_()]
+
+        for layout in recipe.LAYOUTS:
+            for name, out, gate, grad, case_backends in [
+                (
+                    "every gate",
+                    random_THV,
+                    every_THV,
+                    random_THV.flip(0).flatten(1),
+                    backends,
+                ),
+                (
+                    "every out and gradient",
+                    every_THV,
+                    random_THV,
+                    every_THV.flip(2).flatten(1),
+                    backends,
+                ),
+                (
+                    "subnormal gate gradients",
+                    tiny_out_THV,
+                    tiny_gate_THV,
+                    tiny_grad_TD,
+                    ["triton"],
+                ),
+            ]:
+                primals = placed(out, gate, layout)
+                want = forward_backward(native, primals, [grad])
+                self.assertTrue(triton_kernels.covers(*primals))
+                if name == "subnormal gate gradients":
+                    grad_gate = want[2].float().abs()
+                    self.assertTrue(((grad_gate > 0) & (grad_gate < 2**-126)).any())
+                for backend in case_backends:
+                    with self.subTest(layout=layout, case=name, backend=backend):
+                        self.assert_bitwise(
+                            forward_backward(
+                                self._op, primals, [grad], backend=backend
+                            ),
+                            want,
+                        )
 
     @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
     def test_native_matches_torchtitan_at_model_dims(self):
