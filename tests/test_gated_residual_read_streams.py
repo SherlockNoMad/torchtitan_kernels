@@ -107,14 +107,15 @@ class TestGatedResidualReadStreams(OpContract, unittest.TestCase):
                 self.assertEqual(spy.called, uses_native)
                 self.assert_bitwise(got, forward_backward(native, primals, [grad]))
 
-    def test_triton_every_bf16_value(self):
+    def test_every_bf16_value(self):
         # Every bf16 read logit (NaNs, infinities, subnormals, both zeros) in
         # every stream, then every bf16 stream value and output gradient, then
         # -0 products in all four streams (x = -0, or sigmoid 0 times x < 0),
         # whose mean native's reduction makes +0, then subnormal logit
         # gradients, which round as ATen's sigmoid backward orders its
-        # products: bitwise with native.
+        # products: bitwise with native, on each backend that claims it.
         native = op.native_gated_residual_read_streams
+        backends = [b for b in self._backends("is_bitwise") if b != "native"]
         kw = dict(device="cuda", dtype=torch.bfloat16)
         for model, dims in op.MODEL_DIMS.items():
             dim = dims["D"]
@@ -146,12 +147,16 @@ class TestGatedResidualReadStreams(OpContract, unittest.TestCase):
                 ("subnormal logit gradients", tiny_logits_TC, tiny_x_TC, tiny_TD),
             ]:
                 primals = [logits.requires_grad_(), x.requires_grad_(), 4]
-                with self.subTest(model=model, case=name):
-                    self.assertTrue(triton_kernels.covers(*primals))
-                    self.assert_bitwise(
-                        forward_backward(self._op, primals, [grad], backend="triton"),
-                        forward_backward(native, primals, [grad]),
-                    )
+                want = forward_backward(native, primals, [grad])
+                self.assertTrue(triton_kernels.covers(*primals))
+                for backend in backends:
+                    with self.subTest(model=model, case=name, backend=backend):
+                        self.assert_bitwise(
+                            forward_backward(
+                                self._op, primals, [grad], backend=backend
+                            ),
+                            want,
+                        )
 
     def test_int64_indexing(self):
         # Shapes only: meta tensors up to 1M tokens. The specializations index

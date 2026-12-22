@@ -21,6 +21,14 @@ Backends:
       Default.
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
       frozen (``kernels/inductor_triton/swiglu``).
+    - TRITON: hand-written Triton kernels (``kernels/triton/swiglu``), one
+      launch each way, on bf16 pairs with packed fp32 math and libdevice's
+      expf and IEEE division by their fast path: half INDUCTOR_TRITON's SM
+      instructions per byte. Bitwise with native. At the priority configs'
+      shapes, 0.66x to 0.82x INDUCTOR_TRITON's time right after GEMMs (a
+      training step's power-capped SM clock) and 0.84x to 0.96x on an idle
+      GPU. Takes a contiguous bf16 ``[T, 2, F]``, any T and F; other inputs
+      raise ``ValueError``.
 """
 
 import enum
@@ -31,6 +39,7 @@ from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.swiglu import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
+from torchtitan_kernels.kernels.triton.swiglu import swiglu as _triton_swiglu
 
 IN_UPSTREAM_TORCHTITAN = True  # see README.md
 
@@ -92,6 +101,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 class Backend(enum.Enum):
     NATIVE = "native"
     INDUCTOR_TRITON = "inductor_triton"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -101,6 +111,9 @@ _NUMERICS: dict[str, Numerics] = {
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
     Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -134,7 +147,7 @@ def swiglu(
         offsets: For routed experts, where each expert's rows end; rows past
             ``offsets[-1]`` are padding. Every backend, like torchtitan's
             region, computes every row and never reads it.
-        backend: ``"native"`` or ``"inductor_triton"``.
+        backend: ``"native"``, ``"inductor_triton"`` or ``"triton"``.
 
     Returns:
         ``silu(gate_TF) * up_TF``, ``[T, F]``, forward and backward, with the
@@ -149,5 +162,7 @@ def swiglu(
     if backend == Backend.NATIVE.value:
         return native_swiglu(gate_up_T2F, offsets=offsets)
     _NUMERICS[backend].check()
+    if backend == Backend.TRITON.value:
+        return _triton_swiglu(gate_up_T2F)
     (hidden_TF,) = _INDUCTOR_TRITON_REGION(gate_up_T2F)
     return hidden_TF

@@ -46,13 +46,16 @@ all. The
 backward moves 8.5 bytes per sigmoid and is bound by memory either way; it
 computes the sigmoid as Inductor's kernel writes it and loads the output
 gradient as it does (twice, the first time kept in L2), which measured the
-fastest on GB300.
+fastest on GB300. (The `inductor_triton` recipe has since decomposed the
+mean as a multiply by 0.25, which takes its forward to 0.93-0.96x the time
+measured here.)
 
-Unlike the `inductor_triton` kernels, these keep two of native's roundings
-that Inductor's code drops: the mean's +0 start (Inductor's sum of four -0
-products is -0, native's +0) and the sigmoid backward's product order
-(Inductor's `grad_sig * (sig * (1 - sig))` rounds differently from native's
-`(grad_sig * (1 - sig)) * sig` where the logit gradient is subnormal).
+These keep two of native's roundings that Inductor's own code drops, and
+that the `inductor_triton` recipe's decompositions restore: the mean's +0
+start (Inductor's sum of four -0 products is -0, native's +0) and the
+sigmoid backward's product order (Inductor's `grad_sig * (sig * (1 - sig))`
+rounds differently from native's `(grad_sig * (1 - sig)) * sig` where the
+logit gradient is subnormal).
 
 ## Inputs
 

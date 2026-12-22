@@ -354,6 +354,49 @@ def _piece_sums(dy_w, xm, s1, s2, rstd, N: tl.constexpr):
 
 
 @triton.jit
+def _last_piece(
+    NF: tl.constexpr, RL: tl.constexpr, WARPS: tl.constexpr, D: tl.constexpr
+):
+    # A row's partial last chunk NF as [RL, WARPS, 32, 4], ATen's thread 32
+    # WARPS r + 32 w + l (repeat, warp, lane) at [r, w, l]: only the first RL
+    # of the T / (32 WARPS) repeats, those with its values, take its
+    # instructions. Also its mask.
+    t = (
+        tl.arange(0, RL)[:, None, None, None] * (32 * WARPS)
+        + tl.arange(0, WARPS)[None, :, None, None] * 32
+        + tl.arange(0, 32)[None, None, :, None]
+    )
+    col = NF * CHUNK + t * 4 + tl.arange(0, 4)[None, None, None, :]
+    return col, col < D
+
+
+@triton.jit
+def _last_sums(dy_w, xm, s1, s2, rstd, RL: tl.constexpr, WARPS: tl.constexpr):
+    # The partial last chunk's values (_last_piece) continue the [1, T]
+    # sums of their threads, the first RL repeats of [T / (32 WARPS),
+    # WARPS, 32]; the others' are unchanged (selects, and sums with -0.0).
+    T: tl.constexpr = s1.shape[1]
+    Q: tl.constexpr = T // (32 * WARPS * RL)
+    s1q = tl.reshape(s1, [Q, RL, WARPS, 32])
+    s2q = tl.reshape(s2, [Q, RL, WARPS, 32])
+    first = tl.arange(0, Q)[:, None, None, None] == 0
+    h1 = tl.reshape(tl.sum(tl.where(first, s1q, -0.0), axis=0), [RL * WARPS, 32])
+    h2 = tl.reshape(tl.sum(tl.where(first, s2q, -0.0), axis=0), [RL * WARPS, 32])
+    h1, h2 = grad_chunk(
+        tl.reshape(dy_w, [RL * WARPS, 32, 4]),
+        tl.reshape(xm, [RL * WARPS, 32, 4]),
+        0.0,
+        rstd,
+        h1,
+        h2,
+        RL * WARPS,
+    )
+    s1q = tl.where(first, tl.reshape(h1, [1, RL, WARPS, 32]), s1q)
+    s2q = tl.where(first, tl.reshape(h2, [1, RL, WARPS, 32]), s2q)
+    return tl.reshape(s1q, [1, T]), tl.reshape(s2q, [1, T])
+
+
+@triton.jit
 def _input_grad_one_row(
     G,
     X,
@@ -375,15 +418,25 @@ def _input_grad_one_row(
     AFFINE: tl.constexpr,
     PARTIALS: tl.constexpr,
     STAGES: tl.constexpr,
+    LAST: tl.constexpr,
+    WARPS: tl.constexpr,
 ):
     # Like _input_grad_rows, one row at a time (U per step, unrolled, the
     # steps' loads pipelined over STAGES), with T covering the lanes and
     # warps. A row is two pieces of NA and NB chunks (powers of 2, the
     # chunks in registers): the weights are loaded once, and each row's dy
     # and x - mean stay in registers from its sums to dx (and the partials).
-    NK: tl.constexpr = (D + CHUNK - 1) // CHUNK
+    # With LAST, the pieces are the full chunks, and a partial last chunk is
+    # a third piece on only the threads with its values (_last_piece).
+    tl.static_assert(not LAST or D >= CHUNK)
+    NK: tl.constexpr = D // CHUNK if LAST else (D + CHUNK - 1) // CHUNK
     NA: tl.constexpr = 1 << (NK.bit_length() - 1) if NK > 0 else 1
     NB: tl.constexpr = triton.next_power_of_2(NK - NA) if NK > NA else 0
+    TL: tl.constexpr = (D - NK * CHUNK) // 4 if LAST else 0
+    RL: tl.constexpr = (
+        triton.next_power_of_2((TL + 32 * WARPS - 1) // (32 * WARPS)) if TL > 0 else 0
+    )
+    tl.static_assert(RL == 0 or T % (32 * WARPS * RL) == 0)
     ca, ma = _piece(0, NA, T, D)
     if AFFINE:
         wa = tl.load(W + ca, mask=ma, other=0.0).to(tl.float32)
@@ -399,6 +452,14 @@ def _input_grad_one_row(
             wb = tl.full(cb.shape, 1.0, tl.float32)
         acc_b = tl.zeros(cb.shape, tl.float32)
         sum_b = tl.zeros(cb.shape, tl.float32)
+    if RL > 0:
+        cl, ml = _last_piece(NK, RL, WARPS, D)
+        if AFFINE:
+            wl = tl.load(W + cl, mask=ml, other=0.0).to(tl.float32)
+        else:
+            wl = tl.full(cl.shape, 1.0, tl.float32)
+        acc_l = tl.zeros(cl.shape, tl.float32)
+        sum_l = tl.zeros(cl.shape, tl.float32)
     if PARTIALS:
         steps = (32 // U) * tl.cdiv(rows - 32 * p, 32 * P)
     else:
@@ -423,6 +484,10 @@ def _input_grad_one_row(
             gb = tl.load(G + r * D + cb, mask=mb & ok, other=0.0).to(tl.float32)
             xb = tl.load(xr + cb, mask=mb & ok, other=0.0).to(tl.float32) - mean
             s1, s2 = _piece_sums(gb * wb if AFFINE else gb, xb, s1, s2, rstd, NB)
+        if RL > 0:
+            gl = tl.load(G + r * D + cl, mask=ml & ok, other=0.0).to(tl.float32)
+            xl = tl.load(xr + cl, mask=ml & ok, other=0.0).to(tl.float32) - mean
+            s1, s2 = _last_sums(gl * wl if AFFINE else gl, xl, s1, s2, rstd, RL, WARPS)
         s1 = tl.sum(block_sum(s1, 1))
         s2 = tl.sum(block_sum(s2, 1))
         # dx, with x - mean given and mean 0
@@ -437,12 +502,21 @@ def _input_grad_one_row(
             if PARTIALS:
                 acc_b = tl.fma(gb * xb, rstd, acc_b)
                 sum_b = sum_b + gb
+        if RL > 0:
+            dx = input_grad(gl, D * wl, xl, 0.0, rstd, s1, s2, 1.0 / D)
+            tl.store(DX + r * D + cl, dx.to(DX.dtype.element_ty), mask=ml & ok)
+            if PARTIALS:
+                acc_l = tl.fma(gl * xl, rstd, acc_l)
+                sum_l = sum_l + gl
     if PARTIALS:
         tl.store(SW + p.to(tl.int64) * D + ca, acc_a, mask=ma)
         tl.store(SB + p.to(tl.int64) * D + ca, sum_a, mask=ma)
         if NB > 0:
             tl.store(SW + p.to(tl.int64) * D + cb, acc_b, mask=mb)
             tl.store(SB + p.to(tl.int64) * D + cb, sum_b, mask=mb)
+        if RL > 0:
+            tl.store(SW + p.to(tl.int64) * D + cl, acc_l, mask=ml)
+            tl.store(SB + p.to(tl.int64) * D + cl, sum_l, mask=ml)
 
 
 @triton.jit
@@ -649,6 +723,8 @@ def _backward_kernel(
     MS: tl.constexpr,
     ONE_ROW: tl.constexpr,
     CHAIN: tl.constexpr,
+    LAST: tl.constexpr,
+    WARPS: tl.constexpr,
 ):
     # With WEIGHT, the first NCB * BY programs are ATen's one-CTA weight and
     # bias gradient threads (_weight_rows; column block fastest), the rest
@@ -698,6 +774,8 @@ def _backward_kernel(
                 AFFINE,
                 PARTIALS,
                 STAGES,
+                LAST,
+                WARPS,
             )
         else:
             _input_grad_rows(
@@ -745,6 +823,8 @@ def _backward_kernel(
             AFFINE,
             PARTIALS,
             STAGES,
+            LAST,
+            WARPS,
         )
     else:
         _input_grad_rows(
@@ -975,21 +1055,29 @@ def forward(x, weight, bias, *, eps: float, launch: dict | None = None):
 def _backward_launch(D: int, *, rows: int, weight: bool, huge: bool) -> dict:
     # The input gradient's rows per program (or, ONE_ROW, unrolled per
     # step), warps and pipeline stages, and the columns per weight-gradient
-    # program (CB), its stages (WSTAGES) and steps per stage (MS); tuned on
-    # GB300 at 4k to 256k rows. They don't change the bits.
+    # program (CB), its stages (WSTAGES) and steps per stage (MS), and
+    # whether ONE_ROW's partial last chunk is a piece of its own (LAST);
+    # tuned on GB300 at 4k to 256k rows (the partials case at 65537 to 1M
+    # rows). They don't change the bits.
     if huge:
-        if D <= 64:
-            return dict(R=2, num_warps=1, ONE_ROW=True, STAGES=3)
+        # ATen's CTAs are few (910 at D = 1152): their rows' loads pipelined
+        # over STAGES keep enough of them in flight, and with 2 warps a
+        # partial last chunk of up to 64 threads' values takes a repeat of
+        # the threads, not 2 (LAST).
         if D <= 128:
-            return dict(R=1, num_warps=1, STAGES=4)
+            return dict(R=2, num_warps=1, ONE_ROW=True, STAGES=3)
         if D <= 256:
             return dict(R=4, num_warps=1, ONE_ROW=True)
-        if D <= 768:
+        if D <= 512:
             return dict(R=1, num_warps=2, ONE_ROW=True, STAGES=5)
+        if D <= 768:
+            return dict(R=1, num_warps=2, ONE_ROW=True, STAGES=4, LAST=True)
         if D <= 1024:
             return dict(R=1, num_warps=1, ONE_ROW=True, STAGES=4)
         if D <= 1280:
-            return dict(R=2, num_warps=2, ONE_ROW=True)
+            return dict(R=1, num_warps=2, ONE_ROW=True, STAGES=4, LAST=True)
+        if D <= 1536 or D > 2048:
+            return dict(R=1, num_warps=4, ONE_ROW=True, STAGES=4)
         return dict(R=4, num_warps=4, ONE_ROW=True)
     if not weight:
         if D <= 512:
@@ -1079,6 +1167,8 @@ def backward(grad, x, weight, mean, rstd, *, launch: dict | None = None):
         MS=launch.get("MS", 1),
         ONE_ROW=launch.get("ONE_ROW", False),
         CHAIN=chain,
+        LAST=launch.get("LAST", False),
+        WARPS=launch["num_warps"],
         num_warps=launch["num_warps"],
         **_OPTIONS,
     )
