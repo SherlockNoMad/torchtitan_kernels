@@ -53,6 +53,14 @@ MAX_TOP_K = 64
 
 # Scores per lane load: 16 bytes.
 _VEC = 4
+# Few tokens (tuned on GB300 at the models' dims): below 256 experts, rows
+# across up to 32 lanes up to _WIDE_TOKENS tokens; from 256, rounds over the
+# whole rows (not over slots) up to _WHOLE_ROW_TOKENS tokens, from
+# _WHOLE_ROW_MIN_TOKENS or at E * K >= _WHOLE_ROW_PICKS.
+_WIDE_TOKENS = 2048
+_WHOLE_ROW_TOKENS = 1024
+_WHOLE_ROW_MIN_TOKENS = 192
+_WHOLE_ROW_PICKS = 4096
 
 
 def covers(
@@ -240,6 +248,23 @@ def _config(num_experts: int, top_k: int, num_tokens: int) -> tuple[int, int, in
     """(lanes per row, groups per lane, rows per lane, slot depth or 0 for
     picks over the whole rows), tuned on GB300 at the models' dims."""
     ep = max(_VEC, triton.next_power_of_2(num_experts))
+    if ep < 256 and num_tokens <= _WIDE_TOKENS:
+        # Few rows: a row across E / 4 lanes (up to 32, one row a warp), so
+        # each round goes over 4 scores a lane; packing more rows into a warp
+        # (fewer lanes each) only pays with many rows.
+        return min(32, ep // _VEC), 1, 1, 0
+    if (
+        ep >= 256
+        and num_tokens <= _WHOLE_ROW_TOKENS
+        and (
+            num_experts * top_k >= _WHOLE_ROW_PICKS
+            or num_tokens >= _WHOLE_ROW_MIN_TOKENS
+        )
+    ):
+        # Few rows: rounds over the whole rows. A program waits for its
+        # slowest row, and with K = 10 of 512 a row redoes its rounds one
+        # time in ten.
+        return 32, 1, 1, 0
     if ep >= 256:
         # Slots: each lane's top two of its 8 scores per row, two rows a lane
         # at 256 from 32k tokens.

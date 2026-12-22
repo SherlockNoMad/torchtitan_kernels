@@ -657,6 +657,8 @@ def summarize(case_dirs: list[Path]) -> dict:
         "recipe_local_compile_regions": first.get("recipe_local_compile_regions"),
         "torchtitan_commit": first.get("torchtitan_commit"),
         "torchtitan_kernels_commit": first.get("torchtitan_kernels_commit"),
+        # torch.backends.cudnn.version() (None in older runs)
+        "cudnn": first.get("cudnn"),
         "native": nt,
         "kernels": kt,
         # How native and all compare (module docstring), on which GPU, and
@@ -811,7 +813,7 @@ def main() -> None:
     for root in map(Path, sys.argv[2:]):
         for p in root.glob("*/native/e2e.json"):
             r = json.loads(p.read_text())
-            env = {k: r.get(k) for k in ("gpu", "torch", "triton")}
+            env = {k: r.get(k) for k in ("gpu", "torch", "cudnn", "triton")}
             break
         if env:
             break

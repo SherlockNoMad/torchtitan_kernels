@@ -208,6 +208,32 @@ class TestRenderBenchJson(unittest.TestCase):
             data["ops"]["swiglu"]["key_models"]["Qwen3.5 9B"], ["Qwen3.5", "Qwen3.5 9B"]
         )
 
+    def test_debug_models_left_out(self):
+        # A debug model's case (older runs measured them) and its MODEL_DIMS
+        # keys stay off the page: not a perf target.
+        rec = dict(
+            self.run["records"][0], case="debug case", models=["Qwen3.6 debugmodel"]
+        )
+        data, _ = render.build([dict(self.run, records=self.run["records"] + [rec])])
+        self.assertEqual(data["records"], self.run["records"])
+        self.assertFalse(
+            [
+                k
+                for i in data["ops"].values()
+                for k in i["model_dims"] or {}
+                if render.is_debug_model(k)
+            ]
+        )
+        self.assertFalse(
+            [
+                m
+                for ms in data["families"].values()
+                for m in ms
+                if render.is_debug_model(m)
+            ]
+        )
+        self.assertIn("Qwen3.5 9B", data["ops"]["swiglu"]["model_dims"])
+
     def test_html_inlines_the_data(self):
         data, _ = render.build([self.run])
         data["description"] = "</script><script>alert(1)</script> <!-- x"
@@ -274,6 +300,7 @@ def _e2e():
         "cases": [
             {
                 "case": "qwen3_6_35b_a3b",
+                "cudnn": 92900,
                 "model": "Qwen3.6 35B-A3B",
                 "layout": "PP 2 x FSDP 4 x EP 8 (last stage)",
                 "world": 8,
@@ -452,6 +479,7 @@ def _e2e():
             },
             {
                 "case": "llama3_8b",
+                "cudnn": 92900,
                 "model": "Llama 3 8B",
                 "layout": "FSDP 8",
                 "world": 8,
@@ -536,7 +564,11 @@ def _e2e():
 def _public(x):
     """``x`` less the fields render.py keeps off the page, at any depth."""
     if isinstance(x, dict):
-        return {k: _public(v) for k, v in x.items() if k not in ("host", "gpu_uuid")}
+        return {
+            k: _public(v)
+            for k, v in x.items()
+            if k not in ("host", "gpu_uuid", "gpu_index")
+        }
     if isinstance(x, list):
         return [_public(v) for v in x]
     return x
@@ -626,13 +658,12 @@ class TestRenderE2E(unittest.TestCase):
             [c["case"] for c in cases], ["qwen3_6_35b_a3b", "llama3_8b", "qwen3_14b"]
         )
         # Everything collect.py wrote but the machine and the GPU a case ran
-        # on (the GPU's index stays).
+        # on (its UUID and its index).
         for got, want in zip(cases, e2e["cases"]):
             self.assertNotIn("host", got)
             self.assertEqual(got, _public(want))
         self.assertNotIn("GPU-1234abcd", json.dumps(data))
-        self.assertEqual(cases[0]["gpu_index"], "2")
-        self.assertEqual(cases[0]["native"]["gpu_index"], "2")
+        self.assertNotIn("gpu_index", json.dumps(data))
         self.assertEqual(data["e2e"]["kernels"], e2e["kernels"])
         self.assertEqual(e2e["cases"][0]["host"], "machine-17")  # input untouched
         self.assertEqual(e2e["cases"][0]["native"]["gpu_uuid"], "GPU-1234abcd")
@@ -896,21 +927,18 @@ class TestTemplateScript(unittest.TestCase):
                     "floor": 6.0,
                     "drift": True,
                     "pairing": "same_gpu",
-                    "gpu": "2",
                     "text": "\u00b16.0%",
                 },
                 {
                     "floor": None,
                     "drift": False,
                     "pairing": None,
-                    "gpu": None,
                     "text": None,
                 },
                 {
                     "floor": None,
                     "drift": False,
                     "pairing": "unpaired",
-                    "gpu": None,
                     "text": None,
                 },
             ],
@@ -1056,7 +1084,7 @@ console.log(JSON.stringify({ text: ids.view.textContent, tabs: ids.tabs.textCont
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class TestE2EPageRender(unittest.TestCase):
     """The e2e pages, rendered in node against a minimal DOM: the noise floor,
-    drift flag and GPU index, and gains within noise grayed out."""
+    drift flag, no GPU index, and gains within noise grayed out."""
 
     @classmethod
     def setUpClass(cls):
@@ -1109,12 +1137,14 @@ class TestE2EPageRender(unittest.TestCase):
     def test_cases_table(self):
         page = self._render("#/e2e")
         self.assertIn("Noise", page["text"])
-        # the floor in red, the drift flag, the GPU's index
+        # the cases' cuDNN versions (the third case's run didn't record it)
+        self.assertIn("cuDNN 9.29.0 (2 cases), not recorded (1 case)", page["text"])
+        # the floor in red, the drift flag, and no GPU index
         self.assertTrue(self._find(page, "bad", "\u00b16.0%", "Noise floor"))
         self.assertTrue(
             self._find(page, "bad", "\u26a0 drift", "The repeats on this GPU")
         )
-        self.assertTrue(self._find(page, "muted", "GPU 2"))
+        self.assertFalse(self._find(page, "muted", "GPU 2"))
         # older runs: unpaired, no floor
         self.assertTrue(self._find(page, "muted", "unpaired", "Older runs"))
         # a gain within noise: gray, the noise on hover ("By override")
@@ -1141,18 +1171,22 @@ class TestE2EPageRender(unittest.TestCase):
 
     def test_case_page(self):
         page = self._render("#/e2e/case/qwen3_6_35b_a3b")
+        self.assertIn("cuDNN9.29.0", page["text"])  # the config card's row
+        self.assertNotIn(
+            "native and the kernel overrides on the same GPU", page["text"]
+        )
         noisy = "within this case's noise (\u00b16.0%)"
         # the attribution row within noise: its gain in gray
         self.assertEqual(
             [e[3] for e in self._find(page, "muted", title=noisy)], ["100", "10.0%"]
         )
         self.assertFalse(self._find(page, "slower", "100"))
-        # the step card: GPU, floor, drift, each run's median
-        self.assertIn(
-            "GPU 2 \u00b7 noise floor \u00b16.0% \u00b7 \u26a0 drift", page["text"]
-        )
+        # the step card: floor, drift (no GPU index), each run's median
+        self.assertIn("noise floor \u00b16.0% \u00b7 \u26a0 drift", page["text"])
+        self.assertNotIn("GPU 2", page["text"])
         self.assertTrue(self._find(page, "muted", "1,000, 1,004"))
-        self.assertIn("index 2", page["text"])
+        self.assertNotIn("index 2", page["text"])
+        self.assertNotIn("Step with only it", page["text"])
         self.assertIn(
             "gains within twice the case's noise floor (\u00b16.0%) in gray",
             page["text"],
@@ -1167,7 +1201,7 @@ class TestE2EPageRender(unittest.TestCase):
         # its source after the noise
         self.assertIn("Measured: ", self._find(page, "muted", title=noisy)[0][2])
         page = self._render("#/e2e/override/offset_rmsnorm")
-        self.assertTrue(self._find(page, "muted", "profiled", "From the profiled step"))
+        self.assertNotIn("Step with only it", page["text"])
         self.assertTrue(self._find(page, text="5.0%", title="From the profiled step"))
 
     def test_profiled_attribution(self):
@@ -1176,8 +1210,7 @@ class TestE2EPageRender(unittest.TestCase):
             "from the profiled step of the timing runs (CUDA graphs on)",
             page["text"],
         )
-        # the profiled row: no step of its own, the gain with its source
-        self.assertTrue(self._find(page, "muted", "profiled", "From the profiled step"))
+        # the profiled row: the gain with its source
         self.assertEqual(
             [
                 e[3]
@@ -1242,7 +1275,7 @@ class TestRooflineView(unittest.TestCase):
 
     def test_overview(self):
         got = self._page(
-            "#/?base=roofline&pass=fwd%2Bbwd",
+            "#/?base=roofline&pass=bwd",
             "out.pressed = page.button('roofline').getAttribute('aria-pressed');"
             "out.kpis = all('div.kpi');"
             "out.cells = all('span.heat');"
@@ -1260,19 +1293,19 @@ class TestRooflineView(unittest.TestCase):
             "out.sortHash = page.location.hash;",
         )
         self.assertEqual(got["pressed"], "true")
-        # The inductor_triton section: swiglu at 57%, the geomean of 50% and
-        # 65%. (The triton section's qsa_selected_block_scores has no
-        # backward, so no fwd + bwd share.)
+        # The inductor_triton section: swiglu's backward at 57%, the geomean of
+        # 40% and 80%. (The triton section's qsa_selected_block_scores has no
+        # backward.)
         self.assertEqual(
             got["kpis"][:4],
             [
-                "Median % of DRAM roofline57%fwd+bwd at 16K tokens, over 1 ops' geomeans · plain copy 88%",
-                "Ops below 50% of roofline0 of 1fwd+bwd at 16K tokens · headroom, unless compute- or latency-bound",
+                "Median % of DRAM roofline57%bwd at 16K tokens, over 1 ops' geomeans · plain copy 88%",
+                "Ops below 50% of roofline0 of 1bwd at 16K tokens · headroom, unless compute- or latency-bound",
                 "Highest % of roofline57%swiglu",
                 "Lowest % of roofline57%swiglu",
             ],
         )
-        self.assertIn("57%50%–65% · 2", got["cells"])
+        self.assertIn("57%40%–80% · 2", got["cells"])
         self.assertEqual(
             got["legend"][0],
             "0% · headroom100% of DRAM roofline · mark: plain copy, 88%",
@@ -1285,15 +1318,13 @@ class TestRooflineView(unittest.TestCase):
         # Its row is there all the same, with the GEMM tag.
         self.assertIn("GEMM inside", got["gemm"])
         # The speedup view: unchanged by the roofline view.
-        self.assertEqual(got["compileHash"], "#/?pass=fwd%2Bbwd")
+        self.assertEqual(got["compileHash"], "#/?pass=bwd")
         self.assertIn("2.00×2.00×–2.00× · 2", got["compileCells"])
         self.assertIn(
             "Speedup of inductor_triton over torch.compile, by sequence length",
             got["compileTitles"],
         )
-        self.assertEqual(
-            got["sortHash"], "#/?pass=fwd%2Bbwd&base=roofline&sort=headroom"
-        )
+        self.assertEqual(got["sortHash"], "#/?pass=bwd&base=roofline&sort=headroom")
 
     def test_overview_fwd_tiles(self):
         got = self._page(
@@ -1311,16 +1342,27 @@ class TestRooflineView(unittest.TestCase):
         self.assertIn("40%20%–80% · 2", got["cells"])
         self.assertIn("2.0%1 case", got["cells"])
 
+    def test_no_fwd_plus_bwd_view(self):
+        # The pass is fwd or bwd; an older link's fwd+bwd shows fwd.
+        got = self._page(
+            "#/?base=roofline&pass=fwd%2Bbwd",
+            "out.kpis = all('div.kpi');" "out.text = page.text(page.view);",
+        )
+        self.assertIn(
+            "Ops below 50% of roofline1 of 1fwd at 16K tokens", got["kpis"][1]
+        )
+        self.assertNotIn("fwd + bwd", got["text"])
+
     def test_op_page(self):
         got = self._page(
-            "#/op/swiglu?base=roofline&pass=fwd%2Bbwd",
+            "#/op/swiglu?base=roofline&pass=bwd",
             "const cases = () => page.view.children[3];"
             "const rows = () => cases().querySelector('tbody').children.map(tr => tr.children.slice(0, 6).map(text));"
             "out.heads = cases().querySelectorAll('th').map(text);"
             "out.rows = rows();"
             "out.foot = cases().querySelectorAll('div.src').map(text)[0];"
             "out.chart = text(page.view.children[1].querySelector('table'));"
-            # the speedup view of the same page: kernel % roofline, fwd + bwd too
+            # the speedup view of the same page: kernel % roofline
             "page.click(page.button('torch.compile'));"
             "out.compileHeads = cases().querySelectorAll('th').map(text);"
             "out.compileRows = cases().querySelector('tbody').children.map(tr => tr.children.slice(0, 6).map(text));",
@@ -1339,19 +1381,19 @@ class TestRooflineView(unittest.TestCase):
         self.assertNotIn("kernel % roofline", got["heads"])
         self.assertEqual(
             [r[1:4] for r in got["rows"]],
-            [["25%", "50%", "2.00×"], ["33%", "65%", "2.00×"]],
+            [["20%", "40%", "2.00×"], ["40%", "80%", "2.00×"]],
         )
         self.assertIn(
-            "inductor_triton: geomean 57% of the DRAM roofline over 2 cases (on the same cases: torch.compile 29%)",
+            "inductor_triton: geomean 57% of the DRAM roofline over 2 cases (on the same cases: torch.compile 28%)",
             got["foot"],
         )
         self.assertIn("A plain copy reaches 88%", got["foot"])
         # The chart's table: each backend's geomean at 16K, on the same cases.
         self.assertEqual(
             got["chart"],
-            "Tokenstorch.compileinductor_tritonCasesFrom16K29%57%2bench.py run · 2026-12-20",
+            "Tokenstorch.compileinductor_tritonCasesFrom16K28%57%2bench.py run · 2026-12-20",
         )
-        # µs, speedups, then the kernel's share: fwd + bwd by bytes.
+        # µs, speedups, then the kernel's share of the roofline.
         self.assertEqual(
             got["compileHeads"][:6],
             [
@@ -1366,8 +1408,8 @@ class TestRooflineView(unittest.TestCase):
         self.assertEqual(
             [r[1:] for r in got["compileRows"]],
             [
-                ["80.0", "40.0", "2.00×", "", "50%"],
-                ["40.0", "20.0", "2.00×", "", "65%"],
+                ["60.0", "30.0", "2.00×", "", "40%"],
+                ["30.0", "15.0", "2.00×", "", "80%"],
             ],
         )
 

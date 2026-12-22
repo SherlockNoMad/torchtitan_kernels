@@ -270,6 +270,19 @@ class TestCollectTiming(unittest.TestCase):
         b = self._write("b", {"native": _result(100.0, "GPU-a", "0", wall_s=10.0)})
         self.assertEqual(collect.summarize([b, a])["wall_s"], 90.5)
 
+    def test_cudnn_version(self):
+        # The case carries the cuDNN torch loaded (None for older runs).
+        runs = {
+            "native": _result(1000.0, calls={K1: 1}),
+            "all": _result(800.0, calls={K1: 1}),
+        }
+        for res in runs.values():
+            res["cudnn"] = 92900
+        self.assertEqual(collect.summarize([self._write("out", runs)])["cudnn"], 92900)
+        for res in runs.values():
+            del res["cudnn"]
+        self.assertIsNone(collect.summarize([self._write("old", runs)])["cudnn"])
+
     def test_gpu_state_over_the_timed_steps(self):
         res = _result(
             100.0,
