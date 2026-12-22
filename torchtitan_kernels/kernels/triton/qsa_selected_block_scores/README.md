@@ -58,7 +58,10 @@ The orders, which `kernels.py`'s docstring spells out:
   model has H = 4: `(((0 + r0) + r1) + r2) + r3`.
 - The gradient at a block is native's scatter-add, `+0 + g` (unused slots
   add exact zeros into block 0), times the scale, zeroed where
-  `score <= 0` as native's ReLU backward does (NaN scores pass).
+  `score <= 0` as native's ReLU backward does (NaN scores pass). Outside
+  deterministic mode native's scatter-add uses fp32 atomics, which flush a
+  subnormal g to zero (`red.add.f32`), so the kernel adds +0 for it there;
+  in deterministic mode native adds without atomics and keeps it.
 
 ## Inputs
 
@@ -106,8 +109,9 @@ byte for byte, and the gradients' strides):
   256}, (G, B) from (2, 1) to (4096, 1024) with odd G, and scales 1, 1e30
   and a denormal;
 - fp32 inputs with inf, NaN, +-0 and tiny scores, zero, NaN and huge key
-  rows, tangents with +-inf, NaN, +-0, 1e38 and denormals, queries with no
-  used slot and with every slot used, stride-0 and transposed tangents;
+  rows, tangents with +-inf, NaN, +-0, 1e38 and subnormals (default and
+  deterministic mode), subnormal scores and products, queries with no used
+  slot and with every slot used, stride-0 and transposed tangents;
 - deterministic mode (where native's scatter-add takes another path).
 
 `tests/test_qsa_selected_block_scores.py` checks each claim at the test

@@ -80,6 +80,7 @@ MAX_HEADS = 63
 
 _NEG_INF = tl.constexpr(float("-inf"))
 _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
+_FP32_MIN_NORMAL = tl.constexpr(2.0**-126)
 # The backward's +0 stores per step, and its (head, slot) pairs per step.
 _ZERO_BLOCK = 4096
 _PAIR_BLOCK = 2048
@@ -189,10 +190,11 @@ def _forward_kernel(
 
 
 @triton.jit
-def _pairs(GRAD_OUT, BLOCKS, KEEP, q, j0, scale, B, stride_gq, stride_gb, HB, PB):
+def _pairs(GRAD_OUT, BLOCKS, KEEP, q, j0, scale, B, stride_gq, stride_gb, HB, PB, FTZ):
     """Pairs ``j = h * B + b`` (KEEP's layout) from j0: each head's offset
     into the row, its value ``keep ? (0 + g) * scale : 0``, and whether the
-    slot is used. The loads don't depend on each other."""
+    slot is used; with FTZ, a subnormal g adds +0 (see ``backward``). The
+    loads don't depend on each other."""
     j = j0 + tl.arange(0, PB)
     valid = j < HB
     h = j // B
@@ -200,6 +202,9 @@ def _pairs(GRAD_OUT, BLOCKS, KEEP, q, j0, scale, B, stride_gq, stride_gb, HB, PB
     idx = tl.load(BLOCKS + q * B + b, mask=valid, other=-1)
     keep = tl.load(KEEP + q * HB + j, mask=valid, other=0)
     g = tl.load(GRAD_OUT + q * stride_gq + b * stride_gb, mask=valid, other=0.0)
+    if FTZ:
+        # NaN fails the comparison and passes.
+        g = tl.where(tl.abs(g) < _FP32_MIN_NORMAL, 0.0, g)
     return h, idx, tl.where(keep != 0, (0.0 + g) * scale, 0.0), idx >= 0
 
 
@@ -217,6 +222,7 @@ def _backward_kernel(
     H: tl.constexpr,
     ZB: tl.constexpr,
     PB: tl.constexpr,
+    FTZ: tl.constexpr,
 ):
     """``GRAD`` (``[Q, H, G]``) row q: +0, then each used slot's value at its
     block, per head. Grid ``(Q,)``."""
@@ -224,7 +230,7 @@ def _backward_kernel(
     row = GRAD + q * (H * G)
     # The first pairs' loads are in flight while the row's +0 are stored.
     h, idx, v, used = _pairs(
-        GRAD_OUT, BLOCKS, KEEP, q, 0, scale, B, stride_gq, stride_gb, H * B, PB
+        GRAD_OUT, BLOCKS, KEEP, q, 0, scale, B, stride_gq, stride_gb, H * B, PB, FTZ
     )
     for i0 in range(0, H * G, ZB):
         i = i0 + tl.arange(0, ZB)
@@ -234,7 +240,18 @@ def _backward_kernel(
     tl.store(row + h * G + idx, v, mask=used)
     for j0 in range(PB, H * B, PB):
         h, idx, v, used = _pairs(
-            GRAD_OUT, BLOCKS, KEEP, q, j0, scale, B, stride_gq, stride_gb, H * B, PB
+            GRAD_OUT,
+            BLOCKS,
+            KEEP,
+            q,
+            j0,
+            scale,
+            B,
+            stride_gq,
+            stride_gb,
+            H * B,
+            PB,
+            FTZ,
         )
         tl.store(row + h * G + idx, v, mask=used)
 
@@ -278,7 +295,13 @@ def backward(
     num_candidates: int,
     scale: float,
 ) -> torch.Tensor:
-    """The scores' gradient, contiguous ``[Q, H, G]`` fp32 as native's."""
+    """The scores' gradient, contiguous ``[Q, H, G]`` fp32 as native's.
+
+    Native's gather backward is a scatter-add into zeros. Outside
+    deterministic mode it adds with fp32 atomics, which flush subnormal
+    inputs to zero (``red.add.f32``), so a subnormal tangent adds +0; in
+    deterministic mode it adds without atomics and keeps it. The kernel
+    reads the mode when the backward runs, as native's dispatch does."""
     num_queries, num_heads, num_selected = keep_QHB.shape
     grad_QHG = grad_QB.new_empty(num_queries, num_heads, num_candidates)
     _backward_kernel[(num_queries,)](
@@ -294,6 +317,7 @@ def backward(
         H=num_heads,
         ZB=_ZERO_BLOCK,
         PB=min(triton.next_power_of_2(num_heads * num_selected), _PAIR_BLOCK),
+        FTZ=not torch.are_deterministic_algorithms_enabled(),
         num_warps=8,
         **_OPTIONS,
     )

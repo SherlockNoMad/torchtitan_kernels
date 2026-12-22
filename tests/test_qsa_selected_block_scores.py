@@ -134,8 +134,10 @@ class TestQsaSelectedBlockScores(OpContract, unittest.TestCase):
 
     def test_nonfinite_scores(self):
         # Scores that are +-inf, NaN, exact zeros (the ReLU's edge) or
-        # tiny, and NaN, inf and -0 tangents: every bitwise backend matches
-        # native byte for byte, outputs and gradients.
+        # tiny, and NaN, inf, -0 and subnormal tangents (native's atomic
+        # scatter-add flushes those outside deterministic mode): every
+        # bitwise backend matches native byte for byte, outputs and
+        # gradients.
         inf, nan = float("inf"), float("nan")
         backends = [b for b in self._backends("is_bitwise") if b != "native"]
         if not backends:
@@ -154,6 +156,8 @@ class TestQsaSelectedBlockScores(OpContract, unittest.TestCase):
                 key_GK[5] = 0.0
                 key_GK[6, 3] = nan
                 grad_QB[7, :4] = torch.tensor([inf, nan, -0.0, -inf])
+                grad_QB[8] *= 1e-40
+                grad_QB[9, :2] = torch.tensor([1e-45, -1e-45])
             kw = self.scalars(case)
             want = forward_backward(type(self).NATIVE, primals, tangents, **kw)
             for backend in backends:
