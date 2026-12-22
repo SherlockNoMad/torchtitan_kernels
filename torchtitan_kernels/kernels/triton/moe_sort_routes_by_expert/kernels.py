@@ -12,11 +12,16 @@ permutation. Its gather reads a token's row once per route, and its backward,
 an accumulating ``index_put``, sorts the N row indices again before adding
 each token's rows. These kernels:
 
-- sort with the same ATen call (a stable sort has one result, so any would
-  do; this one is native's own);
-- invert the permutation (``row_of_route_N[perm[n]] = n``);
-- copy token-major: each program reads its tokens' rows once and writes them
-  to their K sorted rows (``row_of_route_N``), so ``x_TD`` is read once;
+- up to 8192 routes (RL decode and prefill chunks), the whole forward in one
+  launch: a route's row is its rank by (expert id cast to the sort dtype,
+  route), the number of routes before it in that order, which is where a
+  stable sort puts it (a stable sort has one result); each program counts
+  the ranks of its token's K routes over all N and copies the token's row
+  to them;
+- past that, sort with the same ATen call as native, invert the permutation
+  (``row_of_route_N[perm[n]] = n``) and copy token-major: each program reads
+  its tokens' rows once and writes them to their K sorted rows
+  (``row_of_route_N``), so ``x_TD`` is read once;
 - backward, token-major: ``x_TD``'s gradient for token t adds its K rows of
   the output gradient, in ascending row order, from +0, rounding to the
   dtype after each add as ``index_put``'s kernel does (``static_cast(
@@ -50,6 +55,18 @@ _GRAD_BLOCK_D = 1024
 _GRAD_TOKENS = 1
 _GRAD_WARPS = 4
 _INVERT_BLOCK = 1024
+# The one-launch forward (_fused_kernel) up to this many routes: its rank
+# count grows as N^2, ATen's sort (more launches) about as N.
+_FUSED_MAX_ROUTES = 8192
+_FUSED_PROGRAMS = 152
+_FUSED_MIN_BLOCK_D = 512
+_FUSED_TILE_BYTES = 65536
+_FUSED_BLOCK_N = 256
+_FUSED_SMALL_BLOCK_N = 128  # up to 256 routes
+_FUSED_RANK_TILE = 4096
+_FUSED_WARPS = 8
+_FUSED_D_PER_WARP = 64
+_UNROLL_CHUNKS = tl.constexpr(8)  # chunks of the rank count unrolled
 _SMALL_STRIDE = 32  # ATen's index_put adds in float32 at D <= this
 
 
@@ -77,6 +94,98 @@ def covers(
         and 1 <= topk_expert_ids_TK.shape[1] <= MAX_TOP_K
         and expert_ids_sort_dtype in SORT_DTYPES
     )
+
+
+@triton.jit
+def _rank_key(ids, N_BITS: tl.constexpr, SORT_BITS: tl.constexpr):
+    """Int64 ids as native's sort keys (``ids.to(sort dtype)``, wrapping as
+    the cast does), widened and times 2^N_BITS: plus its route (< 2^N_BITS),
+    a route's key orders like (key, route), as a stable sort does."""
+    if SORT_BITS == 8:
+        key = ids.to(tl.uint8).to(tl.int32)
+    elif SORT_BITS == 16:
+        key = ids.to(tl.int16).to(tl.int32)
+    else:
+        key = ids.to(tl.int32)
+    if SORT_BITS + N_BITS > 31:
+        key = key.to(tl.int64)
+    return key << N_BITS
+
+
+@triton.jit
+def _routes_before(
+    IDS,
+    mine,
+    m0,
+    N,
+    N_BITS: tl.constexpr,
+    SORT_BITS: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+):
+    """``[routes, BLOCK_N]``, 1 where route ``m0 + j`` sorts before ``mine``'s."""
+    m = m0 + tl.arange(0, BLOCK_N)
+    in_range = m < N
+    other = _rank_key(tl.load(IDS + m, mask=in_range, other=0), N_BITS, SORT_BITS)
+    other = other + m.to(other.dtype)
+    return ((other[None, :] < mine[:, None]) & in_range[None, :]).to(tl.int32)
+
+
+@triton.jit
+def _fused_kernel(
+    X,
+    IDS,
+    ROW,
+    OUT,
+    D,
+    stride_x,
+    N,
+    K: tl.constexpr,
+    KP: tl.constexpr,
+    N_BITS: tl.constexpr,
+    SORT_BITS: tl.constexpr,
+    BLOCK_N: tl.constexpr,
+    N_CHUNKS: tl.constexpr,
+    BLOCK_D: tl.constexpr,
+    D_PROGRAMS: tl.constexpr,
+    D_STEPS: tl.constexpr,
+):
+    """The whole forward for few routes: token t's K rows are its routes'
+    ranks by (key, route) among all N, the stable sort's positions
+    (``ROW``); the token's row is copied to them, D_STEPS column blocks per
+    program."""
+    t = tl.program_id(0).to(tl.int64)
+    pd = tl.program_id(1)
+    # The first column block loads while the ranks are counted.
+    d = pd.to(tl.int64) * BLOCK_D + tl.arange(0, BLOCK_D)
+    x = tl.load(X + t * stride_x + d, mask=d < D)
+    k = tl.arange(0, KP)
+    k_mask = k < K
+    route = t * K + k
+    mine = _rank_key(tl.load(IDS + route, mask=k_mask, other=0), N_BITS, SORT_BITS)
+    mine = mine + route.to(mine.dtype)
+    # Counts per (route, lane), summed once at the end.
+    count = tl.zeros([KP, BLOCK_N], tl.int32)
+    if N_CHUNKS <= _UNROLL_CHUNKS:
+        for c in tl.static_range(N_CHUNKS):
+            count += _routes_before(
+                IDS, mine, c * BLOCK_N, N, N_BITS, SORT_BITS, BLOCK_N
+            )
+    else:
+        for m0 in tl.range(0, N, BLOCK_N):
+            count += _routes_before(IDS, mine, m0, N, N_BITS, SORT_BITS, BLOCK_N)
+    rows = tl.sum(count, axis=1).to(tl.int64)
+    if pd == 0:
+        tl.store(ROW + route, rows, mask=k_mask)
+    for j in tl.static_range(D_STEPS):
+        if j > 0:
+            d = (pd + j * D_PROGRAMS).to(tl.int64) * BLOCK_D + tl.arange(0, BLOCK_D)
+            x = tl.load(X + t * stride_x + d, mask=d < D)
+        # The K copies as one [K, BLOCK_D] store.
+        tl.store(
+            OUT + rows[:, None] * D + d[None, :],
+            tl.broadcast_to(x[None, :], [KP, BLOCK_D]),
+            mask=k_mask[:, None] & (d < D)[None, :],
+        )
 
 
 @triton.jit
@@ -147,6 +256,56 @@ def _grad_kernel(
     tl.store(GX + t[:, None] * D + d[None, :], acc.to(GX.dtype.element_ty), mask=mask)
 
 
+def _fused_forward(
+    x_TD: torch.Tensor,
+    topk_expert_ids_TK: torch.Tensor,
+    expert_ids_sort_dtype: torch.dtype,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """``forward`` in one launch, for 1 <= N <= _FUSED_MAX_ROUTES and a sort
+    dtype of up to 32 bits."""
+    num_tokens, dim = x_TD.shape
+    top_k = topk_expert_ids_TK.shape[1]
+    n = num_tokens * top_k
+    kp = triton.next_power_of_2(top_k)
+    row_of_route_N = torch.empty(n, dtype=torch.int64, device=x_TD.device)
+    routed_ND = x_TD.new_empty(n, dim)
+    # About _FUSED_PROGRAMS programs: column blocks of at least
+    # _FUSED_MIN_BLOCK_D, a [K, BLOCK_D] tile of at most _FUSED_TILE_BYTES.
+    d_programs = min(
+        max(1, _FUSED_PROGRAMS // num_tokens), triton.cdiv(dim, _FUSED_MIN_BLOCK_D)
+    )
+    max_block_d = max(64, _FUSED_TILE_BYTES // (kp * x_TD.element_size()))
+    block_d = min(max_block_d, triton.next_power_of_2(triton.cdiv(dim, d_programs)))
+    d_blocks = triton.cdiv(dim, block_d)
+    d_programs = min(d_programs, d_blocks)
+    block_n = min(
+        _FUSED_BLOCK_N if n > 2 * _FUSED_SMALL_BLOCK_N else _FUSED_SMALL_BLOCK_N,
+        max(16, _FUSED_RANK_TILE // kp),
+        triton.next_power_of_2(n),
+    )
+    _fused_kernel[(num_tokens, d_programs)](
+        x_TD,
+        topk_expert_ids_TK,
+        row_of_route_N,
+        routed_ND,
+        dim,
+        x_TD.stride(0),
+        n,
+        K=top_k,
+        KP=kp,
+        N_BITS=max(1, (n - 1).bit_length()),
+        SORT_BITS=torch.iinfo(expert_ids_sort_dtype).bits,
+        BLOCK_N=block_n,
+        N_CHUNKS=triton.cdiv(n, block_n),
+        BLOCK_D=block_d,
+        D_PROGRAMS=d_programs,
+        D_STEPS=triton.cdiv(d_blocks, d_programs),
+        num_warps=max(1, min(_FUSED_WARPS, block_d // _FUSED_D_PER_WARP)),
+        **_OPTIONS,
+    )
+    return routed_ND, row_of_route_N
+
+
 def forward(
     x_TD: torch.Tensor,
     topk_expert_ids_TK: torch.Tensor,
@@ -156,6 +315,8 @@ def forward(
     num_tokens, dim = x_TD.shape
     top_k = topk_expert_ids_TK.shape[1]
     n = num_tokens * top_k
+    if 0 < n <= _FUSED_MAX_ROUTES and expert_ids_sort_dtype != torch.int64:
+        return _fused_forward(x_TD, topk_expert_ids_TK, expert_ids_sort_dtype)
     # ATen's stable sort, as native's: one result for any stable sort.
     perm_N = torch.argsort(
         topk_expert_ids_TK.view(-1).to(expert_ids_sort_dtype), stable=True
