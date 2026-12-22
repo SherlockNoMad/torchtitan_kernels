@@ -21,7 +21,9 @@ only on one GPU. Deterministic runs also record a hash of each parameter's
 gradient (this rank's shard) as the optimizer receives it: loss and grad norm
 can match while small gradients differ (a few last bits in a [heads, width]
 scale barely move the norm, and Adam's normalized update can hide them from
-the next losses).
+the next losses). With ``E2E_HASH_LAST=1`` a default-mode run hashes them once,
+after its last step (``last_grad_hashes``), outside every timed step and the
+profile.
 
 ``E2E_PROFILE=<n>`` (run.py's timing runs, for attribution) runs ``n`` more
 steps after the timed ones with the torch profiler on, each inside
@@ -61,6 +63,9 @@ from torchtitan.trainer import Trainer
 _GIB = 2**30
 #: Steps profiled after the timed steps (``E2E_PROFILE``); 0: none.
 PROFILE_STEPS = int(os.environ.get("E2E_PROFILE") or 0)
+#: Hash each parameter's gradient after the run's last step (``E2E_HASH_LAST``),
+#: for the default-mode bitwise check of a timing run.
+HASH_LAST = os.environ.get("E2E_HASH_LAST") == "1"
 
 
 class _CountingTable(dict):
@@ -215,26 +220,62 @@ def _exact(x: Any) -> tuple[float | None, str | None]:
     return v, v.hex()
 
 
+#: Integer views of a tensor's raw bits, by element size (bytes).
+_BITS = {1: torch.int8, 2: torch.int16, 4: torch.int32, 8: torch.int64}
+#: Position weights of ``_bits_hash``: w = mix(i * _W_MUL + _W_ADD) | 1, in
+#: int64 with wraparound (_W_MUL is the 64-bit golden ratio 0x9E3779B97F4A7C15
+#: as a signed integer; _W_ADD any large odd constant).
+_W_MUL = -7046029254386353131
+_W_ADD = 0x632BE59BD9B4E019
+#: Elements per chunk: bounds the int64 temporaries (8 bytes each, a few at
+#: once) whatever the gradient's size.
+_HASH_CHUNK = 1 << 26
+
+
+def _bits_hash(t: torch.Tensor) -> torch.Tensor:
+    """A 64-bit hash of ``t``'s raw bits, computed on its device: the sum over
+    elements of x_i * w_i mod 2**64, x_i the i-th element's bits as a signed
+    integer and w_i an odd weight mixed from i. Integer sums wrap and commute,
+    so no reduction order changes it. Flipping bit k of element i changes it
+    by +-2**k * w_i, never 0 mod 2**64 as w_i is odd; swapping two different
+    elements changes it by (x_j - x_i)(w_i - w_j), 0 only by a ~2**-64
+    accident."""
+    x = t.detach().contiguous().reshape(-1).view(_BITS[t.element_size()])
+    h = torch.zeros((), dtype=torch.int64, device=t.device)
+    for start in range(0, x.numel(), _HASH_CHUNK):
+        c = x[start : start + _HASH_CHUNK].to(torch.int64)
+        w = torch.arange(start, start + c.numel(), dtype=torch.int64, device=t.device)
+        w = w * _W_MUL + _W_ADD
+        w = (w ^ (w >> 31)) * _W_MUL
+        h += (c * (w | 1)).sum()
+    return h
+
+
 def _grad_hashes(model_parts: list[torch.nn.Module]) -> dict[str, str | None]:
-    """Each parameter's gradient (this rank's local shard), hashed bit for bit;
-    None for a parameter without one. Keys are parameter names, prefixed by
-    the model part's index when this rank holds several."""
+    """Each parameter's gradient (this rank's local shard), hashed bit for bit
+    on the device (``_bits_hash``, with its dtype and shape); None for a
+    parameter without one. One copy to the host for all of them. Keys are
+    parameter names, prefixed by the model part's index when this rank holds
+    several."""
     out: dict[str, str | None] = {}
+    todo: list[tuple[str, str, torch.Tensor]] = []
     for i, part in enumerate(model_parts):
         prefix = f"{i}." if len(model_parts) > 1 else ""
         for name, p in part.named_parameters():
             g = p.grad
+            out[prefix + name] = None
             if g is None:
-                out[prefix + name] = None
                 continue
             if hasattr(g, "to_local"):
                 g = g.to_local()
-            g = g.detach().contiguous().cpu()
-            h = hashlib.blake2b(digest_size=8)
-            h.update(f"{g.dtype}{tuple(g.shape)}".encode())
-            if g.numel():
-                h.update(g.reshape(-1).view(torch.uint8).numpy().tobytes())
-            out[prefix + name] = h.hexdigest()
+            todo.append((prefix + name, f"{g.dtype}{tuple(g.shape)}", _bits_hash(g)))
+    if todo:
+        device = todo[0][2].device
+        bits = torch.stack([h.to(device) for _, _, h in todo]).tolist()
+        for (key, meta, _), v in zip(todo, bits):
+            out[key] = hashlib.blake2b(
+                f"{meta}:{v}".encode(), digest_size=8
+            ).hexdigest()
     return out
 
 
@@ -393,6 +434,15 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
             except Exception as e:  # the timed steps stand; attribution has no trace
                 self._e2e["profile_error"] = f"{type(e).__name__}: {e}"
             self._e2e["profile_s"] = time.perf_counter() - self._e2e_profile_t0
+        if HASH_LAST and self.engine.num_completed_steps == self.config.training.steps:
+            # The gradients the last step left (after clipping), hashed after
+            # its timing and its profile: the hash kernels and the copy (a
+            # sync) would show in either. The next step's forward_backward
+            # zeroes them.
+            t0 = time.perf_counter()
+            self._e2e["last_grad_hashes"] = _grad_hashes(self.engine.model_parts)
+            self._e2e["last_grad_hashes_step"] = self.engine.num_completed_steps
+            self._e2e["last_grad_hashes_s"] = time.perf_counter() - t0
         _dump(self)
 
     def train(self: Trainer) -> None:

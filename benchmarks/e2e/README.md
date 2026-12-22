@@ -19,12 +19,19 @@ It records per step the wall time (device synchronized), peak allocated and
 reserved memory, the loss and grad norm as exact floats, and the GPU's SM
 clock, power draw and throttle reasons at the step's edges; per run, the GPU
 it ran on (index and UUID). The step is torchtitan's step alone: the recipe's
-profiler is off and metrics log at step 1 only (both in the run's metadata). A deterministic
-run of native and of all (4 steps each) checks that loss and grad norm are
-bitwise identical, and so is each parameter's gradient (this rank's shard,
-hashed as the optimizer receives it): loss and grad norm alone can miss a
-difference in small gradients. Accelerator (CUDA) graphs are on wherever the recipe allows
-them; a case whose run fails with graphs reruns without and says so.
+profiler is off and metrics log at step 1 only (both in the run's metadata). The
+bitwise check asks whether all gives native's loss and grad norm, bit for bit,
+at every step, and each parameter's gradient (this rank's shard, hashed): loss
+and grad norm alone can miss a difference in small gradients. It reads the
+timing runs when they reproduce: `native` and `native.rep2`, and `all` and
+`all.rep2`, each give the same loss and grad norm at every step and the same
+gradients after their last step (hashed after it, outside the timed steps).
+Then native eager is reproducible in default mode, and native vs all compares
+the overrides alone. Else (atomics, nondeterministic kernels) a deterministic
+run of native and of all (4 steps each, gradients hashed every step) decides,
+and the verdict says which pair differed and where. Accelerator (CUDA) graphs
+are on wherever the recipe allows them; a case whose run fails with graphs
+reruns without and says so.
 
 A bound kernel can still run native's code: an interface's kernel backend runs
 `native_<op>` for inputs its kernels don't take (`covers`), and a few triton
@@ -90,7 +97,7 @@ python benchmarks/dashboard/render.py RUN.json --e2e e2e.json -o dashboard.html
 `run.py` resumes: a run whose `OUT/<case>/<run>/e2e.json` finished without an
 error is not repeated. Several machines can each run a subset of `--cases` into
 their own `OUT`; `collect.py` merges the directories. A repeat pass
-(`run.py OUT2 --timing-only`: the timing runs, no deterministic runs) gives
+(`run.py OUT2 --timing-only`: the timing runs, no bitwise check) gives
 the case another GPU's set; `collect.py` compares within one GPU (below), and
 takes the bitwise pairs from one directory. Cases run longest first (with
 `--cases all`, the priority cases ahead of the rest), by the times in
@@ -105,7 +112,10 @@ work runs 1-2.6% faster on some than on others, by an amount that depends on
 the workload. So a case runs on one GPU, every run of it (with `E2E_GPU_RUN`,
 one picker call holds the GPU for the whole case), in this order:
 
-    native, all, native-det, all-det, only:<name> ..., all.rep2, native.rep2
+    native, all, only:<name> ..., all.rep2, native.rep2[, native-det, all-det]
+
+The deterministic pair runs only when the timing runs don't reproduce bit for
+bit (above); it isn't timed, so it sits outside the A/B/A bracket.
 
 A repeat is `<run>.rep<k>`, in its own directory. `collect.py` takes native as
 the mean of `native` and `native.rep2`, all as the mean of `all` and

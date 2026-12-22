@@ -75,13 +75,15 @@ class TestCaseSequence(unittest.TestCase):
         self.out = Path(tmp.name)
         self.log = []
 
-    def _seq(self, fake, untrusted=None, **kw):
+    def _seq(self, fake, untrusted=None, differs="all vs all.rep2: not run", **kw):
         """The case's sequence; the profiles of native and all leave
-        ``untrusted`` (name -> why) to one-override runs."""
+        ``untrusted`` (name -> why) to one-override runs, and the timing runs
+        reproduce bit for bit unless ``differs`` says why not."""
         attribute = mock.Mock(return_value={"only_runs": untrusted or {}})
         with (
             mock.patch.object(run, "run_one", fake),
             mock.patch.object(run.attribute, "attribute_case", attribute),
+            mock.patch.object(run, "default_mode_differs", return_value=differs),
         ):
             order = run.case_sequence(
                 A, self.out, steps=13, gpu="5", log=self.log.append, lane="5", **kw
@@ -95,11 +97,11 @@ class TestCaseSequence(unittest.TestCase):
         want = [
             "native",
             "all",
-            "native-det",
-            "all-det",
             "only:k1",
             "all.rep2",
             "native.rep2",
+            "native-det",
+            "all-det",
         ]
         self.assertEqual(order, want)
         self.assertEqual([c["run"] for c in fake.calls], want)
@@ -107,20 +109,14 @@ class TestCaseSequence(unittest.TestCase):
             self.assertEqual((c["gpu"], c["picker"]), ("5", False))  # no per-run picker
         # native picks the graphs mode; the rest, native's repeat too, reuse it
         self.assertEqual([c["mode"] for c in fake.calls], [None] + [(True, None)] * 6)
-        # the four timing runs profile a step after their timed ones
-        profiled = {c["run"]: c["profile_steps"] for c in fake.calls}
-        self.assertEqual(
-            profiled,
-            {
-                "native": 1,
-                "all": 1,
-                "native-det": 0,
-                "all-det": 0,
-                "only:k1": 0,
-                "all.rep2": 1,
-                "native.rep2": 1,
-            },
-        )
+        # the four timing runs profile a step after their timed ones, then
+        # hash the gradients it left
+        timing = {"native", "all", "all.rep2", "native.rep2"}
+        for c in fake.calls:
+            want_timing = c["run"] in timing
+            self.assertEqual(c["profile_steps"], 1 if want_timing else 0, c["run"])
+            self.assertIs(c["hash_last"], want_timing, c["run"])
+        self.assertTrue(any("bitwise" in m and "deterministic" in m for m in self.log))
         # after all (the one-override runs), then after the repeats (all four
         # profiles): the overrides all called, the timed runs' graphs mode
         call = mock.call(self.out / A, called=["k1"], graphs=True)
@@ -129,6 +125,11 @@ class TestCaseSequence(unittest.TestCase):
     def test_the_profiles_replace_one_override_runs(self):
         order = self._seq(FakeRunOne(), timing_only=True)
         self.assertEqual(order, ["native", "all", "all.rep2", "native.rep2"])
+
+    def test_reproducing_timing_runs_skip_the_deterministic_pair(self):
+        order = self._seq(FakeRunOne(), differs=None)
+        self.assertEqual(order, ["native", "all", "all.rep2", "native.rep2"])
+        self.assertTrue(any("default mode reproduces" in m for m in self.log))
 
     def test_without_profiles_every_override_runs_alone(self):
         # No profile to read (e.g. no graph annotations): every called
@@ -159,7 +160,7 @@ class TestCaseSequence(unittest.TestCase):
         fake = FakeRunOne()
         order = self._seq(fake, attribution=False)
         self.assertEqual(
-            order, ["native", "all", "native-det", "all-det", "all.rep2", "native.rep2"]
+            order, ["native", "all", "all.rep2", "native.rep2", "native-det", "all-det"]
         )
         self.assertEqual({c["profile_steps"] for c in fake.calls}, {0})
         self.attribute.assert_not_called()
