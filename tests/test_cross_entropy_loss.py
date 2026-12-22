@@ -126,6 +126,34 @@ class TestCrossEntropyLoss(OpContract, unittest.TestCase):
                         )
                         self.assert_bitwise(got, want)
 
+    def test_cuda_graph_split_rows(self):
+        # test_cuda_graph runs 256 tokens: a program per row. The triton
+        # backend splits rows across programs (a cooperative launch) at 17
+        # tokens and at 609 fp32 rows; captured, they match native too.
+        if "triton" not in self._accelerated_backends():
+            self.skipTest("no triton backend")
+        for case in [
+            (17, op.MODEL_DIMS["Llama 3 8B"], torch.bfloat16),
+            (609, op.MODEL_DIMS["Inkling2 2-small"], torch.float32),
+        ]:
+            primals, tangents = self.make_inputs(case)
+            static = [primals[0].detach().requires_grad_(True), primals[1]]
+            with self.subTest(case=case):
+                stream = torch.cuda.Stream()
+                stream.wait_stream(torch.cuda.current_stream())
+                with torch.cuda.stream(stream):
+                    forward_backward(self._op, static, tangents, backend="triton")
+                torch.cuda.current_stream().wait_stream(stream)
+                graph = torch.cuda.CUDAGraph()
+                with torch.cuda.graph(graph):
+                    captured = forward_backward(
+                        self._op, static, tangents, backend="triton"
+                    )
+                graph.replay()
+                self.assert_bitwise(
+                    captured, forward_backward(type(self).NATIVE, primals, tangents)
+                )
+
     def test_out_of_range_label_asserts(self):
         # The triton kernels assert that each label is in [0, V) or
         # IGNORE_INDEX, as native's nll_loss does, rather than read outside

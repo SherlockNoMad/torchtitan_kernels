@@ -28,7 +28,11 @@ the logits once per direction and write only what's needed:
     lanes, in a persistent grid as large as fits on the GPU at once (so half
     as many rows in flight). A row's programs exchange their max through
     memory (a counter per row), then each adds its lanes' sums and stores its
-    4 warp sums, and the row's last program adds the 32.
+    4 warp sums, and the row's last program adds the 32. Since a row's
+    programs wait on each other, the kernel is a cooperative launch: the
+    driver starts the whole grid at once (sized to its limit, the occupancy
+    per SM times the SMs), also while other kernels, such as collectives on
+    other streams, hold SMs. It captures in CUDA graphs.
 - Backward: elementwise, `fma(-exp((x - max) - log(sum)), s, g_label)` from
   the saved max and `log(sum)`, as native's log_softmax backward rounds it.
 
@@ -93,26 +97,26 @@ the label assert.
 
 | Model | V | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| Llama 3 8B | 128256 | 6801.0 / 8548.3 | 1100.4 / 1633.0 | 957.2 / 1516.5 |
-| Qwen3 32B | 151936 | 7992.2 / 10021.1 | 1223.7 / 2083.5 | 1036.1 / 1803.1 |
-| Qwen3.5 397B-A17B | 248320 | 13043.1 / 16277.8 | 1952.5 / 3146.0 | 1628.8 / 2871.5 |
-| DeepSeek-V3 16B | 102400 | 5418.7 / 6773.4 | 746.4 / 1210.7 | 740.1 / 1174.2 |
-| DeepSeek-V3 671B | 129280 | 6893.3 / 8552.1 | 1014.8 / 1725.9 | 971.3 / 1520.4 |
-| GPT-OSS 120b | 201088 | 10549.5 / 13214.3 | 1598.7 / 2746.0 | 1288.2 / 2373.9 |
-| Kimi K3.1 Kimi-K3.1-Pro | 163840 | 8603.9 / 10782.5 | 1160.3 / 2015.5 | 1039.8 / 1884.0 |
-| Muse Glimmer 30B (+1), fp32 | 202048 | 7884.7 / 10671.6 | 1885.8 / 3959.7 | 2769.5 / 3844.7 |
-| Inkling2 2-small, fp32 | 200058 | 7915.0 / 10714.5 | 1871.2 / 4663.5 | 2949.5 / 4014.0 |
+| Llama 3 8B | 128256 | 6801.0 / 8548.3 | 1100.4 / 1633.0 | 957.0 / 1516.6 |
+| Qwen3 32B | 151936 | 7992.2 / 10021.1 | 1223.7 / 2083.5 | 1035.9 / 1803.2 |
+| Qwen3.5 397B-A17B | 248320 | 13043.1 / 16277.8 | 1952.5 / 3146.0 | 1622.5 / 2871.4 |
+| DeepSeek-V3 16B | 102400 | 5418.7 / 6773.4 | 746.4 / 1210.7 | 747.8 / 1174.2 |
+| DeepSeek-V3 671B | 129280 | 6893.3 / 8552.1 | 1014.8 / 1725.9 | 971.0 / 1520.3 |
+| GPT-OSS 120b | 201088 | 10549.5 / 13214.3 | 1598.7 / 2746.0 | 1287.0 / 2374.3 |
+| Kimi K3.1 Kimi-K3.1-Pro | 163840 | 8603.9 / 10782.5 | 1160.3 / 2015.5 | 1039.5 / 1883.2 |
+| Muse Glimmer 30B (+1), fp32 | 202048 | 7884.7 / 10671.6 | 1885.8 / 3959.7 | 2766.6 / 3838.4 |
+| Inkling2 2-small, fp32 | 200058 | 7915.0 / 10714.5 | 1871.2 / 4663.5 | 2954.7 / 4015.2 |
 
 Over every model at 4k to 64k tokens (native runs out of memory at 256k):
-- forward: 2.7x to 8.6x native's speed (geomean 5.97x), and 1.02x
+- forward: 2.6x to 8.6x native's speed (geomean 5.97x), and 1.02x
   `torch.compile`'s time (geomean; 0.80x to 1.65x). bf16 logits: 0.80x to
   1.05x (worst DeepSeek-V3 16B at 4k tokens); fp32 logits: 1.45x to 1.65x;
 - backward: 2.7x to 5.8x native's speed (geomean 4.82x), and 0.90x
   `torch.compile`'s time (geomean; 0.83x to 0.98x).
 
 At the RL counts (`--regime rl`, 16 to 8192 tokens) the forward takes 1.02x
-`torch.compile`'s time (geomean; 0.63x to 1.54x): bf16 logits 0.63x to
-1.28x, fp32 logits 0.95x to 1.54x. At 16 tokens it takes 1.00x to 1.32x:
+`torch.compile`'s time (geomean; 0.63x to 1.56x): bf16 logits 0.63x to
+1.37x, fp32 logits 0.95x to 1.56x. At 16 tokens it takes 1.0x to 1.4x:
 the logits are 3 to 13 MB, so the time is latency (the kernel's two reads
 with the max exchange between them, the counters' memset and nll_loss's
 kernel), against `torch.compile`'s split online softmax.
@@ -135,6 +139,14 @@ Bitwise prototypes that kept each program's slice of a row in shared memory
 across the max exchange (one read) ran slower: a slice takes about 100 KB
 at 8 programs per row, so few warps fit per SM and they wait on the row's
 other programs at the exchange.
+
+The cooperative launch places the grid's first 32 programs (its first 4
+groups) on 4 SMs, the rest round robin (GB300). When the rows don't divide
+evenly among the groups, the first groups take one row more, so those SMs
+finish last: the fp32 forward at 512 to 2048 tokens takes 2% to 11% longer
+than an ordinary launch of the same grid, which spreads them. It takes the
+same time at multiples of the group count (456, 608, 1064 tokens) and from
+4k tokens up.
 
 The label assert costs nothing measurable: the forward with and without it
 runs within 1.2% at 16k tokens (V = 128256, 248320, 202048 and 200058)

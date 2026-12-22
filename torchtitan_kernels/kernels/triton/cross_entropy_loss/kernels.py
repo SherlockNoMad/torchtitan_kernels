@@ -48,13 +48,17 @@ order:
 - ``_split_forward_kernel``, G = 8 programs per row, each holding 128 of
   native's lanes (lane t's vectors stay lane t's): fp32 rows, and few rows
   (where a program per row leaves most SMs idle). Its grid is persistent
-  and resident (as many programs as fit on the SMs at once, at most 8 per
-  SM), so it has half the rows in flight of a program per row, and the sum
-  pass finds more of them in L2. Each program publishes its lanes' max and
-  waits for its group's G (a counter per row), takes their max, sums its
-  lanes, and stores its 4 warp sums; the group's last program (a second
-  counter) adds the row's 32 warp sums with the same halving tree. Loads
-  are software-pipelined (``tl.range(num_stages=...)``).
+  (as many programs as fit on the SMs at once, at most 8 per SM), so it has
+  half the rows in flight of a program per row, and the sum pass finds more
+  of them in L2. Each program publishes its lanes' max and waits for its
+  group's G (a counter per row), takes their max, sums its lanes, and
+  stores its 4 warp sums; the group's last program (a second counter) adds
+  the row's 32 warp sums with the same halving tree. Since a group's
+  programs wait on each other, the kernel is a cooperative launch
+  (``launch_cooperative_grid``): the driver starts the whole grid at once,
+  also while other kernels (collectives on other streams) hold SMs, and the
+  grid is sized to the driver's limit for it (its occupancy per SM times
+  the SMs). Loads are software-pipelined (``tl.range(num_stages=...)``).
 
 Kernels are compiled without fp contraction (``enable_fp_fusion=False``,
 native's contractions are explicit ``tl.fma``) and without flushing
@@ -71,6 +75,7 @@ import functools
 import torch
 import triton
 import triton.language as tl
+from cuda.bindings import driver as cuda_driver
 from triton.language.extra.cuda import libdevice
 
 from torchtitan_kernels.kernels.triton.softmax_order import add_vectors
@@ -473,14 +478,8 @@ _TARGET_MAX_ROWS = 8192
 
 
 @functools.cache
-def _device_limits(device):
-    p = torch.cuda.get_device_properties(device)
-    return (
-        p.multi_processor_count,
-        p.regs_per_multiprocessor,
-        p.shared_memory_per_multiprocessor,
-        p.max_threads_per_multi_processor,
-    )
+def _num_sms(device):
+    return torch.cuda.get_device_properties(device).multi_processor_count
 
 
 _PROGRAMS_PER_SM = {}
@@ -496,23 +495,27 @@ def _use_split(dtype, num_tokens, num_sms):
     return 4 * num_tokens < num_sms
 
 
-def _programs_per_sm(device, key, args, kwargs):
-    """How many programs of the split kernel fit on an SM at once (registers,
-    shared memory, threads), from its compiled metadata: the persistent grid
-    stays resident, so a group's programs never wait on one not yet
-    scheduled."""
+def _programs_per_sm(key, args, kwargs):
+    """How many programs of the split kernel the driver fits on an SM at once
+    (registers, shared memory, threads): a cooperative launch takes at most
+    that many times the SMs."""
+    # The compiled kernel also depends on what Triton specializes the
+    # arguments on: 16-byte alignment, and integers equal to 1.
+    key = (key,) + tuple(
+        (a % 16 == 0, a == 1) if isinstance(a, int) else a.data_ptr() % 16 == 0
+        for a in args
+    )
     if key not in _PROGRAMS_PER_SM:
         compiled = _split_forward_kernel.warmup(*args, grid=(1,), **kwargs)
-        compiled.run  # loads the binary, which gives its register count
-        _, regs, smem, threads = _device_limits(device)
-        num_warps = compiled.metadata.num_warps
-        regs_per_program = -(-compiled.n_regs // 8) * 8 * 32 * num_warps
-        _PROGRAMS_PER_SM[key] = min(
-            regs // regs_per_program,
-            smem // (compiled.metadata.shared + 1024),
-            threads // (32 * num_warps),
-            32,
+        compiled.run  # loads the binary
+        err, num = cuda_driver.cuOccupancyMaxActiveBlocksPerMultiprocessor(
+            cuda_driver.CUfunction(compiled.function),
+            32 * compiled.metadata.num_warps,
+            compiled.metadata.shared,
         )
+        if err != cuda_driver.CUresult.CUDA_SUCCESS:
+            raise RuntimeError(f"cuOccupancyMaxActiveBlocksPerMultiprocessor: {err}")
+        _PROGRAMS_PER_SM[key] = num
     return _PROGRAMS_PER_SM[key]
 
 
@@ -536,7 +539,7 @@ def forward(pred_TV, labels_T, *, ignore_index: int):
         pred_TV.data_ptr() - base_shift * pred_TV.element_size(), pred_TV.dtype
     )
     aligned = vocab_size % 4 == 0 and base_shift == 0
-    num_sms = _device_limits(device)[0]
+    num_sms = _num_sms(device)
     if _use_split(pred_TV.dtype, num_tokens, num_sms):
         stages = _SPLIT_STAGES[num_tokens * _SPLIT_G > num_sms * _SPLIT_PER_SM]
         args = (
@@ -561,6 +564,10 @@ def forward(pred_TV, labels_T, *, ignore_index: int):
             G=_SPLIT_G,
             NUM_STAGES=stages,
             num_warps=32 // _SPLIT_G,
+            # A row's programs wait on each other: the driver starts the
+            # whole grid at once (it fits, see _programs_per_sm), also while
+            # other kernels (collectives on other streams) hold SMs.
+            launch_cooperative_grid=True,
             # The label assert, as Inductor compiles its indirect-indexing
             # asserts.
             debug=True,
@@ -568,7 +575,7 @@ def forward(pred_TV, labels_T, *, ignore_index: int):
             **_OPTIONS,
         )
         key = (device, pred_TV.dtype, aligned, ignore_index, stages)
-        per_sm = min(_SPLIT_PER_SM, _programs_per_sm(device, key, args, kwargs))
+        per_sm = min(_SPLIT_PER_SM, _programs_per_sm(key, args, kwargs))
         groups = min(num_tokens, num_sms * per_sm // _SPLIT_G)
         _split_forward_kernel[(groups * _SPLIT_G,)](*args, **kwargs)
     else:
