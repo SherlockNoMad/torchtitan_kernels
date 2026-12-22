@@ -81,22 +81,21 @@ def triton_poi_fused_mul_silu_silu_backward_0(in_ptr0, in_ptr1, in_ptr2, out_ptr
     tmp13 = tmp9 * tmp12
     tmp14 = tl.full([1], 1.0, tl.float32)
     tmp15 = tmp14 - tmp12
-    tmp16 = tmp11 * tmp15
-    tmp17 = tmp16 + tmp14
-    tmp18 = tmp13 * tmp17
-    tmp19 = tmp18.to(tl.bfloat16)
-    tmp20 = tmp19.to(tl.float32)
-    tmp21 = -tmp11
-    tmp22 = libdevice.exp(tmp21)
-    tmp23 = tmp22 + tmp14
-    tmp24 = triton.language.div_rn(tmp11, tmp23)
-    tmp25 = tmp24.to(tl.bfloat16)
-    tmp26 = tmp25.to(tl.float32)
-    tmp27 = tmp2 * tmp26
-    tmp28 = tmp27.to(tl.bfloat16)
-    tmp29 = tmp28.to(tl.float32)
-    tl.store(out_ptr0 + (x0 + 28672*x1), tmp20, xmask)
-    tl.store(out_ptr1 + (x0 + 28672*x1), tmp29, xmask)
+    tmp16 = tl.fma(tmp11, tmp15, tmp14)
+    tmp17 = tmp13 * tmp16
+    tmp18 = tmp17.to(tl.bfloat16)
+    tmp19 = tmp18.to(tl.float32)
+    tmp20 = -tmp11
+    tmp21 = libdevice.exp(tmp20)
+    tmp22 = tmp21 + tmp14
+    tmp23 = triton.language.div_rn(tmp11, tmp22)
+    tmp24 = tmp23.to(tl.bfloat16)
+    tmp25 = tmp24.to(tl.float32)
+    tmp26 = tmp2 * tmp25
+    tmp27 = tmp26.to(tl.bfloat16)
+    tmp28 = tmp27.to(tl.float32)
+    tl.store(out_ptr0 + (x0 + 28672*x1), tmp19, xmask)
+    tl.store(out_ptr1 + (x0 + 28672*x1), tmp28, xmask)
 
 
 def forward(primals):

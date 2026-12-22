@@ -15,6 +15,7 @@ from contract import forward_backward, HAS_TORCHTITAN, OpContract
 from rope_inputs import cos_sin_cache, MAX_CONTEXT_LENGTH, packed_positions
 from torchtitan_kernels.interfaces import cos_sin_rope as op
 from torchtitan_kernels.kernels.inductor_triton.cos_sin_rope import REGION
+from torchtitan_kernels.kernels.triton.cos_sin_rope import kernels
 
 # (num_tokens, model, dims, with positions): every model's dims at a few token
 # counts, with positions, as torchtitan's models call the op.
@@ -65,11 +66,13 @@ class TestCosSinRoPE(OpContract, unittest.TestCase):
         # Copies with the same strides: a k-token batch's query and key are
         # also the first R channels of wider heads, which a dense copy loses.
         return [
-            torch.empty_strided(
-                t[:k].shape, t.stride(), dtype=t.dtype, device=t.device
-            ).copy_(t[:k])
-            if isinstance(t, torch.Tensor)
-            else t
+            (
+                torch.empty_strided(
+                    t[:k].shape, t.stride(), dtype=t.dtype, device=t.device
+                ).copy_(t[:k])
+                if isinstance(t, torch.Tensor)
+                else t
+            )
             for t in tensors
         ]
 
@@ -103,14 +106,120 @@ class TestCosSinRoPE(OpContract, unittest.TestCase):
     def unsupported_inputs(self, backend):
         case = (64, "Qwen3 8B", op.MODEL_DIMS["Qwen3 8B"], True)
         query_TNR, key_TKR, positions_T, cache_PC = self.make_inputs(case)[0]
-        return [
-            [query_TNR, None, positions_T, cache_PC],
+        unsupported = [
             [query_TNR, key_TKR, None, cache_PC],
             [query_TNR, key_TKR, positions_T.int(), cache_PC],
             [query_TNR.half(), key_TKR.half(), positions_T, cache_PC],
-            # Inductor compiles each symbolic size as >= 2.
-            self.make_inputs((1, *case[1:]))[0],
         ]
+        if backend == "inductor_triton":
+            return unsupported + [
+                [query_TNR, None, positions_T, cache_PC],
+                # Inductor compiles each symbolic size as >= 2.
+                self.make_inputs((1, *case[1:]))[0],
+            ]
+        return unsupported + [
+            # A gradient the kernel would drop.
+            [query_TNR, key_TKR, positions_T, cache_PC.detach().requires_grad_(True)],
+            [query_TNR, key_TKR, positions_T, cache_PC.double()],
+            [query_TNR, key_TKR[..., 2:], positions_T, cache_PC],
+            [query_TNR, key_TKR[1:], positions_T, cache_PC],
+        ]
+
+    def test_triton_layouts_in_place(self):
+        # Every model's query and key, the first R columns of wider heads
+        # included, are read in place (no copy).
+        for model, dims in op.MODEL_DIMS.items():
+            case = self.model_case(model, dims, 64)
+            query_TNR, key_TKR, _, _ = self.make_inputs(case)[0]
+            for x in (query_TNR, key_TKR):
+                with self.subTest(model=model):
+                    self.assertIs(kernels.in_place(x, 1), x)
+
+    def test_triton_misaligned_and_strided(self):
+        # A query one element into its storage (no 16-byte vectors), a key
+        # whose rows sit at an odd stride, a key whose elements aren't
+        # contiguous (copied first), and output gradients that aren't
+        # contiguous give native's results.
+        case = (129, "Qwen3 8B", op.MODEL_DIMS["Qwen3 8B"], True)
+        (query_TNR, key_TKR, positions_T, cache_PC), tangents = self.make_inputs(case)
+
+        def shifted(t):
+            out = torch.empty(t.numel() + 1, dtype=t.dtype, device=t.device)
+            return out[1:].view(t.shape).copy_(t)
+
+        odd_rows = torch.empty(129, 8, 129, dtype=torch.bfloat16, device="cuda")
+        odd_rows = odd_rows[..., 1:].copy_(key_TKR.detach())
+        columns = key_TKR.detach().transpose(1, 2).contiguous().transpose(1, 2)
+        grad_query = tangents[0].transpose(0, 1).contiguous().transpose(0, 1)
+        for name, query, key, grads in [
+            ("misaligned", shifted(query_TNR.detach()), key_TKR, tangents),
+            ("odd stride", query_TNR, odd_rows, tangents),
+            ("strided columns", query_TNR, columns, tangents),
+            (
+                "strided tangents",
+                query_TNR,
+                key_TKR,
+                [grad_query, shifted(tangents[1])],
+            ),
+        ]:
+            with self.subTest(name=name):
+                primals = [
+                    query.detach().requires_grad_(True),
+                    key.detach().requires_grad_(True),
+                    positions_T,
+                    cache_PC,
+                ]
+                self.assert_bitwise(
+                    forward_backward(self._op, primals, grads, backend="triton"),
+                    forward_backward(self.NATIVE, primals, grads),
+                )
+
+    def test_triton_query_only_and_negative_positions(self):
+        # No key (only the query is rotated), and negative positions, which
+        # count from the cache's end as eager indexing does.
+        for model in ("Qwen3 8B", "Qwen3.6 27B (TP4)"):
+            case = (129, model, op.MODEL_DIMS[model], True)
+            primals, tangents = self.make_inputs(case)
+            negative = primals[2] - MAX_CONTEXT_LENGTH * (primals[2] % 2)
+            self.assertTrue((negative < 0).any())
+            for name, args, grads in [
+                ("query only", [primals[0], None, *primals[2:]], tangents[:1]),
+                ("negative", [*primals[:2], negative, primals[3]], tangents),
+            ]:
+                with self.subTest(model=model, name=name):
+                    self.assert_bitwise(
+                        forward_backward(self._op, args, grads, backend="triton"),
+                        forward_backward(self.NATIVE, args, grads),
+                    )
+
+    def test_triton_zero_gradients(self):
+        # Native's backward adds cat's two zero-padded slice gradients before
+        # the cos term, which turns a -0 into +0: -0 output gradients give +0
+        # where both terms are -0 (the kernel's "+ 0.0").
+        case = (129, "Qwen3 8B", op.MODEL_DIMS["Qwen3 8B"], True)
+        primals, tangents = self.make_inputs(case)
+        tangents = [torch.full_like(t, -0.0) for t in tangents]
+        got = forward_backward(self._op, primals, tangents, backend="triton")
+        want = forward_backward(self.NATIVE, primals, tangents)
+        self.assertTrue(any((g.view(torch.int16) == 0).any() for g in want[2:]))
+        self.assert_bitwise(got, want)
+
+    def test_triton_saved_tensors(self):
+        # The backward reads only the positions and the cache (no copies): the
+        # inputs and outputs need not stay alive for it.
+        case = (64, "Qwen3 8B", op.MODEL_DIMS["Qwen3 8B"], True)
+        query_TNR, key_TKR, positions_T, cache_PC = self.make_inputs(case)[0]
+        for key in (key_TKR, None):
+            with self.subTest(key=key is not None):
+                out = op.cos_sin_rope(
+                    query_TNR, key, positions_T, cache_PC, backend="triton"
+                )
+                out = out if key is None else out[0]
+                positions, cache = out.grad_fn.saved_tensors
+                self.assertEqual(
+                    [positions.data_ptr(), cache.data_ptr()],
+                    [positions_T.data_ptr(), cache_PC.data_ptr()],
+                )
 
     @unittest.skipUnless(HAS_TORCHTITAN, "torchtitan is not installed")
     def test_native_matches_torchtitan_without_positions(self):

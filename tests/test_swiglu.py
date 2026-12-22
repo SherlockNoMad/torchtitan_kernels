@@ -185,6 +185,33 @@ class TestSwiglu(OpContract, unittest.TestCase):
                         fn, args, test_utils=("test_schema", "test_faketensor")
                     )
 
+    def test_silu_backward_fma(self):
+        # ATen's SiLU backward contracts 1 + g * (1 - sigmoid(g)) into an fma
+        # (nvcc): at these gates and subnormal gradients of the SiLU (here the
+        # output gradient, with up = 1), the only (gradient, gate) bf16 pairs
+        # where it matters, the unfused sum rounds the other way. Each backend
+        # that claims bitwise matches native there, at every model's hidden
+        # dim (one inductor_triton specialization each) and one no model uses.
+        backends = [b for b in self._backends("is_bitwise") if b != "native"]
+        gate = torch.tensor([0xC011, 0xBFB6] * 2, dtype=torch.int32)
+        grad = torch.tensor([0x8060, 0x8233, 0x0060, 0x0233], dtype=torch.int32)
+        gate_T1, grad_T1 = (
+            x.to(torch.int16).view(torch.bfloat16).cuda().view(4, 1)
+            for x in (gate, grad)
+        )
+        for hidden_dim in sorted({d["F"] for d in op.MODEL_DIMS.values()} | {8}):
+            gate_TF = gate_T1.expand(4, hidden_dim)
+            gate_up_T2F = torch.stack([gate_TF, torch.ones_like(gate_TF)], 1)
+            primals = [gate_up_T2F.requires_grad_(True)]
+            tangents = [grad_T1.expand(4, hidden_dim).contiguous()]
+            want = forward_backward(self.NATIVE, primals, tangents)
+            for backend in backends:
+                with self.subTest(hidden_dim=hidden_dim, backend=backend):
+                    self.assert_bitwise(
+                        forward_backward(self._op, primals, tangents, backend=backend),
+                        want,
+                    )
+
     def test_int64_indexing(self):
         # Shapes only: meta tensors. Each specialization indexes with int64 and
         # guards no size at 2**31, so it runs past 2**31 elements, up to 1M
