@@ -35,6 +35,9 @@ def build():
         parallelism=parallelism,
     )
     config.training.num_tokens_per_train_step = -1
+    # build_training_config turns accelerator graphs off (at EP > 1 its
+    # all-to-all dispatcher syncs with the CPU); Dist-MoE captures.
+    config.training.disable_accelerator_graphs = False
     # Dist-MoE has no routed w13 region for the remat policy to recompute;
     # with no activation slot the annex recomputes the expert intermediates
     # itself, as the policy's w13 recompute did. Under the fake process group

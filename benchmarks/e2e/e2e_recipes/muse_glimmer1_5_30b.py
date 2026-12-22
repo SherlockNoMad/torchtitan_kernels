@@ -30,4 +30,8 @@ def build():
         max_num_documents=c4_document_capacity(tokens),
     )
     config.training.num_tokens_per_train_step = -1
+    # The test recipe turns accelerator graphs off (its image and video
+    # inputs change shape every step); packed text with the documents bound
+    # above captures.
+    config.training.disable_accelerator_graphs = False
     return config
