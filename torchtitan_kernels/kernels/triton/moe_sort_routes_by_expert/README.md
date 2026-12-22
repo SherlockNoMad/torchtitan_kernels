@@ -10,14 +10,24 @@ Native sorts the routes with ATen's stable argsort, gathers each sorted row's
 token (`x_TD[perm // K]`) and scatters `arange` into the inverse permutation.
 The gather reads each token's row K times, and its backward, an accumulating
 `index_put`, sorts the N = T x K row indices again before it adds each
-token's rows. These kernels keep the sort and replace the rest:
+token's rows. These kernels replace the rest, and up to 8192 routes the sort
+too:
 
-- Sort: the same ATen call as native, `torch.argsort(ids.to(sort_dtype),
-  stable=True)`. A stable sort has one result, so a sort of our own could
-  only reproduce it; ATen's radix sort is the forward's largest fixed cost
-  at 4k tokens (34 to 51 us of 49 to 154 us, measured at K = 8 and 16) and a
-  small share at 64k. A counting sort for small T could shave it; it isn't
-  done here.
+- Up to 8192 routes (an RL generator's decode steps and prefill chunks), one
+  launch for the whole forward (`_fused_kernel`). A stable sort has one
+  result: route n lands at its rank by (key, route), the number of routes
+  with a smaller key or an equal key and a smaller route, so that rank is
+  `row_of_route_N[n]`. A program takes one token and a column block: it
+  counts its K routes' ranks over all N keys (one compare each, on the key
+  shifted left past the route bits plus the route), writes them (the first
+  column block's program) and copies the token's block to its K rows as one
+  store. The keys are the ids cast to the sort dtype as native's `.to` does
+  (wrapping), so padding ids of -1 sort as native's do. The counts grow as
+  N^2; past 8192 routes ATen's sort wins.
+- Sort, past 8192 routes: the same ATen call as native,
+  `torch.argsort(ids.to(sort_dtype), stable=True)`. ATen's radix sort is the
+  forward's largest fixed cost at 4k tokens (34 to 51 us of 49 to 154 us,
+  measured at K = 8 and 16) and a small share at 64k.
 - Inverse: `row_of_route_N[perm[n]] = n`, one small kernel.
 - Copy, token-major: a program reads one token's row once and writes it to
   its K sorted rows, so `x_TD` is read once instead of K times.
@@ -41,8 +51,8 @@ which sums 32 or more repeats of a row across a warp's lanes.
 
 | Property | Holds | Why |
 |---|---|---|
-| Deterministic | yes | fixed launch shapes, no atomics; ATen's stable sort |
-| Bitwise with native | on the target below | native's own sort, copies, and `index_put`'s order and rounding for the gradient |
+| Deterministic | yes | fixed launch shapes, no atomics; integer rank counts or ATen's stable sort |
+| Bitwise with native | on the target below | a stable sort's positions (native's own sort past 8192 routes), copies, and `index_put`'s order and rounding for the gradient |
 | Batch invariant | yes | the sort is stable and each token's gradient adds only its own rows |
 
 Target: GB300 (sm_103, 152 SMs) with torch 2.17.0.dev20261215+cu132 and
@@ -57,12 +67,18 @@ Verified bitwise against native on that target, every byte of `routed_ND`,
   sort keys); T in {1, 2, 17, 4096, 65536} in bf16 and up to 4096 in fp16
   and fp32; distinct ids and ids repeated within a token; 2 seeds each (1248
   runs);
+- the one-launch forward (`routed_ND` and `row_of_route_N`): 260 random
+  cases, T from 1 to 2048 with K in {1, 3, 6, 8, 10, 16, 64}, E from 2 to
+  40000, D from 2 to 8192, bf16, fp16 and fp32, rows with a stride past D,
+  distinct ids, repeated ids and 30% padding tokens (ids -1), 211 of them
+  through the one-launch kernel;
 - past 2^31 elements of `routed_ND` (int64 indexing): Kimi K3 at T = 37500,
   Qwen3.8 2.4T-A95B at T = 26300 and gpt-oss 120b at T = 186500, forward and
   backward. gpt-oss 120b passes 2^31 at 186k tokens per rank, Kimi K3 at 37k.
 
 `tests/test_moe_sort_routes_by_expert.py` checks each claim at the test cases
-and every model at 4096 tokens, and that uncovered inputs raise.
+(every model's at 2 to 256 tokens run the one-launch kernel, padding ids
+included) and every model at 4096 tokens, and that uncovered inputs raise.
 
 ## Performance
 
@@ -90,6 +106,40 @@ microseconds at 16k tokens:
 | Qwen3.5 397B-A17B | D=4096 K=10 E=512 | 409.3 / 1991.6 | 397.1 / 469.6 | 267.9 / 227.9 |
 | Qwen3.8 2.4T-A95B | D=8192 K=10 E=512 | 793.4 / 3925.1 | 778.1 / 1044.4 | 486.1 / 438.1 |
 | Qwen3.8 Flash Next 125B-A6B | D=2560 K=10 E=512 | 278.2 / 1266.2 | 258.6 / 262.8 | 184.8 / 154.1 |
+
+RL generator shapes (`bench.py moe_sort_routes_by_expert --regime rl`,
+forward only under inference mode), microseconds, the previous kernels ->
+these (torch.compile, native), the previous kernels the mean of runs before
+and after on the same GPU:
+
+| Models | Dims | 16 tokens | 256 tokens | 1024 tokens |
+|---|---|---|---|---|
+| DeepSeek V3 16B (+2) | D=2048 K=6 E=64 | 19.2 -> 6.7 (14.8, 23.0) | 23.2 -> 10.7 (28.0, 31.2) | 37.0 -> 19.5 (40.8, 48.4) |
+| DeepSeek V3 236B | D=5120 K=6 E=160 | 18.9 -> 6.7 (16.7, 23.0) | 24.5 -> 14.5 (31.2, 33.0) | 46.6 -> 25.1 (51.9, 57.8) |
+| DeepSeek V3 671B | D=7168 K=8 E=256 | 18.9 -> 6.7 (16.9, 23.0) | 27.1 -> 12.8 (31.2, 35.3) | 52.0 -> 37.4 (57.8, 69.7) |
+| DeepSeek V4 deepseek_v4_flash | D=4096 K=6 E=256 | 18.9 -> 6.7 (14.9, 22.6) | 24.1 -> 12.8 (31.1, 31.2) | 43.1 -> 23.0 (49.0, 53.8) |
+| DeepSeek V4 deepseek_v4_pro | D=7168 K=6 E=384 | 18.9 -> 6.7 (16.9, 23.0) | 27.1 -> 12.8 (33.3, 37.3) | 61.7 -> 29.2 (65.1, 77.9) |
+| Inkling 2 2-mini | D=2304 K=8 E=128 | 19.9 -> 6.6 (14.9, 21.7) | 24.5 -> 10.4 (29.2, 33.3) | 39.0 -> 25.1 (43.5, 53.6) |
+| Inkling 2 2-small | D=4608 K=8 E=384 | 18.9 -> 6.7 (16.4, 23.9) | 27.1 -> 10.7 (32.1, 37.3) | 58.7 -> 29.4 (65.7, 75.4) |
+| Kimi K2.7 Kimi-K2.5 | D=7168 K=8 E=384 | 18.9 -> 6.7 (15.0, 23.0) | 27.1 -> 12.8 (33.2, 39.4) | 67.0 -> 36.2 (73.9, 84.4) |
+| Kimi K3 Kimi-K3 (+1) | D=3584 K=16 E=896 | 23.4 -> 6.7 (16.9, 29.2) | 31.1 -> 16.1 (37.4, 41.5) | 67.8 -> 67.7 (72.4, 84.1) |
+| Muse Spark 816B-A42B | D=4096 K=8 E=256 | 18.9 -> 6.7 (14.9, 21.0) | 25.1 -> 10.7 (30.2, 31.3) | 45.2 -> 29.2 (49.7, 57.7) |
+| Qwen3 235B-A22B | D=4096 K=8 E=128 | 18.9 -> 6.7 (14.9, 23.0) | 23.4 -> 10.7 (30.5, 31.2) | 45.2 -> 29.2 (49.1, 57.5) |
+| Qwen3 30B-A3B | D=2048 K=8 E=128 | 18.9 -> 6.7 (14.9, 23.2) | 23.0 -> 9.8 (29.2, 31.2) | 38.4 -> 25.0 (44.5, 49.3) |
+| Qwen3.5 122B-A10B | D=3072 K=8 E=256 | 18.9 -> 6.7 (16.9, 22.6) | 23.0 -> 10.7 (29.2, 31.3) | 41.2 -> 27.1 (47.6, 55.8) |
+| Qwen3.5 35B-A3B (+2) | D=2048 K=8 E=256 | 20.0 -> 6.7 (16.5, 23.0) | 23.0 -> 8.7 (29.2, 31.2) | 39.0 -> 25.1 (45.2, 49.3) |
+| Qwen3.5 397B-A17B | D=4096 K=10 E=512 | 23.0 -> 6.7 (39.4, 27.1) | 29.2 -> 12.8 (35.3, 37.4) | 60.2 -> 60.4 (67.7, 73.8) |
+| Qwen3.8 2.4T-A95B | D=8192 K=10 E=512 | 23.0 -> 6.7 (38.2, 27.1) | 31.6 -> 16.9 (37.4, 41.5) | 74.4 -> 75.1 (81.3, 90.6) |
+| Qwen3.8 Flash Next 125B-A6B | D=2560 K=10 E=512 | 23.0 -> 6.7 (39.5, 27.1) | 27.1 -> 12.8 (33.3, 35.3) | 57.8 -> 54.6 (61.5, 70.9) |
+| gpt-oss 120b | D=2880 K=4 E=128 | 18.9 -> 6.7 (12.8, 21.0) | 23.0 -> 8.7 (28.9, 29.9) | 29.2 -> 12.8 (33.6, 37.4) |
+| gpt-oss 20b | D=2880 K=4 E=32 | 19.0 -> 6.7 (14.8, 22.2) | 23.0 -> 8.7 (27.1, 29.2) | 29.0 -> 12.8 (33.3, 38.9) |
+
+Over every model at 16, 64, 256, 1024, 2048 and 8192 tokens (114 cases):
+0.56x the previous kernels' time (geomean; 0.28x to 0.72x in the 74 cases
+up to 8192 routes, the same kernels past it), 0.50x torch.compile's (worst
+0.94x, where the previous kernels took up to 1.48x) and 0.44x native's. Up
+to 256 tokens a call is one launch, 6.6 to 17 us, where the previous kernels
+took five (19 to 32 us).
 
 Over every model at 4k, 16k, 64k and 256k tokens (76 cases), triton against
 torch.compile: forward geomean 0.69x (worst 0.90x, Qwen3.5 35B-A3B at 4k),

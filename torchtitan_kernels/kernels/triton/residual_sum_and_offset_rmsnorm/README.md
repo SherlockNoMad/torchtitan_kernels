@@ -26,11 +26,18 @@ to bf16. These kernels hold each row in registers:
   product over its rows. At D = 5120 and 8192 the program holds each row in
   the forward's layout, so the rsqrt's gradient adds in-thread chains
   instead of rereading the row, and loads its accumulator's next row before
-  this row's work. A small kernel reduces each CTA's accumulators, and the
-  shared column-sum module's final kernel adds the CTAs.
+  this row's work. At other D, L2 prefetches the program's next row
+  (`cp.async.bulk.prefetch`, no registers) while it works on this one, and
+  at D = 1024, 2560, 3072 and 4096 the reduction's chunks load at fixed
+  offsets from per-row pointers (with `grad_h` loaded after the reduction,
+  and at most 128 registers, where faster). A small kernel reduces each
+  CTA's accumulators, and a last one adds the CTAs in the shared column-sum
+  module's order (`combine_partials`) and stores the bf16 weight gradient;
+  both are programmatic dependent launches that wait on the kernel before
+  (`gdc_wait`), so their launches overlap its end.
 - Backward, two passes (fewer tokens): one program per row writes the input
   gradients, then a kernel recomputes the products in the column reduction's
-  order.
+  order, and the last kernel above adds the CTAs.
 
 The row reductions follow `kernels/triton/row_sum_order.py` (32 or 512
 lanes per row, 4 accumulators per lane, then the lane trees). The forward
@@ -78,28 +85,35 @@ three gradients), with normal random inputs and `eps=1e-6`:
 
 `tests/test_residual_sum_and_offset_rmsnorm.py` checks each claim at the
 test cases (the two-pass backward), every model at 4096 tokens (the one-pass
-backward), and the two-pass backward with several CTAs.
+backward), the two-pass backward with several CTAs, and the one-pass
+backward on rows the L2 prefetch skips (D = 1028, an unaligned output
+gradient).
 
 ## Performance
 
-`python benchmarks/bench.py residual_sum_and_offset_rmsnorm` on GB300,
-microseconds at 64k tokens:
+`python benchmarks/bench.py residual_sum_and_offset_rmsnorm --tokens 4096
+16384 65536` on GB300, microseconds at 64k tokens:
 
 | Models | D | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| Qwen3.5 0.8B | 1024 | 649.3 / 1315.0 | 84.3 / 110.2 | 83.6 / 106.6 |
-| Qwen3.5 2B (+2) | 2048 | 1254.4 / 2706.1 | 159.4 / 184.3 | 159.3 / 197.6 |
-| Qwen3.5 4B | 2560 | 1556.6 / 3354.5 | 195.3 / 273.6 | 196.5 / 302.8 |
-| Qwen3.5 9B (+1) | 4096 | 2456.3 / 5298.6 | 311.3 / 345.6 | 309.4 / 427.2 |
-| Qwen3.5 27B (+2) | 5120 | 3059.9 / 6593.8 | 387.6 / 532.0 | 383.3 / 673.7 |
-| Qwen3.5 122B-A10B | 3072 | 1858.8 / 3723.8 | 234.0 / 289.6 | 234.0 / 312.0 |
-| Qwen3.8 2.4T-A95B | 8192 | 4958.4 / 10585.6 | 608.5 / 703.7 | 607.1 / 883.7 |
+| Qwen3.5 0.8B | 1024 | 649.3 / 1317.0 | 84.7 / 112.9 | 83.4 / 101.6 |
+| Qwen3.5 2B (+2) | 2048 | 1254.3 / 2706.3 | 159.2 / 185.8 | 159.5 / 175.7 |
+| Qwen3.5 4B | 2560 | 1557.5 / 3355.2 | 197.8 / 274.8 | 197.3 / 240.3 |
+| Qwen3.5 9B (+1) | 4096 | 2456.5 / 5295.2 | 312.1 / 346.8 | 309.4 / 346.8 |
+| Qwen3.5 27B (+2) | 5120 | 3056.5 / 6584.2 | 386.0 / 533.3 | 382.4 / 619.5 |
+| Qwen3.5 122B-A10B | 3072 | 1858.1 / 3727.0 | 234.2 / 290.0 | 235.5 / 269.4 |
+| Qwen3.8 2.4T-A95B | 8192 | 4949.9 / 10575.6 | 610.6 / 703.4 | 608.0 / 694.0 |
 
-Over every model at 4k to 256k tokens:
-- forward: 4.2x to 8.3x native's speed (geomean 7.21x), and 0.99x
-  `torch.compile`'s time (geomean; up to 1.13x at D = 1024 and 4k tokens, a
-  12 us kernel, and 1.02x elsewhere);
-- backward: 4.5x to 16.0x native's speed (geomean 9.66x), and 0.90x
-  `torch.compile`'s time (geomean; 1.10x without the two cases where
-  `torch.compile` takes 27 and 68 ms, D = 5120 and 8192 at 256k tokens; up to
-  1.29x).
+Over every model at 4k to 64k tokens:
+- forward: 4.1x to 8.1x native's speed (geomean 6.91x), and 1.00x
+  `torch.compile`'s time (geomean; up to 1.02x);
+- backward: 5.4x to 15.4x native's speed (geomean 10.38x), and 0.95x
+  `torch.compile`'s time (geomean; up to 1.16x, at D = 5120; 1.10x at
+  D = 4096 and 4k tokens, where 1024 accumulators of 4 rows each make two
+  waves of programs).
+
+The one-pass backward reads the output gradient, `grad_h` and `h` once from
+DRAM and writes the input gradient once, the least its saved tensors allow;
+with the L2 prefetch it runs at about 80% of the DRAM roofline at D = 4096
+and 64k tokens (a plain 3-read, 1-write elementwise kernel reaches 89%). The
+weight gradient's small kernels add 6 to 9 us.
