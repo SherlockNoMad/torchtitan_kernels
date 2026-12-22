@@ -18,31 +18,59 @@
   "specializations": {
     "bf16": {
       "file": "generated/bf16.py",
-      "sha256": "22b077d1d9346644eb1d5b2ed76c9353ed2b06deb363dd330a5fef6a829b4588"
+      "sha256": "22b077d1d9346644eb1d5b2ed76c9353ed2b06deb363dd330a5fef6a829b4588",
+      "no_grad": {
+        "file": "generated/bf16_no_grad.py",
+        "sha256": "967e2eeebfdfd3e329592d2935918e8d1e5f4fa3252736ba9e8c6b9f404768b4"
+      }
     },
     "bf16_one_kv_head": {
       "file": "generated/bf16_one_kv_head.py",
-      "sha256": "23e20de80ac020115677ce5f7294caf042810d3c9aa666d7b46a471ed75f841f"
+      "sha256": "23e20de80ac020115677ce5f7294caf042810d3c9aa666d7b46a471ed75f841f",
+      "no_grad": {
+        "file": "generated/bf16_one_kv_head_no_grad.py",
+        "sha256": "21cc38ac38c0b255c8d9f4413893d82ca844ea3c6937c7bb1daa43488c42dbc1"
+      }
     },
     "bf16_rows": {
       "file": "generated/bf16_rows.py",
-      "sha256": "39b42a3a2376c2525744511bb84557234ea0a904392a4e856c54f164b5b5b6d6"
+      "sha256": "39b42a3a2376c2525744511bb84557234ea0a904392a4e856c54f164b5b5b6d6",
+      "no_grad": {
+        "file": "generated/bf16_rows_no_grad.py",
+        "sha256": "ee548560ef6bf3dec76d89de8604a3b13cc93077af4655bb551500ed6052c046"
+      }
     },
     "bf16_query_rows": {
       "file": "generated/bf16_query_rows.py",
-      "sha256": "df26bcf7e5a98eaa1c6af155ac476340a609c27d553b371c4962fab03ae1a188"
+      "sha256": "df26bcf7e5a98eaa1c6af155ac476340a609c27d553b371c4962fab03ae1a188",
+      "no_grad": {
+        "file": "generated/bf16_query_rows_no_grad.py",
+        "sha256": "b8b43c0eb08a2ced0ace9cdc533933f6d73abd0b7e48be4d252d18f31a1102ef"
+      }
     },
     "bf16_query_rows_inverse": {
       "file": "generated/bf16_query_rows_inverse.py",
-      "sha256": "c8807fee23d3d5c32ec3378546042feef0e1aaf0c6698d1c5ed87a2932f11a47"
+      "sha256": "c8807fee23d3d5c32ec3378546042feef0e1aaf0c6698d1c5ed87a2932f11a47",
+      "no_grad": {
+        "file": "generated/bf16_query_rows_inverse_no_grad.py",
+        "sha256": "b5196c7db65cca5a196bd447ceccc3c4fb10af51f7a68b03592aee5d44f5e8ed"
+      }
     },
     "bf16_query_rows_one_head_r64": {
       "file": "generated/bf16_query_rows_one_head_r64.py",
-      "sha256": "9b64a89fd0473240fd528acacff3098c5136ba4bdb2ae78b5b2808cbc089741a"
+      "sha256": "9b64a89fd0473240fd528acacff3098c5136ba4bdb2ae78b5b2808cbc089741a",
+      "no_grad": {
+        "file": "generated/bf16_query_rows_one_head_r64_no_grad.py",
+        "sha256": "8c521511ae43fd35e425f63bdad19f79d5d39c91176e73ef39e582eb428558b8"
+      }
     },
     "bf16_query_rows_one_head": {
       "file": "generated/bf16_query_rows_one_head.py",
       "sha256": "773e0a01319b13bda42b990ad2f343c57678992bd4d35be88fab9a42439d33f5",
+      "no_grad": {
+        "file": "generated/bf16_query_rows_one_head_no_grad.py",
+        "sha256": "ffe2c1d77c9a06cc545ab53fb03f363c2ba9b9ff7c3c0a29ca0b113fbb2a054d"
+      },
       "compile_case_sha256": "c234db6eda8fa012efe385871bf05df96f933defad4e8739417181793f45de01"
     }
   },

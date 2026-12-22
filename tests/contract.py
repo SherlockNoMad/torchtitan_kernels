@@ -341,6 +341,15 @@ class OpContract:
                             self._run(kernel, primals, tangents, backend=backend, **kw),
                             want,
                         )
+                        # A no-grad call runs the kernel's no-grad forward.
+                        region = type(self).REGION
+                        if kernel is None or kernel not in region.no_grad_forwards:
+                            continue
+                        with torch.no_grad():
+                            outputs = self._run(
+                                kernel, primals, tangents, backend=backend, **kw
+                            )
+                        self.assert_bitwise(outputs, want[: len(outputs)])
 
     def test_param_grads_under_fsdp_grad_dtype(self):
         # The bitwise check, with FSDP's grad_dtype on the bf16 parameters (see
@@ -583,6 +592,8 @@ class OpContract:
         primals = [p.detach() for p in primals if isinstance(p, torch.Tensor)]
         forward_outputs = region.forward_op(spec, primals)
         checks = [(region.forward_op, (spec, primals))]
+        if spec in region.no_grad_forwards:
+            checks.append((region.forward_op, (region.no_grad_forwards[spec], primals)))
         tangent_outputs = region.specializations[spec].TANGENTS
         if tangent_outputs:  # not a forward-only op
             tangents = [tangents[i] for i in tangent_outputs]

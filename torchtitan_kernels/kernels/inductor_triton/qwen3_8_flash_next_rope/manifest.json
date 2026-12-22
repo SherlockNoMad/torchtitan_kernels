@@ -35,6 +35,10 @@
     "bf16_indexer_query_text_few_tokens": {
       "file": "generated/bf16_indexer_query_text_few_tokens.py",
       "sha256": "12a36281dd6248bf6dc831c37e32873257e9fc4c321141eb1957099404da26e4",
+      "no_grad": {
+        "file": "generated/bf16_indexer_query_text_few_tokens_no_grad.py",
+        "sha256": "5da451ba2d08d2e892c02ce8bfec690be6ce93e51b6c67fa4beff55e8446d132"
+      },
       "compile_case_sha256": "0b514231aac910c9add63deb5d4cdffb60f336ed716096200fe662425f30fa80"
     },
     "bf16_indexer_query_text_fewest_tokens": {
@@ -45,6 +49,10 @@
     "bf16_indexer_query_multimodal": {
       "file": "generated/bf16_indexer_query_multimodal.py",
       "sha256": "a294e5d90a0952225ae4b0aa429000968598d4251c50f4b161f8459ad2c90ee6",
+      "no_grad": {
+        "file": "generated/bf16_indexer_query_multimodal_no_grad.py",
+        "sha256": "cfe127f8d40d0fbba29bc39e88de56c5f7f335544760f527d0e7ded82405399c"
+      },
       "compile_case_sha256": "0e1d5ee74f3a02b013c226a1a1dc419f8e5a9430b061a79b16c1e2c4922c624b"
     },
     "bf16_indexer_key_text": {
@@ -53,11 +61,19 @@
     },
     "bf16_indexer_key_text_few_tokens": {
       "file": "generated/bf16_indexer_key_text_few_tokens.py",
-      "sha256": "83fcc46329a579f4ba9c0243c5974ccbb62a0c306cd2a8ea00c8ffa0b6a84c6d"
+      "sha256": "83fcc46329a579f4ba9c0243c5974ccbb62a0c306cd2a8ea00c8ffa0b6a84c6d",
+      "no_grad": {
+        "file": "generated/bf16_indexer_key_text_few_tokens_no_grad.py",
+        "sha256": "da55ad419a4e3cbe6ff5b8a843c3677913e0b573de413753248fe9b1d2d4fba7"
+      }
     },
     "bf16_indexer_key_multimodal": {
       "file": "generated/bf16_indexer_key_multimodal.py",
       "sha256": "6913e34b9bee80b142aadf79c1024a2249a8e35194844e0b71dfc802c246d0d0",
+      "no_grad": {
+        "file": "generated/bf16_indexer_key_multimodal_no_grad.py",
+        "sha256": "6299722ecd10691e041233517063cdeed65ea294455d397a381787d2e4bf4c5e"
+      },
       "compile_case_sha256": "ef928abfb16eb7db52199f8a2d34a04d564b1b4db9d86a964b2b43771702ea20"
     }
   },

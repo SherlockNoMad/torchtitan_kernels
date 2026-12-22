@@ -37,6 +37,19 @@ specialization in the recipe it:
 5. records the target, the Inductor config, the decompositions and the file
    hashes in `manifest.json`.
 
+A forward that also writes tensors for the backward (`complex_rope`'s
+conjugated cache rows, say) does needless work on a call that needs no
+gradient (grad disabled, or no input requiring grad), where `torch.compile`
+runs its inference graph. For such a specialization, `generate` also compiles
+the reference with grad disabled and writes that forward, which writes only
+the outputs, as `generated/<spec>_no_grad.py`: tuned and verified as the
+others, and checked bitwise against the specialization's outputs. Calls that
+need no gradient run it. It is kept only if it is faster than the forward
+(geometric mean over the specialization's tuned shapes): an intermediate the forward
+writes once can be cheaper than recomputing it for every output element
+(`qwen3_8_flash_next_rope`'s gathered cos and sin, read by each of up to 24
+attention heads, below 32k tokens).
+
 The recipe sets the Inductor config and any extra decompositions. A
 specialization can replace some of those options for itself
 (`SPECIALIZATION_INDUCTOR_CONFIG`, e.g. no 2D tiling where its 1D kernels
