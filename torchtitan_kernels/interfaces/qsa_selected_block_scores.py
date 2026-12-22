@@ -27,11 +27,16 @@ compress_ratio``; B is smaller only for a microbatch of fewer than
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-    - TRITON: native's einsum (the same cuBLAS GEMM), then hand-written
-      Triton kernels (``kernels/triton/qsa_selected_block_scores``) for the
-      ReLU, the head sum in the order of ATen's sum, the scale, gather and
-      mask, and their backward into the einsum's; autograd runs native's
-      einsum backward. Bitwise with native on GB300 (sm_103) with torch
+    - TRITON: hand-written Triton and Gluon kernels
+      (``kernels/triton/qsa_selected_block_scores``). On the models' inputs
+      (H = 4, ``kernels.covers_fused``) one fused forward computes only the
+      selected blocks' scores, each in the order native's cuBLAS SGEMM
+      computes it (a sequential FMA chain over K), then the ReLU, the head
+      sum in the order of ATen's sum, the scale and mask; its backward is
+      the scores' gradient, then native's einsum backward (the same two
+      ``mm`` calls). On other inputs, native's einsum (the same cuBLAS GEMM),
+      then kernels for the rest and their backward into the einsum's.
+      Bitwise with native on GB300 (sm_103) with torch
       2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs can
       change native's order. Nothing checks the target at run time. Inputs
       the kernels don't take (see ``kernels.covers``) run native.
