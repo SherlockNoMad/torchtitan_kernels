@@ -1746,10 +1746,10 @@ function measurementsCard(op) {
   }
   return card;
 }
-const METRIC_NAME = { gpu_us: "GPU µs", host_us: "host µs", pct_roofline: "% roofline" };
-const METRIC_SUFFIX = { host_us: " host µs", pct_roofline: " % roofline" };
+const METRIC_NAME = { gpu_us: "GPU µs", host_us: "host µs", pct_roofline: "% roofline", kernel_us: "kernel µs", kernel_pct_roofline: "kernel % roofline" };
+const METRIC_SUFFIX = { host_us: " host µs", pct_roofline: " % roofline", kernel_us: " kernel µs", kernel_pct_roofline: " kernel % roofline" };
 function fmtPct(v) { return v == null ? "" : v.toFixed(0) + "%"; }
-function fmtMetric(r) { return r.metric === "pct_roofline" ? fmtPct(r.value) : fmtUs(r.value); }
+function fmtMetric(r) { return r.metric.endsWith("pct_roofline") ? fmtPct(r.value) : fmtUs(r.value); }
 function pivot(items, colOf, valOf) {
   const cols = [...new Set(items.map(colOf))];
   const rows = new Map();

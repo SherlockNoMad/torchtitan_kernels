@@ -167,10 +167,21 @@ class TestRenderBenchJson(unittest.TestCase):
         for row in rows:
             for key in ("bwd_us", "bwd_%roofline"):
                 row.pop(key)
+            row["fwd_kernel_us"] = row["fwd_us"] - 2.0
+            row["fwd_kernel_%roofline"] = 75.0
         run = bench.dashboard_data(rows, _ENV, "2026-12-20T00:00:00+00:00")
         self.assertTrue(run["records"])
         self.assertTrue(all(r["regime"] == "rl" for r in run["records"]))
         self.assertEqual({r["pass"] for r in run["records"]}, {"fwd"})
+        # The kernels' device time is a metric of its own, beside gpu_us.
+        kernel = {
+            (r["series"], r["metric"]): r["value"]
+            for r in run["records"]
+            if r["metric"] in ("gpu_us", "kernel_us", "kernel_pct_roofline")
+        }
+        self.assertEqual(kernel["torch.compile", "gpu_us"], 182.0)
+        self.assertEqual(kernel["torch.compile", "kernel_us"], 180.0)
+        self.assertEqual(kernel["torch.compile", "kernel_pct_roofline"], 75.0)
         # Training rows carry no regime: their records are as before.
         train = bench.dashboard_data(_rows(), _ENV, "2026-12-20T00:00:00+00:00")
         self.assertFalse(any("regime" in r for r in train["records"]))
