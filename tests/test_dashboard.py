@@ -561,6 +561,135 @@ def _e2e():
     }
 
 
+#: The profiled case's rows: name, saved ms (of a 10 s native step: ms / 100
+#: points), noise (points), how the profiles stand (None: they attribute it,
+#: else why not), its one-override run's gain (points) or None.
+_PROFILED_ROWS = [
+    ("offset_rmsnorm", 300.0, 0.01, None, None),
+    ("residual_sum_and_offset_rmsnorm", 200.0, 0.01, None, None),
+    ("moe_router_topk", 100.0, 0.6, None, None),  # within its noise
+    ("swiglu", 80.0, 0.01, None, 0.6),  # a one-override run too
+    ("partial_rope", 50.0, 0.01, None, None),
+    ("qwen3_5_attn_output_gate", 40.0, 0.01, "host-bound: 30% queued", 0.25),
+    ("gdn_gate", 30.0, 0.01, None, None),
+    ("mask_padded_routes", 20.0, 0.01, None, None),
+    ("fp32_to_bf16_split", 10.0, 0.01, "host-bound: 20% queued", None),  # not run
+]
+
+
+def _e2e_profiled(phases: bool = True) -> dict:
+    """collect.py's JSON for one case with the timing runs' profiles
+    (graphs on, priority 1): every override of ``_PROFILED_ROWS``, a measured
+    gain of 7% (noise floor 0.2%) against 7.8% attributed, the other kernels
+    120 ms slower, no bitwise verdict. ``phases`` False: older data, the
+    kernel's total alone."""
+    rows = []
+    for name, ms, noise, untrusted, only in _PROFILED_ROWS:
+        r = {
+            "name": name,
+            "op": name,
+            "source": "profile" if untrusted is None and only is None else "only-run",
+            "attributed_ms": ms,
+            "attributed_pct": ms / 100,
+            "attribution_noise_ms": noise * 100,
+            "attribution_noise_pct": noise,
+            "queued_pct": None,
+            **{
+                f"native_{p}_ms": ms / 3 + k
+                for p, k in (("fwd", 4), ("bwd", 5), ("rc", 1))
+            },
+            "kernel_ms": 10.0,
+        }
+        if phases:
+            r.update(kernel_fwd_ms=4.0, kernel_bwd_ms=5.0, kernel_rc_ms=1.0)
+        if r["source"] == "profile":
+            r.update(gain_ms=ms, gain_pct=ms / 100, within_noise=ms / 100 < 2 * noise)
+        elif only is not None:
+            r.update(
+                step_ms=10000.0 - 100 * only,
+                gain_ms=100 * only,
+                gain_pct=only,
+                within_noise=only < 2 * 0.2,
+                pairing="same_gpu",
+                native_step_ms=10000.0,
+                error=None,
+            )
+        else:
+            r.update(step_ms=None, error="not run")
+        if untrusted:
+            r["untrusted"] = untrusted
+        rows.append(r)
+    case = {
+        "case": "qwen3_5_397b_a17b_dist_moe_tp2_ep64",
+        "model": "Qwen3.5 397B-A17B",
+        "layout": "FSDP 64 x TP 2 x EP 64",
+        "world": 128,
+        "fake_pp_rank": None,
+        "priority": 1,
+        "trainer": "Trainer",
+        "pairing": "same_gpu",
+        "gpu_index": "1",
+        "native_spread_pct": 0.2,
+        "kernels_spread_pct": 0.1,
+        "noise_floor_pct": 0.2,
+        "drift": False,
+        "native": _run([20000.0, 11000.0, 10500.0, 10000.0, 10000.0, 10000.0]),
+        "kernels": _run([21000.0, 10000.0, 9500.0, 9300.0, 9300.0, 9300.0]),
+        "speedup": 10000.0 / 9300.0,
+        "gain_pct": 7.0,
+        "gain_within_noise": False,
+        "no_override_called": False,
+        "overrides_called": {r["name"]: 10 for r in rows},
+        "declared_without_kernel_called": [],
+        "fallbacks": {},
+        "bitwise": {
+            "checked": False,
+            "reason": "RuntimeError: no deterministic backward (raised as: "
+            "RuntimeError: \n        Failed to run stage backward)",
+            "mode": "deterministic",
+            "mode_reason": "default mode doesn't reproduce: native vs native.rep2: "
+            "loss differs at step 1",
+        },
+        "profile": {
+            "steps": 1,
+            "runs": {"native": ["native", "native.rep2"], "all": ["all", "all.rep2"]},
+            "pairing": "same_gpu",
+            "graphs": True,
+            "native_device_busy_ms": 9900.0,
+            "host_sync_pct": 0.001,
+            "unattributed_change_ms": 120.0,
+            "unattributed_delta_ms": {"gemm_x": 90.0, "flex_attn": 40.0, "add": -10.0},
+        },
+        "attribution": sorted(rows, key=lambda r: -(r.get("gain_ms") or 0)),
+    }
+    return dict(_e2e(), cases=[case])
+
+
+def _without_profiles(e2e: dict) -> dict:
+    """``e2e`` as collect.py wrote it before the profiles: no ``profile``,
+    every attribution row a one-override run (a profiled row left out)."""
+    keep = (
+        "name",
+        "op",
+        "step_ms",
+        "error",
+        "gain_ms",
+        "gain_pct",
+        "within_noise",
+        "pairing",
+        "gpu_index",
+        "native_step_ms",
+    )
+    for c in e2e["cases"]:
+        c.pop("profile", None)
+        c["attribution"] = [
+            {k: v for k, v in r.items() if k in keep}
+            for r in c["attribution"]
+            if r.get("source") != "profile"
+        ]
+    return e2e
+
+
 def _public(x):
     """``x`` less the fields render.py keeps off the page, at any depth."""
     if isinstance(x, dict):
@@ -959,6 +1088,47 @@ class TestTemplateScript(unittest.TestCase):
         )
         self.assertEqual(got["fmtNoise"], ["\u00b10.35%", "\u00b11.3%"])
 
+    def test_attribution_summary(self):
+        e2e = render.e2e_data(_e2e_profiled())
+        old = render.e2e_data(_without_profiles(_e2e()))
+        got = self._node(
+            "const P = require(process.argv[1]);"
+            f"const E = {json.dumps(e2e)}, O = {json.dumps(old)};"
+            "const S = P.e2eAttributionSummary(E, E.cases[0]);"
+            "console.log(JSON.stringify({"
+            " rows: S.rows.map(r => r.name), counted: S.counted, untrusted: S.untrusted,"
+            " sum: [S.sumMs, S.sumPct], measured: [S.measuredMs, S.measuredPct], gap: S.gapPct,"
+            " change: S.change, phases: S.phases,"
+            " segments: S.segments.map(s => [s.names, s.muted, s.other]),"
+            " within: E.cases[0].attribution.map(P.e2eAttributedWithinNoise),"
+            " old: O.cases.map(c => P.e2eAttributionSummary(O, c)),"
+            " fmt: [P.fmtPct2(3.4249), P.fmtPct2(-0.004), P.fmtMs1(1234.56), P.fmtMs1(-0.04), P.fmtMs1(null)],"
+            "}));"
+        )
+        names = [name for name, *_ in _PROFILED_ROWS]
+        # every override by saved time; the host-bound two don't count
+        self.assertEqual(got["rows"], names)
+        self.assertEqual((got["counted"], got["untrusted"]), (7, 2))
+        self.assertAlmostEqual(got["sum"][0], 780.0)
+        self.assertAlmostEqual(got["sum"][1], 7.8)
+        self.assertEqual(got["measured"], [700.0, 7.0])
+        self.assertAlmostEqual(got["gap"], -0.8)
+        self.assertEqual((got["change"], got["phases"]), (120.0, True))
+        self.assertEqual(
+            got["segments"],
+            [[[n], n == "moe_router_topk", False] for n in names[:5]]
+            + [[["gdn_gate", "mask_padded_routes"], False, True]],
+        )
+        self.assertEqual(
+            got["within"],
+            [
+                r == "moe_router_topk"
+                for r in [r["name"] for r in e2e["cases"][0]["attribution"]]
+            ],
+        )
+        self.assertEqual(got["old"], [None, None, None])  # no profiles: as before
+        self.assertEqual(got["fmt"], ["3.42%", "0.00%", "1,234.6", "0.0", "\u2013"])
+
     def test_roofline_logic(self):
         # The share of the DRAM roofline per case and over cases; fwd + bwd
         # weighs the passes by bytes.
@@ -1104,6 +1274,10 @@ class TestE2EPageRender(unittest.TestCase):
         (tmp / "data_no_priority.json").write_text(
             json.dumps(render.build([], e2e=e2e)[0])
         )
+        # older data: no profiles, one-override runs alone
+        (tmp / "data_old.json").write_text(
+            json.dumps(render.build([], e2e=_without_profiles(_e2e()))[0])
+        )
 
     @classmethod
     def tearDownClass(cls):
@@ -1175,34 +1349,47 @@ class TestE2EPageRender(unittest.TestCase):
         self.assertNotIn(
             "native and the kernel overrides on the same GPU", page["text"]
         )
+        # older data: one override at a time, a gain within noise in gray
+        page = self._render("#/e2e/case/qwen3_6_35b_a3b", "data_old.json")
         noisy = "within this case's noise (\u00b16.0%)"
-        # the attribution row within noise: its gain in gray
         self.assertEqual(
             [e[3] for e in self._find(page, "muted", title=noisy)], ["100", "10.0%"]
         )
         self.assertFalse(self._find(page, "slower", "100"))
-        # the step card: floor, drift (no GPU index), each run's median
-        self.assertIn("noise floor \u00b16.0% \u00b7 \u26a0 drift", page["text"])
-        self.assertNotIn("GPU 2", page["text"])
-        self.assertTrue(self._find(page, "muted", "1,000, 1,004"))
-        self.assertNotIn("index 2", page["text"])
+        self.assertIn("Attribution: one override at a time", page["text"])
         self.assertNotIn("Step with only it", page["text"])
         self.assertIn(
             "gains within twice the case's noise floor (\u00b16.0%) in gray",
             page["text"],
         )
+        # the step card: floor, drift (no GPU index), each run's median
+        page = self._render("#/e2e/case/qwen3_6_35b_a3b")
+        self.assertIn("noise floor \u00b16.0% \u00b7 \u26a0 drift", page["text"])
+        self.assertNotIn("GPU 2", page["text"])
+        self.assertTrue(self._find(page, "muted", "1,000, 1,004"))
+        self.assertNotIn("index 2", page["text"])
+        self.assertNotIn("Step with only it", page["text"])
 
     def test_override_page(self):
-        page = self._render("#/e2e/override/moe_router_topk")
         noisy = "within this case's noise (\u00b16.0%)"
+        old = self._render("#/e2e/override/moe_router_topk", "data_old.json")
         self.assertEqual(
-            [e[3] for e in self._find(page, "muted", title=noisy)], ["100", "10.0%"]
+            [e[3] for e in self._find(old, "muted", title=noisy)], ["100", "10.0%"]
         )
-        # its source after the noise
+        # with the profiles: its one-override run (the profiles can't
+        # attribute it) in gray, its source after the noise; the profile's
+        # figure not used
+        page = self._render("#/e2e/override/moe_router_topk")
+        self.assertEqual(
+            [e[3] for e in self._find(page, "muted", title=noisy)], ["+10.00%"]
+        )
         self.assertIn("Measured: ", self._find(page, "muted", title=noisy)[0][2])
+        self.assertTrue(self._find(page, "muted", "not used: host-bound"))
         page = self._render("#/e2e/override/offset_rmsnorm")
         self.assertNotIn("Step with only it", page["text"])
-        self.assertTrue(self._find(page, text="5.0%", title="From the profiled step"))
+        tip = self._find(page, text="5.00%", title="offset_rmsnorm: saves 50.0 ms")
+        self.assertTrue(tip)
+        self.assertIn("From the profiled step", tip[0][2])
 
     def test_profiled_attribution(self):
         page = self._render("#/e2e/case/qwen3_6_35b_a3b")
@@ -1210,15 +1397,11 @@ class TestE2EPageRender(unittest.TestCase):
             "from the profiled step of the timing runs (CUDA graphs on)",
             page["text"],
         )
-        # the profiled row: the gain with its source
-        self.assertEqual(
-            [
-                e[3]
-                for e in self._find(page, title="From the profiled step")
-                if e[0] == "span"
-            ],
-            ["50.0", "5.0%"],
+        # the profiled row: its saved time and share, the source on hover
+        self.assertTrue(
+            self._find(page, text="5.00%", title="offset_rmsnorm: saves 50.0 ms")
         )
+        self.assertIn("One-override run", page["text"])
         # "By override" on both e2e tabs: the chip says where its gain comes from
         for tab in ("#/e2e", "#/e2e/priority"):
             chip = self._find(self._render(tab), "chip", title="Qwen3.6 35B-A3B")
@@ -1237,6 +1420,286 @@ class TestE2EPageRender(unittest.TestCase):
             self.assertTrue(all(why in e[2] for e in tags), tab)
         page = self._render("#/e2e/case/qwen3_6_35b_a3b")
         self.assertIn("Decides because default mode doesn't reproduce", page["text"])
+
+
+def _dom_page(page: Path, hash_: str, steps: str) -> dict:
+    """Loads ``page`` at ``hash_`` on tests/dashboard_dom.js and runs ``steps``
+    (JS with ``page``, ``text``, ``all`` in scope), which sets ``out``."""
+    code = (
+        "const fs = require('fs');"
+        f"const {{ loadPage }} = require({json.dumps(str(ROOT / 'tests' / 'dashboard_dom.js'))});"
+        f"const page = loadPage(fs.readFileSync(process.argv[1], 'utf8'), {json.dumps(hash_)});"
+        "const text = n => (n ? page.text(n) : null);"
+        "const all = (sel, root) => (root || page.view).querySelectorAll(sel).map(text);"
+        "const out = {};"
+        f"{steps};"
+        "console.log(JSON.stringify(out));"
+    )
+    res = subprocess.run(
+        ["node", "-e", code, str(page)], check=True, capture_output=True, text=True
+    )
+    return json.loads(res.stdout)
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class TestE2EAttributionView(unittest.TestCase):
+    """A case's attribution from the timing runs' profiles, rendered on
+    tests/dashboard_dom.js: the summary line, the bar of gains by override
+    (muted within noise, the gap to the measured gain), the table by saved
+    time with its totals and one-override fallbacks, on the case page, in
+    the cases list of both e2e tabs and on an override's page; data without
+    profiles as before."""
+
+    CASE = "#/e2e/case/qwen3_5_397b_a17b_dist_moe_tp2_ep64"
+    # the table's rows: [name, native, kernel, saved, attributed, one-override]
+    ROWS = (
+        "out.rows = page.view.querySelector('table.atable').querySelector('tbody')"
+        ".children.map(tr => tr.children.map(text));"
+    )
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def _page(self, e2e: dict, hash_: str, steps: str) -> dict:
+        page = self.tmp / "page.html"
+        page.write_text(render.render(render.build([], e2e=e2e)[0]))
+        return _dom_page(page, hash_, steps)
+
+    def test_summary_line_and_bar(self):
+        got = self._page(
+            _e2e_profiled(),
+            self.CASE,
+            "const bar = page.view.querySelector('div.abar');"
+            "out.line = all('div.aline')[0];"
+            "out.gapTip = page.find(n => text(n).startsWith('unattributed')).getAttribute('title');"
+            "out.parts = bar.querySelectorAll('span.part').map(n => [n.className, n.attrs.style, n.attrs.title]);"
+            "out.gap = bar.querySelector('span.gap').attrs.style;"
+            "out.mark = [bar.querySelector('span.mark').attrs.style, bar.querySelector('span.mark').attrs.title];"
+            "out.legend = all('div.legend')[0];",
+        )
+        self.assertEqual(
+            got["line"],
+            "measured 7.00% \u00b10.20% \u00b7 attributed 7.80% (7 overrides; 2 more the "
+            "profiles can't attribute) \u00b7 unattributed \u22120.80 points: the other "
+            "kernels slowed (clock under the power cap) \u00b7 host sync 0.00% \u00b7 "
+            "not checked RuntimeError: no deterministic backward; default mode doesn't "
+            "reproduce: native vs native.rep2: loss differs at step 1",
+        )
+        # the kernels that changed, largest first
+        self.assertTrue(
+            got["gapTip"].startswith("The step gained 0.80 points less than")
+        )
+        self.assertIn("changed by +120.0 ms per step", got["gapTip"])
+        self.assertIn(
+            "+90.0  gemm_x\n  +40.0  flex_attn\n  \u221210.0  add", got["gapTip"]
+        )
+        # the five largest attributed gains, then the rest as one; the third
+        # within its noise (1.00 < 2 x 0.60): gray. Widths of the 7.8% sum.
+        parts = got["parts"]
+        self.assertEqual(
+            [p[0] for p in parts],
+            ["part", "part", "part noise", "part", "part", "part other"],
+        )
+        self.assertEqual(
+            [p[1] for p in parts],
+            [
+                "left:0.00%;width:38.46%",
+                "left:38.46%;width:25.64%",
+                "left:64.10%;width:12.82%",
+                "left:76.92%;width:10.26%",
+                "left:87.18%;width:6.41%",
+                "left:93.59%;width:6.41%",
+            ],
+        )
+        self.assertTrue(
+            parts[0][2].startswith(
+                "offset_rmsnorm: saves 300.0 ms per step, 3.00% of the native step \u00b10.01."
+            )
+        )
+        self.assertIn("From the profiled step", parts[0][2])
+        self.assertIn("within its noise", parts[2][2])
+        self.assertTrue(parts[3][2].startswith("swiglu: saves 80.0 ms"))
+        self.assertIn("one-override run: +0.60%", parts[3][2])
+        self.assertEqual(
+            parts[5][2],
+            "2 other overrides: 50.0 ms, 0.50% of the native step\n"
+            "gdn_gate 0.30%\nmask_padded_routes 0.20%",
+        )
+        # the measured gain's mark, the gap from it to the attributed sum
+        self.assertEqual(got["mark"][0], "left:89.74%")
+        self.assertIn("saves 7.00% of the native step", got["mark"][1])
+        self.assertEqual(got["gap"], "left:89.74%;width:10.26%")
+        self.assertIn("within its noise", got["legend"])
+        self.assertIn("unattributed gap", got["legend"])
+
+    def test_table_sort_totals_and_fallbacks(self):
+        steps = (
+            self.ROWS
+            + "out.heads = all('th', page.view.querySelector('table.atable'));"
+            "const t = page.view.querySelector('table.atable');"
+            "out.muted = t.querySelectorAll('span.muted').map(text);"
+            "out.bad = t.querySelectorAll('td.bad').map(n => [text(n), n.getAttribute('title')]);"
+        )
+        got = self._page(_e2e_profiled(), self.CASE, steps)
+        self.assertEqual(
+            got["heads"],
+            [
+                "Override",
+                "Native fwd / bwd / recompute (ms)",
+                "Kernel fwd / bwd / recompute (ms)",
+                "Saved (ms)",
+                "Attributed (% of step)",
+                "One-override run",
+            ],
+        )
+        rows = got["rows"]
+        # every override, by saved time; then the sum of those that count and
+        # the measured gain
+        self.assertEqual(
+            [r[0] for r in rows[:-2]], [name for name, *_ in _PROFILED_ROWS]
+        )
+        self.assertEqual(
+            rows[0],
+            [
+                "offset_rmsnorm",
+                "104.0 / 105.0 / 101.0",
+                "4.0 / 5.0 / 1.0",
+                "300.0",
+                "3.00% \u00b10.01",
+                "\u2013",
+            ],
+        )
+        self.assertEqual(rows[3][5], "+0.60%")  # swiglu's one-override run
+        # the profiles can't attribute these: not used, the one-override run
+        # instead (gray within the case's noise), or not run yet (red)
+        self.assertEqual(rows[5][4], "0.40% \u00b10.01not used: host-bound")
+        self.assertEqual(rows[5][5], "+0.25%")
+        self.assertIn("+0.25%", got["muted"])
+        self.assertEqual(rows[8][5], "not run")
+        self.assertEqual(
+            got["bad"],
+            [
+                [
+                    "not run",
+                    "Needed: the profiles can't attribute it (host-bound: 20% queued); not run yet",
+                ]
+            ],
+        )
+        # within its noise: gray
+        self.assertIn("1.00%", got["muted"])
+        sum_native = sum(
+            ms / 3 + 4 for name, ms, _, why, _ in _PROFILED_ROWS if not why
+        )
+        self.assertEqual(
+            rows[-2],
+            [
+                "Sum of 7 attributed overrides2 not used: the profiles can't attribute them",
+                f"{sum_native:.1f} / {sum_native + 7:.1f} / {sum_native - 21:.1f}",
+                "28.0 / 35.0 / 7.0",
+                "780.0",
+                "7.80%",
+                "+0.85%",
+            ],
+        )
+        self.assertEqual(
+            rows[-1],
+            [
+                "Measured: every override togetherthe step times, A/B/A on one GPU",
+                "\u2013",
+                "\u2013",
+                "700.0",
+                "7.00% \u00b10.20%",
+                "\u2013",
+            ],
+        )
+        # older data, no phases: the kernel's total
+        got = self._page(_e2e_profiled(phases=False), self.CASE, steps)
+        self.assertEqual(got["heads"][2], "Kernel (ms)")
+        self.assertEqual(got["rows"][0][2], "10.0")
+        self.assertEqual(got["rows"][-2][2], "70.0")
+
+    def test_cases_list_expands_on_both_tabs(self):
+        for tab in ("#/e2e", "#/e2e/priority"):
+            got = self._page(
+                _e2e_profiled(),
+                tab,
+                "const toggle = () => page.button('\u25b8 by override') || page.button('\u25be by override');"
+                "out.before = page.view.querySelectorAll('tr.expand').length;"
+                "page.click(toggle());"
+                "out.expanded = toggle().getAttribute('aria-expanded');"
+                "out.detail = page.view.querySelectorAll('tr.expand').map(tr =>"
+                " [tr.querySelectorAll('div.abar').length,"
+                " tr.querySelector('table.atable').querySelector('tbody').children.length]);"
+                "page.click(toggle());"
+                "out.after = page.view.querySelectorAll('tr.expand').length;"
+                # By override: the profiled gain with its noise, gray within it
+                "out.chip = page.findAll(n => n.className === 'chip' && text(n).startsWith('Qwen3.5 397B-A17B 100 ms'))"
+                ".map(n => [text(n), n.querySelector('strong').className]);",
+            )
+            self.assertEqual(got["before"], 0, tab)
+            self.assertEqual(got["expanded"], "true", tab)
+            self.assertEqual(got["detail"], [[1, 11]], tab)  # 9 overrides + 2 totals
+            self.assertEqual(got["after"], 0, tab)
+            self.assertEqual(
+                got["chip"],
+                [["Qwen3.5 397B-A17B 100 ms \u00b7 1.00% \u00b10.60", "muted"]],
+                tab,
+            )
+
+    def test_override_page(self):
+        got = self._page(
+            _e2e_profiled(),
+            "#/e2e/override/moe_router_topk",
+            self.ROWS + "out.heads = all('th');",
+        )
+        self.assertEqual(
+            got["heads"][:3], ["Model \u00b7 layout", "Calls / step", "Native step, ms"]
+        )
+        self.assertEqual(
+            got["heads"][-2:], ["Attributed (% of step)", "One-override run"]
+        )
+        self.assertEqual(
+            got["rows"][0][3:],
+            [
+                "37.3 / 38.3 / 34.3",
+                "4.0 / 5.0 / 1.0",
+                "100.0",
+                "1.00% \u00b10.60",
+                "\u2013",
+            ],
+        )
+
+    def test_data_without_profiles_as_before(self):
+        # Every e2e route of the older data: none of the profiles' views, the
+        # one-override card and table as they were.
+        e2e = _without_profiles(_e2e())
+        names = sorted({r["name"] for c in e2e["cases"] for r in c["attribution"]})
+        routes = ["#/e2e", "#/e2e/priority"]
+        routes += [f"#/e2e/case/{c['case']}" for c in e2e["cases"]]
+        routes += [f"#/e2e/override/{n}" for n in names]
+        got = self._page(
+            e2e,
+            "#/e2e",
+            f"for (const route of {json.dumps(routes)}) {{"
+            " page.go(route);"
+            " out[route] = {"
+            "  new: ['div.aline', 'div.abar', 'table.atable', 'tr.expand']"
+            "   .flatMap(sel => page.view.querySelectorAll(sel)).length,"
+            "  toggles: page.findAll(n => n.tagName === 'button' && text(n).includes('by override')).length,"
+            "  heads: all('th'), h2: all('h2') }; }",
+        )
+        self.assertEqual(list(got), routes)
+        for route, r in got.items():
+            self.assertEqual((r["new"], r["toggles"]), (0, 0), route)
+        case = got["#/e2e/case/qwen3_6_35b_a3b"]
+        self.assertIn("Attribution: one override at a time", case["h2"])
+        self.assertIn("Gain, ms", case["heads"])
+        self.assertNotIn("Step with only it, ms", case["heads"])
+        over = got["#/e2e/override/moe_router_topk"]["heads"]
+        self.assertIn("Gain, ms", over)
+        self.assertNotIn("Step with only it, ms", over)
 
 
 @unittest.skipUnless(shutil.which("node"), "needs node")

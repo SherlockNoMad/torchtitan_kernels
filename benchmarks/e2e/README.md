@@ -277,9 +277,13 @@ If `native` or `all` has no profile (no graph annotations, a failed export)
 or its trace can't be read, every override runs alone. `--no-attribution`
 profiles nothing and runs no one-override run. `collect.py` records per
 override the gain (`gain_ms`, `gain_pct`), its source (`profile` or
-`only-run`, with why the profiles couldn't), the profile's figures, its noise
-(`attribution_noise_pct`) and the queued share; the page shows the source
-and the noise when hovering a gain.
+`only-run`, with why the profiles couldn't), the profile's figures (native's
+and the kernel's device time by phase, the saved time and its share), its
+noise (`attribution_noise_pct`) and the queued share, and per case how the
+untagged device time changed (`unattributed_change_ms`, its largest kernels
+in `unattributed_delta_ms`); the page shows them per case as a table by
+saved time against the measured gain
+([dashboard README](../dashboard/README.md)).
 
 **Agreement with one-override runs** (13-step `only:<name>` runs, A/B/A on one
 GPU; gains in points of the native step; "rank" is Spearman's):

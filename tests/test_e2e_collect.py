@@ -316,10 +316,28 @@ class TestCollectTiming(unittest.TestCase):
             "runs": runs_read,
             "pairing": "same_gpu",
             "graphs": True,
-            "native": {"device_busy_ms": 95.0},
+            # untagged: 90 - 10 native, 86 - 4.25 all (the others slowed)
+            "native": {
+                "device_busy_ms": 95.0,
+                "device_ms": 90.0,
+                "attributed_ms": 10.0,
+            },
+            "all": {"device_busy_ms": 90.0, "device_ms": 86.0, "attributed_ms": 4.25},
             "host_sync_pct": 0.0,
+            "unattributed_delta_ms": {f"gemm{i}": 2.0 - i for i in range(10)},
             "overrides": {
-                n: {"saved_ms": ms, "noise_ms": e, "queued_pct": q}
+                n: {
+                    "saved_ms": ms,
+                    "noise_ms": e,
+                    "queued_pct": q,
+                    "native_fwd_ms": 2.0,
+                    "native_bwd_ms": 3.0,
+                    "native_rc_ms": ms,
+                    "kernel_fwd_ms": 0.5,
+                    "kernel_bwd_ms": 0.5,
+                    "kernel_rc_ms": 1.0,
+                    "kernel_ms": 2.0,
+                }
                 for n, ms, e, q in ((K1, 4.75, 0.25, 99.0), (K2, 1.0, 0.5, 20.0))
             },
             "only_runs": {K2: "host-bound: 20% of its native device time queued"},
@@ -335,9 +353,17 @@ class TestCollectTiming(unittest.TestCase):
                 "graphs": True,
                 "native_device_busy_ms": 95.0,
                 "host_sync_pct": 0.0,
+                "unattributed_change_ms": 1.75,
+                "unattributed_delta_ms": {f"gemm{i}": 2.0 - i for i in range(8)},
             },
         )
         rows = {r["name"]: r for r in c["attribution"]}
+        # each side's device time by phase, from the profile
+        self.assertEqual(
+            [rows[K1][f"kernel_{p}_ms"] for p in ("fwd", "bwd", "rc")],
+            [0.5, 0.5, 1.0],
+        )
+        self.assertEqual((rows[K1]["native_rc_ms"], rows[K1]["kernel_ms"]), (4.75, 2.0))
         # K1: the profile's gain and noise, of the timed native step (100
         # ms; the profile's own share is of its device-busy step), not within
         # its noise (4.75 > 2 x 0.25); no step of its own.
@@ -358,12 +384,27 @@ class TestCollectTiming(unittest.TestCase):
             (rows[K2]["attributed_ms"], rows[K2]["queued_pct"]), (1.0, 20.0)
         )
         self.assertTrue(rows[K2]["untrusted"].startswith("host-bound"))
-        # The untrusted override's run missing: not run, not the profile's gain.
+        # The untrusted override's run missing: not run, not the profile's
+        # gain, though its figures stay.
         (d / f"only_{K2}" / "e2e.json").unlink()
         (d / f"only_{K2}").rmdir()
         rows = {r["name"]: r for r in collect.summarize([d])["attribution"]}
         self.assertEqual(
             (rows[K2]["source"], rows[K2]["error"]), ("only-run", "not run")
+        )
+        self.assertNotIn("gain_ms", rows[K2])
+        self.assertEqual(
+            (rows[K2]["attributed_ms"], rows[K2]["native_bwd_ms"]), (1.0, 3.0)
+        )
+        self.assertTrue(rows[K2]["untrusted"].startswith("host-bound"))
+        # Older attribution.json: the kernel's total alone.
+        for o in prof["overrides"].values():
+            for p in ("fwd", "bwd", "rc"):
+                del o[f"kernel_{p}_ms"]
+        (d / "attribution.json").write_text(json.dumps(prof))
+        rows = {r["name"]: r for r in collect.summarize([d])["attribution"]}
+        self.assertEqual(
+            (rows[K1]["kernel_fwd_ms"], rows[K1]["kernel_ms"]), (None, 2.0)
         )
         # Older data, no profile: every row a one-override run.
         (d / "attribution.json").unlink()
@@ -489,7 +530,7 @@ class TestAttribute(unittest.TestCase):
             dict(fwd=100, bwd=40, acc=10, rc=20),
             dict(fwd=120, bwd=40, acc=10, rc=20),
         ]
-        ker = dict(fwd=30, bwd=15, acc=5, rc=0)
+        ker = dict(fwd=30, bwd=15, acc=5, rc=10)
         for graph in (False, True):
             native = [
                 attribute.summarize(_trace(self.tmp / f"n{i}.json.gz", [t], graph))
@@ -502,10 +543,14 @@ class TestAttribute(unittest.TestCase):
             cmp = attribute.compare(native, kernels, {"swiglu", "other"})
             r = cmp["overrides"]["swiglu"]
             self.assertEqual(cmp["steps"], 1)
-            self.assertAlmostEqual(r["saved_ms"], 0.17 - 0.045)
+            self.assertAlmostEqual(r["saved_ms"], 0.17 - 0.055)
             self.assertAlmostEqual(r["noise_ms"], 0.02)  # native's spread
-            self.assertAlmostEqual(r["kernel_ms"], 0.045)
+            self.assertAlmostEqual(r["kernel_ms"], 0.055)
             self.assertAlmostEqual(r["native_fwd_ms"], 0.11)
+            # the kernel's own phases: its node's backward (not the
+            # accumulation after it) and its recompute under the remat node
+            for p, ms in (("fwd", 0.03), ("bwd", 0.015), ("rc", 0.01)):
+                self.assertAlmostEqual(r[f"kernel_{p}_ms"], ms, msg=(graph, p))
             self.assertEqual(list(cmp["overrides"]), ["swiglu"])  # "other" never ran
             # one run a side: no spread to read
             one = attribute.compare(native[:1], kernels[:1], {"swiglu"})
@@ -514,7 +559,7 @@ class TestAttribute(unittest.TestCase):
                 self.assertIsNone(r["queued_pct"])
                 continue
             busy = (0.481, 0.501)
-            self.assertAlmostEqual(r["saved_pct"], 100 * 0.125 / statistics.fmean(busy))
+            self.assertAlmostEqual(r["saved_pct"], 100 * 0.115 / statistics.fmean(busy))
             # queued: 60 us of 160 and of 180
             self.assertAlmostEqual(r["queued_pct"], 100 * 0.12 / 0.34)
             self.assertAlmostEqual(

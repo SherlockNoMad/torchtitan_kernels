@@ -108,6 +108,31 @@ Without it the page is the kernels' alone, as before.
   kernel yet. "By override" and an override's page (`#/e2e/override/<name>`)
   give the cases each override runs in and its gain in each.
 
+  With the timing runs' profiles (collect.py's `profile`), the attribution
+  shows where the gain comes from instead, a table with a row per override,
+  largest saving first:
+
+  | Override | Native fwd / bwd / recompute (ms) | Kernel fwd / bwd / recompute (ms) | Saved (ms) | Attributed (% of step) | One-override run |
+  |---|---|---|---|---|---|
+  | offset_rmsnorm | 128.1 / 236.4 / 125.6 | 7.7 / 15.8 / 11.8 | 454.8 | 3.43% ±0.01 | +2.87% |
+
+  The noise is the larger spread between the two runs of a side; a gain
+  within twice it is gray. An override the profiles can't attribute (a host
+  sync, host-bound kernels) is gray with "not used", and its one-override
+  run gives its gain ("not run" in red until it runs). Older data without the
+  kernel's phases shows its total. Below the rows: the sum of the attributed
+  gains and the measured gain (every override together, A/B/A). Above them,
+  a line with the measured gain and the noise floor, the attributed sum, the
+  gap between them (hover: the kernels outside every override whose time
+  changed most; they slow down as the power-capped GPU lowers its clock),
+  the host sync and the bitwise verdict; then a thin bar of the attributed
+  gains, largest first (the tail as "other overrides", gray within their
+  noise), with a mark at the measured gain and the gap striped. In the cases
+  list, "▸ by override" under a case's override count shows the same below
+  its row, on both end-to-end tabs; "By override" and an override's page
+  give the attributed gain with its noise. Data without profiles shows as
+  before.
+
 - **End-to-end (Pri)** (`#/e2e/priority`; when some case has a `priority`
   rank, from `PRIORITY_CASES` in [`e2e_cases.py`](../e2e/e2e_cases.py)). The
   End-to-end list for the priority configs alone, in rank order rather than

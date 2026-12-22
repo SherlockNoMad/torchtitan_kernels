@@ -242,8 +242,9 @@ def compare(
 ) -> dict:
     """Per override bound in the all runs, from the profiled steps of the
     native runs (``summarize`` each) and of the all runs: native's device time
-    (by phase), the kernel's, the saved time (ms, and % of native's
-    device-busy step), each the mean over a side's runs; the saved time's
+    and the kernel's, by phase and in total (``kernel_ms``), the saved time
+    (ms, and % of native's device-busy step), each the mean over a side's
+    runs; the saved time's
     noise (the larger spread, max - min, of the override's device time between
     the native runs and between the all runs; None with one run a side); and
     the share of native's device time that queued behind other device work."""
@@ -264,7 +265,8 @@ def compare(
             "calls_fwd": mean(_per_run(native, name, "calls_fwd")),
             "calls_rc": mean(_per_run(native, name, "calls_rc")),
             **{
-                f"native_{p}_ms": mean(_per_run(native, name, f"device_{p}_ms"))
+                f"{side}_{p}_ms": mean(_per_run(runs, name, f"device_{p}_ms"))
+                for side, runs in (("native", native), ("kernel", kernels))
                 for p in _PHASES
             },
             "kernel_ms": mean(ker),
