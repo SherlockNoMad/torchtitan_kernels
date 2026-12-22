@@ -33,6 +33,26 @@ and the verdict says which pair differed and where. Accelerator (CUDA) graphs
 are on wherever the recipe allows them; a case whose run fails with graphs
 reruns without and says so.
 
+Where the timing runs don't reproduce, a **shadow run** (`all-shadow`, 4
+steps; [`e2e_shadow.py`](e2e_shadow.py)) also gives a verdict per override,
+which needs neither native eager to reproduce nor deterministic mode to run.
+Each call of a bound kernel also runs its op's `native` backend on the same
+inputs and compares the outputs bit for bit (integer views: NaN payloads and
+-0 vs +0 count); in backward both rerun their forward on the saved inputs and
+backpropagate the same output gradients, and the input gradients are
+compared. The bound kernel's outputs and gradients go on, so the step is the
+`all` run's step plus the comparisons. The counts stay on the device, one row
+per call signature, so accelerator graphs capture them and every replay
+counts too; the run reads them once per step. Per override `e2e.json`
+records the comparisons, how many differed forward and backward, the largest
+difference, the outputs or inputs that differed and the first mismatching
+signature (`shadow`), and `collect.py` the case's verdict per override
+(`shadow`). `--run all-shadow` adds the run to any case. Calls that match
+don't make the model match: an output in another layout (strides, noted per
+signature) or gradients that native's ops send an input's producer one by
+one, added there in another order than the kernel's single sum, can still
+change downstream bits.
+
 A bound kernel can still run native's code: an interface's kernel backend runs
 `native_<op>` for inputs its kernels don't take (`covers`), and a few triton
 backends run native's backward ops for a non-contiguous tangent. The result is

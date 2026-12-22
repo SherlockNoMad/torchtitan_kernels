@@ -9,8 +9,9 @@
 run.py sets the environment: E2E_CASE, E2E_VARIANT, E2E_OUT, E2E_STEPS,
 E2E_GRAPHS (0/1), E2E_DETERMINISTIC (0/1), E2E_META (JSON), E2E_GPU_WAIT_S (how
 long a timing run waits for other sessions' processes to leave its GPU before
-its timed steps; default 600); E2E_STRICT_KERNELS=1 (passed through) fails the
-run on the first call whose bound kernel runs native's code.
+its timed steps; default 600), E2E_SHADOW (0/1: compare each bound kernel's
+calls with its op's native backend, e2e_shadow); E2E_STRICT_KERNELS=1 (passed
+through) fails the run on the first call whose bound kernel runs native's code.
 """
 
 import importlib
@@ -75,4 +76,5 @@ def e2e():
         gate=gate,
         strict_kernels=os.environ.get("E2E_STRICT_KERNELS") == "1",
         gpu_wait_s=float(os.environ.get("E2E_GPU_WAIT_S") or 600),
+        shadow=os.environ.get("E2E_SHADOW") == "1",
     )

@@ -102,13 +102,14 @@ class TestCaseSequence(unittest.TestCase):
             "native.rep2",
             "native-det",
             "all-det",
+            "all-shadow",
         ]
         self.assertEqual(order, want)
         self.assertEqual([c["run"] for c in fake.calls], want)
         for c in fake.calls:
             self.assertEqual((c["gpu"], c["picker"]), ("5", False))  # no per-run picker
         # native picks the graphs mode; the rest, native's repeat too, reuse it
-        self.assertEqual([c["mode"] for c in fake.calls], [None] + [(True, None)] * 6)
+        self.assertEqual([c["mode"] for c in fake.calls], [None] + [(True, None)] * 7)
         # the four timing runs profile a step after their timed ones, then
         # hash the gradients it left
         timing = {"native", "all", "all.rep2", "native.rep2"}
@@ -160,7 +161,16 @@ class TestCaseSequence(unittest.TestCase):
         fake = FakeRunOne()
         order = self._seq(fake, attribution=False)
         self.assertEqual(
-            order, ["native", "all", "all.rep2", "native.rep2", "native-det", "all-det"]
+            order,
+            [
+                "native",
+                "all",
+                "all.rep2",
+                "native.rep2",
+                "native-det",
+                "all-det",
+                "all-shadow",
+            ],
         )
         self.assertEqual({c["profile_steps"] for c in fake.calls}, {0})
         self.attribute.assert_not_called()
@@ -171,11 +181,14 @@ class TestCaseSequence(unittest.TestCase):
 
     def test_a_failed_all_runs_no_repeat(self):
         fake = FakeRunOne({"all": dict(_ok("all"), error="exit 1")})
-        self.assertEqual(self._seq(fake), ["native", "all", "native-det", "all-det"])
+        self.assertEqual(
+            self._seq(fake), ["native", "all", "native-det", "all-det", "all-shadow"]
+        )
 
     def test_repeat_names(self):
         self.assertEqual(run.run_parts("native.rep2"), ("native", "", 2))
         self.assertEqual(run.run_parts("all-det"), ("all", "det", 1))
+        self.assertEqual(run.run_parts("all-shadow"), ("all", "shadow", 1))
         self.assertEqual(run.run_parts("only:k1"), ("only:k1", "", 1))
         self.assertEqual(run.run_dir(self.out, A, "only:k1"), self.out / A / "only_k1")
 
@@ -266,7 +279,7 @@ class TestScheduling(unittest.TestCase):
             ),
         ):
             run.main([str(self.out), "--case-worker", A, "--gpu-wait", "30"])
-        self.assertEqual(len(fake.calls), 6)
+        self.assertEqual(len(fake.calls), 7)
         for c in fake.calls:
             # gpu None: the CUDA_VISIBLE_DEVICES the picker set, inherited
             self.assertEqual(
@@ -300,7 +313,7 @@ class TestScheduling(unittest.TestCase):
                     str(estimate),
                 ]
             )
-        self.assertEqual([c["case"] for c in fake.calls], [B] * 6 + [A] * 6)
+        self.assertEqual([c["case"] for c in fake.calls], [B] * 7 + [A] * 7)
         self.assertTrue(all(c["gpu"] == "6" and not c["picker"] for c in fake.calls))
         self.assertTrue(
             (self.out / "progress.txt").read_text().rstrip().endswith("ALL DONE")

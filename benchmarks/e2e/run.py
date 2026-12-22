@@ -54,7 +54,11 @@ OUT/<case>/<run>/):
        ``all.rep2``, give the same loss and grad norm at every step and the
        same last gradients, bit for bit, native vs all (default mode) is the
        verdict. Else ``native-det`` and ``all-det``: deterministic mode, 4
-       steps, decide (collect.py). Not timed, so outside the A/B/A bracket.
+       steps, decide (collect.py), and ``all-shadow``: 4 steps of all, each
+       call of a bound kernel compared bit for bit with its op's native
+       backend on the same inputs (e2e_shadow), a verdict per override that
+       doesn't need native eager to reproduce. Not timed, so outside the
+       A/B/A bracket.
 
 A repeat of a run is ``<run>.rep<k>`` (k = 2, ...: the first run is ``<run>``),
 in its own directory. A run set aside to run again (its GPU shared with
@@ -104,12 +108,14 @@ _REPEAT = re.compile(r"^(?P<run>.+)\.rep(?P<k>\d+)$")
 
 def run_parts(run: str) -> tuple[str, str, int]:
     """A run name's variant (``native``, ``all``, ``only:<name>``, ...), its
-    kind (``"det"``: deterministic, ``-det``; else ``""``, a timing run) and
-    its repeat (1 for the first)."""
+    kind (``"det"``: deterministic, ``-det``; ``"shadow"``: each bound
+    kernel's calls compared with native, ``-shadow``; else ``""``, a timing
+    run) and its repeat (1 for the first)."""
     m = _REPEAT.match(run)
     base, rep = (m["run"], int(m["k"])) if m else (run, 1)
-    if base.endswith("-det"):
-        return base.removesuffix("-det"), "det", rep
+    for kind in ("det", "shadow"):
+        if base.endswith(f"-{kind}"):
+            return base.removesuffix(f"-{kind}"), kind, rep
     return base, "", rep
 
 
@@ -140,14 +146,15 @@ def run_one(
     hash_last: bool = False,
 ) -> dict:
     """One process: case ``case_id``, run name ``run`` (variant, ``-det`` suffix
-    for deterministic, ``.rep<k>`` for a repeat), then ``profile_steps``
+    for deterministic, ``-shadow`` for a shadow run, ``.rep<k>`` for a repeat;
+    4 steps for either suffix), then ``profile_steps``
     profiled steps; ``hash_last``: then hash the gradients the last step left.
     Returns the e2e.json contents. ``picker``: run through ``E2E_GPU_RUN``
     when it is set; else on ``gpu`` (or the inherited ``CUDA_VISIBLE_DEVICES``
     when None)."""
     case = BY_ID[case_id]
     variant, kind, rep = run_parts(run)
-    n_steps = 4 if kind == "det" else steps
+    n_steps = 4 if kind else steps
     out = run_dir(out_root, case_id, run)
     done = out / "e2e.json"
     if done.exists():
@@ -198,6 +205,7 @@ def run_one(
             E2E_STEPS=str(n_steps),
             E2E_GRAPHS="1" if g else "0",
             E2E_DETERMINISTIC="1" if kind == "det" else "0",
+            E2E_SHADOW="1" if kind == "shadow" else "0",
             E2E_PROFILE=str(profile_steps) if profile_steps else "",
             E2E_HASH_LAST="1" if hash_last else "",
             E2E_META=json.dumps(meta),
@@ -413,8 +421,8 @@ def case_sequence(
     """Every run of one case, in order, on one GPU (``gpu``, or the inherited
     ``CUDA_VISIBLE_DEVICES``): native, all, only:<name> for each override the
     profiles of native and all can't attribute, the ``extra_runs``, all.rep2,
-    native.rep2, then native-det and all-det only when the timing runs don't
-    reproduce bit for bit (collect.py's ``default_mode_differs``). With
+    native.rep2, then native-det, all-det and all-shadow only when the timing
+    runs don't reproduce bit for bit (collect.py's ``default_mode_differs``). With
     ``attribution`` the four timing runs each profile ``PROFILE_STEPS`` steps
     after their timed ones, and attribute.py reads all four; without it, no
     profiled step and no one-override run. ``timing_only``: no bitwise check,
@@ -470,6 +478,7 @@ def case_sequence(
         if why:
             go("native-det", mode)
             go("all-det", mode)
+            go("all-shadow", mode)
     return order
 
 

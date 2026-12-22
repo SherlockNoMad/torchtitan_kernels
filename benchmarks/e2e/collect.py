@@ -16,7 +16,9 @@ bit, at every step; from the default-mode timing runs when they reproduce
 across their repeats (``default_mode_differs``), else from the deterministic
 runs (``mode``, ``mode_reason``). Fallbacks: per override, the calls
 of the all-kernels run whose bound kernel ran native's code (e2e_fallbacks),
-of all its calls, with their distinct input signatures.
+of all its calls, with their distinct input signatures. Shadow: per override,
+the ``all-shadow`` run's comparisons of each bound kernel call with its op's
+native backend, forward and backward, and its verdict (e2e_shadow).
 
 Comparisons stay on one GPU: the GPUs of a power-capped host run the same work
 1-3% apart, by an amount that depends on the workload, so a comparison across
@@ -168,6 +170,29 @@ def _fallbacks(res: dict | None) -> dict | None:
                 "signatures": sigs,
             }
     return out
+
+
+def _shadow(case_dirs: list[Path]) -> dict | None:
+    """The case's ``all-shadow`` run (from the first root that has one): per
+    override, its comparisons with native (calls, mismatches forward and
+    backward, the largest difference), its verdict and first mismatching
+    signature. None when the case has no shadow run."""
+    res = next(
+        (r for r in (_load(d / "all-shadow") for d in case_dirs) if r is not None),
+        None,
+    )
+    if res is None:
+        return None
+    return {
+        "error": res.get("error") and _error(res),
+        "steps": len(res.get("steps", [])),
+        "graphs": res.get("graphs"),
+        "unshadowed": (res.get("shadow_hooks") or {}).get("unshadowed", {}),
+        "overrides": {
+            name: {k: v for k, v in o.items() if k != "signatures"}
+            for name, o in (res.get("shadow") or {}).items()
+        },
+    }
 
 
 def _error(run: dict) -> str:
@@ -681,6 +706,8 @@ def summarize(case_dirs: list[Path]) -> dict:
         ),
         # Overrides whose bound kernel ran native's code in the "all" run.
         "fallbacks": _fallbacks(kern),
+        # Each bound kernel's calls compared with native, per override.
+        "shadow": _shadow(case_dirs),
         # Kernels this case's "all" run leaves out: they crash on its inputs.
         "excluded_kernels": (kern or {}).get("excluded_kernels")
         or e2e_kernels.KNOWN_FAILURES.get(case.id, {}),

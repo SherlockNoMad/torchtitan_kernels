@@ -25,6 +25,12 @@ the next losses). With ``E2E_HASH_LAST=1`` a default-mode run hashes them once,
 after its last step (``last_grad_hashes``), outside every timed step and the
 profile.
 
+A shadow run (run.py's ``all-shadow``) also runs each call of a bound kernel
+on its op's native backend and compares the two bit for bit, forward outputs
+and input gradients (``e2e_shadow``): per step, per override, the
+comparisons and how many differed (``shadow``); per run, each override's
+verdict and its call signatures (``shadow``).
+
 ``E2E_PROFILE=<n>`` (run.py's timing runs, for attribution) runs ``n`` more
 steps after the timed ones with the torch profiler on, each inside
 ``record_function("e2e_step#<k>")``, and writes ``trace.json.gz`` for
@@ -53,6 +59,7 @@ import traceback
 from typing import Any
 
 import e2e_fallbacks
+import e2e_shadow
 import torch
 from e2e_host import WARMUP_STEPS
 from torch.cuda import graph_annotations as _graph_annotations
@@ -341,7 +348,8 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
             # side: exclusive with graphs off, nothing with graphs on.
             if gate is not None:
                 gate.release()
-            if not self.config.debug.deterministic:
+            # Deterministic and shadow runs aren't timed.
+            if not self.config.debug.deterministic and type(self)._e2e_shadow is None:
                 wait = _wait_for_free_gpu(self._e2e_uuid, type(self)._e2e_gpu_wait_s)
                 self._e2e["gpu_wait_s"] = wait["s"]
                 self._e2e["gpu_wait_neighbors"] = wait["neighbors"]
@@ -367,6 +375,9 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
         calls_before = collections.Counter(self._e2e_table.calls)
         fallbacks = type(self)._e2e_fallbacks
         fallbacks.step = self.engine.num_completed_steps + 1
+        shadow = type(self)._e2e_shadow
+        if shadow is not None:
+            shadow.step = fallbacks.step
         native_before = collections.Counter(fallbacks.native)
         backward_before = collections.Counter(fallbacks.backward)
         tokens_before = self.engine.ntokens_seen
@@ -394,6 +405,7 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
         calls = self._e2e_table.calls - calls_before
         native_calls = fallbacks.native - native_before
         backward_calls = fallbacks.backward - backward_before
+        shadow_step = {} if shadow is None else {"shadow": shadow.read_step()}
         self._e2e["profiled_steps" if profiled else "steps"].append(
             {
                 "step": self.engine.num_completed_steps,
@@ -421,6 +433,8 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
                 "throttle_reasons": (
                     sorted(set().union(*reasons)) if reasons else None
                 ),
+                # shadow runs: per override, its comparisons with native
+                **shadow_step,
             }
         )
         if profiled and prof_done + 1 == type(self)._e2e_meta["profile_steps"]:
@@ -472,6 +486,8 @@ def _dump(trainer: Trainer) -> None:
     out = dict(trainer._e2e_meta, **trainer._e2e)
     out["declared_calls"] = dict(sorted(trainer._e2e_table.calls.items()))
     out["fallback_signatures"] = trainer._e2e_fallbacks.signatures()
+    if trainer._e2e_shadow is not None:
+        out["shadow"] = trainer._e2e_shadow.summary()
     path = os.path.join(trainer.config.dump_folder, "e2e.json")
     with open(path + ".tmp", "w") as f:
         json.dump(out, f, indent=1)
@@ -512,14 +528,16 @@ def configure_e2e(
     gate: Any = None,
     strict_kernels: bool = False,
     gpu_wait_s: float = 600.0,
+    shadow: bool = False,
 ) -> Trainer.Config:
     """Run ``config`` eagerly for ``steps`` steps with ``kernels`` active.
     ``gate`` (e2e_host.StartupGate, held on its startup side since the process
     started) turns to its timed side after the warm-up. ``strict_kernels``:
     raise on the first call whose bound kernel runs native's code.
     ``gpu_wait_s``: how long a timing run waits, before its timed steps, for
-    other sessions' processes to leave its GPU. The step is torchtitan's
-    step and nothing else (``_clean_step``)."""
+    other sessions' processes to leave its GPU. ``shadow``: compare each
+    bound kernel's calls with its op's native backend (``e2e_shadow``). The
+    step is torchtitan's step and nothing else (``_clean_step``)."""
     owner = type(config)._owner
     assert owner is not None and issubclass(owner, Trainer), owner
     trainer_cls = _e2e_trainer(owner)
@@ -554,6 +572,7 @@ def configure_e2e(
     kernels = {n: k for n, k in kernels.items() if n in _ko._DECLARED}
     config.override.kernels = dict(kernels)
     fallbacks = e2e_fallbacks.install(kernels, strict=strict_kernels)
+    shadowed = e2e_shadow.install(kernels) if shadow else None
     config.checkpointer = None
     config.validator = None
     clean_step = _clean_step(config, steps + profile_steps)
@@ -578,6 +597,11 @@ def configure_e2e(
         kernels=dict(kernels),
         undeclared_kernels=undeclared,
         strict_kernels=strict_kernels,
+        shadow_hooks=shadowed
+        and {
+            "compared": dict(sorted(shadowed.compared.items())),
+            "unshadowed": dict(sorted(shadowed.unshadowed.items())),
+        },
         fallback_hooks={
             "native": sorted(fallbacks.hooked),
             "backward": sorted(fallbacks.backward_hooked),
@@ -606,4 +630,5 @@ def configure_e2e(
     trainer_cls._e2e_gate = gate
     trainer_cls._e2e_gpu_wait_s = gpu_wait_s
     trainer_cls._e2e_fallbacks = fallbacks
+    trainer_cls._e2e_shadow = shadowed
     return config
