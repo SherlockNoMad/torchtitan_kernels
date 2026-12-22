@@ -15,9 +15,11 @@ a kernel that sums the partials), and autograd adds the input gradient to
 `h`'s gradient. These kernels do it in one pass per direction:
 
 - Forward: one program per row writes `h`, the output and the row's `rstd`,
-  which the custom op saves with `h` and the weight. Up to 8192 rows it
-  rereads `h` and the weight from cache for the output instead of holding
-  them: fewer registers, more rows in flight.
+  which the custom op saves with `h` and the weight. Up to 8192 rows, and at
+  D = 16384 at any row count, it rereads `h` and the weight from cache for
+  the output instead of holding them: fewer registers, more rows in flight.
+  At D = 16384 holding them spills registers, and the kernel then loses 10%
+  when the SM clock drops, as it does right after a training step's GEMMs.
 - Backward: the fused kernel's persistent grid, one program per weight
   partial. Program `b` visits rows `b`, `b + programs`, ... in order, writes
   each row's input gradient plus `h`'s gradient (the gradient of both
@@ -102,16 +104,16 @@ microseconds at 16k tokens:
 
 | Models | D | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| Qwen3 0.6B | 1024 | 31.2 / 47.1 | 27.1 / 45.7 | 27.1 / 33.4 |
-| Llama 3 1B (+5) | 2048 | 58.5 / 82.4 | 45.6 / 66.2 | 46.0 / 53.8 |
-| Qwen3 4B | 2560 | 73.0 / 110.0 | 55.8 / 86.1 | 55.8 / 63.6 |
-| gpt-oss 20b (+1) | 2880 | 79.9 / 118.0 | 62.0 / 92.9 | 61.9 / 68.8 |
-| Llama 3 3B | 3072 | 83.8 / 120.8 | 65.8 / 93.1 | 67.5 / 72.2 |
-| Llama 3 8B (+2) | 4096 | 105.0 / 159.4 | 84.0 / 110.1 | 83.9 / 92.6 |
-| Qwen3 14B (+2) | 5120 | 129.5 / 181.2 | 102.9 / 155.7 | 102.9 / 112.6 |
-| DeepSeek-V3 671B (+1) | 7168 | 176.6 / 224.1 | 140.0 / 185.4 | 140.1 / 163.4 |
-| Llama 3 70B | 8192 | 196.3 / 247.9 | 159.5 / 195.3 | 158.3 / 185.7 |
-| Llama 3 405B | 16384 | 386.4 / 497.3 | 311.8 / 583.4 | 314.9 / 379.0 |
+| Qwen3 0.6B | 1024 | 31.2 / 47.5 | 27.1 / 43.8 | 27.1 / 33.4 |
+| Llama 3 1B (+5) | 2048 | 58.6 / 83.6 | 45.6 / 66.8 | 47.4 / 53.7 |
+| Qwen3 4B | 2560 | 73.2 / 109.8 | 55.8 / 86.7 | 55.8 / 63.8 |
+| gpt-oss 20b (+1) | 2880 | 80.4 / 118.1 | 62.0 / 92.9 | 62.2 / 69.1 |
+| Llama 3 3B | 3072 | 84.4 / 121.0 | 65.3 / 93.5 | 66.0 / 73.6 |
+| Llama 3 8B (+2) | 4096 | 105.3 / 159.6 | 85.0 / 110.4 | 84.4 / 92.6 |
+| Qwen3 14B (+2) | 5120 | 129.5 / 181.8 | 102.9 / 155.0 | 102.9 / 113.1 |
+| DeepSeek-V3 671B (+1) | 7168 | 176.6 / 224.1 | 139.9 / 186.7 | 139.8 / 163.2 |
+| Llama 3 70B | 8192 | 196.9 / 248.1 | 160.2 / 195.3 | 158.9 / 185.7 |
+| Llama 3 405B | 16384 | 387.0 / 497.5 | 311.8 / 593.3 | 316.4 / 379.5 |
 
 Over every model at 4k to 256k tokens:
 - forward: 1.15x to 1.39x native's speed (geomean 1.25x), and 0.99x
@@ -123,6 +125,20 @@ Over every model at 4k to 256k tokens:
   `torch.compile`'s time (geomean; 0.82x without the seven cases where
   `torch.compile` takes 24 to 134 ms, D >= 5120 at 256k tokens; at most
   0.97x).
+
+bench.py times an idle GPU at full clock. In a training step the forward
+runs right after GEMMs, with the SM clock lowered under the GPU's power
+cap; after ~30 ms of bf16 GEMMs, Llama 3 405B's forward (D = 16384) took
+1.10x its idle time from 12k tokens when it held `h` and the weight in
+registers (255 registers with spills, two programs per SM), and rereading
+them (128 registers, four programs per SM) keeps its idle time: 315 against
+351 us at 16k tokens, 0.90x to 0.93x from 12k to 64k tokens. On an idle GPU
+rereading takes 1.00x to 1.02x the time of holding them. In the Llama 3 405B
+training step (`benchmarks/e2e`, `llama3_405b`) the forward went from 453 to
+432 us per call and its recompute from 415 to 406 us. At D up to 15360
+holding them doesn't spill. Rereading there gains at most 1% after GEMMs (6%
+at D = 2880, which loses up to 3% next to a copy) and loses up to 3% on an
+idle GPU, so past 8192 rows those widths keep holding them.
 
 The backward's grid is native's weight-gradient grid (2 to 8 programs per
 SM), so each program keeps rows in flight with Triton's software pipelining
