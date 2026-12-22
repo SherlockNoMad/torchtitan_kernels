@@ -554,6 +554,7 @@ function e2eBitwise(b) {
   const s = e2eBitwisePair(b);
   if (!b) return s;
   s.mode = b.mode || "deterministic";
+  if (b.mode_reason) s.modeReason = b.mode_reason;
   if (b.deterministic_reason) s.detReason = b.deterministic_reason;
   if (b.default_mode) s.def = e2eBitwisePair(b.default_mode);
   return s;
@@ -1811,24 +1812,30 @@ function divergedText(d, n) {
   const err = String(d.error || "").split("\n")[0];
   return `diverged at step ${d.step} (${d.run === "native" ? "native" : "kernels"} run: ${n ? truncate(err, n) : err})`;
 }
+// Which runs gave the verdict and why (collect.py's mode and mode_reason), for
+// a hover; "" for older JSON.
+function bitwiseSource(s) {
+  if (!s.modeReason) return "";
+  return `. Verdict from the ${s.mode === "default" ? "default-mode timing" : "deterministic"} runs: ${truncate(s.modeReason, 200)}`;
+}
 // The verdict as a tag; below it "default mode ✓" when the timed
 // default-mode runs matched too.
 function bitwiseTag(b) {
-  const s = e2eBitwise(b), byDefault = s.mode === "default";
+  const s = e2eBitwise(b), byDefault = s.mode === "default", src = bitwiseSource(s);
   let tag;
   if (s.kind === "identical") {
     tag = el("span", { class: "prop met",
       title: `Loss${(s.extra || []).includes("grads") ? ", grad norm and every parameter gradient" : " and grad norm"} bitwise identical to native eager at each of ${s.steps} ${byDefault ? "default-mode" : "deterministic"} steps`
-        + (byDefault ? `; the deterministic runs couldn't decide${s.detReason ? " (" + truncate(s.detReason, 160) + ")" : ""}` : "") },
+        + (src || (byDefault ? `; the deterministic runs couldn't decide${s.detReason ? " (" + truncate(s.detReason, 160) + ")" : ""}` : "")) },
       "\u2713 bitwise" + (byDefault ? " (default mode)" : ""));
   } else if (s.kind === "diverged") {
-    tag = el("span", { class: "prop no", title: divergedText(s.diverged) }, `\u2717 diverged at step ${s.diverged.step}`);
+    tag = el("span", { class: "prop no", title: divergedText(s.diverged) + src }, `\u2717 diverged at step ${s.diverged.step}`);
   } else if (s.kind === "differs") {
     const what = s.bad.map(k => PROP_NAME[k]).join(" and ");
-    tag = el("span", { class: "prop no", title: `${cap(what)} not bitwise identical to native eager` },
+    tag = el("span", { class: "prop no", title: `${cap(what)} not bitwise identical to native eager` + src },
       `\u2717 ${what} differ${s.bad.length > 1 || s.bad.includes("grads") ? "" : "s"}`);
   } else {
-    tag = el("span", { class: "prop pending", title: "Not checked: " + s.reason }, "not checked");
+    tag = el("span", { class: "prop pending", title: "Not checked: " + s.reason + src }, "not checked");
   }
   const note = !byDefault && s.def && s.def.kind === "identical"
     ? el("div", { class: "small ok", style: "font-weight:400", title: `The timed default-mode runs give identical loss and grad norm too, at each of ${s.def.steps} steps` }, "default mode \u2713")
@@ -2249,6 +2256,8 @@ function e2eMemoryCard(c) {
 }
 function e2eBitwiseCard(c) {
   const b = c.bitwise || {}, s = e2eBitwise(b), byDefault = s.mode === "default";
+  // default mode decided because the timing runs reproduced (no deterministic runs)
+  const reproduced = byDefault && !!s.modeReason && !s.detReason;
   const line = (ok, text) => el("div", { class: ok ? "ok" : "bad", style: "margin:4px 0" }, (ok ? "\u2713 " : "\u2717 ") + text);
   const gray = text => el("div", { class: "muted", style: "margin:4px 0" }, text);
   const detail = text => el("div", { class: "small muted reason mono", style: "margin:0 0 6px 18px" }, text);
@@ -2269,7 +2278,8 @@ function e2eBitwiseCard(c) {
   const defaultLines = (r, raw) => {
     if (r.kind === "identical") {
       const only = E2E_PROPS.filter(k => !r.missing.includes(k)).map(k => PROP_NAME[k]);
-      return [line(true, `Default mode: ${only.join(" and ")} identical for ${r.steps} steps` + (byDefault ? "; this decides, as the deterministic runs couldn't" : ""))];
+      return [line(true, `Default mode: ${only.join(" and ")} identical for ${r.steps} steps`
+        + (reproduced ? "; this decides" : byDefault ? "; this decides, as the deterministic runs couldn't" : ""))];
     }
     if (r.kind === "diverged") return diverged(r.diverged, "Default mode: ");
     if (r.kind === "differs") {
@@ -2283,8 +2293,10 @@ function e2eBitwiseCard(c) {
     el("div", { class: "card-head" }, el("h2", {}, "Bitwise with eager"),
       el("span", { class: "muted small" }, "native vs every kernel override: loss and grad norm compared as exact floats, and each parameter's gradient by hash, at every step")),
     el("h3", { style: "margin-top:4px" }, "Deterministic mode", el("span", { class: "muted small", style: "font-weight:400" },
-      byDefault ? " · couldn't decide" : " · decides")),
-    byDefault ? [gray("The deterministic runs couldn't decide."), s.detReason ? detail(s.detReason) : null] : pairLines(s, b),
+      reproduced ? " · not needed" : byDefault ? " · couldn't decide" : " · decides")),
+    reproduced ? [gray("Not run: native and all each reproduced bit for bit across their repeats in default mode, so the timed runs decide.")]
+      : byDefault ? [gray("The deterministic runs couldn't decide."), s.detReason ? detail(s.detReason) : null]
+      : [...pairLines(s, b), s.modeReason ? detail("Decides because " + s.modeReason) : null],
     s.def ? [el("h3", { style: "margin-top:12px" }, "Default mode", el("span", { class: "muted small", style: "font-weight:400" },
       " · the timed runs" + (byDefault ? " · decides" : ""))), ...defaultLines(s.def, b.default_mode)] : null);
 }

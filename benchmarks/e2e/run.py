@@ -33,24 +33,28 @@ A case runs on one GPU, in this order (each a separate process, results in
 OUT/<case>/<run>/):
     1. ``native`` and ``all``: ``--steps`` steps, the first three warm-up,
        then (attribution) ``PROFILE_STEPS`` profiled steps, recorded apart
-       from the timed ones.
-       Accelerator (CUDA) graphs on; if native fails with them, it reruns with
-       them off and records why, and the case's other runs use its mode. Out
-       of memory is not such a failure: the run is run again with graphs on
-       (below), since it is usually another job's memory on the GPU.
-    2. ``native-det`` and ``all-det``: deterministic mode, 4 steps, for the
-       bitwise check of loss and grad norm.
-    3. ``only:<name>`` (that override alone) for each override the profiles
+       from the timed ones, then (bitwise) a hash of the gradients the last
+       step left. Accelerator (CUDA) graphs on; if native fails with them, it
+       reruns with them off and records why, and the case's other runs use
+       its mode. Out of memory is not such a failure: the run is run again
+       with graphs on (below), since it is usually another job's memory on
+       the GPU.
+    2. ``only:<name>`` (that override alone) for each override the profiles
        of ``native`` and ``all`` can't attribute (attribute.py's
        ``only_runs``): with graphs off, every one in a case with a host sync,
        else those whose native kernels the host bounded; every one if a
        profile is missing. Then each ``--run``.
-    4. ``all.rep2``, then ``native.rep2``: repeats of the two timing runs,
-       profiled like them. native, all, ..., all, native (A/B/A) on one GPU:
-       collect.py compares on one GPU only, and the two repeats give the
-       case's noise floor. attribute.py then gives each override the ``all``
-       run called the device time its kernels save, from the four profiles
-       (``attribution.json``).
+    3. ``all.rep2``, then ``native.rep2``: repeats of the two timing runs,
+       profiled and hashed like them. native, all, ..., all, native (A/B/A)
+       on one GPU: collect.py compares on one GPU only, and the two repeats
+       give the case's noise floor. attribute.py then gives each override the
+       ``all`` run called the device time its kernels save, from the four
+       profiles (``attribution.json``).
+    4. Bitwise: when ``native`` and ``native.rep2``, and ``all`` and
+       ``all.rep2``, give the same loss and grad norm at every step and the
+       same last gradients, bit for bit, native vs all (default mode) is the
+       verdict. Else ``native-det`` and ``all-det``: deterministic mode, 4
+       steps, decide (collect.py). Not timed, so outside the A/B/A bracket.
 
 A repeat of a run is ``<run>.rep<k>`` (k = 2, ...: the first run is ``<run>``),
 in its own directory. A run set aside to run again (its GPU shared with
@@ -83,7 +87,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
 import attribute  # noqa: E402
-from collect import _timing  # noqa: E402
+from collect import _timing, default_mode_differs  # noqa: E402
 from e2e_cases import BY_ID, Case, CASES, PRIORITY_CASES  # noqa: E402
 
 #: The documents bound tried when a recipe's varlen attention needs one for graphs.
@@ -133,12 +137,14 @@ def run_one(
     picker: bool = True,
     gpu_wait_s: float = 600.0,
     profile_steps: int = 0,
+    hash_last: bool = False,
 ) -> dict:
     """One process: case ``case_id``, run name ``run`` (variant, ``-det`` suffix
     for deterministic, ``.rep<k>`` for a repeat), then ``profile_steps``
-    profiled steps. Returns the e2e.json contents. ``picker``: run through
-    ``E2E_GPU_RUN`` when it is set; else on ``gpu`` (or the inherited
-    ``CUDA_VISIBLE_DEVICES`` when None)."""
+    profiled steps; ``hash_last``: then hash the gradients the last step left.
+    Returns the e2e.json contents. ``picker``: run through ``E2E_GPU_RUN``
+    when it is set; else on ``gpu`` (or the inherited ``CUDA_VISIBLE_DEVICES``
+    when None)."""
     case = BY_ID[case_id]
     variant, kind, rep = run_parts(run)
     n_steps = 4 if kind == "det" else steps
@@ -193,6 +199,7 @@ def run_one(
             E2E_GRAPHS="1" if g else "0",
             E2E_DETERMINISTIC="1" if kind == "det" else "0",
             E2E_PROFILE=str(profile_steps) if profile_steps else "",
+            E2E_HASH_LAST="1" if hash_last else "",
             E2E_META=json.dumps(meta),
             E2E_MAX_DOCS="" if max_docs is None else str(max_docs),
             E2E_GPU_WAIT_S=str(gpu_wait_s),
@@ -305,6 +312,7 @@ def run_with_retries(
     picker: bool = True,
     gpu_wait_s: float = 600.0,
     profile_steps: int = 0,
+    hash_last: bool = False,
 ) -> dict:
     """``run_one``, run again when the GPU was shared or the run ran out of
     memory. A timing run that shared its GPU with another job in most timed
@@ -312,7 +320,11 @@ def run_with_retries(
     GPU, as a case that fits otherwise), is set aside (``<dir>.shared<k>``)
     and run again, up to ``E2E_SHARED_RETRIES`` times."""
     kw = dict(
-        mode=mode, picker=picker, gpu_wait_s=gpu_wait_s, profile_steps=profile_steps
+        mode=mode,
+        picker=picker,
+        gpu_wait_s=gpu_wait_s,
+        profile_steps=profile_steps,
+        hash_last=hash_last,
     )
     res = run_one(case_id, run, out_root, steps, gpu, **kw)
     for _ in range(SHARED_RETRIES):
@@ -399,18 +411,21 @@ def case_sequence(
     gpu_wait_s: float = 600.0,
 ) -> list[str]:
     """Every run of one case, in order, on one GPU (``gpu``, or the inherited
-    ``CUDA_VISIBLE_DEVICES``): native, all, native-det, all-det, only:<name>
-    for each override the profiles of native and all can't attribute, the
-    ``extra_runs``, all.rep2, native.rep2. With ``attribution`` the four
-    timing runs each profile ``PROFILE_STEPS`` steps after their timed ones,
-    and attribute.py reads all four at the end; without it, no profiled step
-    and no one-override run. ``timing_only`` leaves out the deterministic
-    runs. Nothing after native runs if native fails, and no repeat if all
-    fails. Returns the run names in the order they ran."""
+    ``CUDA_VISIBLE_DEVICES``): native, all, only:<name> for each override the
+    profiles of native and all can't attribute, the ``extra_runs``, all.rep2,
+    native.rep2, then native-det and all-det only when the timing runs don't
+    reproduce bit for bit (collect.py's ``default_mode_differs``). With
+    ``attribution`` the four timing runs each profile ``PROFILE_STEPS`` steps
+    after their timed ones, and attribute.py reads all four; without it, no
+    profiled step and no one-override run. ``timing_only``: no bitwise check,
+    so no deterministic runs. Nothing after native runs if native fails, and
+    no repeat if all fails. Returns the run names in the order they ran."""
     order: list[str] = []
     profile = PROFILE_STEPS if attribution else 0
+    bitwise = not timing_only
 
-    def go(run: str, mode, profile_steps: int = 0) -> dict:
+    def go(run: str, mode, timing: bool = False) -> dict:
+        """``timing``: one of the four timing runs, which profile and hash."""
         order.append(run)
         log(f"{lane} start {case_id} {run}")
         return run_with_retries(
@@ -424,17 +439,15 @@ def case_sequence(
             lane,
             picker=False,
             gpu_wait_s=gpu_wait_s,
-            profile_steps=profile_steps,
+            profile_steps=profile if timing else 0,
+            hash_last=bitwise and timing,
         )
 
-    native = go("native", None, profile)
+    native = go("native", None, timing=True)
     if native.get("error") is not None:
         return order
     mode = (native["graphs"], native.get("max_docs"))
-    kern = go("all", mode, profile)
-    if not timing_only:
-        go("native-det", mode)
-        go("all-det", mode)
+    kern = go("all", mode, timing=True)
     called = called_kernels(kern) if attribution and kern.get("error") is None else []
     if called:
         for name in only_runs(out_root, case_id, called, mode[0], log, lane):
@@ -442,10 +455,21 @@ def case_sequence(
     for run in extra_runs:
         go(run, mode)
     if kern.get("error") is None:  # else there's nothing to compare
-        go("all.rep2", mode, profile)
-        go("native.rep2", mode, profile)
+        go("all.rep2", mode, timing=True)
+        go("native.rep2", mode, timing=True)
     if called:  # the four profiles
         only_runs(out_root, case_id, called, mode[0], log, lane)
+    if bitwise:
+        # The timing runs reproduce bit for bit: native vs all decides. Else
+        # deterministic mode, as before.
+        why = default_mode_differs([out_root / case_id], BY_ID[case_id].last_stage)
+        log(
+            f"{lane} bitwise {case_id}: "
+            + (f"deterministic ({why})" if why else "default mode reproduces")
+        )
+        if why:
+            go("native-det", mode)
+            go("all-det", mode)
     return order
 
 
@@ -672,7 +696,7 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument(
         "--timing-only",
         action="store_true",
-        help="a repeat pass: the timing runs only, no deterministic runs",
+        help="a repeat pass: the timing runs only, no bitwise check",
     )
     ap.add_argument(
         "--gpu-wait",

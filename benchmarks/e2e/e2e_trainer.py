@@ -21,7 +21,9 @@ only on one GPU. Deterministic runs also record a hash of each parameter's
 gradient (this rank's shard) as the optimizer receives it: loss and grad norm
 can match while small gradients differ (a few last bits in a [heads, width]
 scale barely move the norm, and Adam's normalized update can hide them from
-the next losses).
+the next losses). With ``E2E_HASH_LAST=1`` a default-mode run hashes them once,
+after its last step (``last_grad_hashes``), outside every timed step and the
+profile.
 
 ``E2E_PROFILE=<n>`` (run.py's timing runs, for attribution) runs ``n`` more
 steps after the timed ones with the torch profiler on, each inside
@@ -61,6 +63,9 @@ from torchtitan.trainer import Trainer
 _GIB = 2**30
 #: Steps profiled after the timed steps (``E2E_PROFILE``); 0: none.
 PROFILE_STEPS = int(os.environ.get("E2E_PROFILE") or 0)
+#: Hash each parameter's gradient after the run's last step (``E2E_HASH_LAST``),
+#: for the default-mode bitwise check of a timing run.
+HASH_LAST = os.environ.get("E2E_HASH_LAST") == "1"
 
 
 class _CountingTable(dict):
@@ -393,6 +398,14 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
             except Exception as e:  # the timed steps stand; attribution has no trace
                 self._e2e["profile_error"] = f"{type(e).__name__}: {e}"
             self._e2e["profile_s"] = time.perf_counter() - self._e2e_profile_t0
+        if HASH_LAST and self.engine.num_completed_steps == self.config.training.steps:
+            # The gradients the last step left (after clipping), hashed after
+            # its timing and its profile: the copies to the host would show
+            # in either. The next step's forward_backward zeroes them.
+            t0 = time.perf_counter()
+            self._e2e["last_grad_hashes"] = _grad_hashes(self.engine.model_parts)
+            self._e2e["last_grad_hashes_step"] = self.engine.num_completed_steps
+            self._e2e["last_grad_hashes_s"] = time.perf_counter() - t0
         _dump(self)
 
     def train(self: Trainer) -> None:

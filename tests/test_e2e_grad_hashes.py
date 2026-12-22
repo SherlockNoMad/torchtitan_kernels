@@ -5,9 +5,12 @@
 # LICENSE file in the root directory of this source tree.
 
 """benchmarks/e2e/collect.py: the bitwise verdict compares each parameter's
-gradient hash, not just loss and grad norm. CPU only; nothing runs a model."""
+gradient hash, not just loss and grad norm, and comes from the default-mode
+timing runs when they reproduce. CPU only; nothing runs a model."""
 
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -73,6 +76,72 @@ class GradHashVerdict(unittest.TestCase):
         unchecked = {"checked": False, "reason": "not run"}
         self.assertEqual(collect._verdict(unchecked, same)["mode"], "default")
         self.assertEqual(collect._verdict(unchecked, differs)["mode"], "deterministic")
+
+
+def _timing_run(grad_norms=("0x1.4p+5",) * 3, last=None):
+    """A default-mode timing run: per-step loss and grad norm, the gradients
+    its last step left (``last``), no per-step hashes."""
+    r = _run([None] * len(grad_norms))
+    for st, g in zip(r["steps"], grad_norms):
+        st["grad_norm_hex"], st["grad_norm"] = g, float.fromhex(g)
+    r["profiled_steps"] = [dict(r["steps"][-1], step=len(grad_norms) + 1)]
+    if last is not None:
+        r["last_grad_hashes"] = last
+        r["last_grad_hashes_step"] = len(grad_norms) + 1
+    return r
+
+
+class DefaultModeDecides(unittest.TestCase):
+    """The timing runs give the verdict when native and all each reproduce
+    across their repeats (loss, grad norm at every step, the last
+    gradients); else the deterministic pair does, with why."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.case = Path(tmp.name)
+
+    def _write(self, **runs):
+        h = {"a": "01", "b": "02"}
+        for name in ("native", "native.rep2", "all", "all.rep2"):
+            r = runs.get(name.replace(".", "_"), _timing_run(last=h))
+            (self.case / name).mkdir(parents=True, exist_ok=True)
+            (self.case / name / "e2e.json").write_text(json.dumps(r))
+        return collect.default_mode_differs([self.case])
+
+    def test_reproducing_timing_runs_decide(self):
+        self.assertIsNone(self._write())
+        default = collect._bitwise(
+            json.loads((self.case / "native" / "e2e.json").read_text()),
+            json.loads((self.case / "all" / "e2e.json").read_text()),
+        )
+        self.assertIs(default["grads"], True)  # from the last gradients
+        unchecked = {"checked": False, "reason": "not run"}
+        out = collect._verdict(unchecked, default, None, None)
+        self.assertEqual(out["mode"], "default")
+        self.assertIn("reproduced", out["mode_reason"])
+        self.assertTrue(out["checked"])
+
+    def test_a_grad_norm_that_differs_run_to_run_needs_deterministic_mode(self):
+        # e.g. Llama 3 8B: the backward differs from step 1, the loss doesn't
+        rep2 = _timing_run(("0x1.41p+5",) * 3, last={"a": "01"})
+        for st in rep2["steps"][1:] + rep2["profiled_steps"]:  # the loss from step 2
+            st["loss_hex"], st["loss"] = "0x1.81p+3", float.fromhex("0x1.81p+3")
+        why = self._write(native_rep2=rep2)
+        self.assertEqual(why, "native vs native.rep2: grad norm differs at step 1")
+        det = collect._bitwise(_run([{"a": "01"}]), _run([{"a": "01"}]))
+        out = collect._verdict(det, {"checked": True}, None, why)
+        self.assertEqual(out["mode"], "deterministic")
+        self.assertTrue(out["mode_reason"].endswith(why))
+
+    def test_only_the_last_gradients_differ(self):
+        why = self._write(all_rep2=_timing_run(last={"a": "01", "b": "ff"}))
+        self.assertEqual(why, "all vs all.rep2: gradients differ at step 4")
+
+    def test_runs_without_gradient_hashes_dont_decide(self):
+        # older runs, or a pass that didn't hash
+        why = self._write(native=_timing_run(), native_rep2=_timing_run())
+        self.assertEqual(why, "native vs native.rep2: no gradient hashes")
 
 
 if __name__ == "__main__":

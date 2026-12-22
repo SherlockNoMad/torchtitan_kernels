@@ -364,6 +364,8 @@ def _e2e():
                     "loss_available": True,
                     "grad_norm_available": True,
                     "mode": "deterministic",
+                    "mode_reason": "default mode doesn't reproduce: native vs "
+                    "native.rep2: grad norm differs at step 1",
                     "default_mode": {
                         "checked": True,
                         "steps": 6,
@@ -730,11 +732,13 @@ class TestTemplateScript(unittest.TestCase):
         self.assertEqual(
             got["bitwise"],
             [
-                # The deterministic pair decides; default mode differs too
-                # (which proves nothing).
+                # The deterministic pair decides, as default mode didn't
+                # reproduce; default mode differs too (which proves nothing).
                 dict(
                     differs(["loss"], 4),
                     mode="deterministic",
+                    modeReason="default mode doesn't reproduce: native vs "
+                    "native.rep2: grad norm differs at step 1",
                     **{"def": differs(["loss", "grad_norm"], 6)},
                 ),
                 # The kernel run stopped at step 2.
@@ -1167,6 +1171,20 @@ class TestE2EPageRender(unittest.TestCase):
         for tab in ("#/e2e", "#/e2e/priority"):
             chip = self._find(self._render(tab), "chip", title="Qwen3.6 35B-A3B")
             self.assertTrue(any("From the profiled step" in e[2] for e in chip), tab)
+
+    def test_bitwise_verdict_source_on_hover(self):
+        # Both e2e tabs: the bitwise tag says which runs gave the verdict, and
+        # why the deterministic runs were needed.
+        why = (
+            "Verdict from the deterministic runs: default mode doesn't reproduce: "
+            "native vs native.rep2: grad norm differs at step 1"
+        )
+        for tab in ("#/e2e", "#/e2e/priority"):
+            tags = self._find(self._render(tab), "prop", title="Loss not bitwise")
+            self.assertTrue(tags, tab)
+            self.assertTrue(all(why in e[2] for e in tags), tab)
+        page = self._render("#/e2e/case/qwen3_6_35b_a3b")
+        self.assertIn("Decides because default mode doesn't reproduce", page["text"])
 
 
 @unittest.skipUnless(shutil.which("node"), "needs node")

@@ -10,9 +10,11 @@
 
 Step time: the median over the timed steps after the first three (warm-up and
 accelerator-graph capture), leaving out steps that shared the GPU with another
-job. Memory: the peak over all steps. Bitwise: the deterministic native and
-all-kernels runs give the same loss, grad norm and parameter gradients (each
-one's hash), bit for bit, at every step. Fallbacks: per override, the calls
+job. Memory: the peak over all steps. Bitwise: native and all-kernels give
+the same loss, grad norm and parameter gradients (each one's hash), bit for
+bit, at every step; from the default-mode timing runs when they reproduce
+across their repeats (``default_mode_differs``), else from the deterministic
+runs (``mode``, ``mode_reason``). Fallbacks: per override, the calls
 of the all-kernels run whose bound kernel ran native's code (e2e_fallbacks),
 of all its calls, with their distinct input signatures.
 
@@ -211,7 +213,9 @@ def _bitwise(a: dict | None, b: dict | None, loss_recorded: bool = True) -> dict
     not a loss: loss_recorded False leaves the loss out."""
     if a is None or b is None:
         return {"checked": False, "reason": "not run"}
-    sa, sb = a["steps"], b["steps"]
+    # the profiled steps too: untimed, but the same training
+    sa = a["steps"] + a.get("profiled_steps", [])
+    sb = b["steps"] + b.get("profiled_steps", [])
     if a.get("error") and b.get("error"):
         return {"checked": False, "reason": _error(a)}
     if a.get("error") or b.get("error"):
@@ -279,7 +283,51 @@ def _bitwise(a: dict | None, b: dict | None, loss_recorded: bool = True) -> dict
         if not out[f"{k}_available"]:
             out[k] = None  # not comparable
     out.update(_grads_compare(sa, sb, n))
+    ha, hb = a.get("last_grad_hashes"), b.get("last_grad_hashes")
+    if not out["grads_available"] and ha is not None and hb is not None:
+        # default-mode runs: the gradients their last step left
+        bad = sorted(k for k in set(ha) | set(hb) if ha.get(k) != hb.get(k))
+        out.update(grads=not bad, grads_available=True)
+        if bad:
+            out["grads_first_mismatch"] = {
+                "step": a.get("last_grad_hashes_step"),
+                "count": len(bad),
+                "of": len(set(ha) | set(hb)),
+                "params": bad[:8],
+            }
     return out
+
+
+#: A bitwise field's mismatch, in a reason.
+_DIFFERS = {
+    "loss": "loss differs",
+    "grad_norm": "grad norm differs",
+    "grads": "gradients differ",
+}
+
+
+def default_mode_differs(dirs: list[Path], last_stage: bool = True) -> str | None:
+    """Why the default-mode timing runs can't give the bitwise verdict, or
+    None when they can: ``native`` and ``native.rep2``, and ``all`` and
+    ``all.rep2``, each give the same loss and grad norm at every step and the
+    same gradients after the last one (``last_grad_hashes``), bit for bit.
+    Then native eager reproduces in default mode, and native vs all compares
+    the overrides alone; else the deterministic pair decides."""
+    for x, y in (("native", "native.rep2"), ("all", "all.rep2")):
+        b = _bitwise(*_pair(dirs, x, y), last_stage)
+        if not b.get("checked"):
+            return f"{x} vs {y}: {b.get('reason')}"
+        if not b.get("grads_available"):
+            return f"{x} vs {y}: no gradient hashes"
+        bad = [
+            ((b.get(f"{k}_first_mismatch") or {}).get("step") or 0, differs)
+            for k, differs in _DIFFERS.items()
+            if b.get(k) is False
+        ]
+        if bad:  # the first in training order
+            step, differs = min(bad, key=lambda m: m[0])
+            return f"{x} vs {y}: {differs} at step {step}"
+    return None
 
 
 def _det_unreliable(native_det: dict | None, native: dict | None) -> str | None:
@@ -305,13 +353,29 @@ def _det_unreliable(native_det: dict | None, native: dict | None) -> str | None:
     return None
 
 
-def _verdict(det: dict, default: dict, unreliable: str | None = None) -> dict:
-    """The deterministic-mode pair decides. When it can't (a run failed), the
-    timed default-mode pair can still show identical bits at every step; a
-    default-mode mismatch proves nothing, as native eager itself isn't
-    reproducible there (atomics)."""
+def _verdict(
+    det: dict,
+    default: dict,
+    unreliable: str | None = None,
+    differs: str | None = "no default-mode check",
+) -> dict:
+    """Where the timing runs reproduce bit for bit (``differs`` None:
+    ``default_mode_differs``), the default-mode pair decides. Else the
+    deterministic-mode pair does; when it can't (a run failed), the timed
+    default-mode pair can still show identical bits at every step; a
+    default-mode mismatch then proves nothing, as native eager itself isn't
+    reproducible there (atomics). ``mode`` says which decided, ``mode_reason``
+    why."""
+    if differs is None:
+        return dict(
+            default,
+            mode="default",
+            mode_reason="native and all each reproduced bit for bit in default mode",
+            default_mode=default,
+        )
     out = dict(det)
     out["mode"] = "deterministic"
+    out["mode_reason"] = f"default mode doesn't reproduce: {differs}"
     out["default_mode"] = default
     ok = (
         lambda b: b.get("checked")
@@ -356,6 +420,9 @@ def _verdict(det: dict, default: dict, unreliable: str | None = None) -> dict:
         )
         out["mode"] = "default"
         out["deterministic_reason"] = unreliable or det.get("reason")
+        out["mode_reason"] = (
+            f"the deterministic runs couldn't decide ({out['deterministic_reason']})"
+        )
     return out
 
 
@@ -622,6 +689,7 @@ def summarize(case_dirs: list[Path]) -> dict:
             _bitwise(det_n, det_k, case.last_stage),
             _bitwise(def_n, def_k, case.last_stage),
             _det_unreliable(det_n, def_n),
+            default_mode_differs(case_dirs, case.last_stage),
         ),
     }
     # With no override called, both runs execute the same code: their difference
