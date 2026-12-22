@@ -142,6 +142,10 @@ class TestScheduling(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.out = Path(tmp.name) / "out"
+        # No priority cases unless a test sets them: the order is the tests'.
+        patcher = mock.patch.object(run, "PRIORITY_CASES", [])
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_one_picker_call_holds_the_gpu_for_a_whole_case(self):
         never = mock.Mock(side_effect=AssertionError("the driver ran a run itself"))
@@ -223,13 +227,29 @@ class TestScheduling(unittest.TestCase):
         with (
             mock.patch.dict(os.environ, env, clear=True),
             mock.patch.object(run, "run_one", fake),
+            mock.patch.object(run, "PRIORITY_CASES", [A]),
         ):
-            run.main([str(self.out), "--cases", A, "--gpus", "6", "--per-run"])
-        runs = [c["run"] for c in fake.calls]
+            run.main([str(self.out), "--cases", f"{B},{A}", "--gpus", "6", "--per-run"])
+        # Every run of the priority case before the other case's.
+        self.assertEqual([c["case"] for c in fake.calls], [A] * 5 + [B] * 5)
+        runs = [c["run"] for c in fake.calls[:5]]
         self.assertEqual(
             sorted(runs), sorted(["native", "all", "native-det", "all-det", "only:k1"])
         )
         self.assertTrue(all(c["picker"] for c in fake.calls))
+
+    def test_cases_default_to_the_priority_list(self):
+        env = dict(os.environ)
+        env.pop("E2E_GPU_RUN", None)
+        for argv, want in (([], {B}), (["--cases", "all"], set(run.BY_ID))):
+            fake = FakeRunOne()
+            with (
+                mock.patch.dict(os.environ, env, clear=True),
+                mock.patch.object(run, "run_one", fake),
+                mock.patch.object(run, "PRIORITY_CASES", [B]),
+            ):
+                run.main([str(self.out), "--gpus", "6", "--timing-only", *argv])
+            self.assertEqual({c["case"] for c in fake.calls}, want)
 
     def test_order_cases(self):
         prev = Path(self.out.parent) / "prev.json"
@@ -254,6 +274,11 @@ class TestScheduling(unittest.TestCase):
         self.assertEqual(
             run.order_cases([small, A, big]), [big, small, A]
         )  # 671/4 > 30 > 8
+        # The priority cases first, each part longest first.
+        with mock.patch.object(run, "PRIORITY_CASES", [A, small]):
+            self.assertEqual(
+                run.order_cases([A, small, B, big], prev), [small, A, big, B]
+            )
 
     def test_static_size(self):
         size = lambda c: run._static_size(run.BY_ID[c])
