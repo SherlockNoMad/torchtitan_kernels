@@ -12,12 +12,13 @@ multiplies by ATen's sigmoid of the gate and casts back to bf16, each step a
 kernel of its own. These kernels do it in one pass forward and one pass
 backward, plus a small sum for the weight gradient:
 
-- Forward: a program takes a few rows (one per token and head). It sums each
-  row's squares, writes `out` and the per-row `rstd`, which the custom op
-  saves with `x`, the gate and the weight for the backward.
-- Backward: native's persistent grid. Each program computes `grad_x` and
-  `grad_gate` for its rows and accumulates the weight gradient over them as
-  native's kernel does. A second kernel adds the programs' partial sums in
+- Forward: a program takes 8 rows (one per token and head) on 2 warps. It
+  sums each row's squares, writes `out` and the per-row `rstd`, which the
+  custom op saves with `x`, the gate and the weight for the backward.
+- Backward: native's persistent grid, one warp per program so that all of
+  its 16 programs per SM are resident at once. Each program computes `grad_x`
+  and `grad_gate` for its rows and accumulates the weight gradient over them
+  as native's kernel does. A second kernel adds the programs' partial sums in
   native's order.
 
 The norm adds in the CuTe-DSL kernel's order, which
@@ -34,10 +35,22 @@ The gating rounds as ATen's elementwise kernels do: CUDA's `expf` and IEEE
 division in the sigmoid, and the sigmoid backward's order. Kernels launch with
 fp fusion off, so nothing is contracted that native doesn't contract. The
 forward's launch shape (rows per program, warps) never changes the bits.
-[`exact_div.py`](../exact_div.py) issues that `expf` and the division's
-fast path itself, packed two elements per instruction, and the full
-division only when an element is outside the fast path's exact range
-(one check per call of 4 to 16 elements).
+
+The gate is bf16, so its sigmoid is a function of 16 bits, and the kernels'
+shortcuts are checked bit for bit on all 65536 of them. When every gate a
+thread holds has `|g| < 87`:
+- `expf` runs libdevice's steps without `.sat`, which is a no-op there.
+- The multiply by the exponent scale `2**n` becomes `n` added to `e`'s bits,
+  one integer multiply-add. Both `e` and the product are normal there.
+- `1 / (1 + e)` is one Newton step from `rcp.approx`, `fma(r, fma(-d, r, 1),
+  r)`. That is already `div.rn`'s quotient for every such gate; `div.rn`
+  takes a second step.
+
+Otherwise the thread's call runs libdevice's `expf` (from
+[`exact_div.py`](../exact_div.py)) and `div.rn`. The arithmetic runs packed,
+two elements per f32x2 instruction. Rows load as int32 pairs of bf16, and
+every inline-asm operand stays in that layout split by pair. That keeps
+`tl.sum` over a row's 16 lanes the halving tree native adds in.
 
 ## Inputs
 
@@ -65,28 +78,37 @@ Verified bitwise against native on that target, for `out` and every gradient:
 - at the models' H (96), `eps=1e-5`, at T in {1, 2, 17, 129, 256, 4096,
   65536}, 8 seeds each;
 - the same shapes with extreme values (rows scaled from 1e-6 to 1e6,
-  saturated and zero gates, zero rows), 3 seeds each.
+  saturated and zero gates, zero rows), 3 seeds each;
+- every bf16 gate, shuffled across rows and in order, and rows that don't
+  fill the last 8-row tile (H = 5), with a bf16 and an fp32 weight; and
+  rows scaled by 1e-30 and 1e30, inf and NaN in `x` and `dy`.
 
 `tests/test_sigmoid_gated_rmsnorm.py` checks each claim at the test cases and
 every model at 4096 tokens.
 
 ## Performance
 
-`python benchmarks/bench.py sigmoid_gated_rmsnorm --compile-tries 3` on
-GB300, microseconds at 16k tokens:
+`python benchmarks/bench.py sigmoid_gated_rmsnorm --regime both --compile-tries 3`
+on GB300, microseconds at 16k tokens:
 
 | Models | H | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| Kimi K3, Kimi K3.1 | 96 | 1314.4 / 1885.7 | 178.3 / 344.3 | 186.7 / 341.8 |
+| Kimi K3, Kimi K3.1 | 96 | 1313.5 / 1883.3 | 176.8 / 343.6 | 178.7 / 329.4 |
 
 At 4k to 256k tokens:
-- forward: 6.3x to 7.3x native's speed (geomean 6.96x), and 1.05x
-  `torch.compile`'s time (geomean, 1.03x to 1.09x);
-- backward: 4.8x to 5.8x native's speed (geomean 5.43x), and 0.98x
-  `torch.compile`'s time (geomean, 0.87x to 1.03x).
+- forward: 6.7x to 7.7x native's speed (geomean 7.37x), and 0.99x
+  `torch.compile`'s time (geomean, 0.96x to 1.03x);
+- backward: 5.1x to 6.0x native's speed (geomean 5.69x), and 0.94x
+  `torch.compile`'s time (geomean, 0.82x to 0.99x).
+
+The RL forward (16 to 8192 tokens, inference mode) takes 0.98x
+`torch.compile`'s time (geomean, 0.83x to 1.07x).
 
 `torch.compile` doesn't match native's bits: it uses approximate `exp` and
-division, and adds each row in its own order. What is left of the forward's
-gap is the exact sigmoid's arithmetic (libdevice's `expf` and a correctly
-rounded division, about 20 instructions per element): with the sigmoid taken
-out, the forward runs at `torch.compile`'s speed.
+division, and adds each row in its own order. On an idle GPU the forward is
+memory-bound from about 1k tokens: at 2k and 4k tokens it is 2% to 7% over
+`torch.compile`, which runs at a bf16 elementwise kernel's speed. Right after
+GEMMs, when the GPU runs at its power cap and lower clocks, the forward takes
+0.93x to 1.00x `torch.compile`'s time and the backward 0.82x to 1.07x
+(slower only from 16k tokens, where the exact sigmoid's arithmetic costs
+more than the approximate one).
