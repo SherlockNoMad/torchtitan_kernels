@@ -85,10 +85,18 @@ class TestLayerNorm(OpContract, unittest.TestCase):
         # per column as the rows number fewer than 64, 128, 256 or more (the
         # cases cover 1, 16 and 32), and from 65537 rows (D < 2432) over its
         # CTAs' partials. The kernels add 32 threads' chains in a launch of
-        # their own for D 32 or 64 from 16385 rows.
+        # their own for D 32 or 64 from 16385 rows; their partials launches
+        # differ by D (a partial last chunk of its own at D 768 and 1152).
         big = _site(op.MODEL_DIMS["Kimi K2.7 vision"])
         small = _site(op.MODEL_DIMS["Kimi K3.1 debug indexer key norm"])
-        for rows, site in ((100, big), (65537, big), (20000, small)):
+        cases = [(100, big), (65537, big), (20000, small)]
+        for model in (
+            "Qwen3.5 0.8B vision",
+            "Muse Spark vision",
+            "Kimi K3.1 indexer key norm",
+        ):
+            cases.append((65537, _site(op.MODEL_DIMS[model])))
+        for rows, site in cases:
             with self.subTest(rows=rows, D=site[0]):
                 case = (rows, *site)
                 primals, tangents = self.make_inputs(case)
