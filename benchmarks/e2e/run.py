@@ -27,7 +27,9 @@ A case runs on one GPU, in this order (each a separate process, results in
 OUT/<case>/<run>/):
     1. ``native`` and ``all``: ``--steps`` steps, the first three warm-up.
        Accelerator (CUDA) graphs on; if native fails with them, it reruns with
-       them off and records why, and the case's other runs use its mode.
+       them off and records why, and the case's other runs use its mode. Out
+       of memory is not such a failure: the run is run again with graphs on
+       (below), since it is usually another job's memory on the GPU.
     2. ``native-det`` and ``all-det``: deterministic mode, 4 steps, for the
        bitwise check of loss and grad norm.
     3. ``only:<name>`` for each kernel the ``all`` run called: the gain one
@@ -208,14 +210,18 @@ def run_one(
             # A crash before e2e.json exists (e.g. out of memory while building
             # the model): name an out-of-memory error, so the retry below sees it.
             tail = log.read_text(errors="replace")[-20000:]
-            oom = "OutOfMemoryError" in tail or "out of memory" in tail.lower()
+            oom = "OutOfMemoryError" in tail or _is_oom(tail)
             res["error"] = (
                 f"exit {rc}{': out of memory' if oom else ''} (see {log.name})"
             )
         res["wall_s"] = round(time.time() - t0, 1)
         res["graphs"] = g
         res["max_docs"] = max_docs
-        if res.get("error") is None:
+        if res.get("error") is None or _is_oom(res["error"]):
+            # Out of memory falls through to run_with_retries, which runs the
+            # run again in the same mode. Turning graphs off here would record
+            # a shared GPU's out of memory as a case that can't use graphs,
+            # and the case's other runs would follow its mode.
             break
         if mode is None and g:
             text = log.read_text(errors="replace")
@@ -243,6 +249,11 @@ def run_one(
     return res
 
 
+def _is_oom(error: str | None) -> bool:
+    """Whether a run's error (or log tail) is an out-of-memory error."""
+    return "out of memory" in (error or "").lower()
+
+
 def run_with_retries(
     case_id: str,
     run: str,
@@ -264,7 +275,7 @@ def run_with_retries(
     res = run_one(case_id, run, out_root, steps, gpu, **kw)
     for _ in range(SHARED_RETRIES):
         t = _timing(res)
-        oom = "out of memory" in (res.get("error") or "").lower()
+        oom = _is_oom(res.get("error"))
         shared = not run_parts(run)[1] and not res.get("error") and t.get("shared_gpu")
         if not (oom or shared):
             break

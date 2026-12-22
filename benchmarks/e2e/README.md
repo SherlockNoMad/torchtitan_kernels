@@ -144,3 +144,7 @@ A step that shares its GPU with another job's process (nvidia-smi, at the step's
 start and end) is left out of the step time while three timed steps remain;
 otherwise the timing is marked `shared_gpu`, and `run.py` sets the run aside
 (`<run>.shared<k>`) and runs it again, up to `E2E_SHARED_RETRIES` (2) times.
+A run that runs out of memory is set aside and run again the same way, with
+accelerator graphs still on: only a failure other than out of memory makes
+`native` fall back to graphs off (another job's memory on the GPU used to be
+recorded as a case that can't use graphs).
