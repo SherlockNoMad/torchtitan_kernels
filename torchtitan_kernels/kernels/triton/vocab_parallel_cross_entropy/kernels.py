@@ -9,13 +9,14 @@ cross-entropy (``_LossParallelCrossEntropy``, used when TP > 1), bit for bit
 with its eager ops on the validated environment below. The TP all-reduces
 stay in torch, between the kernels.
 
-Each rank holds bf16 logits ``[T, V_local]``. The eager forward runs about ten
-fp32 ops over that chunk (amax, the target mask, the upcast, ``x - max``,
-``exp``, a ``where`` and ATen's sum); its backward about eight more. These
-kernels read the logits twice in the forward and once in the backward:
+Each rank holds bf16 or fp32 logits ``[T, V_local]``. The eager forward runs
+about ten fp32 ops over that chunk (amax, the target mask, the upcast (a no-op
+on fp32 logits), ``x - max``, ``exp``, a ``where`` and ATen's sum); its
+backward about eight more. These kernels read the logits twice in the forward
+and once in the backward:
 
-- ``local_max``: per row, ``amax`` in bf16 (exact; NaN-propagating, as ATen's
-  max), upcast to fp32.
+- ``local_max``: per row, ``amax`` in the logits' dtype (exact;
+  NaN-propagating, as ATen's max), upcast to fp32.
 - ``local_target_and_sumexp`` (after the max all-reduce): the target's
   shifted logit ``x[t] - max`` (0 where the target is not on this rank or
   ignored), each row's target lane (-1 if none), and the non-target sum of
@@ -32,15 +33,28 @@ kernels read the logits twice in the forward and once in the backward:
 - ``backward``: elementwise, ``p = div.rn(exp(x - max), sum_exp)``, the
   target's slot gets ``target_grad``, times the masked ``grad_output``, plus
   ``p * grad_lse`` when the forward returned lse (two roundings, as eager's
-  ``mul_`` then ``add_``), rounded once to bf16. ``div.rn`` is ptxas's own
-  fast path (``r0 = rcp.approx(s)``, ``r1 = fma(r0, fma(-s, r0, 1), r0)``,
-  ``q0 = fma(e, r1, 0)``, ``q = fma(r1, fma(-s, q0, e), q0)``) with ``r0`` and
-  ``r1`` computed once per row. For ``1 <= s < 2**24`` and ``e`` in
-  ``{0} U [2**-100, 1]`` every intermediate is normal and the residual exact,
-  so the steps are a power-of-2 scaling of the same steps at ``e`` in
-  ``[1, 2)``, where FCHK passes and they are ``div.rn``. A block with any
-  other ``e`` (``x - max < -69.3``, or a NaN) runs ``div.rn`` itself, whose
-  slow path for denormal quotients costs several times the fast one.
+  ``mul_`` then ``add_``), rounded once to the logits' dtype (none for
+  fp32). ``div.rn`` is ptxas's own fast path (``r0 = rcp.approx(s)``,
+  ``r1 = fma(r0, fma(-s, r0, 1), r0)``, ``q0 = fma(e, r1, 0)``,
+  ``q = fma(r1, fma(-s, q0, e), q0)``) with ``r0`` and ``r1`` computed once
+  per row, on ``e * 2**64`` (exact) instead of ``e``:
+
+  - For ``1 <= s < 2**24`` and ``n`` in ``{0} U [2**-100, 2**64]`` every
+    intermediate is normal and the residual exact, so the steps are a
+    power-of-2 scaling of the same steps at ``n`` in ``[1, 2)``, where FCHK
+    passes and they are ``div.rn``. ``e * 2**64`` is in that range for every
+    ``e`` in [0, 1], so ``qs = div.rn(e * 2**64, s)``.
+  - ``qs * 2**-64`` is then the quotient while it is normal. Where it is
+    denormal it rounds a second time, which differs from ``div.rn``'s one
+    rounding only when ``qs`` falls exactly halfway between two denormals
+    (often: in the top denormal binade, ``qs`` has one bit past the grid).
+    There the exact residual ``fma(-s, qs, e * 2**64)`` gives the side the
+    true quotient lies on, and the kernel rounds to it (ties, a zero
+    residual, keep the product's ties-to-even). Every element runs this
+    check (about 5 instructions): branching on it per block or per row cost
+    more than it saved.
+  - A row whose ``s`` is outside ``[1, 2**24)`` (NaN: the row has a NaN, an
+    infinity or only -inf) runs ``div.rn`` itself.
 
 ``exp`` is libdevice's ``expf`` (eager's ``std::exp``). Kernels are compiled
 without fp contraction (``enable_fp_fusion=False``) and without flushing
@@ -64,8 +78,12 @@ MIN_ROWS = 16
 
 _OPTIONS = {"enable_fp_fusion": False, "enable_reflect_ftz": False}
 _NEG_INF = tl.constexpr(float("-inf"))
-_N_MIN = tl.constexpr(2.0**-100)  # the division fast path's smallest e
-_D_MAX = tl.constexpr(2.0**24)  # and its bound on the row's sum
+_D_MAX = tl.constexpr(2.0**24)  # the division fast path's bound on the row's sum
+# e is scaled by 2**64 into the fast path's range [2**-100, 2**64]. The
+# denormal grid (2**-149) is 2**-85 there; half of it is 2**-86.
+_SCALE = tl.constexpr(2.0**64)
+_UNSCALE = tl.constexpr(2.0**-64)
+_HALF_GRID = tl.constexpr(2.0**-86)
 
 
 def _last_pow2(n: int) -> int:
@@ -113,11 +131,11 @@ def row_sum_layout(rows: int, row_len: int, device) -> tuple[int, int] | None:
 
 
 def covers(logits_TV: torch.Tensor, labels_T: torch.Tensor) -> bool:
-    """Whether these kernels take the inputs: contiguous bf16 ``[T, V_local]``
-    logits whose eager row sum ``row_sum_layout`` models, and contiguous int64
-    labels ``[T]``."""
+    """Whether these kernels take the inputs: contiguous bf16 or fp32
+    ``[T, V_local]`` logits whose eager row sum ``row_sum_layout`` models, and
+    contiguous int64 labels ``[T]``."""
     return (
-        logits_TV.dtype == torch.bfloat16
+        logits_TV.dtype in (torch.bfloat16, torch.float32)
         and logits_TV.dim() == 2
         and logits_TV.is_contiguous()
         and labels_T.shape == (logits_TV.shape[0],)
@@ -172,15 +190,52 @@ def _bf16_pair(w):
 
 
 @triton.jit
+def _load_vectors(p, rem, LOAD_MASK: tl.constexpr, LANES: tl.constexpr):
+    """Each lane l's 4-vector (elements 4 l .. 4 l + 3, as fp32) of the
+    ``4 * LANES`` logits at ``p``; past ``rem`` 0 when ``LOAD_MASK``. bf16
+    logits load as int32 pairs (a bf16's fp32 value is its bits shifted up
+    16)."""
+    if p.dtype.element_ty == tl.bfloat16:
+        offs = tl.arange(0, 2 * LANES)
+        words = p.to(tl.pointer_type(tl.int32)) + offs
+        if LOAD_MASK:
+            w = tl.load(words, mask=offs * 2 < rem, other=0)
+        else:
+            w = tl.load(words, eviction_policy="evict_first")
+        w0, w1 = tl.split(tl.reshape(w, [LANES, 2]))
+        a0, a1 = _bf16_pair(w0)
+        a2, a3 = _bf16_pair(w1)
+    else:
+        offs = tl.arange(0, 4 * LANES)
+        if LOAD_MASK:
+            v = tl.load(p + offs, mask=offs < rem, other=0.0)
+        else:
+            v = tl.load(p + offs, eviction_policy="evict_first")
+        v_even, v_odd = tl.split(tl.reshape(v, [LANES, 2, 2]))  # 4 l + {0, 2}, + {1, 3}
+        a0, a2 = tl.split(v_even)
+        a1, a3 = tl.split(v_odd)
+    return a0, a1, a2, a3
+
+
+@triton.jit
 def _add_chunk(
-    acc0, acc1, acc2, acc3, w, mx, l4, t, rem, MASK: tl.constexpr, LANES: tl.constexpr
+    acc0,
+    acc1,
+    acc2,
+    acc3,
+    p,
+    mx,
+    l4,
+    t,
+    rem,
+    MASK: tl.constexpr,
+    LOAD_MASK: tl.constexpr,
+    LANES: tl.constexpr,
 ):
-    """Each lane's 4 accumulators after its next 4-vector (an int32 word pair
-    of bf16 logits): ``exp(x - mx)``, +0 at column ``t`` and from ``rem`` on
-    when ``MASK``."""
-    w0, w1 = tl.split(tl.reshape(w, [LANES, 2]))
-    a0, a1 = _bf16_pair(w0)
-    a2, a3 = _bf16_pair(w1)
+    """Each lane's 4 accumulators after its next 4-vector of the logits at
+    ``p``: ``exp(x - mx)``, +0 at column ``t`` and from ``rem`` on when
+    ``MASK``."""
+    a0, a1, a2, a3 = _load_vectors(p, rem, LOAD_MASK, LANES)
     e0 = libdevice.exp(a0 - mx)
     e1 = libdevice.exp(a1 - mx)
     e2 = libdevice.exp(a2 - mx)
@@ -222,7 +277,6 @@ def _target_sumexp_kernel(
     tl.store(TARGET_LANE + row, lane)
 
     CH: tl.constexpr = 4 * LANES
-    w_offs = tl.arange(0, 2 * LANES)
     l4 = tl.arange(0, LANES) * 4
     acc0 = tl.zeros([LANES], tl.float32)
     acc1 = tl.zeros([LANES], tl.float32)
@@ -233,44 +287,48 @@ def _target_sumexp_kernel(
     # The whole chunk that holds the target, else num_main (none).
     tchunk = tl.where((lane32 >= 0) & (lane32 < num_main), lane32 // CH * CH, num_main)
     for c in tl.range(0, tchunk, CH, loop_unroll_factor=UNROLL):
-        w = tl.load(
-            (x_row + c).to(tl.pointer_type(tl.int32)) + w_offs,
-            eviction_policy="evict_first",
-        )
         acc0, acc1, acc2, acc3 = _add_chunk(
-            acc0, acc1, acc2, acc3, w, mx, l4, 0, CH, False, LANES
+            acc0, acc1, acc2, acc3, x_row + c, mx, l4, 0, CH, False, False, LANES
         )
     if tchunk < num_main:
         c = tchunk
-        w = tl.load(
-            (x_row + c).to(tl.pointer_type(tl.int32)) + w_offs,
-            eviction_policy="evict_first",
-        )
         acc0, acc1, acc2, acc3 = _add_chunk(
-            acc0, acc1, acc2, acc3, w, mx, l4, lane32 - c, CH, True, LANES
+            acc0,
+            acc1,
+            acc2,
+            acc3,
+            x_row + c,
+            mx,
+            l4,
+            lane32 - c,
+            CH,
+            True,
+            False,
+            LANES,
         )
     # Start <= end: an unrolled loop over an empty range with start > end runs
     # its remainder once (Triton 3.9.0).
     for c in tl.range(
         tl.minimum(tchunk + CH, num_main), num_main, CH, loop_unroll_factor=UNROLL
     ):
-        w = tl.load(
-            (x_row + c).to(tl.pointer_type(tl.int32)) + w_offs,
-            eviction_policy="evict_first",
-        )
         acc0, acc1, acc2, acc3 = _add_chunk(
-            acc0, acc1, acc2, acc3, w, mx, l4, 0, CH, False, LANES
+            acc0, acc1, acc2, acc3, x_row + c, mx, l4, 0, CH, False, False, LANES
         )
     if num_main < V:
         c = num_main
-        rem = V - c
-        w = tl.load(
-            (x_row + c).to(tl.pointer_type(tl.int32)) + w_offs,
-            mask=w_offs * 2 < rem,
-            other=0,
-        )
         acc0, acc1, acc2, acc3 = _add_chunk(
-            acc0, acc1, acc2, acc3, w, mx, l4, lane32 - c, rem, True, LANES
+            acc0,
+            acc1,
+            acc2,
+            acc3,
+            x_row + c,
+            mx,
+            l4,
+            lane32 - c,
+            V - c,
+            True,
+            True,
+            LANES,
         )
     s = ((acc0 + acc1) + acc2) + acc3  # each lane's accumulators, in order
     total = lane_tree(tl.reshape(s, [1, LANES]), 1, LANES, WARPS)
@@ -290,7 +348,7 @@ def local_target_and_sumexp(
     layout = row_sum_layout(num_tokens, vocab_size, logits_TV.device)
     if layout is None or not covers(logits_TV, labels_T):
         raise ValueError(
-            "vocab_parallel_cross_entropy takes contiguous bf16 [T, V_local] logits with "
+            "vocab_parallel_cross_entropy takes contiguous bf16 or fp32 [T, V_local] logits with "
             f"T >= {MIN_ROWS}, V_local % 4 == 0 and no CTA split, and int64 labels [T]"
         )
     lanes, warps = layout
@@ -336,6 +394,25 @@ def _rcp_approx(d):
 
 
 @triton.jit
+def div_by_row_sum(e, s):
+    """``div.rn(e, s)`` for a block ``e`` in [0, 1] and its row's sum ``s``
+    in [1, 2**24) (see the module docstring): ptxas's fast path on
+    ``e * 2**64`` with ``r0``, ``r1`` once, unscaled, and the halfway
+    denormal quotients rounded to the exact quotient's side."""
+    s1 = tl.full([1], 0.0, tl.float32) + s
+    r0 = _rcp_approx(s1)
+    r1 = tl.fma(r0, tl.fma(-s1, r0, 1.0), r0)
+    ns = e * _SCALE
+    q0 = tl.fma(ns, r1, 0.0)
+    qs = tl.fma(r1, tl.fma(-s1, q0, ns), q0)
+    p = qs * _UNSCALE
+    residual = tl.fma(-s1, qs, ns)
+    halfway = (tl.abs(qs - p * _SCALE) == _HALF_GRID) & (residual != 0.0)
+    side = tl.where(residual > 0.0, _HALF_GRID, -_HALF_GRID)
+    return tl.where(halfway, (qs + side) * _UNSCALE, p)
+
+
+@triton.jit
 def _backward_kernel(
     X,
     LABELS,
@@ -366,17 +443,10 @@ def _backward_kernel(
     labeled = tl.load(LABELS + row) != IGNORE_INDEX
     g_out = tl.where(labeled, tl.load(GRAD + row * grad_stride), 0.0)
     e = libdevice.exp(x - mx)
-    # div.rn(e, s): ptxas's fast path with r0, r1 once per row (see the module
-    # docstring), else div.rn for the whole block.
-    s1 = tl.full([1], 0.0, tl.float32) + s
-    r0 = _rcp_approx(s1)
-    r1 = tl.fma(r0, tl.fma(-s1, r0, 1.0), r0)
-    q0 = tl.fma(e, r1, 0.0)
-    p = tl.fma(r1, tl.fma(-s1, q0, e), q0)
-    ok = (e == 0.0) | ((e >= _N_MIN) & (e <= 1.0))
-    good = tl.min(ok.to(tl.int32), axis=0) * ((s >= 1.0) & (s < _D_MAX)).to(tl.int32)
-    if good == 0:
+    if (s < 1.0) | (s >= _D_MAX) | (s != s):  # a NaN row
         p = tl.div_rn(e, s)
+    else:
+        p = div_by_row_sum(e, s)
     g = tl.where(cols == lane_rel, target_grad, p)
     g = g * g_out
     if HAS_LSE:
@@ -396,7 +466,7 @@ def backward(
     grad_lse_T: torch.Tensor | None,
     reduction: str,
 ) -> torch.Tensor:
-    """The logits' gradient (bf16 ``[T, V_local]``) from the forward's saved
+    """The logits' gradient (``[T, V_local]``, the logits' dtype) from the forward's saved
     tensors, the loss's gradient (a scalar for ``reduction="sum"``, ``[T]``
     for ``"none"``) and lse's (``[T]``, or None without lse)."""
     num_tokens, vocab_size = logits_TV.shape

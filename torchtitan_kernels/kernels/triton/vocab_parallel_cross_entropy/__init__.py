@@ -25,8 +25,8 @@ forward does::
     grad_TV = backward(logits_TV, labels_T, target_lane_T, max_T1, sum_exp_T1,
                        target_grad_T1, grad_output, grad_lse_T, reduction)
 
-Each output is bit for bit the eager code's (``reference.py`` copies it) on
-the target ``kernels.py`` names.
+bf16 and fp32 logits. Each output is bit for bit the eager code's
+(``reference.py`` copies it) on the target ``kernels.py`` names.
 """
 
 import torch

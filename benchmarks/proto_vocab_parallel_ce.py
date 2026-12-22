@@ -6,14 +6,17 @@
 
 """Benchmark of the vocab-parallel cross-entropy prototype
 (``kernels/triton/vocab_parallel_cross_entropy``) against the eager local math
-it replaces (``reference.py``), per rank with an identity all-reduce, at
-Qwen3.5/3.6's per-rank vocab: 124160 (TP2) and 31040 (TP8).
+it replaces (``reference.py``), per rank with an identity all-reduce:
+
+- Qwen3.5/3.6's per-rank vocab, bf16 logits: 124160 (TP2) and 31040 (TP8);
+- Muse Spark's, fp32 logits: 3072 tokens of 50512 (TP4);
+- the backward at Qwen's TP2 calls (8192 and 16384 tokens) on logits of
+  growing spread, with more denormal quotients ``exp(x - max) / sum``.
 
 GPU time is the sum of the kernels' durations per call (torch.profiler); the
 eager reference runs before and after the prototype (A/B/A). The roofline is
-the bytes the prototype must move (forward: the bf16 logits read twice;
-backward: read once and the bf16 gradient written) over its time, against
-7928 GB/s.
+the bytes the prototype must move (forward: the logits read twice; backward:
+read once and the gradient written) over its time, against 7928 GB/s.
 
 Usage, on an idle GPU::
 
@@ -32,7 +35,27 @@ from torchtitan_kernels.kernels.triton.vocab_parallel_cross_entropy import (
 )
 
 ROOFLINE = 7928e9  # bytes/s, GB300 DRAM
-VOCAB = {"TP2": 124160, "TP8": 31040}  # Qwen3.5 / 3.6 (248320) per rank
+# (name, tokens, per-rank vocab, logits dtype); None tokens: --tokens
+SHAPES = [
+    ("Qwen TP2", None, 124160, torch.bfloat16),
+    ("Qwen TP8", None, 31040, torch.bfloat16),
+    ("Muse Spark TP4", 3072, 50512, torch.float32),
+]
+# Logit spreads: (scale, shift) of the bulk, and 1% of values N(mean, 5).
+SPREADS = {"narrow": None, "tail4": (10, -20, 15), "tail40": (12, -30, 20)}
+
+
+def make_logits(num_tokens, vocab_size, dtype, spread="narrow"):
+    g = torch.Generator(device="cuda").manual_seed(0)
+    x = torch.randn(num_tokens, vocab_size, generator=g, device="cuda")
+    if SPREADS[spread] is None:
+        x *= 2
+    else:
+        scale, shift, mean = SPREADS[spread]
+        x = x * scale + shift
+        big = torch.rand(num_tokens, vocab_size, generator=g, device="cuda") < 0.01
+        x[big] = torch.randn(int(big.sum()), generator=g, device="cuda") * 5 + mean
+    return x.to(dtype)
 
 
 def gpu_us(fn, iters, warmup=2):
@@ -61,9 +84,17 @@ def bits_equal(a, b):
     return torch.equal(a, b)
 
 
-def bench(num_tokens, vocab_size, reduction="sum", return_lse=False):
+def bench(
+    num_tokens,
+    vocab_size,
+    dtype,
+    reduction="sum",
+    return_lse=False,
+    spread="narrow",
+    backward_only=False,
+):
+    x = make_logits(num_tokens, vocab_size, dtype, spread)
     torch.manual_seed(0)
-    x = (torch.randn(num_tokens, vocab_size, device="cuda") * 2).to(torch.bfloat16)
     labels = torch.randint(0, vocab_size, (num_tokens,), device="cuda")
     labels[::9] = ref.IGNORE_INDEX
     grad_output = torch.tensor(0.37, device="cuda")
@@ -103,14 +134,34 @@ def bench(num_tokens, vocab_size, reduction="sum", return_lse=False):
             reduction,
         )
 
+    want_grad = eager_bwd()
     bitwise = (
         bits_equal(loss, want["loss"])
         and bits_equal(sum_exp, want["sum_exp"])
         and bits_equal(target_grad, want["target_grad"])
-        and bits_equal(fused_bwd(), eager_bwd())
+        and bits_equal(fused_bwd(), want_grad)
     )
+    del want_grad
     n_e, n_f = 5, 20
-    r = {"T": num_tokens, "V": vocab_size, "return_lse": return_lse, "bitwise": bitwise}
+    r = {
+        "T": num_tokens,
+        "V": vocab_size,
+        "dtype": str(dtype).replace("torch.", ""),
+        "return_lse": return_lse,
+        "spread": spread,
+        "bitwise": bitwise,
+    }
+    if backward_only:
+        denormal = 0
+        for r0 in range(0, num_tokens, 1024):
+            rows = slice(r0, r0 + 1024)
+            q = torch.exp(x[rows].float() - max_T1[rows]) / sum_exp[rows]
+            denormal += ((q > 0) & (q < 2.0**-126)).sum().item()
+        r["denormal_quotient_pct"] = 100 * denormal / (num_tokens * vocab_size)
+        r["eager_bwd_us"] = gpu_us(eager_bwd, n_e)
+        r["fused_bwd_us"] = gpu_us(fused_bwd, n_f)
+        r["eager_bwd_us_after"] = gpu_us(eager_bwd, n_e)
+        return r
     r["eager_fwd_us"] = gpu_us(eager_fwd, n_e)
     r["eager_bwd_us"] = gpu_us(eager_bwd, n_e)
     r["max_us"] = gpu_us(lambda: vpce.local_max(x), n_f)
@@ -121,7 +172,7 @@ def bench(num_tokens, vocab_size, reduction="sum", return_lse=False):
     r["fused_bwd_us"] = gpu_us(fused_bwd, n_f)
     r["eager_fwd_us_after"] = gpu_us(eager_fwd, n_e)
     r["eager_bwd_us_after"] = gpu_us(eager_bwd, n_e)
-    logits_bytes = num_tokens * vocab_size * 2
+    logits_bytes = num_tokens * vocab_size * x.element_size()
     r["max_pct_roofline"] = 100 * logits_bytes / (r["max_us"] * 1e-6) / ROOFLINE
     r["target_sumexp_pct_roofline"] = (
         100 * logits_bytes / (r["target_sumexp_us"] * 1e-6) / ROOFLINE
@@ -148,26 +199,44 @@ def main():
         "reduction='sum'; us per call, GPU kernel time; eager before / after the prototype\n"
     )
     rows = []
-    for tp, vocab_size in VOCAB.items():
-        for num_tokens in args.tokens:
-            rows.append({"tp": tp, **bench(num_tokens, vocab_size)})
+    for name, tokens, vocab_size, dtype in SHAPES:
+        for num_tokens in [tokens] if tokens else args.tokens:
+            rows.append({"shape": name, **bench(num_tokens, vocab_size, dtype)})
             torch.cuda.empty_cache()
-    rows.append({"tp": "TP2", **bench(4096, VOCAB["TP2"], return_lse=True)})
+    rows.append(
+        {"shape": "Qwen TP2", **bench(4096, 124160, torch.bfloat16, return_lse=True)}
+    )
     head = (
-        f"{'shape':22} {'lse':>5} {'eager fwd':>17} {'fused fwd':>9} {'(max + target_sumexp)':>22} "
-        f"{'eager bwd':>17} {'fused bwd':>9} {'%roofline max/sumexp/bwd':>25} {'bytes-wtd':>9} bitwise"
+        f"{'shape':16} {'T':>5} {'V':>6} {'dtype':>8} {'lse':>5} {'eager fwd':>17} {'fused fwd':>9} "
+        f"{'(max + target_sumexp)':>22} {'eager bwd':>17} {'fused bwd':>9} "
+        f"{'%roofline max/sumexp/bwd':>25} {'bytes-wtd':>9} bitwise"
     )
     print(head)
     for r in rows:
-        shape = f"{r['tp']} T={r['T']} V={r['V']}"
         print(
-            f"{shape:22} {str(r['return_lse']):>5} "
+            f"{r['shape']:16} {r['T']:5} {r['V']:6} {r['dtype']:>8} {str(r['return_lse']):>5} "
             f"{r['eager_fwd_us']:8.1f}/{r['eager_fwd_us_after']:8.1f} {r['fused_fwd_us']:9.1f} "
             f"{'(%.1f + %.1f)' % (r['max_us'], r['target_sumexp_us']):>22} "
             f"{r['eager_bwd_us']:8.1f}/{r['eager_bwd_us_after']:8.1f} {r['fused_bwd_us']:9.1f} "
             f"{'%.0f/%.0f/%.0f' % (r['max_pct_roofline'], r['target_sumexp_pct_roofline'], r['bwd_pct_roofline']):>25} "
             f"{r['bytes_weighted_pct_roofline']:8.0f}% {r['bitwise']}"
         )
+    print("\nbackward vs logit spread (Qwen TP2, bf16)")
+    print(
+        f"{'T':>5} {'spread':>7} {'denormal q %':>12} {'eager bwd':>17} {'fused bwd':>9} bitwise"
+    )
+    for num_tokens in (8192, 16384):
+        for spread in SPREADS:
+            r = bench(
+                num_tokens, 124160, torch.bfloat16, spread=spread, backward_only=True
+            )
+            rows.append({"shape": "Qwen TP2 bwd", **r})
+            torch.cuda.empty_cache()
+            print(
+                f"{num_tokens:5} {spread:>7} {r['denormal_quotient_pct']:12.2f} "
+                f"{r['eager_bwd_us']:8.1f}/{r['eager_bwd_us_after']:8.1f} "
+                f"{r['fused_bwd_us']:9.1f} {r['bitwise']}"
+            )
     if args.json:
         with open(args.json, "w") as f:
             json.dump(rows, f, indent=1)
