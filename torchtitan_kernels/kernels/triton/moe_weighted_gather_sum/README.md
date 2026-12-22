@@ -15,9 +15,15 @@ fp32 `[T, K, D]`, summed over D for the scores' gradient), then gathers the
 rows' gradient back into expert-sorted order. These kernels make one pass
 each way, with no fp32 `[T, K, D]` temporaries:
 
-- Forward: a program takes 512 columns of 1 or 2 tokens, gathers each
+- Forward: a program takes a column block of 1 or 2 tokens, gathers each
   token's K rows by `row_of_route_N` and adds their products. Consecutive
-  programs take consecutive columns of the same tokens.
+  programs take consecutive columns of the same tokens. The block is 512
+  columns over 2 warps, except at K >= 16, and at K >= 8 up to 8192 routes
+  (an RL generator's decode steps and prefill chunks), where it is 256
+  columns over one warp (128 when that leaves under 2048 programs): twice
+  the programs or more, each lane with its K rows' 16-byte loads in flight.
+  At 16 tokens a 512-column layout leaves 112 to 256 programs of 2 warps for
+  152 SMs.
 - Backward: a program takes a block of routes (route r is token r // K) and
   walks D in the chunks of ATen's row order. For each chunk it writes the
   routes' gradient rows to their expert-sorted rows and adds the products
@@ -68,6 +74,8 @@ them. Nothing checks the target at run time.
 
 Verified bitwise against native on that target (the output and both
 gradients):
+- the forward's one-warp layout: 295 random cases, T from 2 to 2048, D from
+  128 to 7168, K in {8, 10, 16, 20}, bf16 and fp32 (output);
 - the models' (D, K) and (136, 3), (128, 1), (2048, 5), (2048, 7), (2048, 12),
   (8160, 2), (8164, 2) (32 vs 512 lanes) and (16384, 4), at T in {8, 16, 17,
   63, 129, 256, 1000, 1025, 4096, 16384} with 16 routes or more, bf16, and
@@ -95,7 +103,7 @@ GB300 (torch.compile the fastest of 3 compiles), microseconds at 16k tokens:
 | gpt-oss 20b (+1) | 2880, 4 | 953.1 / 1559.7 | 84.7 / 208.2 | 77.7 / 149.6 |
 | Inkling 2 2-mini | 2304, 8 | 1438.5 / 2488.6 | 602.7 / 261.9 | 113.3 / 203.5 |
 | Inkling 2 2-small | 4608, 8 | 2810.0 / 4881.5 | 1189.8 / 572.9 | 217.8 / 393.9 |
-| Kimi K3 Kimi-K3 (+1) | 3584, 16 | 4267.1 / 7484.6 | 1678.0 / 799.5 | 310.0 / 590.6 |
+| Kimi K3 Kimi-K3 (+1) | 3584, 16 | 4269.2 / 7488.7 | 1678.0 / 799.5 | 296.6 / 590.5 |
 | Muse Spark 816B-A42B (+1) | 4096, 8 | 2490.8 / 4326.9 | 1051.3 / 484.1 | 193.2 / 350.5 |
 | Qwen3 30B-A3B (+3) | 2048, 8 | 1275.4 / 2208.1 | 533.1 / 228.0 | 97.2 / 181.3 |
 | Qwen3.5 122B-A10B | 3072, 8 | 1886.0 / 3274.9 | 799.3 / 350.7 | 148.1 / 265.9 |
@@ -112,6 +120,39 @@ Over every model at 4k, 16k and 64k tokens (45 cases):
   runs at 10% to 16% of the roofline, and these take 0.12x to 0.23x its time;
 - backward: 9.3x to 13.0x native's speed (geomean 11.7x), and 0.77x
   `torch.compile`'s time (geomean; 0.66x to 0.93x).
+
+The Kimi K3 row is the one-warp forward layout (K = 16), re-measured with
+one torch.compile try: 0.96x the 2-warp layout's forward time at 4k, 16k and
+64k tokens (A/B/A on one GPU), 0.93x to 0.94x right after 30 ms of GEMMs.
+
+RL generator shapes (`bench.py moe_weighted_gather_sum --regime rl`, forward
+only under inference mode), microseconds, the previous layout (the mean of
+runs before and after on the same GPU) -> this one (torch.compile, native):
+
+| Models | Dims | 16 tokens | 64 tokens | 256 tokens | 1024 tokens |
+|---|---|---|---|---|---|
+| DeepSeek V3 16B (+2) | D=2048 K=6 | 6.9 -> 7.3 (8.9, 17.1) | 7.5 -> 7.1 (8.9, 19.3) | 9.0 -> 8.9 (10.9, 29.4) | 13.0 -> 13.0 (15.1, 70.4) |
+| DeepSeek V3 236B | D=5120 K=6 | 8.1 -> 8.1 (8.9, 19.1) | 8.9 -> 8.9 (8.9, 24.1) | 11.0 -> 11.0 (11.0, 49.9) | 19.2 -> 19.2 (22.8, 172.7) |
+| DeepSeek V3 671B (+1) | D=7168 K=8 | 8.9 -> 8.9 (8.9, 19.8) | 9.8 -> 8.9 (15.8, 31.4) | 15.0 -> 13.0 (37.5, 78.5) | 30.1 -> 29.4 (121.6, 299.7) |
+| DeepSeek V4 deepseek_v4_flash | D=4096 K=6 | 8.5 -> 8.0 (8.8, 19.1) | 8.9 -> 8.9 (8.9, 23.3) | 11.0 -> 11.0 (10.9, 43.6) | 17.2 -> 17.1 (19.2, 139.1) |
+| DeepSeek V4 deepseek_v4_pro | D=7168 K=6 | 8.9 -> 8.9 (8.9, 19.1) | 8.9 -> 8.9 (8.9, 27.4) | 12.8 -> 12.5 (13.0, 62.3) | 23.6 -> 23.4 (27.6, 234.2) |
+| Inkling 2 2-mini | D=2304 K=8 | 9.0 -> 7.9 (8.9, 17.8) | 8.9 -> 8.3 (10.9, 19.6) | 10.9 -> 9.2 (17.1, 37.5) | 15.1 -> 15.1 (44.8, 105.2) |
+| Inkling 2 2-small | D=4608 K=8 | 8.9 -> 6.9 (8.9, 17.8) | 8.9 -> 8.9 (13.0, 25.3) | 11.3 -> 11.0 (25.7, 56.0) | 23.3 -> 21.2 (81.3, 201.6) |
+| Kimi K3 Kimi-K3 (+1) | D=3584 K=16 | 11.0 -> 8.5 (8.9, 19.1) | 12.0 -> 8.9 (15.1, 31.5) | 14.5 -> 13.0 (33.5, 76.8) | 29.4 -> 27.8 (112.1, 301.2) |
+| Muse Spark 816B-A42B (+1) | D=4096 K=8 | 8.9 -> 6.9 (8.9, 19.1) | 8.9 -> 8.9 (11.2, 25.3) | 11.5 -> 10.9 (24.5, 51.9) | 21.2 -> 19.6 (72.5, 179.1) |
+| Qwen3 30B-A3B (+3) | D=2048 K=8 | 9.0 -> 6.9 (8.9, 19.0) | 8.9 -> 8.9 (8.9, 19.2) | 10.7 -> 9.0 (17.1, 33.4) | 15.1 -> 13.7 (41.0, 88.8) |
+| Qwen3.5 122B-A10B | D=3072 K=8 | 9.0 -> 6.9 (8.9, 19.1) | 9.3 -> 8.9 (10.9, 23.2) | 10.9 -> 11.0 (19.4, 43.6) | 17.9 -> 17.1 (58.0, 138.1) |
+| Qwen3.5 397B-A17B | D=4096 K=10 | 8.9 -> 6.9 (8.9, 19.1) | 10.0 -> 8.9 (15.1, 27.3) | 12.7 -> 12.1 (35.6, 60.1) | 23.3 -> 23.2 (121.5, 221.8) |
+| Qwen3.8 2.4T-A95B | D=8192 K=10 | 8.9 -> 8.9 (11.0, 21.7) | 11.0 -> 10.9 (21.8, 36.9) | 16.7 -> 16.2 (64.2, 111.3) | 36.4 -> 36.4 (236.3, 416.4) |
+| Qwen3.8 Flash Next 125B-A6B | D=2560 K=10 | 9.0 -> 6.9 (8.8, 19.1) | 10.6 -> 8.9 (12.8, 23.2) | 11.4 -> 10.9 (25.3, 43.3) | 19.1 -> 19.2 (79.9, 146.3) |
+| gpt-oss 20b (+1) | D=2880 K=4 | 8.6 -> 7.6 (8.8, 18.0) | 8.0 -> 7.4 (8.9, 19.1) | 8.9 -> 8.9 (9.2, 29.4) | 13.0 -> 13.0 (13.3, 70.4) |
+
+At 16 to 8192 tokens (90 cases): 0.95x the previous layout's time (geomean)
+and 0.49x torch.compile's (the previous 0.51x, worst 1.24x: Kimi K3 at 16
+tokens, now 0.96x). bench.py's times fall on its 2 us steps up to about 256
+tokens; each call's kernel time from the CUDA profiler (CUPTI, L2 flushed,
+median of 20) gives 0.92x the previous layout's (0.48x at best, Kimi K3 at
+16 tokens: 5.87 -> 2.82 us) and 0.41x torch.compile's (worst 0.95x).
 
 Native runs at 6% to 7% of the roofline (bench.py's `%roofline`) either way:
 it materializes the fp32 `[T, K, D]` products and gathers the rows twice.
