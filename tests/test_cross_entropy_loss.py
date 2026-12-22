@@ -86,7 +86,9 @@ class TestCrossEntropyLoss(OpContract, unittest.TestCase):
         # byte, NaN payloads included. Labeled, they make the loss NaN (the
         # -inf row's label is its -inf logit); ignored, the loss stays finite
         # and their gradient rows are NaN. Also fp32 rows that start
-        # mid-vector (V % 4 != 0, from a chunk view).
+        # mid-vector (V % 4 != 0, from a chunk view). The triton backend
+        # runs a program per row at 256 tokens and splits each row across
+        # programs at 17 (few rows) and 609 (many fp32 rows).
         inf, nan = float("inf"), float("nan")
         backends = [b for b in self._backends("is_bitwise") if b != "native"]
         if not backends:
@@ -94,6 +96,9 @@ class TestCrossEntropyLoss(OpContract, unittest.TestCase):
         cases = [
             ((256, op.MODEL_DIMS["Llama 3 8B"], torch.bfloat16), False),
             ((257, op.MODEL_DIMS["Inkling2 2-small"], torch.float32), True),
+            ((17, op.MODEL_DIMS["Llama 3 8B"], torch.bfloat16), False),
+            ((18, op.MODEL_DIMS["Inkling2 2-small"], torch.float32), True),
+            ((610, op.MODEL_DIMS["Inkling2 2-small"], torch.float32), True),
         ]
         for case, view in cases:
             for labeled in (True, False):

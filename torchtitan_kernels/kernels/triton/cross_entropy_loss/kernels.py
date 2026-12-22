@@ -14,7 +14,7 @@ labeled token's label, 0 elsewhere) and log_softmax's. These kernels compute
 the log-probs only where the loss reads them and reproduce native's
 arithmetic order:
 
-- Forward, one program (1024 lanes) per row:
+- Forward, per row (native's 1024 lanes):
   - ``max``: the largest non-NaN logit, starting from the lowest finite fp32
     (a row of -inf has max -FLT_MAX), so NaNs never become the max. It
     compares the logits in their own dtype (exact for bf16, whose fp32 value
@@ -29,7 +29,7 @@ arithmetic order:
     sums.
   - The label's log-prob ``(x[label] - max) - log(sum)``, after a device
     assert that each label is in [0, V) or the ignore index, as native's
-    nll_loss asserts.
+    nll_loss asserts, and nll_loss's target (0, or the ignore index).
   - The loss is nll_loss on those log-probs, the same ATen call, so it sums
     over tokens in native's order at every T.
 - Backward, elementwise: ``fma(-exp((x - max) - log(sum)), s, g_label)``
@@ -37,10 +37,24 @@ arithmetic order:
   at the label (0 elsewhere), as native's log_softmax backward rounds it
   (its multiply and subtraction contracted to one fma).
 
-The forward reads each row twice: the max pass loads it with L2's
-evict_last priority and the sum pass with evict_first, so the sum pass
-finds the row in L2 when the rows in flight fit there (bf16 rows; fp32 rows
-of 200k logits don't).
+Two forward kernels compute the same values, the lanes' sums in the same
+order:
+
+- ``_forward_kernel``, a program of 1024 lanes per row: many bf16 rows.
+  It reads each row twice: the max pass loads it with L2's evict_last
+  priority and the sum pass with evict_first, so the sum pass finds the row
+  in L2 while the rows in flight fit there (two programs per SM: bf16 rows
+  do, fp32 rows of 200k logits don't).
+- ``_split_forward_kernel``, G = 8 programs per row, each holding 128 of
+  native's lanes (lane t's vectors stay lane t's): fp32 rows, and few rows
+  (where a program per row leaves most SMs idle). Its grid is persistent
+  and resident (as many programs as fit on the SMs at once, at most 8 per
+  SM), so it has half the rows in flight of a program per row, and the sum
+  pass finds more of them in L2. Each program publishes its lanes' max and
+  waits for its group's G (a counter per row), takes their max, sums its
+  lanes, and stores its 4 warp sums; the group's last program (a second
+  counter) adds the row's 32 warp sums with the same halving tree. Loads
+  are software-pipelined (``tl.range(num_stages=...)``).
 
 Kernels are compiled without fp contraction (``enable_fp_fusion=False``,
 native's contractions are explicit ``tl.fma``) and without flushing
@@ -51,6 +65,8 @@ Validated environment: torch 2.17.0.dev20261215+cu132, NVIDIA GB300
 kernels and the compiler they are built with; other torch builds or GPUs can
 change it.
 """
+
+import functools
 
 import torch
 import triton
@@ -110,18 +126,18 @@ def _row_max_unaligned(x_row, body, V, head, UNROLL: tl.constexpr):
 
 
 @triton.jit
-def _add_chunk(acc, p, mx):
+def _add_chunk(acc, p, mx, LANES: tl.constexpr):
     """``acc`` after each lane t's 4-vector (elements 4 t .. 4 t + 3, in
-    order) of the 4096 elements at ``p``, their last read (evict_first).
+    order) of the 4 LANES elements at ``p``, their last read (evict_first).
     bf16 logits load as int32 pairs: element 2 w is word w's low half,
     2 w + 1 its high half, and a bf16's fp32 value is its bits shifted up 16
     (one instruction per element)."""
     if p.dtype.element_ty == tl.bfloat16:
         w = tl.load(
-            p.to(tl.pointer_type(tl.int32)) + tl.arange(0, 2048),
+            p.to(tl.pointer_type(tl.int32)) + tl.arange(0, 2 * LANES),
             eviction_policy="evict_first",
         )
-        w0, w1 = tl.split(tl.reshape(w, [1024, 2]))
+        w0, w1 = tl.split(tl.reshape(w, [LANES, 2]))
         a0 = (w0 << 16).to(tl.float32, bitcast=True)
         a1 = (w0 & -65536).to(tl.float32, bitcast=True)
         a2 = (w1 << 16).to(tl.float32, bitcast=True)
@@ -131,8 +147,8 @@ def _add_chunk(acc, p, mx):
         acc = acc + libdevice.exp(a2 - mx)
         return acc + libdevice.exp(a3 - mx)
     else:
-        x = tl.load(p + tl.arange(0, 4096), eviction_policy="evict_first")
-        return add_vectors(acc, libdevice.exp(x - mx), 1024)
+        x = tl.load(p + tl.arange(0, 4 * LANES), eviction_policy="evict_first")
+        return add_vectors(acc, libdevice.exp(x - mx), LANES)
 
 
 @triton.jit
@@ -147,7 +163,7 @@ def _row_sum_exp(
     if ALIGNED:  # every row starts 16-byte aligned: vectorized loads
         num_main = V - V % 4096
         for c in tl.range(0, num_main, 4096, loop_unroll_factor=UNROLL):
-            acc = _add_chunk(acc, x_row + c, mx)
+            acc = _add_chunk(acc, x_row + c, mx, 1024)
         for c in range(num_main, V, 1024):
             x = tl.load(x_row + c + offs1, mask=c + offs1 < V, other=_NEG_INF)
             acc = acc + libdevice.exp(x.to(tl.float32) - mx)
@@ -162,13 +178,47 @@ def _row_sum_exp(
             size = V + shift - 1024
         num_main = size - size % 4096
         for c in tl.range(0, num_main, 4096, loop_unroll_factor=UNROLL):
-            acc = _add_chunk(acc, body + c, mx)
+            acc = _add_chunk(acc, body + c, mx, 1024)
         for c in range(num_main, size, 1024):
             x = tl.load(
                 x_row + start + c + offs1, mask=c + offs1 < size, other=_NEG_INF
             )
             acc = acc + libdevice.exp(x.to(tl.float32) - mx)
     return tl.sum(acc, axis=0)
+
+
+@triton.jit
+def _finish_row(
+    x_row,
+    LABELS,
+    MAX,
+    LOG_SUM,
+    LABEL_LOGPROB,
+    TARGET,
+    row,
+    V,
+    mx,
+    log_sum,
+    IGNORE_INDEX: tl.constexpr,
+    STORE_TARGET: tl.constexpr,
+):
+    """Store the row's max, ``log(sum)``, its label's log-prob and (if
+    STORE_TARGET) nll_loss's target (0, or the ignore index), after a device
+    assert that the label is in [0, V) or the ignore index, as native's
+    nll_loss asserts."""
+    label = tl.load(LABELS + row)
+    tl.device_assert(
+        (label == IGNORE_INDEX) | ((label >= 0) & (label < V)),
+        "cross_entropy_loss: label out of range",
+    )
+    ignored = label == IGNORE_INDEX
+    label = tl.where(ignored, 0, label)
+    label_logprob = (tl.load(x_row + label).to(tl.float32) - mx) - log_sum
+    tl.store(MAX + row, mx)
+    tl.store(LOG_SUM + row, log_sum)
+    tl.store(LABEL_LOGPROB + row, label_logprob)
+    if STORE_TARGET:
+        tl.store(TARGET + row, tl.where(ignored, IGNORE_INDEX, 0).to(tl.int64))
 
 
 @triton.jit
@@ -179,12 +229,14 @@ def _forward_kernel(
     MAX,
     LOG_SUM,
     LABEL_LOGPROB,
+    TARGET,
     V,
     base_shift,
     IGNORE_INDEX: tl.constexpr,
     ALIGNED: tl.constexpr,
     UNROLL_MAX: tl.constexpr,
     UNROLL_SUM: tl.constexpr,
+    STORE_TARGET: tl.constexpr,
 ):
     row = tl.program_id(0).to(tl.int64)
     x_row = X + row * V
@@ -209,16 +261,151 @@ def _forward_kernel(
     log_sum = libdevice.log(
         _row_sum_exp(x_row, body, V, mx, shift, ALIGNED, UNROLL_SUM)
     )
-    label = tl.load(LABELS + row)
-    tl.device_assert(
-        (label == IGNORE_INDEX) | ((label >= 0) & (label < V)),
-        "cross_entropy_loss: label out of range",
+    _finish_row(
+        x_row,
+        LABELS,
+        MAX,
+        LOG_SUM,
+        LABEL_LOGPROB,
+        TARGET,
+        row,
+        V,
+        mx,
+        log_sum,
+        IGNORE_INDEX,
+        STORE_TARGET,
     )
-    label = tl.where(label == IGNORE_INDEX, 0, label)
-    label_logprob = (tl.load(x_row + label).to(tl.float32) - mx) - log_sum
-    tl.store(MAX + row, mx)
-    tl.store(LOG_SUM + row, log_sum)
-    tl.store(LABEL_LOGPROB + row, label_logprob)
+
+
+@triton.jit
+def _halving_tree(v, W: tl.constexpr):
+    """``[W, 32]`` -> ``[W]``: each row's sum as a halving tree (element i
+    plus i + 16, then i plus i + 8, ...: a warp's butterfly), one add per
+    pair."""
+    for i in tl.static_range(5):
+        v = tl.sum(tl.reshape(v, [W, 2, 16 >> i]), axis=1)
+    return tl.reshape(v, [W])
+
+
+@triton.jit
+def _split_forward_kernel(
+    X,
+    X_ALIGNED,
+    LABELS,
+    MAX,
+    LOG_SUM,
+    LABEL_LOGPROB,
+    TARGET,
+    PMAX,
+    PSUM,
+    COUNT,
+    T,
+    V,
+    base_shift,
+    IGNORE_INDEX: tl.constexpr,
+    ALIGNED: tl.constexpr,
+    G: tl.constexpr,
+    NUM_STAGES: tl.constexpr,
+):
+    """G programs per row, persistent: program k of group g holds native's
+    lanes k L .. k L + L - 1 (L = 1024 / G) of rows g, g + groups,
+    g + 2 groups, ..., one row at a time."""
+    L: tl.constexpr = 1024 // G
+    W: tl.constexpr = L // 32
+    pid = tl.program_id(0)
+    k = pid % G
+    group = pid // G
+    num_groups = tl.num_programs(0) // G
+    l0 = k * L
+    lanes = l0 + tl.arange(0, L)
+    vec = 4 * l0 + tl.arange(0, 4 * L)
+    for r in range(group, T, num_groups):
+        row = r.to(tl.int64)
+        x_row = X + row * V
+        if ALIGNED:
+            body = x_row
+            start = 0
+            size = V
+        else:
+            # As in _forward_kernel: the row continues from its first
+            # 16-byte boundary in the fp32 logits after its first 1024 - shift
+            # elements, one per lane.
+            shift = ((base_shift + row * V) % 4).to(tl.int32)
+            start = tl.where(shift > 0, 1024 - shift, 0)
+            size = V - start
+            body = X_ALIGNED + tl.multiple_of(base_shift + row * V + start, 4)
+        num_main = size - size % 4096
+        # -- this program's lanes' max (any order), then the row's
+        m = tl.full([4 * L], _NEG_INF, X.dtype.element_ty)
+        for c in tl.range(0, num_main, 4096, num_stages=NUM_STAGES):
+            x = tl.load(body + c + vec, eviction_policy="evict_last")
+            m = tl.maximum(m, x)
+        mt = tl.full([L], _NEG_INF, X.dtype.element_ty)
+        for c in range(num_main, size, 1024):
+            x = tl.load(
+                x_row + start + c + lanes,
+                mask=c + lanes < size,
+                other=_NEG_INF,
+                eviction_policy="evict_last",
+            )
+            mt = tl.maximum(mt, x)
+        if not ALIGNED:
+            idx = lanes - shift
+            x = tl.load(
+                x_row + idx,
+                mask=(shift > 0) & (lanes >= shift) & (idx < V),
+                other=_NEG_INF,
+                eviction_policy="evict_last",
+            )
+            mt = tl.maximum(mt, x)
+        pmax = tl.maximum(
+            tl.max(m, axis=0).to(tl.float32), tl.max(mt, axis=0).to(tl.float32)
+        )
+        tl.store(PMAX + row * G + k, pmax)
+        tl.debug_barrier()
+        tl.atomic_add(COUNT + 2 * row, 1, sem="release", scope="gpu")
+        tl.atomic_poll(COUNT + 2 * row, G)
+        pm = tl.load(PMAX + row * G + tl.arange(0, G), cache_modifier=".cg")
+        mx = tl.maximum(tl.max(pm, axis=0), _FP32_LOWEST)
+        # -- this program's lanes' sums in native's per-lane order
+        acc = tl.zeros([L], tl.float32)
+        if not ALIGNED:
+            idx = lanes - shift
+            x = tl.load(
+                x_row + idx,
+                mask=(shift > 0) & (lanes >= shift) & (idx < V),
+                other=_NEG_INF,
+            )
+            acc = acc + libdevice.exp(x.to(tl.float32) - mx)
+        for c in tl.range(0, num_main, 4096, num_stages=NUM_STAGES):
+            acc = _add_chunk(acc, body + c + 4 * l0, mx, L)
+        for c in range(num_main, size, 1024):
+            x = tl.load(
+                x_row + start + c + lanes, mask=c + lanes < size, other=_NEG_INF
+            )
+            acc = acc + libdevice.exp(x.to(tl.float32) - mx)
+        # -- warp sums; the group's last program adds the row's 32
+        wsum = _halving_tree(tl.reshape(acc, [W, 32]), W)
+        tl.store(PSUM + row * 32 + k * W + tl.arange(0, W), wsum)
+        tl.debug_barrier()
+        ticket = tl.atomic_add(COUNT + 2 * row + 1, 1, sem="acq_rel", scope="gpu")
+        if ticket == G - 1:
+            s = tl.load(PSUM + row * 32 + tl.arange(0, 32), cache_modifier=".cg")
+            total = tl.sum(_halving_tree(tl.reshape(s, [1, 32]), 1), axis=0)
+            _finish_row(
+                x_row,
+                LABELS,
+                MAX,
+                LOG_SUM,
+                LABEL_LOGPROB,
+                TARGET,
+                row,
+                V,
+                mx,
+                libdevice.log(total),
+                IGNORE_INDEX,
+                True,
+            )
 
 
 @triton.jit
@@ -276,14 +463,69 @@ def covers(pred_TV, labels_T) -> bool:
     )
 
 
+# Launch shape only, tuned on GB300: the split kernel's programs per row,
+# the most of them on an SM at once, and its loads in flight per loop (the
+# software pipeline's depth) at few and at many rows per program.
+_SPLIT_G = 8
+_SPLIT_PER_SM = 8
+_SPLIT_STAGES = (16, 8)
+_TARGET_MAX_ROWS = 8192
+
+
+@functools.cache
+def _device_limits(device):
+    p = torch.cuda.get_device_properties(device)
+    return (
+        p.multi_processor_count,
+        p.regs_per_multiprocessor,
+        p.shared_memory_per_multiprocessor,
+        p.max_threads_per_multi_processor,
+    )
+
+
+_PROGRAMS_PER_SM = {}
+
+
+def _use_split(dtype, num_tokens, num_sms):
+    """Whether the split kernel runs: for few rows, which leave most SMs idle
+    with a program per row, and for more fp32 rows than fit on the GPU at
+    once, whose second read misses L2 with a program per row (two programs
+    per SM, 0.8 MB each at V = 200k). Tuned on GB300."""
+    if dtype == torch.float32:
+        return 3 * num_tokens < num_sms or num_tokens > 2 * num_sms
+    return 4 * num_tokens < num_sms
+
+
+def _programs_per_sm(device, key, args, kwargs):
+    """How many programs of the split kernel fit on an SM at once (registers,
+    shared memory, threads), from its compiled metadata: the persistent grid
+    stays resident, so a group's programs never wait on one not yet
+    scheduled."""
+    if key not in _PROGRAMS_PER_SM:
+        compiled = _split_forward_kernel.warmup(*args, grid=(1,), **kwargs)
+        compiled.run  # loads the binary, which gives its register count
+        _, regs, smem, threads = _device_limits(device)
+        num_warps = compiled.metadata.num_warps
+        regs_per_program = -(-compiled.n_regs // 8) * 8 * 32 * num_warps
+        _PROGRAMS_PER_SM[key] = min(
+            regs // regs_per_program,
+            smem // (compiled.metadata.shared + 1024),
+            threads // (32 * num_warps),
+            32,
+        )
+    return _PROGRAMS_PER_SM[key]
+
+
 def forward(pred_TV, labels_T, *, ignore_index: int):
     """``(loss, max_T, log_sum_T)``: the summed loss, then each row's max and
     ``log(sum(exp(x - max)))``, which ``backward`` takes."""
     num_tokens, vocab_size = pred_TV.shape
-    f32 = dict(device=pred_TV.device, dtype=torch.float32)
+    device = pred_TV.device
+    f32 = dict(device=device, dtype=torch.float32)
     max_T = torch.empty(num_tokens, **f32)
     log_sum_T = torch.empty(num_tokens, **f32)
     label_logprob_T = torch.empty(num_tokens, **f32)
+    target_T = torch.empty(num_tokens, device=device, dtype=torch.int64)
     # Native reduces fp32 logits: these themselves (a chunk view may start
     # mid-vector), or a fresh, aligned upcast of bf16 ones.
     if pred_TV.dtype == torch.float32:
@@ -293,30 +535,75 @@ def forward(pred_TV, labels_T, *, ignore_index: int):
     aligned_base = _Pointer(
         pred_TV.data_ptr() - base_shift * pred_TV.element_size(), pred_TV.dtype
     )
-    # Launch shape only (loop unrolling of the max and sum passes): tuned on
-    # GB300.
-    unroll_max, unroll_sum = (4, 2) if pred_TV.dtype == torch.float32 else (4, 4)
-    _forward_kernel[(num_tokens,)](
-        pred_TV,
-        aligned_base,
-        labels_T,
-        max_T,
-        log_sum_T,
-        label_logprob_T,
-        vocab_size,
-        base_shift,
-        IGNORE_INDEX=ignore_index,
-        ALIGNED=vocab_size % 4 == 0 and base_shift == 0,
-        UNROLL_MAX=unroll_max,
-        UNROLL_SUM=unroll_sum,
-        num_warps=32,
-        # The label assert, as Inductor compiles its indirect-indexing asserts.
-        debug=True,
-        sanitize_overflow=False,
-        **_OPTIONS,
-    )
+    aligned = vocab_size % 4 == 0 and base_shift == 0
+    num_sms = _device_limits(device)[0]
+    if _use_split(pred_TV.dtype, num_tokens, num_sms):
+        stages = _SPLIT_STAGES[num_tokens * _SPLIT_G > num_sms * _SPLIT_PER_SM]
+        args = (
+            pred_TV,
+            aligned_base,
+            labels_T,
+            max_T,
+            log_sum_T,
+            label_logprob_T,
+            target_T,
+            torch.empty(num_tokens * _SPLIT_G, **f32),  # each program's max
+            torch.empty(num_tokens * 32, **f32),  # warp sums
+            # Programs past the max and past the sum, per row.
+            torch.zeros(2 * num_tokens, device=device, dtype=torch.int32),
+            num_tokens,
+            vocab_size,
+            base_shift,
+        )
+        kwargs = dict(
+            IGNORE_INDEX=ignore_index,
+            ALIGNED=aligned,
+            G=_SPLIT_G,
+            NUM_STAGES=stages,
+            num_warps=32 // _SPLIT_G,
+            # The label assert, as Inductor compiles its indirect-indexing
+            # asserts.
+            debug=True,
+            sanitize_overflow=False,
+            **_OPTIONS,
+        )
+        key = (device, pred_TV.dtype, aligned, ignore_index, stages)
+        per_sm = min(_SPLIT_PER_SM, _programs_per_sm(device, key, args, kwargs))
+        groups = min(num_tokens, num_sms * per_sm // _SPLIT_G)
+        _split_forward_kernel[(groups * _SPLIT_G,)](*args, **kwargs)
+    else:
+        # Launch shape only (loop unrolling of the max and sum passes): tuned
+        # on GB300.
+        unroll_max, unroll_sum = 4, 4
+        # The kernel stores nll_loss's targets for up to _TARGET_MAX_ROWS rows
+        # (two small kernels fewer); past that the store costs it more than
+        # those kernels take.
+        store_target = num_tokens <= _TARGET_MAX_ROWS
+        _forward_kernel[(num_tokens,)](
+            pred_TV,
+            aligned_base,
+            labels_T,
+            max_T,
+            log_sum_T,
+            label_logprob_T,
+            target_T,
+            vocab_size,
+            base_shift,
+            IGNORE_INDEX=ignore_index,
+            ALIGNED=aligned,
+            UNROLL_MAX=unroll_max,
+            UNROLL_SUM=unroll_sum,
+            STORE_TARGET=store_target,
+            num_warps=32,
+            # The label assert, as Inductor compiles its indirect-indexing
+            # asserts.
+            debug=True,
+            sanitize_overflow=False,
+            **_OPTIONS,
+        )
+        if not store_target:
+            target_T = torch.where(labels_T == ignore_index, ignore_index, 0)
     # nll_loss sums the labeled tokens' log-probs in native's order.
-    target_T = torch.where(labels_T == ignore_index, ignore_index, 0)
     loss = torch.nn.functional.nll_loss(
         label_logprob_T[:, None], target_T, reduction="sum", ignore_index=ignore_index
     )

@@ -11,18 +11,24 @@ tokens' negated log-probs. Its backward writes nll_loss's `[T, V]` gradient,
 then log_softmax's backward, then (bf16 logits) a cast. These kernels read
 the logits once per direction and write only what's needed:
 
-- Forward: one program (1024 lanes) per row. It finds the row's max, sums
-  `exp(x - max)` in the order of native's log_softmax, and writes the max,
-  `log(sum)` and the label's log-prob, which nll_loss sums over tokens (the
+- Forward: per row, it finds the max, sums `exp(x - max)` in the order of
+  native's log_softmax, and writes the max, `log(sum)`, the label's log-prob
+  and nll_loss's target, and nll_loss sums the log-probs over tokens (the
   same ATen call, so in native's order at every T). Both passes load
-  4-vectors from 16-byte boundaries, also on fp32 rows that start mid-vector:
-  the max (any order) reads such a row's whole vectors and its < 4 elements
-  at each end, and the sum's vectors start at a boundary by native's order.
+  4-vectors from 16-byte boundaries, also on fp32 rows that start mid-vector.
   The max compares the logits in their own dtype (a bf16 orders as its fp32
   value) with L2's evict_last priority, and the sum reads them with
-  evict_first, so it finds each row in L2 while the rows in flight fit there
-  (bf16 logits; not 200k fp32 logits per row). The sum loads bf16 logits as
-  int32 pairs, one shift or mask per element to fp32.
+  evict_first, so it finds them in L2 while the rows in flight fit there.
+  The sum loads bf16 logits as int32 pairs, one shift or mask per element to
+  fp32. Two kernels, the same values:
+  - many bf16 rows: one program (1024 lanes) per row. The max reads a
+    mid-vector row's whole vectors and its < 4 elements at each end.
+  - fp32 rows, and few rows (fewer than a quarter of the SMs for bf16, a
+    third for fp32): 8 programs per row, each holding 128 of native's
+    lanes, in a persistent grid as large as fits on the GPU at once (so half
+    as many rows in flight). A row's programs exchange their max through
+    memory (a counter per row), then each adds its lanes' sums and stores its
+    4 warp sums, and the row's last program adds the 32.
 - Backward: elementwise, `fma(-exp((x - max) - log(sum)), s, g_label)` from
   the saved max and `log(sum)`, as native's log_softmax backward rounds it.
 
@@ -53,7 +59,7 @@ model's): native is bitwise with itself.
 
 | Property | Holds | Why |
 |---|---|---|
-| Deterministic | yes | fixed launch shapes, no atomics; the sum over tokens is ATen's reduction |
+| Deterministic | yes | fixed reduction orders (the split kernel's atomics only count arrivals); the sum over tokens is ATen's reduction |
 | Bitwise with native | on the target below | native log_softmax's order, its backward's fma, and the same nll_loss sum over tokens |
 | Batch invariant | no | the loss sums over tokens, as native's does |
 
@@ -62,58 +68,74 @@ Native's order belongs to torch's softmax kernels and the compiler they are
 built with. Other torch builds or GPUs can change it. Nothing checks the
 target at run time.
 
-Verified bitwise against native on that target (loss and gradient, byte for
-byte):
-- every model's V (bf16, or fp32 for the models with fp32 logits) at T in
-  {1, 2, 3, 5, 17, 129, 256, 608, 609, 4096, 16384}, 2 seeds each, and the
-  loss at T = 65536 for V = 128256 and 248320 (bf16), 202048 and 200058
-  (fp32);
-- fp32 logits starting 1, 2 or 3 elements past a 16-byte boundary, and
-  `[1:]` row views, at V = 202048, 200058, 16385, 16386 and 16387 and T in
-  {1, 2, 17, 609, 4096};
-- rows with +inf, -inf or NaN logits and rows of all -inf, labeled (NaN
-  loss) and ignored, NaN payloads included.
+Verified bitwise against native on that target (byte for byte):
+- the loss at every model's V (bf16, or fp32 for the models with fp32
+  logits) at T in {1, 2, 3, 5, 17, 129, 256, 609, 4096, 16384}, and at
+  T = 65536 for V = 128256 and 248320 (bf16), 202048 and 200058 (fp32);
+  the loss and gradient at every model's V at T in {1, 17, 256, 609, 4096},
+  and at T = 16384 for V = 248320 (bf16) and 202048 (fp32);
+- fp32 logits starting 1, 2 or 3 elements past a 16-byte boundary at
+  V = 202048, 200058, 16385, 16386 and 16387 and T in {1, 2, 17, 609} (the
+  gradient too at offsets 1 and 3, V = 202048 and 16387, T in {2, 17, 609}),
+  and bf16 rows of V = 16385, 16386, 16387 and 20001 at T in {1, 5, 300};
+- an eighth of the labels ignored, and rows with +inf, -inf or NaN logits
+  and rows of all -inf, labeled (NaN loss) and ignored.
 
 `tests/test_cross_entropy_loss.py` checks each claim at the test cases and
-every model at 4096 tokens, the non-finite rows, and the label assert.
+every model at 4096 tokens, the non-finite rows (with both kernels: rows
+split across programs at 17 and 609 tokens, a program per row at 256), and
+the label assert.
 
 ## Performance
 
 `python benchmarks/bench.py cross_entropy_loss` on GB300, microseconds at
-16k tokens:
+16k tokens (native from a separate run on another GPU of the same host):
 
 | Model | V | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| Llama 3 8B | 128256 | 6809.4 / 8555.7 | 1100.7 / 1632.5 | 955.1 / 1516.2 |
-| Qwen3 32B | 151936 | 7993.3 / 10029.9 | 1224.0 / 2081.5 | 1037.3 / 1805.0 |
-| Qwen3.5 397B-A17B | 248320 | 13045.3 / 16291.2 | 1942.9 / 3144.3 | 1644.3 / 2874.4 |
-| DeepSeek-V3 16B | 102400 | 5421.3 / 6787.8 | 746.1 / 1209.5 | 740.2 / 1174.2 |
-| DeepSeek-V3 671B | 129280 | 6895.6 / 8550.3 | 1014.5 / 1725.2 | 968.9 / 1520.6 |
-| GPT-OSS 120b | 201088 | 10554.1 / 13217.0 | 1598.9 / 2744.8 | 1288.7 / 2374.5 |
-| Kimi K3.1 Kimi-K3.1-Pro | 163840 | 8607.8 / 10771.2 | 1159.9 / 2015.0 | 1039.0 / 1884.8 |
-| Muse Glimmer 30B (+1), fp32 | 202048 | 7880.8 / 10680.1 | 1885.1 / 3958.5 | 3203.4 / 3844.9 |
-| Inkling2 2-small, fp32 | 200058 | 7919.7 / 10721.3 | 1870.6 / 4689.7 | 3232.0 / 4022.9 |
+| Llama 3 8B | 128256 | 6801.0 / 8548.3 | 1100.4 / 1633.0 | 957.2 / 1516.5 |
+| Qwen3 32B | 151936 | 7992.2 / 10021.1 | 1223.7 / 2083.5 | 1036.1 / 1803.1 |
+| Qwen3.5 397B-A17B | 248320 | 13043.1 / 16277.8 | 1952.5 / 3146.0 | 1628.8 / 2871.5 |
+| DeepSeek-V3 16B | 102400 | 5418.7 / 6773.4 | 746.4 / 1210.7 | 740.1 / 1174.2 |
+| DeepSeek-V3 671B | 129280 | 6893.3 / 8552.1 | 1014.8 / 1725.9 | 971.3 / 1520.4 |
+| GPT-OSS 120b | 201088 | 10549.5 / 13214.3 | 1598.7 / 2746.0 | 1288.2 / 2373.9 |
+| Kimi K3.1 Kimi-K3.1-Pro | 163840 | 8603.9 / 10782.5 | 1160.3 / 2015.5 | 1039.8 / 1884.0 |
+| Muse Glimmer 30B (+1), fp32 | 202048 | 7884.7 / 10671.6 | 1885.8 / 3959.7 | 2769.5 / 3844.7 |
+| Inkling2 2-small, fp32 | 200058 | 7915.0 / 10714.5 | 1871.2 / 4663.5 | 2949.5 / 4014.0 |
 
 Over every model at 4k to 64k tokens (native runs out of memory at 256k):
-- forward: 2.4x to 8.6x native's speed (geomean 5.80x), and 1.05x
-  `torch.compile`'s time (geomean; 0.80x to 1.80x). bf16 logits: 0.80x to
-  1.07x (worst DeepSeek-V3 16B at 4k tokens); fp32 logits: 1.66x to 1.80x;
+- forward: 2.7x to 8.6x native's speed (geomean 5.97x), and 1.02x
+  `torch.compile`'s time (geomean; 0.80x to 1.65x). bf16 logits: 0.80x to
+  1.05x (worst DeepSeek-V3 16B at 4k tokens); fp32 logits: 1.45x to 1.65x;
 - backward: 2.7x to 5.8x native's speed (geomean 4.82x), and 0.90x
   `torch.compile`'s time (geomean; 0.83x to 0.98x).
+
+At the RL counts (`--regime rl`, 16 to 8192 tokens) the forward takes 1.02x
+`torch.compile`'s time (geomean; 0.63x to 1.54x): bf16 logits 0.63x to
+1.28x, fp32 logits 0.95x to 1.54x. At 16 tokens it takes 1.00x to 1.32x:
+the logits are 3 to 13 MB, so the time is latency (the kernel's two reads
+with the max exchange between them, the counters' memset and nll_loss's
+kernel), against `torch.compile`'s split online softmax.
 
 Native's order needs each row's max before its first `exp`, so the forward
 reads each row twice, while `torch.compile`'s online softmax reads it once
 (with a cheaper, approximate exp; native's `expf` costs about 8 instructions
 per element). With bf16 logits the second read comes mostly from L2 and
 the forward is bound by its instructions, which it trims (the max in bf16,
-the sum's int32 loads), so it runs at about `torch.compile`'s time. The fp32
-rows in flight (two programs per SM, 0.8 MB each at V = 200k) are about
-twice L2, so most of their second read comes from DRAM: the forward reads
-about 1.9 times the logits from DRAM, at the DRAM roofline. Bitwise
-prototypes with fewer rows in flight ran slower: a persistent program per
-SM that overlaps a row's sum with the next row's max (123 MB in flight)
-still misses L2, and on 96 SMs it reads 1.2 times the logits but issues
-too slowly; earlier ones kept rows in shared memory across 8 to 16 CTAs.
+the sum's int32 loads), so it runs at about `torch.compile`'s time. fp32
+rows are 0.8 MB at V = 200k: with a program per row (two per SM) the rows
+in flight are about twice L2, and the forward reads 1.7 times the logits
+from DRAM (ncu, 4096 tokens, V = 202048). The split kernel keeps a row per
+SM in flight (about L2's size) and reads 1.08 times the logits from DRAM,
+in 0.86x to 0.92x a program per row's time at 4k to 64k tokens. It then moves about 12 TB/s through L2 (the
+logits' fill and both reads), near what a read of L2-resident data reaches
+on this GPU (about 15 TB/s), which bounds a forward that reads each row
+twice; a single read of the logits runs at 85% of the DRAM roofline.
+Bitwise prototypes that kept each program's slice of a row in shared memory
+across the max exchange (one read) ran slower: a slice takes about 100 KB
+at 8 programs per row, so few warps fit per SM and they wait on the row's
+other programs at the exchange.
 
 The label assert costs nothing measurable: the forward with and without it
-runs within 0.4% at 16k tokens (V = 128256, 248320, 202048 and 200058).
+runs within 1.2% at 16k tokens (V = 128256, 248320, 202048 and 200058)
+and at 16 tokens.
