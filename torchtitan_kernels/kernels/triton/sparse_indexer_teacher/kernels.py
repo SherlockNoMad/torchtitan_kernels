@@ -30,6 +30,12 @@ has 4 outputs per thread and 32 threads along the outputs, so:
 ``column_sum_config(H, T * K)`` gives that layout (warps 1 or 4, one CTA),
 and ``warp_tree`` the warps' fold.
 
+Each program takes one token and a block of 128 slots. In the 4-warp layout
+a block whose slots are all invalid reads none of its logits and stores +0,
+what native's sum of exp(-inf) terms gives (``_skips_empty_blocks``). The
+indexer pads a token's top-k with -1 after its candidates, so a token with
+fewer than K candidates (early in its document) has blocks to skip.
+
 Kernels are compiled without fp contraction (``enable_fp_fusion=False``)
 and without flushing denormals (``enable_reflect_ftz=False``).
 
@@ -73,42 +79,82 @@ def _teacher_kernel(
     H: tl.constexpr,
     BH: tl.constexpr,
     BK: tl.constexpr,
+    EVEN_H: tl.constexpr,
+    EVEN_K: tl.constexpr,
+    SKIP: tl.constexpr,
 ):
     # Token t, slots [k0, k0 + BK): warp y of ATen's BH adds heads
-    # y + BH (4 j + i) into accumulator i ([BH, BK] each).
+    # y + BH (4 j + i) into accumulator i ([BH, BK] each). EVEN_H: 4 BH
+    # divides H (no head mask); EVEN_K: BK divides K (no slot mask).
     t = tl.program_id(0).to(tl.int64)
     cols = tl.program_id(1) * BK + tl.arange(0, BK)
-    cmask = cols < K
-    valid = tl.load(VALID + t * K + cols, mask=cmask, other=0) != 0
+    if EVEN_K:
+        valid = tl.load(VALID + t * K + cols) != 0
+    else:
+        cmask = cols < K
+        valid = tl.load(VALID + t * K + cols, mask=cmask, other=0) != 0
     y = tl.arange(0, BH)
     acc = ()
     for _ in tl.static_range(4):
         acc = acc + (tl.zeros([BH, BK], tl.float32),)
+    num_j = triton.cdiv(H, 4 * BH)
+    if SKIP:
+        # A block without a valid slot reads no logits: native's sum there
+        # adds exp(-inf) = +0 terms, +0 like the zero accumulators (and
+        # +0 * inv).
+        num_j = tl.where(tl.sum(valid.to(tl.int32), axis=0) > 0, num_j, 0)
     # Pipelined: the next heads' loads are in flight while exp runs (launch
     # shape only).
-    for j in tl.range(triton.cdiv(H, 4 * BH), num_stages=3):
+    for j in tl.range(num_j, num_stages=3):
         new_acc = ()
         for i in tl.static_range(4):
             h = y + BH * (4 * j + i)
-            hmask = h < H
+            ptrs = LOGITS + (t * H + h[:, None]) * K + cols[None, :]
             # Each logit is read once: evict its line first.
-            x = tl.load(
-                LOGITS + (t * H + h[:, None]) * K + cols[None, :],
-                mask=hmask[:, None] & cmask[None, :],
-                other=0.0,
-                eviction_policy="evict_first",
-            )
-            lse = tl.load(
-                LSE + t * lse_stride_t + h * lse_stride_h, mask=hmask, other=0.0
-            )
+            if EVEN_H:
+                if EVEN_K:
+                    x = tl.load(ptrs, eviction_policy="evict_first")
+                else:
+                    x = tl.load(
+                        ptrs,
+                        mask=cmask[None, :],
+                        other=0.0,
+                        eviction_policy="evict_first",
+                    )
+                lse = tl.load(LSE + t * lse_stride_t + h * lse_stride_h)
+            else:
+                hmask = h < H
+                if EVEN_K:
+                    mask = hmask[:, None]
+                else:
+                    mask = hmask[:, None] & cmask[None, :]
+                x = tl.load(ptrs, mask=mask, other=0.0, eviction_policy="evict_first")
+                lse = tl.load(
+                    LSE + t * lse_stride_t + h * lse_stride_h, mask=hmask, other=0.0
+                )
             x = x * softmax_scale - lse[:, None]
             p = libdevice.exp(tl.where(valid[None, :], x, float("-inf")))
-            new_acc = new_acc + (tl.where(hmask[:, None], acc[i] + p, acc[i]),)
+            if EVEN_H:
+                new_acc = new_acc + (acc[i] + p,)
+            else:
+                new_acc = new_acc + (tl.where(hmask[:, None], acc[i] + p, acc[i]),)
         acc = new_acc
     total = warp_tree(((acc[0] + acc[1]) + acc[2]) + acc[3], BH, BK)
     # ATen's division by a scalar: a multiply by its fp32 reciprocal.
     inv = tl.math.div_rn(tl.full([], 1.0, tl.float32), num_heads.to(tl.float32))
-    tl.store(OUT + t * K + cols, total * inv, mask=cmask)
+    if EVEN_K:
+        tl.store(OUT + t * K + cols, total * inv)
+    else:
+        tl.store(OUT + t * K + cols, total * inv, mask=cmask)
+
+
+def _skips_empty_blocks(h: int, k: int, warps: int) -> bool:
+    """Whether blocks without a valid slot skip their logits. The test makes
+    a block's loads wait for its valid slots, which pays off in ATen's 4-warp
+    layout (H >= 64: 16 heads a step, 4 or more steps) with at most one of
+    the head and slot masks (measured on GB300). Fewer heads, or both masks,
+    read every block."""
+    return warps == 4 and (h % (4 * warps) == 0 or k % _LAUNCH["BK"] == 0)
 
 
 def covers(
@@ -157,7 +203,8 @@ def forward(
     warps, ctas, _ = column_sum_config(h, t * k, logits_THK.device)
     assert ctas == 1 and warps in (1, 4), (warps, ctas)
     out = torch.empty(t, k, device=logits_THK.device, dtype=torch.float32)
-    _teacher_kernel[(t, triton.cdiv(k, _LAUNCH["BK"]))](
+    bk = _LAUNCH["BK"]
+    _teacher_kernel[(t, triton.cdiv(k, bk))](
         logits_THK,
         attn_lse_TH,
         valid_TK,
@@ -169,6 +216,9 @@ def forward(
         k,
         H=h,
         BH=warps,
+        EVEN_H=h % (4 * warps) == 0,
+        EVEN_K=k % bk == 0,
+        SKIP=_skips_empty_blocks(h, k, warps),
         **_LAUNCH,
         **_OPTIONS,
     )
