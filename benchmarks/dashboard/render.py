@@ -31,9 +31,8 @@ import meta  # noqa: E402
 SCHEMA = 1
 E2E_SCHEMA = "e2e/1"
 # Fields of an e2e case the page doesn't show and a public page shouldn't
-# carry (the machine and the GPU the case ran on; the page shows the GPU's
-# index), at any depth of the case.
-_E2E_DROP = ("host", "gpu_uuid")
+# carry (the machine and the GPU the case ran on), at any depth of the case.
+_E2E_DROP = ("host", "gpu_uuid", "gpu_index")
 
 
 def _git(*args: str) -> str:

@@ -93,7 +93,7 @@ Without it the page is the kernels' alone, as before.
   case: model, layout and world size, tokens per step, accelerator graphs,
   step time of both and the speedup (colored on the kernels' diverging
   scale, capped at 1.5x), the case's noise floor (how much its repeats on
-  one GPU differ; in red with a drift flag above 1%) and that GPU's index,
+  one GPU differ; in red with a drift flag above 1%),
   peak allocated and reserved memory of both (an
   increase over native highlighted in red), the bitwise check of loss and
   grad norm against eager (a check mark, in red what differs, or "not

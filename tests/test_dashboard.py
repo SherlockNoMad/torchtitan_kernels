@@ -536,7 +536,11 @@ def _e2e():
 def _public(x):
     """``x`` less the fields render.py keeps off the page, at any depth."""
     if isinstance(x, dict):
-        return {k: _public(v) for k, v in x.items() if k not in ("host", "gpu_uuid")}
+        return {
+            k: _public(v)
+            for k, v in x.items()
+            if k not in ("host", "gpu_uuid", "gpu_index")
+        }
     if isinstance(x, list):
         return [_public(v) for v in x]
     return x
@@ -626,13 +630,12 @@ class TestRenderE2E(unittest.TestCase):
             [c["case"] for c in cases], ["qwen3_6_35b_a3b", "llama3_8b", "qwen3_14b"]
         )
         # Everything collect.py wrote but the machine and the GPU a case ran
-        # on (the GPU's index stays).
+        # on (its UUID and its index).
         for got, want in zip(cases, e2e["cases"]):
             self.assertNotIn("host", got)
             self.assertEqual(got, _public(want))
         self.assertNotIn("GPU-1234abcd", json.dumps(data))
-        self.assertEqual(cases[0]["gpu_index"], "2")
-        self.assertEqual(cases[0]["native"]["gpu_index"], "2")
+        self.assertNotIn("gpu_index", json.dumps(data))
         self.assertEqual(data["e2e"]["kernels"], e2e["kernels"])
         self.assertEqual(e2e["cases"][0]["host"], "machine-17")  # input untouched
         self.assertEqual(e2e["cases"][0]["native"]["gpu_uuid"], "GPU-1234abcd")
@@ -896,21 +899,18 @@ class TestTemplateScript(unittest.TestCase):
                     "floor": 6.0,
                     "drift": True,
                     "pairing": "same_gpu",
-                    "gpu": "2",
                     "text": "\u00b16.0%",
                 },
                 {
                     "floor": None,
                     "drift": False,
                     "pairing": None,
-                    "gpu": None,
                     "text": None,
                 },
                 {
                     "floor": None,
                     "drift": False,
                     "pairing": "unpaired",
-                    "gpu": None,
                     "text": None,
                 },
             ],
@@ -1056,7 +1056,7 @@ console.log(JSON.stringify({ text: ids.view.textContent, tabs: ids.tabs.textCont
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class TestE2EPageRender(unittest.TestCase):
     """The e2e pages, rendered in node against a minimal DOM: the noise floor,
-    drift flag and GPU index, and gains within noise grayed out."""
+    drift flag, no GPU index, and gains within noise grayed out."""
 
     @classmethod
     def setUpClass(cls):
@@ -1109,12 +1109,12 @@ class TestE2EPageRender(unittest.TestCase):
     def test_cases_table(self):
         page = self._render("#/e2e")
         self.assertIn("Noise", page["text"])
-        # the floor in red, the drift flag, the GPU's index
+        # the floor in red, the drift flag, and no GPU index
         self.assertTrue(self._find(page, "bad", "\u00b16.0%", "Noise floor"))
         self.assertTrue(
             self._find(page, "bad", "\u26a0 drift", "The repeats on this GPU")
         )
-        self.assertTrue(self._find(page, "muted", "GPU 2"))
+        self.assertFalse(self._find(page, "muted", "GPU 2"))
         # older runs: unpaired, no floor
         self.assertTrue(self._find(page, "muted", "unpaired", "Older runs"))
         # a gain within noise: gray, the noise on hover ("By override")
@@ -1147,12 +1147,12 @@ class TestE2EPageRender(unittest.TestCase):
             [e[3] for e in self._find(page, "muted", title=noisy)], ["100", "10.0%"]
         )
         self.assertFalse(self._find(page, "slower", "100"))
-        # the step card: GPU, floor, drift, each run's median
-        self.assertIn(
-            "GPU 2 \u00b7 noise floor \u00b16.0% \u00b7 \u26a0 drift", page["text"]
-        )
+        # the step card: floor, drift (no GPU index), each run's median
+        self.assertIn("noise floor \u00b16.0% \u00b7 \u26a0 drift", page["text"])
+        self.assertNotIn("GPU 2", page["text"])
         self.assertTrue(self._find(page, "muted", "1,000, 1,004"))
-        self.assertIn("index 2", page["text"])
+        self.assertNotIn("index 2", page["text"])
+        self.assertNotIn("Step with only it", page["text"])
         self.assertIn(
             "gains within twice the case's noise floor (\u00b16.0%) in gray",
             page["text"],
@@ -1167,7 +1167,7 @@ class TestE2EPageRender(unittest.TestCase):
         # its source after the noise
         self.assertIn("Measured: ", self._find(page, "muted", title=noisy)[0][2])
         page = self._render("#/e2e/override/offset_rmsnorm")
-        self.assertTrue(self._find(page, "muted", "profiled", "From the profiled step"))
+        self.assertNotIn("Step with only it", page["text"])
         self.assertTrue(self._find(page, text="5.0%", title="From the profiled step"))
 
     def test_profiled_attribution(self):
@@ -1176,8 +1176,7 @@ class TestE2EPageRender(unittest.TestCase):
             "from the profiled step of the timing runs (CUDA graphs on)",
             page["text"],
         )
-        # the profiled row: no step of its own, the gain with its source
-        self.assertTrue(self._find(page, "muted", "profiled", "From the profiled step"))
+        # the profiled row: the gain with its source
         self.assertEqual(
             [
                 e[3]
