@@ -30,6 +30,14 @@ Backends:
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
       frozen (``kernels/inductor_triton/mla_qk``). Needs ``positions_T``,
       which torchtitan's models pass.
+    - TRITON: a hand-written Triton kernel (``kernels/triton/mla_qk``), one
+      launch forward and one backward for the query and key: it copies the
+      nope columns and rotates the rope pairs with ``complex_rope``'s
+      triton arithmetic (eager's FMAs), loading and storing whole bf16
+      pairs. Bitwise with native. 1.6x to 2.0x INDUCTOR_TRITON's speed
+      at every model's dims from 4k tokens (2.0x to 2.9x right after
+      GEMMs). Takes any T, H > 0, even N and R, any strides, and calls
+      with or without ``positions_T``; other inputs raise ``ValueError``.
 """
 
 import enum
@@ -41,6 +49,7 @@ from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.mla_qk import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
+from torchtitan_kernels.kernels.triton.mla_qk import mla_qk as _triton_mla_qk
 
 IN_UPSTREAM_TORCHTITAN = True  # see README.md
 
@@ -58,6 +67,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 class Backend(enum.Enum):
     NATIVE = "native"
     INDUCTOR_TRITON = "inductor_triton"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -67,6 +77,9 @@ _NUMERICS: dict[str, Numerics] = {
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
     Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -109,7 +122,7 @@ def mla_qk(
         positions_T: Each token's position, ``[T]`` int64, or ``None`` for
             ``0..T-1``.
         cache_PF: The complex64 ``ComplexRoPE`` cache, ``[P, R / 2]``.
-        backend: ``"native"`` or ``"inductor_triton"``.
+        backend: ``"native"``, ``"inductor_triton"`` or ``"triton"``.
 
     Returns:
         The query with its rope columns rotated, ``[T, H, N + R]``, and the
@@ -126,5 +139,7 @@ def mla_qk(
     if backend == Backend.NATIVE.value:
         return native_mla_qk(q_THK, k_pe_TR, positions_T, cache_PF)
     _NUMERICS[backend].check()
+    if backend == Backend.TRITON.value:
+        return _triton_mla_qk(q_THK, k_pe_TR, positions_T, cache_PF)
     q_out_THK, k_pe_T1R = _INDUCTOR_TRITON_REGION(q_THK, k_pe_TR, positions_T, cache_PF)
     return q_out_THK, k_pe_T1R
