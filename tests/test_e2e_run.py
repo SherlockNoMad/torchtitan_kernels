@@ -5,8 +5,10 @@
 # LICENSE file in the root directory of this source tree.
 
 """benchmarks/e2e/run.py's scheduling: a case's runs in A/B/A order on one
-GPU (one picker call per case), longest cases first, resume, retries. CPU
-only: run_one (or the process it starts) is mocked."""
+GPU (one picker call per case), the timing runs' profiled step and the
+one-override runs it leaves, longest cases first, resume, retries. CPU only:
+run_one (or the process it starts) and attribute.py's attribution are
+mocked."""
 
 import json
 import os
@@ -73,15 +75,23 @@ class TestCaseSequence(unittest.TestCase):
         self.out = Path(tmp.name)
         self.log = []
 
-    def _seq(self, fake, **kw):
-        with mock.patch.object(run, "run_one", fake):
-            return run.case_sequence(
+    def _seq(self, fake, untrusted=None, **kw):
+        """The case's sequence; the profiles of native and all leave
+        ``untrusted`` (name -> why) to one-override runs."""
+        attribute = mock.Mock(return_value={"only_runs": untrusted or {}})
+        with (
+            mock.patch.object(run, "run_one", fake),
+            mock.patch.object(run.attribute, "attribute_case", attribute),
+        ):
+            order = run.case_sequence(
                 A, self.out, steps=13, gpu="5", log=self.log.append, lane="5", **kw
             )
+        self.attribute = attribute
+        return order
 
     def test_aba_order_on_one_gpu(self):
         fake = FakeRunOne()
-        order = self._seq(fake)
+        order = self._seq(fake, untrusted={"k1": "host-bound"})
         want = [
             "native",
             "all",
@@ -97,16 +107,62 @@ class TestCaseSequence(unittest.TestCase):
             self.assertEqual((c["gpu"], c["picker"]), ("5", False))  # no per-run picker
         # native picks the graphs mode; the rest, native's repeat too, reuse it
         self.assertEqual([c["mode"] for c in fake.calls], [None] + [(True, None)] * 6)
+        # the four timing runs profile a step after their timed ones
+        profiled = {c["run"]: c["profile_steps"] for c in fake.calls}
+        self.assertEqual(
+            profiled,
+            {
+                "native": 1,
+                "all": 1,
+                "native-det": 0,
+                "all-det": 0,
+                "only:k1": 0,
+                "all.rep2": 1,
+                "native.rep2": 1,
+            },
+        )
+        # after all (the one-override runs), then after the repeats (all four
+        # profiles): the overrides all called, the timed runs' graphs mode
+        call = mock.call(self.out / A, called=["k1"], graphs=True)
+        self.assertEqual(self.attribute.call_args_list, [call, call])
+
+    def test_the_profiles_replace_one_override_runs(self):
+        order = self._seq(FakeRunOne(), timing_only=True)
+        self.assertEqual(order, ["native", "all", "all.rep2", "native.rep2"])
+
+    def test_without_profiles_every_override_runs_alone(self):
+        # No profile to read (e.g. no graph annotations): every called
+        # override alone, and the log says why.
+        fake = FakeRunOne()
+        with (
+            mock.patch.object(run, "run_one", fake),
+            mock.patch.object(
+                run.attribute, "attribute_case", side_effect=ValueError("no trace")
+            ),
+        ):
+            order = run.case_sequence(
+                A, self.out, steps=13, gpu="5", log=self.log.append, lane="5"
+            )
+        self.assertIn("only:k1", order)
+        self.assertTrue(any("attribution failed" in m for m in self.log))
 
     def test_timing_only_extra_runs_and_no_attribution(self):
-        order = self._seq(FakeRunOne(), timing_only=True, extra_runs=("except:k1",))
+        order = self._seq(
+            FakeRunOne(),
+            untrusted={"k1": "host sync"},
+            timing_only=True,
+            extra_runs=("except:k1",),
+        )
         self.assertEqual(
             order, ["native", "all", "only:k1", "except:k1", "all.rep2", "native.rep2"]
         )
-        order = self._seq(FakeRunOne(), attribution=False)
+        fake = FakeRunOne()
+        order = self._seq(fake, attribution=False)
         self.assertEqual(
             order, ["native", "all", "native-det", "all-det", "all.rep2", "native.rep2"]
         )
+        self.assertEqual({c["profile_steps"] for c in fake.calls}, {0})
+        self.attribute.assert_not_called()
 
     def test_a_failed_native_stops_the_case(self):
         fake = FakeRunOne({"native": dict(_ok("native"), error="exit 1")})
@@ -117,9 +173,9 @@ class TestCaseSequence(unittest.TestCase):
         self.assertEqual(self._seq(fake), ["native", "all", "native-det", "all-det"])
 
     def test_repeat_names(self):
-        self.assertEqual(run.run_parts("native.rep2"), ("native", False, 2))
-        self.assertEqual(run.run_parts("all-det"), ("all", True, 1))
-        self.assertEqual(run.run_parts("only:k1"), ("only:k1", False, 1))
+        self.assertEqual(run.run_parts("native.rep2"), ("native", "", 2))
+        self.assertEqual(run.run_parts("all-det"), ("all", "det", 1))
+        self.assertEqual(run.run_parts("only:k1"), ("only:k1", "", 1))
         self.assertEqual(run.run_dir(self.out, A, "only:k1"), self.out / A / "only_k1")
 
     def test_a_shared_gpu_run_is_set_aside_and_run_again(self):
@@ -146,6 +202,35 @@ class TestScheduling(unittest.TestCase):
         patcher = mock.patch.object(run, "PRIORITY_CASES", [])
         patcher.start()
         self.addCleanup(patcher.stop)
+        # The profiles attribute every override: no one-override run.
+        patcher = mock.patch.object(
+            run.attribute, "attribute_case", return_value={"only_runs": {}}
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.tags = mock.patch.object(run, "require_profiling_tags")
+        self.tags.start()
+        self.addCleanup(self.tags.stop)
+
+    def test_attribution_needs_torchtitans_profiling_tags(self):
+        """A torchtitan checkout without kernel_override's ko::<name> tags
+        stops the pass before any run: every profile would attribute nothing."""
+        self.tags.stop()
+        tt = self.out.parent / "tt"
+        src = tt / "torchtitan" / "distributed" / "accelerator_graph.py"
+        src.parent.mkdir(parents=True)
+        src.write_text("def accelerator_graph_teardown():\n    pass\n")
+        with (
+            mock.patch.dict(os.environ, {"E2E_TORCHTITAN": str(tt)}),
+            mock.patch.object(run, "run_cases") as run_cases,
+        ):
+            with self.assertRaisesRegex(SystemExit, "profiling tags"):
+                run.main([str(self.out), "--cases", A])
+            run.main([str(self.out), "--cases", A, "--no-attribution"])
+            src.write_text("def annotate_kernels(annotation):\n    pass\n")
+            run.main([str(self.out), "--cases", A])
+        self.assertEqual(run_cases.call_count, 2)  # not after the SystemExit
+        self.tags.start()
 
     def test_one_picker_call_holds_the_gpu_for_a_whole_case(self):
         never = mock.Mock(side_effect=AssertionError("the driver ran a run itself"))
@@ -180,7 +265,7 @@ class TestScheduling(unittest.TestCase):
             ),
         ):
             run.main([str(self.out), "--case-worker", A, "--gpu-wait", "30"])
-        self.assertEqual(len(fake.calls), 7)
+        self.assertEqual(len(fake.calls), 6)
         for c in fake.calls:
             # gpu None: the CUDA_VISIBLE_DEVICES the picker set, inherited
             self.assertEqual(
@@ -214,7 +299,7 @@ class TestScheduling(unittest.TestCase):
                     str(estimate),
                 ]
             )
-        self.assertEqual([c["case"] for c in fake.calls], [B] * 7 + [A] * 7)
+        self.assertEqual([c["case"] for c in fake.calls], [B] * 6 + [A] * 6)
         self.assertTrue(all(c["gpu"] == "6" and not c["picker"] for c in fake.calls))
         self.assertTrue(
             (self.out / "progress.txt").read_text().rstrip().endswith("ALL DONE")
@@ -224,18 +309,23 @@ class TestScheduling(unittest.TestCase):
         fake = FakeRunOne()
         env = dict(os.environ)
         env.pop("E2E_GPU_RUN", None)
+        untrusted = {"only_runs": {"k1": "host-bound"}}
         with (
             mock.patch.dict(os.environ, env, clear=True),
             mock.patch.object(run, "run_one", fake),
             mock.patch.object(run, "PRIORITY_CASES", [A]),
+            mock.patch.object(run.attribute, "attribute_case", return_value=untrusted),
         ):
             run.main([str(self.out), "--cases", f"{B},{A}", "--gpus", "6", "--per-run"])
         # Every run of the priority case before the other case's.
         self.assertEqual([c["case"] for c in fake.calls], [A] * 5 + [B] * 5)
-        runs = [c["run"] for c in fake.calls[:5]]
+        runs = {c["run"]: c["profile_steps"] for c in fake.calls[:5]}
+        # native and all profile a step; the run their profiles leave follows
         self.assertEqual(
-            sorted(runs), sorted(["native", "all", "native-det", "all-det", "only:k1"])
+            runs,
+            {"native": 1, "all": 1, "native-det": 0, "all-det": 0, "only:k1": 0},
         )
+        self.assertLess(list(runs).index("all"), list(runs).index("only:k1"))
         self.assertTrue(all(c["picker"] for c in fake.calls))
 
     def test_cases_default_to_the_priority_list(self):
@@ -310,11 +400,25 @@ class TestRunOneResume(unittest.TestCase):
             res = run.run_one(A, "native.rep2", self.out, 13, None, picker=False)
         self.assertEqual(res["run"], "native.rep2")
 
-    def test_a_failed_run_runs_again_on_the_given_gpu(self):
-        self._done("all", dict(_ok("all"), error="exit 1"))
+    def test_a_completed_run_without_its_profiled_step_runs_again(self):
+        self._done("native", _ok("native"))  # from a pass without attribution
         with mock.patch.object(
             run.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
         ) as sp:
+            run.run_one(A, "native", self.out, 13, "4")
+            self.assertFalse([c for c in sp.call_args_list if "env" in c.kwargs])
+            run.run_one(A, "native", self.out, 13, "4", profile_steps=1)
+        self.assertTrue([c for c in sp.call_args_list if "env" in c.kwargs])
+
+    def test_a_failed_run_runs_again_on_the_given_gpu(self):
+        self._done("all", dict(_ok("all"), error="exit 1"))
+        driver = {"E2E_LD_LIBRARY_PATH": "/compat", "LD_LIBRARY_PATH": "/lib"}
+        with (
+            mock.patch.object(
+                run.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)
+            ) as sp,
+            mock.patch.dict(os.environ, driver),
+        ):
             run.run_one(
                 A,
                 "all.rep2",
@@ -326,6 +430,7 @@ class TestRunOneResume(unittest.TestCase):
                 gpu_wait_s=12,
             )
             run.run_one(A, "all", self.out, 13, "4", mode=(True, None), picker=False)
+            run.run_one(A, "native", self.out, 13, "4", (False, 256), profile_steps=1)
         launches = [c for c in sp.call_args_list if "env" in c.kwargs]  # not git's
         cmd, env = launches[0].args[0], launches[0].kwargs["env"]
         self.assertNotIn("/opt/gpu_run.sh", cmd)  # no picker: the case holds the GPU
@@ -334,7 +439,17 @@ class TestRunOneResume(unittest.TestCase):
         self.assertEqual(env["E2E_DETERMINISTIC"], "0")
         self.assertEqual(env["E2E_GPU_WAIT_S"], "12")
         self.assertEqual(json.loads(env["E2E_META"])["repeat"], 2)
-        self.assertEqual(len(launches), 2)  # the failed all ran again
+        self.assertEqual(env["E2E_STEPS"], "13")
+        self.assertEqual(env["E2E_PROFILE"], "")  # no profiled step
+        self.assertEqual(len(launches), 3)  # the failed all ran again
+        # A timing run that profiles: its timed steps, then the profiled one.
+        env = launches[2].kwargs["env"]
+        self.assertEqual(env["E2E_VARIANT"], "native")
+        self.assertEqual((env["E2E_STEPS"], env["E2E_PROFILE"]), ("13", "1"))
+        self.assertEqual((env["E2E_GRAPHS"], env["E2E_MAX_DOCS"]), ("0", "256"))
+        # every run on the driver E2E_LD_LIBRARY_PATH names
+        for c in launches:
+            self.assertEqual(c.kwargs["env"]["LD_LIBRARY_PATH"], "/compat:/lib")
 
     def _failing_launch(self, first_log):
         """subprocess.run for run_one: the first launch writes ``first_log``

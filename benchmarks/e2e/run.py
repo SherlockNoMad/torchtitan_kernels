@@ -4,7 +4,7 @@
 # This source code is licensed under the BSD-style license found in the
 # LICENSE file in the root directory of this source tree.
 
-"""Run e2e cases: native eager vs every kernel override, plus one override at a time.
+"""Run e2e cases: native eager vs every kernel override, and each override's gain.
 
     python benchmarks/e2e/run.py OUT [--cases priority|all|a,b] [--gpus 0,1,2,3] [--steps 13]
 
@@ -12,8 +12,10 @@
 every case.
 
 Environment:
-    E2E_TORCHTITAN  checkout of SherlockNoMad/torchtitan ``kernel-override-all``
-                    (runs from there: recipes read ./tests/assets)
+    E2E_TORCHTITAN  checkout of SherlockNoMad/torchtitan
+                    ``kernel-override-profile-tags`` (#42: ``kernel-override-all``
+                    plus kernel_override's profiling tags, which attribution
+                    reads); runs from there: recipes read ./tests/assets
     E2E_PYTHON      python with torch, triton, torchao, dist_moe (default: this one)
     E2E_PYTHONPATH  extra path entries (overlays), appended
     E2E_GPU_RUN     command prefix that picks a free GPU, sets
@@ -22,21 +24,33 @@ Environment:
     E2E_STRICT_KERNELS  1: a run fails on the first call whose bound kernel
                     runs native's code (e2e_fallbacks); else each run counts
                     them
+    E2E_LD_LIBRARY_PATH  prepended to LD_LIBRARY_PATH in every run: a CUDA
+                    >= 13.1 compat driver, which CUDA graph annotations (the
+                    profiled step's tags with graphs on) need on an older host
+                    driver; every timed run of a pass then runs on it
 
 A case runs on one GPU, in this order (each a separate process, results in
 OUT/<case>/<run>/):
-    1. ``native`` and ``all``: ``--steps`` steps, the first three warm-up.
+    1. ``native`` and ``all``: ``--steps`` steps, the first three warm-up,
+       then (attribution) ``PROFILE_STEPS`` profiled steps, recorded apart
+       from the timed ones.
        Accelerator (CUDA) graphs on; if native fails with them, it reruns with
        them off and records why, and the case's other runs use its mode. Out
        of memory is not such a failure: the run is run again with graphs on
        (below), since it is usually another job's memory on the GPU.
     2. ``native-det`` and ``all-det``: deterministic mode, 4 steps, for the
        bitwise check of loss and grad norm.
-    3. ``only:<name>`` for each kernel the ``all`` run called: the gain one
-       override brings alone; then each ``--run``.
-    4. ``all.rep2``, then ``native.rep2``: repeats of the two timing runs.
-       native, all, ..., all, native (A/B/A) on one GPU: collect.py compares
-       on one GPU only, and the two repeats give the case's noise floor.
+    3. ``only:<name>`` (that override alone) for each override the profiles
+       of ``native`` and ``all`` can't attribute (attribute.py's
+       ``only_runs``): with graphs off, every one in a case with a host sync,
+       else those whose native kernels the host bounded; every one if a
+       profile is missing. Then each ``--run``.
+    4. ``all.rep2``, then ``native.rep2``: repeats of the two timing runs,
+       profiled like them. native, all, ..., all, native (A/B/A) on one GPU:
+       collect.py compares on one GPU only, and the two repeats give the
+       case's noise floor. attribute.py then gives each override the ``all``
+       run called the device time its kernels save, from the four profiles
+       (``attribution.json``).
 
 A repeat of a run is ``<run>.rep<k>`` (k = 2, ...: the first run is ``<run>``),
 in its own directory. A run set aside to run again (its GPU shared with
@@ -68,22 +82,31 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 sys.path.insert(0, str(HERE))
+import attribute  # noqa: E402
 from collect import _timing  # noqa: E402
 from e2e_cases import BY_ID, Case, CASES, PRIORITY_CASES  # noqa: E402
 
 #: The documents bound tried when a recipe's varlen attention needs one for graphs.
 MAX_DOCS = int(os.environ.get("E2E_MAX_DOCS_BOUND", "256"))
 SHARED_RETRIES = int(os.environ.get("E2E_SHARED_RETRIES", "2"))
+#: Steps a timing run profiles after its timed steps, for attribution. Every
+#: run profiles the same step (same data), and attribute.py averages it over
+#: the two runs of each side: with one step the two runs agreed within 1.2 ms
+#: per override, 0.02 points of the step (README).
+PROFILE_STEPS = 1
 #: A repeat's run name: ``<run>.rep<k>``.
 _REPEAT = re.compile(r"^(?P<run>.+)\.rep(?P<k>\d+)$")
 
 
-def run_parts(run: str) -> tuple[str, bool, int]:
-    """A run name's variant (``native``, ``all``, ``only:<name>``, ...),
-    whether it is deterministic (``-det``) and its repeat (1 for the first)."""
+def run_parts(run: str) -> tuple[str, str, int]:
+    """A run name's variant (``native``, ``all``, ``only:<name>``, ...), its
+    kind (``"det"``: deterministic, ``-det``; else ``""``, a timing run) and
+    its repeat (1 for the first)."""
     m = _REPEAT.match(run)
     base, rep = (m["run"], int(m["k"])) if m else (run, 1)
-    return base.removesuffix("-det"), base.endswith("-det"), rep
+    if base.endswith("-det"):
+        return base.removesuffix("-det"), "det", rep
+    return base, "", rep
 
 
 def run_dir(out_root: Path, case_id: str, run: str) -> Path:
@@ -109,19 +132,25 @@ def run_one(
     timeout: int = 5400,
     picker: bool = True,
     gpu_wait_s: float = 600.0,
+    profile_steps: int = 0,
 ) -> dict:
     """One process: case ``case_id``, run name ``run`` (variant, ``-det`` suffix
-    for deterministic, ``.rep<k>`` for a repeat). Returns the e2e.json
-    contents. ``picker``: run through ``E2E_GPU_RUN`` when it is set; else
-    on ``gpu`` (or the inherited ``CUDA_VISIBLE_DEVICES`` when None)."""
+    for deterministic, ``.rep<k>`` for a repeat), then ``profile_steps``
+    profiled steps. Returns the e2e.json contents. ``picker``: run through
+    ``E2E_GPU_RUN`` when it is set; else on ``gpu`` (or the inherited
+    ``CUDA_VISIBLE_DEVICES`` when None)."""
     case = BY_ID[case_id]
-    variant, det, rep = run_parts(run)
+    variant, kind, rep = run_parts(run)
+    n_steps = 4 if kind == "det" else steps
     out = run_dir(out_root, case_id, run)
     done = out / "e2e.json"
     if done.exists():
         prev = json.loads(done.read_text())
-        if prev.get("error") is None and len(prev.get("steps", [])) >= prev.get(
-            "steps_requested", 1
+        profiled = len(prev.get("profiled_steps") or [])
+        if (
+            prev.get("error") is None
+            and len(prev.get("steps", [])) >= prev.get("steps_requested", 1)
+            and (profiled >= profile_steps or prev.get("profile_skipped"))
         ):
             return prev
     out.mkdir(parents=True, exist_ok=True)
@@ -160,9 +189,10 @@ def run_one(
             E2E_CASE=case_id,
             E2E_VARIANT=variant,
             E2E_OUT=str(out),
-            E2E_STEPS=str(4 if det else steps),
+            E2E_STEPS=str(n_steps),
             E2E_GRAPHS="1" if g else "0",
-            E2E_DETERMINISTIC="1" if det else "0",
+            E2E_DETERMINISTIC="1" if kind == "det" else "0",
+            E2E_PROFILE=str(profile_steps) if profile_steps else "",
             E2E_META=json.dumps(meta),
             E2E_MAX_DOCS="" if max_docs is None else str(max_docs),
             E2E_GPU_WAIT_S=str(gpu_wait_s),
@@ -170,6 +200,15 @@ def run_one(
         )
         if case.fake_pp_rank is not None:
             env["FAKE_PP_RANK"] = str(case.fake_pp_rank)
+        if os.environ.get("E2E_LD_LIBRARY_PATH"):
+            env["LD_LIBRARY_PATH"] = ":".join(
+                p
+                for p in (
+                    os.environ["E2E_LD_LIBRARY_PATH"],
+                    os.environ.get("LD_LIBRARY_PATH"),
+                )
+                if p
+            )
         cmd = [
             py,
             "-m",
@@ -265,13 +304,16 @@ def run_with_retries(
     lane: str,
     picker: bool = True,
     gpu_wait_s: float = 600.0,
+    profile_steps: int = 0,
 ) -> dict:
     """``run_one``, run again when the GPU was shared or the run ran out of
     memory. A timing run that shared its GPU with another job in most timed
     steps, or any run that ran out of memory (another job's memory on the
     GPU, as a case that fits otherwise), is set aside (``<dir>.shared<k>``)
     and run again, up to ``E2E_SHARED_RETRIES`` times."""
-    kw = dict(mode=mode, picker=picker, gpu_wait_s=gpu_wait_s)
+    kw = dict(
+        mode=mode, picker=picker, gpu_wait_s=gpu_wait_s, profile_steps=profile_steps
+    )
     res = run_one(case_id, run, out_root, steps, gpu, **kw)
     for _ in range(SHARED_RETRIES):
         t = _timing(res)
@@ -303,7 +345,7 @@ def run_with_retries(
 
 
 def called_kernels(res: dict) -> list[str]:
-    """The kernels a run called (its one-override runs)."""
+    """The kernels a run called (the overrides to attribute)."""
     return sorted(
         {
             n
@@ -312,6 +354,35 @@ def called_kernels(res: dict) -> list[str]:
             if c and n in res.get("kernels", {})
         }
     )
+
+
+def only_runs(
+    out_root: Path, case_id: str, called: list[str], graphs: bool, log, lane: str
+) -> list[str]:
+    """The case's attribution from the profiles its timing runs have so far
+    (``attribution.json``): the called overrides that need a one-override run
+    (attribute.py's ``only_runs``), or every one when there is no profile to
+    read."""
+    try:
+        cmp = attribute.attribute_case(out_root / case_id, called=called, graphs=graphs)
+    except Exception as e:  # no profile, or an unreadable trace
+        log(f"{lane} attribution failed {case_id}: {type(e).__name__}: {e}")
+        return called
+    return sorted(cmp["only_runs"])
+
+
+def require_profiling_tags() -> None:
+    """Attribution reads the ``ko::<name>`` tags torchtitan's kernel_override
+    writes (SherlockNoMad/torchtitan#42). Without them every profile
+    attributes nothing, so stop before any run."""
+    tt = Path(os.environ["E2E_TORCHTITAN"]).resolve()
+    src = tt / "torchtitan" / "distributed" / "accelerator_graph.py"
+    if "def annotate_kernels(" not in src.read_text():
+        raise SystemExit(
+            f"E2E_TORCHTITAN={tt} predates kernel_override's profiling tags "
+            "(SherlockNoMad/torchtitan#42), which attribution needs: use a "
+            "checkout with them, or pass --no-attribution"
+        )
 
 
 def case_sequence(
@@ -329,13 +400,17 @@ def case_sequence(
 ) -> list[str]:
     """Every run of one case, in order, on one GPU (``gpu``, or the inherited
     ``CUDA_VISIBLE_DEVICES``): native, all, native-det, all-det, only:<name>
-    for each kernel all called, the ``extra_runs``, all.rep2, native.rep2.
-    ``timing_only`` leaves out the deterministic runs. Nothing after native
-    runs if native fails, and no repeat if all fails. Returns the run names
-    in the order they ran."""
+    for each override the profiles of native and all can't attribute, the
+    ``extra_runs``, all.rep2, native.rep2. With ``attribution`` the four
+    timing runs each profile ``PROFILE_STEPS`` steps after their timed ones,
+    and attribute.py reads all four at the end; without it, no profiled step
+    and no one-override run. ``timing_only`` leaves out the deterministic
+    runs. Nothing after native runs if native fails, and no repeat if all
+    fails. Returns the run names in the order they ran."""
     order: list[str] = []
+    profile = PROFILE_STEPS if attribution else 0
 
-    def go(run: str, mode) -> dict:
+    def go(run: str, mode, profile_steps: int = 0) -> dict:
         order.append(run)
         log(f"{lane} start {case_id} {run}")
         return run_with_retries(
@@ -349,24 +424,28 @@ def case_sequence(
             lane,
             picker=False,
             gpu_wait_s=gpu_wait_s,
+            profile_steps=profile_steps,
         )
 
-    native = go("native", None)
+    native = go("native", None, profile)
     if native.get("error") is not None:
         return order
     mode = (native["graphs"], native.get("max_docs"))
-    kern = go("all", mode)
+    kern = go("all", mode, profile)
     if not timing_only:
         go("native-det", mode)
         go("all-det", mode)
-    if attribution and kern.get("error") is None:
-        for name in called_kernels(kern):
+    called = called_kernels(kern) if attribution and kern.get("error") is None else []
+    if called:
+        for name in only_runs(out_root, case_id, called, mode[0], log, lane):
             go(f"only:{name}", mode)
     for run in extra_runs:
         go(run, mode)
     if kern.get("error") is None:  # else there's nothing to compare
-        go("all.rep2", mode)
-        go("native.rep2", mode)
+        go("all.rep2", mode, profile)
+        go("native.rep2", mode, profile)
+    if called:  # the four profiles
+        only_runs(out_root, case_id, called, mode[0], log, lane)
     return order
 
 
@@ -394,7 +473,7 @@ def estimate_s(c: dict) -> float | None:
     sk = sum(k.get("step_ms_all") or []) / 1e3 or sn
     if not sn:
         return None
-    na = len(c.get("attribution") or [])
+    na = sum(r.get("source") != "profile" for r in c.get("attribution") or [])
     return 2 * sn + (2 + na) * sk + _RUN_OVERHEAD_S * (6 + na)
 
 
@@ -500,6 +579,7 @@ def run_per_run(args: argparse.Namespace, cases: list[str], lanes: list[str], lo
     q: queue.PriorityQueue = queue.PriorityQueue()
     seq = itertools.count()
     mode_of: dict[str, tuple[bool, int | None]] = {}
+    profile = 0 if args.no_attribution else PROFILE_STEPS
 
     def submit(case_id: str, run: str) -> None:
         q.put((case_id not in PRIORITY_CASES, next(seq), case_id, run))
@@ -524,6 +604,7 @@ def run_per_run(args: argparse.Namespace, cases: list[str], lanes: list[str], lo
                 log,
                 lane,
                 gpu_wait_s=args.gpu_wait,
+                profile_steps=profile if run in ("native", "all") else 0,
             )
             if run == "native":
                 if res.get("error") is None:
@@ -536,8 +617,12 @@ def run_per_run(args: argparse.Namespace, cases: list[str], lanes: list[str], lo
                         submit(case_id, r)
                     for r in args.run:
                         submit(case_id, r)
-            if run == "all" and not args.no_attribution and res.get("error") is None:
-                for name in called_kernels(res):
+            # The one-override runs the profiles of native and all leave
+            # (case_sequence).
+            if run == "all" and profile and res.get("error") is None:
+                called = called_kernels(res)
+                graphs = mode_of[case_id][0]
+                for name in only_runs(args.out, case_id, called, graphs, log, lane):
                     submit(case_id, f"only:{name}")
             q.task_done()
 
@@ -571,7 +656,11 @@ def main(argv: list[str] | None = None) -> None:
         help="steps per timing run: 3 warm-up, the rest timed (a margin for "
         "cases with periodic slow steps)",
     )
-    ap.add_argument("--no-attribution", action="store_true")
+    ap.add_argument(
+        "--no-attribution",
+        action="store_true",
+        help="no attribution: no profiled steps and no one-override runs",
+    )
     ap.add_argument(
         "--run",
         action="append",
@@ -623,6 +712,8 @@ def main(argv: list[str] | None = None) -> None:
         with lock, open(args.out / "progress.txt", "a") as f:
             f.write(f"{time.strftime('%H:%M:%S')} {msg}\n")
 
+    if not args.no_attribution:
+        require_profiling_tags()
     args.out.mkdir(parents=True, exist_ok=True)
     if args.case_worker:
         # Under the GPU picker: every run on the GPU it set.

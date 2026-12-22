@@ -22,9 +22,25 @@ gradient (this rank's shard) as the optimizer receives it: loss and grad norm
 can match while small gradients differ (a few last bits in a [heads, width]
 scale barely move the norm, and Adam's normalized update can hide them from
 the next losses).
+
+``E2E_PROFILE=<n>`` (run.py's timing runs, for attribution) runs ``n`` more
+steps after the timed ones with the torch profiler on, each inside
+``record_function("e2e_step#<k>")``, and writes ``trace.json.gz`` for
+``attribute.py``. They are recorded apart (``profiled_steps``, each flagged
+``profiled``), never among the timed ``steps``, with the time they and the
+trace export added (``profile_s``). torchtitan's
+``kernel_override`` tags every call of a declared function ``ko::<name>``
+(SherlockNoMad/torchtitan#42): profiler ranges around the call, its
+activation recompute (``:rc``) and its autograd nodes' backward (``:bwd``)
+when eager, and CUDA graph annotations on its captured kernels, forward and
+backward, which the trace export stamps on each replayed kernel. With graphs
+on the profiled step replays the graph captured in the warm-up. Annotations
+need a driver with ``cudaGraphNodeGetToolsId`` (CUDA >= 13.1): without it a
+run with graphs on profiles nothing and says why (``profile_skipped``).
 """
 
 import collections
+import contextlib
 import dataclasses
 import hashlib
 import json
@@ -37,10 +53,14 @@ from typing import Any
 import e2e_fallbacks
 import torch
 from e2e_host import WARMUP_STEPS
+from torch.cuda import graph_annotations as _graph_annotations
 from torchtitan.distributed import kernel_override as _ko
+from torchtitan.distributed.accelerator_graph import get_accelerator_graph_annotations
 from torchtitan.trainer import Trainer
 
 _GIB = 2**30
+#: Steps profiled after the timed steps (``E2E_PROFILE``); 0: none.
+PROFILE_STEPS = int(os.environ.get("E2E_PROFILE") or 0)
 
 
 class _CountingTable(dict):
@@ -229,6 +249,7 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
         visible = os.environ.get("CUDA_VISIBLE_DEVICES")
         self._e2e = {
             "steps": [],
+            "profiled_steps": [],
             "error": None,
             "gpu_index": visible.split(",")[0].strip() if visible else None,
             "gpu_uuid": None,
@@ -268,12 +289,15 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
         if not hasattr(self, "_e2e_uuid"):
             self._e2e_uuid = _gpu_uuid()
             self._e2e["gpu_uuid"] = self._e2e_uuid
-        if len(self._e2e["steps"]) == WARMUP_STEPS:
+        n_done = len(self._e2e["steps"])
+        timed = type(self)._e2e_meta["steps_requested"]
+        profiled = n_done == timed  # the timed steps are done
+        gate = type(self)._e2e_gate
+        if n_done == WARMUP_STEPS:
             # Warm-up over. Leave the startup side of the gate, so other runs
             # can start up meanwhile; a timing run then waits (bounded) for
             # other sessions' processes to leave its GPU, and enters the timed
             # side: exclusive with graphs off, nothing with graphs on.
-            gate = type(self)._e2e_gate
             if gate is not None:
                 gate.release()
             if not self.config.debug.deterministic:
@@ -283,6 +307,20 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
                 self._e2e["gpu_wait_cleared"] = wait["cleared"]
                 if gate is not None:
                     gate.timed(not self.config.training.disable_accelerator_graphs)
+        if profiled and not hasattr(self, "_e2e_prof"):
+            # Back to the startup side: the profiled steps and the trace
+            # export load the host as a startup does.
+            if gate is not None:
+                gate.release()
+                gate.startup()
+            self._e2e_profile_t0 = time.perf_counter()
+            self._e2e_prof = torch.profiler.profile(
+                activities=[
+                    torch.profiler.ProfilerActivity.CPU,
+                    torch.profiler.ProfilerActivity.CUDA,
+                ]
+            )
+            self._e2e_prof.start()
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
         calls_before = collections.Counter(self._e2e_table.calls)
@@ -296,8 +334,14 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
         before = _gpu_neighbors(self._e2e_uuid)
         state_before = _gpu_state(self._e2e_uuid)
         start = time.perf_counter()
-        owner.train_step(self, data_iterator)
-        torch.cuda.synchronize()
+        prof_done = len(self._e2e["profiled_steps"])
+        with (
+            torch.profiler.record_function(f"e2e_step#{prof_done + 1}")
+            if profiled
+            else contextlib.nullcontext()
+        ):
+            owner.train_step(self, data_iterator)
+        torch.cuda.synchronize()  # outside the range: not the step's host sync
         ms = (time.perf_counter() - start) * 1e3
         state_after = _gpu_state(self._e2e_uuid)
         after = _gpu_neighbors(self._e2e_uuid)
@@ -309,9 +353,10 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
         calls = self._e2e_table.calls - calls_before
         native_calls = fallbacks.native - native_before
         backward_calls = fallbacks.backward - backward_before
-        self._e2e["steps"].append(
+        self._e2e["profiled_steps" if profiled else "steps"].append(
             {
                 "step": self.engine.num_completed_steps,
+                "profiled": profiled,
                 "ms": ms,
                 "tokens": int(self.engine.ntokens_seen - tokens_before),
                 "loss": loss,
@@ -337,6 +382,17 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
                 ),
             }
         )
+        if profiled and prof_done + 1 == type(self)._e2e_meta["profile_steps"]:
+            self._e2e_prof.stop()
+            try:
+                self._e2e_prof.export_chrome_trace(
+                    os.path.join(self.config.dump_folder, "trace.json.gz"),
+                    # the ko::<name> annotation of each replayed kernel
+                    cuda_graph_annotations=get_accelerator_graph_annotations() or None,
+                )
+            except Exception as e:  # the timed steps stand; attribution has no trace
+                self._e2e["profile_error"] = f"{type(e).__name__}: {e}"
+            self._e2e["profile_s"] = time.perf_counter() - self._e2e_profile_t0
         _dump(self)
 
     def train(self: Trainer) -> None:
@@ -430,7 +486,14 @@ def configure_e2e(
     # Native eager: no local_compile region, so the baseline is torchtitan's
     # eager code and a kernel replaces exactly its declared function.
     config.model.local_compile.regions = []
-    config.training.steps = steps
+    profile_steps, profile_skipped = PROFILE_STEPS, None
+    if profile_steps and graphs and not _graph_annotations.is_available():
+        # A replayed kernel would carry no tag.
+        profile_steps, profile_skipped = 0, (
+            "no CUDA graph annotations (cudaGraphNodeGetToolsId, CUDA >= 13.1): "
+            "set E2E_LD_LIBRARY_PATH to a CUDA >= 13.1 compat driver"
+        )
+    config.training.steps = steps + profile_steps
     recipe_graphs = not config.training.disable_accelerator_graphs
     config.training.disable_accelerator_graphs = not graphs
     if max_num_documents is not None:
@@ -443,7 +506,7 @@ def configure_e2e(
     fallbacks = e2e_fallbacks.install(kernels, strict=strict_kernels)
     config.checkpointer = None
     config.validator = None
-    clean_step = _clean_step(config, steps)
+    clean_step = _clean_step(config, steps + profile_steps)
     config.debug.seed = 42
     config.debug.deterministic = deterministic
     trainer_cls._e2e_meta = None  # set per instance below
@@ -475,6 +538,8 @@ def configure_e2e(
         recipe_graphs=recipe_graphs,
         max_num_documents=config.dataloader.max_num_documents,
         deterministic=deterministic,
+        profile_steps=profile_steps,
+        profile_skipped=profile_skipped,
         recipe_local_compile_regions=recipe_regions,
         **clean_step,
         gpu_wait_limit_s=gpu_wait_s,
