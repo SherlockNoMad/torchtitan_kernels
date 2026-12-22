@@ -84,6 +84,42 @@ class TestSigmoidGatedRMSNorm(OpContract, unittest.TestCase):
                     got, forward_backward(native, primals, tangents, **kw)
                 )
 
+    def test_triton_every_gate_and_tail_rows(self):
+        # The kernels take a fast path for a thread's gates when every |g| <
+        # 87 and libdevice's expf and div.rn otherwise. Every bf16 gate,
+        # shuffled so calls mix both and in order so whole calls take the
+        # fast path, plus rows that don't fill the last 8-row tile, forward
+        # and backward bitwise with native, with a bf16 and an fp32 weight.
+        torch.manual_seed(0)
+        kw = dict(device="cuda", dtype=torch.bfloat16)
+        every = (
+            torch.arange(65536, dtype=torch.int32)
+            .to(torch.int16)
+            .view(torch.bfloat16)
+            .cuda()
+        )
+        shuffled = every[torch.randperm(65536, device="cuda")]
+        for name, gate_THV in [
+            ("shuffled", shuffled.view(64, 8, 128)),
+            ("in order", every.view(128, 4, 128)),
+            ("tail rows", 4 * torch.randn(7, 5, 128, **kw)),
+        ]:
+            x_THV = torch.randn(gate_THV.shape, **kw)
+            grad_THV = torch.randn(gate_THV.shape, **kw)
+            for wdtype in (torch.bfloat16, torch.float32):
+                weight_V = (1.0 + 0.1 * torch.randn(128, device="cuda")).to(wdtype)
+                primals = [
+                    t.clone().requires_grad_(True) for t in (x_THV, gate_THV, weight_V)
+                ]
+                with self.subTest(name, weight=wdtype):
+                    got = forward_backward(
+                        self._op, primals, [grad_THV], backend="triton", eps=1e-5
+                    )
+                    want = forward_backward(
+                        op.native_sigmoid_gated_rmsnorm, primals, [grad_THV], eps=1e-5
+                    )
+                    self.assert_bitwise(got, want)
+
     def torchtitan_reference(self):
         from torchtitan.models.common.activation import Sigmoid
         from torchtitan.models.common.norm import GatedRMSNorm
