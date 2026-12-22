@@ -156,6 +156,25 @@ class TestRenderBenchJson(unittest.TestCase):
         (src,) = self.run["sources"].values()
         self.assertEqual((src["kind"], src["environment"]), ("bench", _ENV))
 
+    def test_rl_rows_keep_their_regime(self):
+        import bench  # torch; no GPU needed to convert rows
+
+        rows = [
+            dict(row, tokens=256, regime="rl")
+            for row in _rows()
+            if row["tokens"] == 16384
+        ]
+        for row in rows:
+            for key in ("bwd_us", "bwd_%roofline"):
+                row.pop(key)
+        run = bench.dashboard_data(rows, _ENV, "2026-12-20T00:00:00+00:00")
+        self.assertTrue(run["records"])
+        self.assertTrue(all(r["regime"] == "rl" for r in run["records"]))
+        self.assertEqual({r["pass"] for r in run["records"]}, {"fwd"})
+        # Training rows carry no regime: their records are as before.
+        train = bench.dashboard_data(_rows(), _ENV, "2026-12-20T00:00:00+00:00")
+        self.assertFalse(any("regime" in r for r in train["records"]))
+
     def test_kernels(self):
         # A kernel's records name the specialization the case ran on, and the
         # run lists every specialization of the op with what it declares.
@@ -1351,6 +1370,100 @@ class TestRooflineView(unittest.TestCase):
                 ["40.0", "20.0", "2.00×", "", "65%"],
             ],
         )
+
+
+def _rl_run() -> dict:
+    """One swiglu case at 16K tokens (fwd and bwd) and at 256 and 8K, the RL
+    generator's shapes (fwd only, regime "rl"); torch.compile twice the time."""
+    src = "bench:2026-12-20T00:00:00+00:00"
+    records = []
+    for tokens, passes, regime in (
+        (16384, ("fwd", "bwd"), None),
+        (256, ("fwd",), "rl"),
+        (8192, ("fwd",), "rl"),
+    ):
+        for series, us in (("inductor_triton", 10.0), ("torch.compile", 20.0)):
+            for pss in passes:
+                records.append(
+                    dict(
+                        op="swiglu",
+                        case="A",
+                        models=["Llama 3 8B"],
+                        tokens=tokens,
+                        series=series,
+                        src=src,
+                        error=None,
+                        raw=str(us),
+                        **{"pass": pss, "metric": "gpu_us", "value": us},
+                        **({"regime": regime} if regime else {}),
+                    )
+                )
+    return {
+        "schema": 1,
+        "description": "RL shapes",
+        "sources": {
+            src: {
+                "kind": "bench",
+                "label": "bench.py run",
+                "date": "2026-12-20",
+                "started": "2026-12-20T00:00:00+00:00",
+                "environment": dict(_ENV, dram_roofline_gbps=8000.0),
+                "ops": ["swiglu"],
+                "kernels": {},
+            }
+        },
+        "records": records,
+    }
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class TestRlShapes(unittest.TestCase):
+    """The Shapes switch: the overview's columns become the RL generator's
+    token counts, forward only."""
+
+    _page = TestRooflineView._page
+
+    def setUp(self):
+        data, _ = render.build([_rl_run()])
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.page = Path(tmp.name) / "page.html"
+        self.page.write_text(render.render(data))
+
+    def test_switch(self):
+        got = self._page(
+            "#/?pass=bwd",
+            "out.heads = page.view.querySelectorAll('th').map(text);"
+            "page.click(page.button('RL generator'));"
+            "out.hash = page.location.hash;"
+            "out.rlHeads = page.view.querySelectorAll('th').map(text);"
+            "out.rlCells = all('span.heat');"
+            "out.titles = all('h2');"
+            "out.passes = page.filters.querySelectorAll('div.seg').find(d => d.getAttribute('aria-label') === 'Pass').querySelectorAll('button').map(text);"
+            "page.click(page.button('training'));"
+            "out.backHash = page.location.hash;",
+        )
+        self.assertIn("16K tokens", got["heads"])
+        self.assertNotIn("256 tokens", got["heads"])
+        # The generator runs no backward: the switch picks fwd, and 256 tokens.
+        self.assertEqual(got["hash"], "#/?shapes=rl&tokens=256")
+        self.assertEqual(
+            [h for h in got["rlHeads"] if h.endswith("tokens")],
+            [
+                "16 tokens",
+                "64 tokens",
+                "256 tokens",
+                "1K tokens",
+                "2K tokens",
+                "8K tokens",
+            ],
+        )
+        self.assertIn("2.00×1 case", got["rlCells"])
+        self.assertTrue(
+            any("RL generator token count (forward)" in t for t in got["titles"])
+        )
+        self.assertEqual(got["passes"], ["fwd"])
+        self.assertEqual(got["backHash"], "#/")
 
 
 if __name__ == "__main__":

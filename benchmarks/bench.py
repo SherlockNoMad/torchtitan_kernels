@@ -11,6 +11,7 @@ Usage, on the GPU to measure, with torchtitan importable for the op's tests::
     python benchmarks/bench.py attn_output_gate [--tokens 4096 16384] [--csv out.csv]
     python benchmarks/bench.py --all --json run.json  # then benchmarks/dashboard/render.py run.json
     python benchmarks/bench.py --all --gpus 4 --json run.json  # the same run, split across 4 GPUs
+    python benchmarks/bench.py --all --regime both --json run.json  # plus the RL generator's shapes
 """
 
 import argparse
@@ -48,6 +49,13 @@ _L2_FLUSH_BYTES = 512 * 2**20
 _TRIM = 0.1
 # The token counts models run at, from a short sequence to a long one.
 _TOKENS = [4096, 16384, 65536, 262144]  # 4k, 16k, 64k, 256k
+# The token counts an RL generator runs the same ops at, forward only
+# (benchmarks/README.md, "RL generator shapes"): decode, where the token count is
+# the number of sequences one generator DP rank decodes at once (16 for a
+# 64k-context recipe, hundreds for a large asynchronous one), and the prefill
+# chunk caps the recipes use (max_num_batched_tokens: 2048 by default, 8192).
+_RL_TOKENS = [16, 64, 256, 1024, 2048, 8192]
+_REGIMES = ("train", "rl", "both")
 
 
 # The stream every measured function is warmed up and captured on. A
@@ -303,17 +311,22 @@ def _bench_backend(
     *,
     reps: int,
     peak_gbps: float,
+    forward_only: bool = False,
 ) -> dict[str, float]:
     """``fn``'s times on ``primals``. Its outputs, autograd graph and gradients
-    are freed on return, before the next backend runs."""
+    are freed on return, before the next backend runs. ``forward_only``: the
+    forward alone, under inference mode, as an RL generator runs it."""
     row = {}
     detached = [p.detach() if isinstance(p, torch.Tensor) else p for p in primals]
 
     def forward() -> object:
+        if forward_only:
+            with torch.inference_mode():
+                return fn(*detached, **kwargs)
         return fn(*detached, **kwargs)
 
     outputs = as_tuple(forward())
-    backward = _backward_only(fn, primals, tangents, kwargs)
+    backward = None if forward_only else _backward_only(fn, primals, tangents, kwargs)
     fwd_bytes = _nbytes(primals) + _nbytes(outputs)
     row["fwd_us"] = gpu_us(forward, reps=reps)
     row["fwd_%roofline"] = 100 * fwd_bytes / row["fwd_us"] / 1e3 / peak_gbps
@@ -349,6 +362,7 @@ def _bench_compile_tries(
     tries: int,
     reps: int,
     peak_gbps: float,
+    forward_only: bool = False,
 ) -> dict[str, float]:
     """torch.compile's times, the fastest of ``tries`` independent compiles.
 
@@ -371,6 +385,7 @@ def _bench_compile_tries(
                 tangents,
                 reps=reps,
                 peak_gbps=peak_gbps,
+                forward_only=forward_only,
             )
         for p in ("fwd", "bwd"):
             if f"{p}_us" in row and row[f"{p}_us"] < best.get(f"{p}_us", float("inf")):
@@ -390,7 +405,11 @@ def bench_op(
     reps: int,
     peak_gbps: float,
     compile_tries: int = 1,
+    rl_tokens: list[int] = (),
 ) -> list[dict[str, object]]:
+    """Rows for each case of the op at each of ``tokens`` (forward and
+    backward) and of ``rl_tokens`` (forward only, ``regime`` "rl": an RL
+    generator's shapes); a count in both runs once, with its backward."""
     op_module = importlib.import_module(f"torchtitan_kernels.interfaces.{op_name}")
     test = _test_case(op_name)
     native = type(test).NATIVE
@@ -400,7 +419,7 @@ def bench_op(
     names += [b.value for b in type(test).BACKEND if b.value != "native"]
     names = [n for n in names if backends is None or n in backends]
     rows = []
-    for num_tokens in tokens:
+    for num_tokens, forward_only in _runs(tokens, rl_tokens):
         for case, models in _model_cases(test, op_module, num_tokens):
             case_rows = [
                 {
@@ -414,6 +433,7 @@ def bench_op(
                     "tokens": num_tokens,
                     "backend": name,
                 }
+                | ({"regime": "rl"} if forward_only else {})
                 | (
                     {"compile_options": compile_options}
                     | ({"compile_tries": compile_tries} if compile_tries > 1 else {})
@@ -454,6 +474,7 @@ def bench_op(
                                 tries=compile_tries,
                                 reps=reps,
                                 peak_gbps=peak_gbps,
+                                forward_only=forward_only,
                             )
                         )
                         continue
@@ -465,6 +486,7 @@ def bench_op(
                             tangents,
                             reps=reps,
                             peak_gbps=peak_gbps,
+                            forward_only=forward_only,
                         )
                     )
                 except ValueError as e:  # inputs this backend doesn't support
@@ -475,17 +497,31 @@ def bench_op(
     return rows
 
 
-def _jobs(ops: list[str], tokens: list[int]) -> list[tuple[str, int]]:
-    """Each (op, token count) of a run, the longest first. A case costs about
-    the same to compile and warm up at any token count, plus time that grows
-    with the token count: 3 s per case at 4k and 24 s at 256k on GB300."""
+def _runs(tokens: list[int], rl_tokens: list[int]) -> list[tuple[int, bool]]:
+    """Each (token count, forward only) of a run: ``tokens`` with their
+    backward, then the ``rl_tokens`` not among them, forward only."""
+    return [(n, False) for n in tokens] + [
+        (n, True) for n in rl_tokens if n not in tokens
+    ]
+
+
+def _jobs(
+    ops: list[str], tokens: list[int], rl_tokens: list[int] = ()
+) -> list[tuple[str, int, bool]]:
+    """Each (op, token count, forward only) of a run, the longest first. A
+    case costs about the same to compile and warm up at any token count, plus
+    time that grows with the token count: 3 s per case at 4k and 24 s at 256k
+    on GB300, about a third of that without the backward."""
     cost = {}
     for op_name in ops:
         op_module = importlib.import_module(f"torchtitan_kernels.interfaces.{op_name}")
         test = _test_case(op_name)
-        for num_tokens in tokens:
+        for num_tokens, forward_only in _runs(tokens, rl_tokens):
             cases = len(_model_cases(test, op_module, num_tokens))
-            cost[op_name, num_tokens] = cases * (1 + num_tokens / 32768)
+            per_token = 1 / 3 if forward_only else 1
+            cost[op_name, num_tokens, forward_only] = cases * (
+                1 + per_token * num_tokens / 32768
+            )
     return sorted(cost, key=cost.__getitem__, reverse=True)
 
 
@@ -505,6 +541,7 @@ def _init_worker(device: str) -> None:
 def _bench_job(
     op_name: str,
     num_tokens: int,
+    forward_only: bool,
     backends: list[str] | None,
     reps: int,
     peak: float,
@@ -512,7 +549,8 @@ def _bench_job(
 ) -> list[dict[str, object]]:
     return bench_op(
         op_name,
-        tokens=[num_tokens],
+        tokens=[] if forward_only else [num_tokens],
+        rl_tokens=[num_tokens] if forward_only else [],
         backends=backends,
         reps=reps,
         peak_gbps=peak,
@@ -529,15 +567,16 @@ def bench_parallel(
     peak_gbps: float,
     gpus: int,
     compile_tries: int = 1,
+    rl_tokens: list[int] = (),
 ) -> list[dict[str, object]]:
-    """``bench_op`` for every op, each (op, token count) a job on one of
+    """``bench_op`` for every op, each (op, token count, forward only) a job on one of
     ``gpus`` GPUs, the longest jobs first. Each job runs in a new process, so
     it has the GPU's memory to itself, as when run alone. Prints each job's
     rows as it finishes, and returns every row in the order one process gives
     them."""
     ctx = multiprocessing.get_context("spawn")
     jobs = queue.SimpleQueue()
-    for job in _jobs(ops, tokens):
+    for job in _jobs(ops, tokens, rl_tokens):
         jobs.put(job)
     results = {}
     failed = threading.Event()
@@ -546,7 +585,7 @@ def bench_parallel(
     def lane(device: str) -> None:
         while not failed.is_set():
             try:
-                op_name, n = jobs.get_nowait()
+                op_name, n, forward_only = jobs.get_nowait()
             except queue.Empty:
                 return
             # A new process on this GPU for each job.
@@ -554,7 +593,14 @@ def bench_parallel(
                 1, mp_context=ctx, initializer=_init_worker, initargs=(device,)
             ) as pool:
                 job = pool.submit(
-                    _bench_job, op_name, n, backends, reps, peak_gbps, compile_tries
+                    _bench_job,
+                    op_name,
+                    n,
+                    forward_only,
+                    backends,
+                    reps,
+                    peak_gbps,
+                    compile_tries,
                 )
                 try:
                     rows = job.result()
@@ -562,14 +608,22 @@ def bench_parallel(
                     failed.set()  # the other GPUs start no more jobs
                     raise
             with lock:
-                results[op_name, n] = rows
-                print(f"\n{op_name}, {n} tokens")
+                results[op_name, n, forward_only] = rows
+                print(
+                    f"\n{op_name}, {n} tokens"
+                    + (", RL (forward)" if forward_only else "")
+                )
                 _print(rows)
 
     with ThreadPoolExecutor(gpus) as lanes:
         for future in [lanes.submit(lane, d) for d in _visible_gpus()[:gpus]]:
             future.result()
-    return [row for op_name in ops for n in tokens for row in results[op_name, n]]
+    return [
+        row
+        for op_name in ops
+        for n, forward_only in _runs(tokens, rl_tokens)
+        for row in results[op_name, n, forward_only]
+    ]
 
 
 def _print(rows: list[dict[str, object]]) -> None:
@@ -662,16 +716,20 @@ def dashboard_data(rows: list[dict[str, object]], env: dict, started: str) -> di
     src = f"bench:{started}"
     records = []
     for row in rows:
-        base = {
-            "op": row["op"],
-            "case": (
-                f"{row['models']} · {row['dims']}" if row["dims"] else row["models"]
-            ),
-            "models": row["model_list"],
-            "tokens": row["tokens"],
-            "series": row["backend"],
-            "src": src,
-        } | ({"kernel": row["kernel"]} if "kernel" in row else {})
+        base = (
+            {
+                "op": row["op"],
+                "case": (
+                    f"{row['models']} · {row['dims']}" if row["dims"] else row["models"]
+                ),
+                "models": row["model_list"],
+                "tokens": row["tokens"],
+                "series": row["backend"],
+                "src": src,
+            }
+            | ({"kernel": row["kernel"]} if "kernel" in row else {})
+            | ({"regime": row["regime"]} if "regime" in row else {})
+        )
         if "error" in row:
             records.append(
                 {**base, "pass": "fwd", "metric": "gpu_us", "value": None}
@@ -715,7 +773,22 @@ def main() -> None:
         type=int,
         nargs="+",
         default=_TOKENS,
-        help="token counts to run each model's case at (default: 4k, 16k, 64k, 256k)",
+        help="token counts to run each model's case at, forward and backward "
+        "(default: 4k, 16k, 64k, 256k)",
+    )
+    parser.add_argument(
+        "--regime",
+        choices=_REGIMES,
+        default="train",
+        help="train: --tokens, forward and backward (default); rl: --rl-tokens, "
+        "forward only under inference mode, the RL generator's shapes; both",
+    )
+    parser.add_argument(
+        "--rl-tokens",
+        type=int,
+        nargs="+",
+        default=_RL_TOKENS,
+        help="token counts of the rl regime (default: 16, 64, 256, 1k, 2k, 8k)",
     )
     parser.add_argument(
         "--backends",
@@ -758,6 +831,8 @@ def main() -> None:
     if len(names) > 1:
         parser.error(f"--gpus needs identical GPUs, not {', '.join(sorted(names))}")
     started = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    tokens = args.tokens if args.regime != "rl" else []
+    rl_tokens = args.rl_tokens if args.regime != "train" else []
 
     peak = peak_bandwidth()
     elementwise = elementwise_bandwidth()
@@ -770,7 +845,8 @@ def main() -> None:
         torch.cuda.empty_cache()  # the first worker shares this process's GPU
         rows = bench_parallel(
             ops,
-            tokens=args.tokens,
+            tokens=tokens,
+            rl_tokens=rl_tokens,
             backends=args.backends,
             reps=args.reps,
             peak_gbps=peak,
@@ -783,7 +859,8 @@ def main() -> None:
             print(f"\n{op_name}")
             op_rows = bench_op(
                 op_name,
-                tokens=args.tokens,
+                tokens=tokens,
+                rl_tokens=rl_tokens,
                 backends=args.backends,
                 reps=args.reps,
                 peak_gbps=peak,

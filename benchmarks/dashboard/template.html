@@ -266,6 +266,10 @@ const KERNELS = [TRITON, INDUCTOR];
 const SECTIONS = [INDUCTOR, TRITON];
 const SERIES_ORDER = [NATIVE, COMPILE, INDUCTOR, TRITON];
 const STD_TOKENS = [4096, 16384, 65536, 262144];
+// An RL generator's token counts (bench.py --regime rl): decode, where the
+// count is the sequences one generator DP rank decodes at once, and the
+// prefill chunk caps. Forward only; their records carry regime "rl".
+const RL_TOKENS = [16, 64, 256, 1024, 2048, 8192];
 const BASELINES = { compile: COMPILE, native: NATIVE };
 // The "Kernel vs" switch's third mode: no baseline, each backend's share of
 // the DRAM roofline.
@@ -701,7 +705,7 @@ function e2eNoOverride(c) {
 }
 
 if (typeof module !== "undefined") {
-  module.exports = { makeModel, fmtTokens, fmtX, fmtUs, geomean, median, fmtRoof, fmtBytes, STD_TOKENS, MODES,
+  module.exports = { makeModel, fmtTokens, fmtX, fmtUs, geomean, median, fmtRoof, fmtBytes, STD_TOKENS, RL_TOKENS, MODES,
     fmtMs, fmtGain, fmtDelta, e2eBitwise, e2eBitwisePair, e2eAttribution, e2eOverrides, e2eSizeFields, e2eTimed, e2eSpread, e2eCallsKnown, e2eNoOverride, e2eModels,
     e2eFallback, e2eFallbackNames, e2eFallbackText, e2eSignatureText, e2eNoise, e2eWithinNoise, e2eNoiseTip, fmtNoise, e2eGainSource };
 }
@@ -726,7 +730,12 @@ const E2E_PRIORITY = E ? E.cases.filter(c => c.priority != null).sort((a, b) => 
 
 // base: a key of BASELINES, or ROOFLINE. sort: "headroom" orders the roofline
 // view's rows by the selected token count, lowest share first.
-const state = { pass: "fwd", base: "compile", tokens: 16384, q: "", family: "", model: "", e2eModel: "", sort: "" };
+// shapes: "train" (forward and backward, STD_TOKENS) or "rl" (the RL
+// generator's forward, RL_TOKENS).
+const state = { pass: "fwd", base: "compile", tokens: 16384, q: "", family: "", model: "", e2eModel: "", sort: "", shapes: "train" };
+const shownTokens = () => (state.shapes === "rl" ? RL_TOKENS : STD_TOKENS);
+// Whether a run measured the RL generator's shapes, so the Shapes switch shows.
+const hasRlShapes = () => M.opNames.some(op => M.byOp[op].records.some(r => r.regime === "rl"));
 const isRoof = () => state.base === ROOFLINE;
 const sel = () => ({ family: state.family, model: state.model });
 const filtFor = op => ({ q: state.q, keys: M.selKeys(op, sel()) });
@@ -864,6 +873,8 @@ function parseHash() {
   const [path, query] = h.split("?");
   const qs = new URLSearchParams(query || "");
   if (qs.has("pass")) state.pass = qs.get("pass");
+  state.shapes = qs.get("shapes") === "rl" ? "rl" : "train";
+  if (state.shapes === "rl") state.pass = "fwd";  // the generator runs no backward
   if (qs.has("base")) state.base = MODES.includes(qs.get("base")) ? qs.get("base") : "compile";
   state.sort = qs.get("sort") === "headroom" ? "headroom" : "";
   if (qs.has("tokens")) state.tokens = Number(qs.get("tokens"));
@@ -888,6 +899,7 @@ function parseHash() {
 function hashFor(route) {
   const qs = new URLSearchParams();
   if (state.pass !== "fwd") qs.set("pass", state.pass);
+  if (state.shapes !== "train") qs.set("shapes", state.shapes);
   if (state.base !== "compile") qs.set("base", state.base);
   if (state.sort && isRoof()) qs.set("sort", state.sort);
   if (state.tokens !== 16384) qs.set("tokens", state.tokens);
@@ -912,7 +924,12 @@ function setHash(h, push) {
   catch (e) { location.hash = h; }
 }
 function go(r) { route = r; setHash(hashFor(r), true); render(); }
-function setState(k, v) { state[k] = v; setHash(hashFor(route), false); render(); }
+function setState(k, v) {
+  state[k] = v;
+  if (state.shapes === "rl") state.pass = "fwd";  // the generator runs no backward
+  if (k === "shapes" && !shownTokens().includes(state.tokens)) state.tokens = v === "rl" ? 256 : 16384;
+  setHash(hashFor(route), false); render();
+}
 window.addEventListener("popstate", () => { route = parseHash(); render(); });
 window.addEventListener("hashchange", () => { route = parseHash(); render(); });
 
@@ -940,9 +957,14 @@ function renderFilters() {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => { state.q = search.value.trim(); setHash(hashFor(route), false); render(true); }, 200);
   });
-  const toks = route.page === "op" ? M.tokensFor(route.op) : STD_TOKENS;
-  if (route.page === "op" && toks.length && !toks.includes(state.tokens)) {
-    state.tokens = toks.includes(16384) ? 16384 : toks[Math.floor((toks.length - 1) / 2)];
+  // An op page offers the token counts measured in the selected shapes; the
+  // overview, the selected shapes' standard ones.
+  const toks = route.page === "op"
+    ? M.tokensFor(route.op).filter(t => (state.shapes === "rl") === RL_TOKENS.includes(t))
+    : shownTokens();
+  if (toks.length && !toks.includes(state.tokens)) {
+    const pref = state.shapes === "rl" ? 256 : 16384;
+    state.tokens = toks.includes(pref) ? pref : toks[Math.floor((toks.length - 1) / 2)];
   }
   const modelSel = el("select", { "aria-label": "Model", class: "modelsel" },
     el("option", { value: "" }, "All models"),
@@ -959,7 +981,8 @@ function renderFilters() {
   });
   f.replaceChildren(...[
     el("div", { class: "filter" }, el("span", {}, "Model"), modelSel),
-    seg("Pass", "pass", [["fwd", "fwd"], ["bwd", "bwd"], ["fwd+bwd", "fwd + bwd"]]),
+    hasRlShapes() ? seg("Shapes", "shapes", [["train", "training"], ["rl", "RL generator"]]) : null,
+    seg("Pass", "pass", state.shapes === "rl" ? [["fwd", "fwd"]] : [["fwd", "fwd"], ["bwd", "bwd"], ["fwd+bwd", "fwd + bwd"]]),
     seg("Kernel vs", "base", [["compile", "torch.compile"], ["native", "native (eager)"], [ROOFLINE, "roofline"]]),
     seg("Tokens", "tokens", toks.map(t => [t, fmtTokens(t)])),
     el("div", { class: "filter" }, search)].filter(Boolean));
@@ -1122,7 +1145,7 @@ const KERNEL_ABOUT = {
   [TRITON]: "Hand-written Triton kernels (kernels/triton).",
   [INDUCTOR]: "Kernels generated by Inductor from the op's recipe (kernels/inductor_triton).",
 };
-const tokenHeads = () => STD_TOKENS.map(t => el("th", { class: "num" + (t === state.tokens ? " selcol" : "") }, fmtTokens(t) + " tokens"));
+const tokenHeads = () => shownTokens().map(t => el("th", { class: "num" + (t === state.tokens ? " selcol" : "") }, fmtTokens(t) + " tokens"));
 // One section per kernel backend: its ops' speedups over the baseline, or in
 // the roofline view their share of the DRAM roofline.
 function kernelSection(kernel, used, qMatchOp) {
@@ -1130,14 +1153,14 @@ function kernelSection(kernel, used, qMatchOp) {
   const rows = [];
   for (const op of M.opNames) {
     if (!used(op) || !M.kernelsOf(op).includes(kernel)) continue;
-    const res = STD_TOKENS.map(t => roof ? M.pickRoof(op, t, state.pass, filtFor(op), kernel) : M.pick(op, t, state.pass, base, filtFor(op), kernel));
+    const res = shownTokens().map(t => roof ? M.pickRoof(op, t, state.pass, filtFor(op), kernel) : M.pick(op, t, state.pass, base, filtFor(op), kernel));
     if (!qMatchOp(op) && res.every(r => !r)) continue;
     rows.push({ op, res });
   }
   if (!rows.length) return null;
   // Most headroom first: the lowest share at the selected token count (ops
   // without one last, in interface order).
-  const col = STD_TOKENS.indexOf(state.tokens);
+  const col = shownTokens().indexOf(state.tokens);
   if (roof && state.sort === "headroom" && col >= 0) {
     const v = x => (x.res[col] ? x.res[col].geo : Infinity);
     rows.sort((a, b) => (v(a) - v(b)) || 0);  // (Infinity - Infinity is NaN: a tie)
@@ -1153,7 +1176,7 @@ function kernelSection(kernel, used, qMatchOp) {
         numericsTags(op, kernel), other.length ? el("span", { class: "tag", title: `${op} also has a ${other.join(", ")} kernel, in its section` }, `also ${other.join(", ")}`) : null,
         roof ? gemmTag(op) : null,
         el("div", { class: "small muted", title: info.models }, keys ? shapesText(op, keys) : info.region + " · " + truncate(info.models, 70))),
-      ...res.map((r, i) => heatCell(r, STD_TOKENS[i], op))));
+      ...res.map((r, i) => heatCell(r, shownTokens()[i], op))));
   }
   const who = selLabel();
   const table = el("table", { class: "grid-table" },
@@ -1165,7 +1188,7 @@ function kernelSection(kernel, used, qMatchOp) {
     kpis(rows, kernel),
     roof ? roofCard(kernel, table, who) : el("section", { class: "card" },
       el("div", { class: "card-head" },
-        el("h2", {}, `Speedup of ${kernel} over ${base}, by sequence length` + (who ? ` · ${who}` : "")),
+        el("h2", {}, `Speedup of ${kernel} over ${base}, by ${state.shapes === "rl" ? "RL generator token count (forward)" : "sequence length"}` + (who ? ` · ${who}` : "")),
         el("span", { class: "spacer" }), scaleLegend(capFor(base))),
       el("p", { class: "muted small", style: "margin:0 0 8px" },
         (who ? `Interfaces ${who} runs, and only the cases on its shapes. ` : "")
@@ -1175,7 +1198,7 @@ function kernelSection(kernel, used, qMatchOp) {
 function roofCard(kernel, table, who) {
   return el("section", { class: "card" },
     el("div", { class: "card-head" },
-      el("h2", {}, `% of the DRAM roofline ${kernel} reaches, by sequence length` + (who ? ` · ${who}` : "")),
+      el("h2", {}, `% of the DRAM roofline ${kernel} reaches, by ${state.shapes === "rl" ? "RL generator token count (forward)" : "sequence length"}` + (who ? ` · ${who}` : "")),
       el("span", { class: "spacer" }), roofLegend(ceilingOf(null))),
     el("div", { class: "card-head" },
       el("p", { class: "muted small", style: "margin:0;flex:1" },
@@ -1578,9 +1601,9 @@ function byShapeCard(op) {
   let measured = 0;
   for (const k of keys) {
     const [fam] = M.keyModel(op, k);
-    if (fam !== lastFam && !selected) { tbody.appendChild(el("tr", { class: "group" }, el("td", { colspan: 2 + STD_TOKENS.length }, fam || "other"))); lastFam = fam; }
+    if (fam !== lastFam && !selected) { tbody.appendChild(el("tr", { class: "group" }, el("td", { colspan: 2 + shownTokens().length }, fam || "other"))); lastFam = fam; }
     const dims = Object.entries(md[k] || {}).map(([d, v]) => `${d}=${v}`).join(" ");
-    const cells = STD_TOKENS.map(t => {
+    const cells = shownTokens().map(t => {
       const f = { q: "", keys: new Set([k]) };
       const res = isRoof() ? M.pickRoof(op, t, state.pass, f, opKernel(op)) : M.pick(op, t, state.pass, base, f, opKernel(op));
       return heatCell(res, t, op, res ? `Shape ${k} (${dims}), measured as “${res.items.map(i => i.case).join("”, “")}”` : null);
@@ -1590,7 +1613,7 @@ function byShapeCard(op) {
   }
   card.appendChild(el("table", { class: "grid-table" },
     el("thead", {}, el("tr", {}, el("th", {}, "Shape"), el("th", {}, "Dims"),
-      ...STD_TOKENS.map(t => el("th", { class: "num" + (t === state.tokens ? " selcol" : "") }, fmtTokens(t) + " tokens")))), tbody));
+      ...shownTokens().map(t => el("th", { class: "num" + (t === state.tokens ? " selcol" : "") }, fmtTokens(t) + " tokens")))), tbody));
   card.appendChild(el("div", { class: "src" }, `${measured} of ${keys.length} shapes have a measured case at one of these token counts. Shapes bench.py runs as one case (its “(+N)”) share that case's numbers.`));
   return card;
 }
