@@ -14,10 +14,16 @@ the cast back. Its backward runs each op's backward formula: the sum over D of
 formulas, the pow's and the mul's input gradients added, and the sum over the
 rows of `grad * x_hat` for the weight. These kernels:
 
-- Forward: one program per block of rows. It adds each row's squares in the
-  order of ATen's row sum, keeps the row's rstd for the backward, then writes
-  the output. At D = 128 and 256 the row stays in registers between the two
-  (one read of `x`); wider rows are read again from cache.
+- Forward: it adds each row's squares in the order of ATen's row sum, keeps
+  the row's rstd for the backward, then writes the output. At D = 128 and
+  256 a program takes a block of rows (4 to 16, by the row count) and keeps
+  them in registers between the two (one read of `x`). Wider rows, few of
+  them (up to 1024 at the model dims: an RL generator's decode and small
+  prefills): one program per row loads `x` and the weight at once and writes
+  the output from its registers. Its squares go through shared memory as in
+  the backward (up to 512 rows), or each thread holds its lane's columns.
+  With more rows a program per block of rows reads each row again from
+  cache.
 - Backward at D = 128 and 256: one pass in the order of ATen's column sum.
   Each program is one of ATen's CTAs and owns whole rows: per step it takes
   the rows of its four accumulators, adds each row's `fl(dy * (1 + w)) * x`
@@ -87,15 +93,17 @@ input gradient and weight gradient, through the interface:
   {1, 2, 4, 16} at D = 256; query halves of `[T, H, 512]`, H in
   {6, 8, 16, 24, 32, 64}; the indexer's query columns, H = 4 at D = 128), at
   T in {1, 2, 3, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 127, 128, 129,
-  255, 256, 257, 1000, 1023, 1024, 1025, 4096, 8191, 16384, 32771}, 2 seeds
+  255, 256, 257, 384, 511, 512, 513, 1000, 1023, 1024, 1025, 2048, 2049,
+  4096, 4097, 8191, 8192, 8193, 16384, 32771}, 2 seeds
   each (T and T * H below 16 run native);
 - on the same layouts at T in {65536, 100003, 131075, 262144}, where ATen
   splits the weight's sum over rows for 32-bit indexing;
 - at D in {64, 128, 132, 256, 512, 1000, 1024, 2048, 2052, 2560, 3072, 4096,
   4100, 5120, 8160, 8192, 8196, 12288, 16384, 16388} and T in {16, 17, 129,
-  1000, 4096, 20001, 70001}, flat, as `[T, 3, D + 4][..., :D]` and as
-  unevenly spaced heads (`[T, 4 D + 64][:, :3 D]`), each also with zero rows,
-  -0 output gradients and negative weights (D = 64 and 16388 run native).
+  300, 513, 1000, 4096, 20001, 70001}, flat, as `[T, 3, D + 4][..., :D]` and
+  as unevenly spaced heads (`[T, 4 D + 64][:, :3 D]`), each also with zero
+  rows, -0 output gradients and negative weights (D = 64 and 16388 run
+  native).
 
 `tests/test_offset_rmsnorm.py` checks each claim at the test cases.
 
@@ -106,19 +114,19 @@ per token count), microseconds at 16k tokens for one use of each dims:
 
 | Use | dims | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| Qwen3.5 0.8B attention_norm/ffn_norm/norm | D = 1024 | 153.8 / 347.0 | 18.1 / 37.2 | 18.9 / 33.3 |
-| Qwen3.5 2B attention_norm/ffn_norm/norm | D = 2048 | 312.8 / 653.7 | 27.1 / 55.4 | 27.4 / 46.1 |
-| Qwen3.5 4B attention_norm/ffn_norm/norm | D = 2560 | 384.7 / 802.6 | 36.1 / 78.3 | 36.2 / 53.9 |
-| Qwen3.5 122B-A10B attention_norm/ffn_norm/norm | D = 3072 | 453.3 / 949.5 | 39.3 / 82.6 | 37.4 / 61.4 |
-| Qwen3.5 397B-A17B attention_norm/ffn_norm/norm | D = 4096 | 595.0 / 1239.5 | 45.6 / 95.1 | 46.8 / 77.1 |
-| Qwen3.5 27B attention_norm/ffn_norm/norm | D = 5120 | 732.7 / 1532.1 | 55.8 / 137.5 | 59.9 / 98.5 |
-| Qwen3.8 2.4T-A95B attention_norm/ffn_norm/norm | D = 8192 | 1173.4 / 2617.0 | 84.4 / 170.1 | 84.5 / 140.9 |
-| Qwen3.6 27B (TP4) k_norm | H = 1, D = 256 | 49.7 / 115.2 | 14.9 / 21.0 | 10.8 / 16.9 |
-| Qwen3.5 27B k_norm | H = 4, D = 256 | 160.8 / 398.5 | 16.9 / 39.0 | 18.9 / 35.6 |
-| Qwen3.5 35B-A3B q_norm | H = 16, D = 256 | 717.6 / 1356.9 | 46.0 / 92.9 | 47.1 / 78.3 |
-| Qwen3.8 2.4T-A95B q_norm | H = 64, D = 256 | 2776.7 / 5363.2 | 158.2 / 287.4 | 158.4 / 248.6 |
-| Qwen3.8 Flash Next 125B-A6B indexer.k_layernorm | D = 128 | 37.4 / 85.8 | 14.9 / 18.9 | 8.7 / 12.8 |
-| Qwen3.8 Flash Next 125B-A6B indexer.q_layernorm | H = 4, D = 128 | 96.8 / 237.1 | 12.8 / 30.8 | 13.3 / 23.1 |
+| Qwen3.5 0.8B attention_norm/ffn_norm/norm | D = 1024 | 155.4 / 345.7 | 16.9 / 37.0 | 17.5 / 33.3 |
+| Qwen3.5 2B attention_norm/ffn_norm/norm | D = 2048 | 311.8 / 653.3 | 26.6 / 55.4 | 27.1 / 45.9 |
+| Qwen3.5 4B attention_norm/ffn_norm/norm | D = 2560 | 383.7 / 801.3 | 35.3 / 80.3 | 36.1 / 53.8 |
+| Qwen3.5 122B-A10B attention_norm/ffn_norm/norm | D = 3072 | 455.2 / 947.7 | 39.1 / 83.7 | 37.1 / 59.9 |
+| Qwen3.5 397B-A17B attention_norm/ffn_norm/norm | D = 4096 | 593.9 / 1241.5 | 45.8 / 94.4 | 45.8 / 76.1 |
+| Qwen3.5 27B attention_norm/ffn_norm/norm | D = 5120 | 734.2 / 1530.1 | 55.5 / 138.8 | 59.7 / 98.8 |
+| Qwen3.8 2.4T-A95B attention_norm/ffn_norm/norm | D = 8192 | 1171.5 / 2617.8 | 84.1 / 169.0 | 84.1 / 139.4 |
+| Qwen3.6 27B (TP4) k_norm | H = 1, D = 256 | 50.0 / 112.8 | 9.1 / 21.0 | 8.7 / 16.9 |
+| Qwen3.5 27B k_norm | H = 4, D = 256 | 160.5 / 397.4 | 16.9 / 36.8 | 16.9 / 35.4 |
+| Qwen3.5 35B-A3B q_norm | H = 16, D = 256 | 717.1 / 1369.0 | 45.6 / 90.4 | 45.8 / 78.4 |
+| Qwen3.8 2.4T-A95B q_norm | H = 64, D = 256 | 2774.2 / 5363.0 | 158.2 / 281.3 | 157.8 / 248.0 |
+| Qwen3.8 Flash Next 125B-A6B indexer.k_layernorm | D = 128 | 35.4 / 86.7 | 8.7 / 18.9 | 8.7 / 12.9 |
+| Qwen3.8 Flash Next 125B-A6B indexer.q_layernorm | H = 4, D = 128 | 94.7 / 239.0 | 12.8 / 29.6 | 12.8 / 21.7 |
 
 Speedup over native = native time / triton time; time relative to
 `torch.compile` = triton time / torch.compile time. Geomean over the 52 uses
@@ -126,18 +134,42 @@ Speedup over native = native time / triton time; time relative to
 
 | tokens | fwd vs native | bwd vs native | fwd vs compile | bwd vs compile |
 |---|---|---|---|---|
-| 4096 | 6.33x (3.24x to 15.28x) | 7.97x (4.26x to 17.16x) | 0.97x (up to 1.20x) | 0.79x (up to 1.00x) |
-| 16384 | 9.80x (4.29x to 17.53x) | 12.49x (6.67x to 21.57x) | 0.99x (up to 1.12x) | 0.79x (up to 0.98x) |
-| 65536 | 13.59x (6.43x to 18.26x) | 17.53x (10.33x to 22.33x) | 1.01x (up to 1.08x) | 0.86x (up to 0.96x) |
-| 262144 | 15.53x (11.61x to 18.45x) | 20.75x (16.41x to 22.47x) | 1.00x (up to 1.05x) | 0.69x (up to 0.98x) |
+| 4096 | 6.74x (3.52x to 15.61x) | 8.14x (4.61x to 17.38x) | 0.96x (up to 1.25x) | 0.78x (up to 1.00x) |
+| 16384 | 10.17x (4.06x to 17.58x) | 12.61x (6.66x to 21.62x) | 1.00x (up to 1.09x) | 0.79x (up to 1.01x) |
+| 65536 | 13.75x (6.44x to 18.25x) | 17.61x (10.30x to 22.31x) | 1.01x (up to 1.11x) | 0.86x (up to 0.97x) |
+| 262144 | 15.58x (11.80x to 18.46x) | 20.75x (16.38x to 22.52x) | 1.00x (up to 1.06x) | 0.69x (up to 0.99x) |
 
 `torch.compile` isn't bitwise with native. Both backwards read `x` and the
 output gradient once and fuse the input gradient with the weight's partial
-sums. The flat backward moves its bytes at 76% to 80% of the DRAM roofline
-at 64k tokens (from D = 2048) and at 79% to 83% at 256k (an elementwise
-kernel reaches 88%). With fewer rows, latency sets its time: a program holds a row's `x`, output gradient and weight in
-registers (about 230 per thread at D = 4096, so 2 programs per SM), and each
-row waits for its loads, two barriers and the 32-add chains of its sum. At
-4096 rows a chain of ATen's weight sum has only 4 rows (D = 4096), so the
-start-up weighs more. The per-head backward at H = 1 and 2 (about 17 and
-23 us at 16k tokens) is short enough for launch and latency to dominate.
+sums. The flat backward moves its bytes at about 77% to 80% of the DRAM
+roofline at 64k tokens (from D = 2048) and 79% to 83% at 256k (an
+elementwise kernel reaches 88%). With fewer rows, latency sets its time: a
+program holds a row's `x`, output gradient and weight in registers (about
+230 per thread at D = 4096, so 2 programs per SM), and each row waits for
+its loads, two barriers and the 32-add chains of its sum. At 4096 rows a
+chain of ATen's weight sum has only 4 rows (D = 4096), so the start-up
+weighs more. The per-head backward at H = 1 and 2 (about 17 and 23 us at 16k
+tokens) is short enough for launch and latency to dominate.
+
+At an RL generator's token counts (`--regime rl`: the forward alone, under
+inference mode), microseconds, triton / torch.compile:
+
+| Use | dims | 16 | 64 | 256 | 1024 | 2048 | 8192 |
+|---|---|---|---|---|---|---|---|
+| Qwen3.5 2B attention_norm/ffn_norm/norm | D = 2048 | 6.9 / 6.8 | 6.8 / 7.8 | 6.8 / 13.0 | 8.9 / 9.0 | 11.0 / 15.1 | 18.1 / 17.1 |
+| Qwen3.5 122B-A10B attention_norm/ffn_norm/norm | D = 3072 | 6.9 / 6.9 | 6.9 / 6.9 | 6.9 / 6.9 | 9.0 / 8.9 | 10.9 / 11.8 | 23.3 / 23.7 |
+| Qwen3.5 397B-A17B attention_norm/ffn_norm/norm | D = 4096 | 6.9 / 6.9 | 6.8 / 7.1 | 7.1 / 7.1 | 11.0 / 11.0 | 13.0 / 13.0 | 28.4 / 27.3 |
+| Qwen3.5 27B attention_norm/ffn_norm/norm | D = 5120 | 7.2 / 8.9 | 6.9 / 7.7 | 8.9 / 8.3 | 11.0 / 11.0 | 15.1 / 15.1 | 35.6 / 31.5 |
+| Qwen3.8 2.4T-A95B attention_norm/ffn_norm/norm | D = 8192 | 7.0 / 8.9 | 8.3 / 8.9 | 8.9 / 8.9 | 13.0 / 12.7 | 18.7 / 17.1 | 47.1 / 45.8 |
+| Qwen3.5 397B-A17B q_norm | H = 32, D = 256 | 6.8 / 6.8 | 6.9 / 6.9 | 8.9 / 11.0 | 13.0 / 12.7 | 18.1 / 17.1 | 46.0 / 45.8 |
+| Qwen3.5 397B-A17B k_norm | H = 2, D = 256 | 6.8 / 6.9 | 6.8 / 6.8 | 6.9 / 6.8 | 6.9 / 7.1 | 6.9 / 8.9 | 9.9 / 10.5 |
+
+With few rows the forward runs one program per row from D = 1024 (up to
+1024 rows; 256 at D = 8192) and 4 or 8 rows per program at D = 128 and 256
+(up to 8192 rows), the weight loaded with `x`: at 16 rows its kernel takes
+1.9 us at D = 2048 and 2.2 us at D = 4096 (profiler; the kernel for more
+rows, which reads each row twice, takes 2.9 and 4.0 us there).
+`bench.py`'s times after an L2 flush come in steps of about 2 us from
+6.6 us, so kernels this short read 6.6, 8.7 or 10.8 us from run to run.
+From 2048 tokens the kernels for many rows trail torch.compile by up to 13%
+(D = 5120 at 8192 tokens).
