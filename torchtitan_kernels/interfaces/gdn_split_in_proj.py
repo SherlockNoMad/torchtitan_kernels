@@ -29,6 +29,13 @@ Backends:
       Default.
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
       frozen (``kernels/inductor_triton/gdn_split_in_proj``).
+    - TRITON: a hand-written Triton kernel (``kernels/triton/gdn_split_in_proj``),
+      one launch forward for the four outputs and one backward, copying
+      each key head's sections as contiguous runs. Bitwise with native.
+      1.07x to 2.5x INDUCTOR_TRITON's speed at every model's dims (4k to
+      64k tokens), 84% to 90% of the DRAM roofline each way at 64k tokens.
+      Takes any T (1 included), any positive split_sizes, bf16, fp16 or
+      fp32 and any strides; other inputs raise ``ValueError``.
 """
 
 import enum
@@ -38,6 +45,9 @@ import torch
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.gdn_split_in_proj import (
     REGION as _INDUCTOR_TRITON_REGION,
+)
+from torchtitan_kernels.kernels.triton.gdn_split_in_proj import (
+    gdn_split_in_proj as _triton_gdn_split_in_proj,
 )
 
 IN_UPSTREAM_TORCHTITAN = True  # see README.md
@@ -66,6 +76,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 class Backend(enum.Enum):
     NATIVE = "native"
     INDUCTOR_TRITON = "inductor_triton"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -76,6 +87,10 @@ _NUMERICS: dict[str, Numerics] = {
     ),
     # Copies only.
     Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Copies only.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -123,7 +138,7 @@ def gdn_split_in_proj(
             head as ``[q K | k K | v E | z E | a R | b R]``.
         split_sizes: ``[K, K, E, E, R, R]``, one key head's channels.
         value_head_dim: V.
-        backend: ``"native"`` or ``"inductor_triton"``.
+        backend: ``"native"``, ``"inductor_triton"`` or ``"triton"``.
 
     Returns:
         ``(mixed_qkv_TQ, a_TH, b_TH, gate_THV)``, contiguous, forward and
@@ -138,4 +153,6 @@ def gdn_split_in_proj(
     if backend == Backend.NATIVE.value:
         return native_gdn_split_in_proj(projected_TC, split_sizes, value_head_dim)
     _NUMERICS[backend].check()
+    if backend == Backend.TRITON.value:
+        return _triton_gdn_split_in_proj(projected_TC, split_sizes, value_head_dim)
     return _INDUCTOR_TRITON_REGION(projected_TC, split_sizes, value_head_dim)
