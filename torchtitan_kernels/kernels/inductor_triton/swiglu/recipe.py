@@ -20,7 +20,8 @@ REFERENCE = native_swiglu
 NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 
 # strict_pointwise makes Inductor round and compute as CUDA eager does (bf16
-# rounding between ops, accurate exp and division). The cat limits at 0, as in
+# rounding between ops, accurate exp and division), and DECOMPOSITIONS below
+# computes the SiLU backward with ATen's fma. The cat limits at 0, as in
 # torchtitan's region, make the backward write the gate and up gradients into
 # their halves of [T, 2, F] from one kernel, instead of a kernel that computes
 # both and picks one per element. avoid_32bit_indexing_guards indexes with
@@ -31,6 +32,27 @@ INDUCTOR_CONFIG = {
     "max_pointwise_cat_inputs": 0,
     "max_complex_pointwise_cat_inputs": 0,
     "avoid_32bit_indexing_guards": True,
+}
+
+
+def _silu_backward_in_aten_order(grad: torch.Tensor, x: torch.Tensor):
+    """``aten.silu_backward`` as ATen's CUDA kernel computes it, in fp32 and
+    rounded once: ``grad * s * (1 + x * (1 - s))``, ``s = sigmoid(x)``, with
+    nvcc contracting ``1 + x * (1 - s)`` into ``fma(x, 1 - s, 1)``. Inductor
+    lowers ``addcmul(1, x, 1 - s)`` to that fma. Inductor's decomposition (and
+    generate's, which follows eager for fp32 only) adds the product unfused,
+    which differs from native for bf16 at 4 of the 2^32 (gradient, gate)
+    pairs, all with a subnormal gradient."""
+    if x.dtype not in (torch.bfloat16, torch.float16, torch.float32):
+        return NotImplemented
+    grad_f, x_f = grad.float(), x.float()
+    s = torch.sigmoid(x_f)
+    fma = torch.addcmul(torch.ones_like(x_f), x_f, 1 - s)
+    return (grad_f * s * fma).to(grad.dtype)
+
+
+DECOMPOSITIONS = {
+    torch.ops.aten.silu_backward.default: _silu_backward_in_aten_order,
 }
 
 # One specialization per model hidden dim, with F static and T symbolic:

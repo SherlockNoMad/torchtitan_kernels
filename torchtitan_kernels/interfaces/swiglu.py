@@ -20,7 +20,8 @@ Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
       Default.
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
-      frozen (``kernels/inductor_triton/swiglu``).
+      frozen (``kernels/inductor_triton/swiglu``), with ATen's SiLU backward
+      (its fma) decomposed in the recipe, so bitwise with native.
     - TRITON: hand-written Triton kernels (``kernels/triton/swiglu``), one
       launch each way, on bf16 pairs with packed fp32 math and libdevice's
       expf and IEEE division by their fast path: half INDUCTOR_TRITON's SM
