@@ -849,9 +849,20 @@ function ceilingOf(src) {
 }
 
 // -- sources ---------------------------------------------------------------
+// torch.backends.cudnn.version() as "9.29.0" (92900).
+function fmtCudnn(v) { return `${Math.floor(v / 10000)}.${Math.floor(v % 10000 / 100)}.${v % 100}`; }
+// The cuDNN versions of the cases: "cuDNN 9.29.0", or each version with its
+// case count when they differ ("not recorded" for older runs).
+function e2eCudnnText(cases) {
+  const n = new Map();
+  for (const c of cases) { const k = c.cudnn != null ? fmtCudnn(c.cudnn) : "not recorded"; n.set(k, (n.get(k) || 0) + 1); }
+  if (!n.size) return null;
+  if (n.size === 1) return "cuDNN " + [...n.keys()][0];
+  return "cuDNN " + [...n].map(([k, m]) => `${k} (${m} case${m === 1 ? "" : "s"})`).join(", ");
+}
 function envText(env) {
   if (!env) return "";
-  return [env.gpu, env.torch && "torch " + env.torch, env.triton && "Triton " + env.triton,
+  return [env.gpu, env.torch && "torch " + env.torch, env.cudnn != null && "cuDNN " + fmtCudnn(env.cudnn), env.triton && "Triton " + env.triton,
           env.commit && "commit " + env.commit].filter(Boolean).join(", ");
 }
 function srcLabel(src) {
@@ -1985,6 +1996,7 @@ function e2eHeader() {
           + "(varlen attention needs one), then without graphs, and the case's other runs use the mode it ended with. A case lists the attempts that failed."))),
     el("div", { class: "small muted" }, ...joined([commit("torchtitan", E.torchtitan_commit, TORCHTITAN_GH),
       commit("torchtitan_kernels", E.torchtitan_kernels_commit, GH), envText({ gpu: E.gpu, torch: E.torch, triton: E.triton }) || null,
+      e2eCudnnText(E.cases || []),
       E.generated ? "collected " + E.generated.slice(0, 10) : null,
       `${nk} kernel override${nk === 1 ? "" : "s"}, ${nn} declared point${nn === 1 ? "" : "s"} without a kernel`], " · ")));
 }
@@ -2196,6 +2208,7 @@ function e2eConfigCard(c) {
         + ((n.step_ms_runs || []).length > 1 ? "; with repeats, the mean of the runs' medians)" : ")") : "")] : null,
       c.pairing ? ["GPU", el("span", { class: c.pairing === "cross_gpu" ? "bad" : "muted" }, c.pairing === "same_gpu"
         ? "native and the kernel overrides on the same GPU" : PAIRING_WHY[c.pairing])] : null,
+      ["cuDNN", c.cudnn != null ? fmtCudnn(c.cudnn) : el("span", { class: "muted" }, "not recorded (an older run)")],
       ["Trainer", el("span", { class: "mono" }, c.trainer || "–")],
       ["Accelerator graphs", graphsSummary(c),
         recipeGraphs(c) ? el("span", { class: "muted" }, ` · the recipe's setting: ${recipeGraphs(c)}`) : null,

@@ -300,6 +300,7 @@ def _e2e():
         "cases": [
             {
                 "case": "qwen3_6_35b_a3b",
+                "cudnn": 92900,
                 "model": "Qwen3.6 35B-A3B",
                 "layout": "PP 2 x FSDP 4 x EP 8 (last stage)",
                 "world": 8,
@@ -478,6 +479,7 @@ def _e2e():
             },
             {
                 "case": "llama3_8b",
+                "cudnn": 92900,
                 "model": "Llama 3 8B",
                 "layout": "FSDP 8",
                 "world": 8,
@@ -1135,6 +1137,8 @@ class TestE2EPageRender(unittest.TestCase):
     def test_cases_table(self):
         page = self._render("#/e2e")
         self.assertIn("Noise", page["text"])
+        # the cases' cuDNN versions (the third case's run didn't record it)
+        self.assertIn("cuDNN 9.29.0 (2 cases), not recorded (1 case)", page["text"])
         # the floor in red, the drift flag, and no GPU index
         self.assertTrue(self._find(page, "bad", "\u00b16.0%", "Noise floor"))
         self.assertTrue(
@@ -1167,6 +1171,7 @@ class TestE2EPageRender(unittest.TestCase):
 
     def test_case_page(self):
         page = self._render("#/e2e/case/qwen3_6_35b_a3b")
+        self.assertIn("cuDNN9.29.0", page["text"])  # the config card's row
         noisy = "within this case's noise (\u00b16.0%)"
         # the attribution row within noise: its gain in gray
         self.assertEqual(
