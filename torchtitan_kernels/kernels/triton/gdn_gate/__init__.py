@@ -44,9 +44,11 @@ def _backward_fake(
     results: list[torch.Tensor],
     tangents: list[torch.Tensor],
 ) -> list[torch.Tensor]:
-    # b's gradient is laid out as beta (kernels.backward).
+    # b's gradient is laid out as beta; dt_bias's is fp32 (kernels.backward).
     a_TH, A_log_H, dt_bias_H = primals
-    return [torch.empty_like(t) for t in (a_TH, results[0], A_log_H, dt_bias_H)]
+    return [torch.empty_like(t) for t in (a_TH, results[0], A_log_H)] + [
+        torch.empty_like(dt_bias_H, dtype=torch.float32)
+    ]
 
 
 _OP = TritonOp(

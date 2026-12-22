@@ -118,6 +118,33 @@ class TestGdnGate(OpContract, unittest.TestCase):
                 self.assertEqual(spy.called, uses_native)
                 self.assert_bitwise(got, forward_backward(native, primals, tangents))
 
+    def test_param_grads_under_fsdp_grad_dtype(self):
+        # FSDP's unsharded parameters have grad_dtype set to the fp32 reduce
+        # dtype, so autograd doesn't cast their gradients to the parameter's
+        # bf16: each keeps the dtype of the node that hands it on. Native's
+        # dt_bias gradient is then the unrounded fp32 sum (its fp32 add's
+        # backward) and A_log's is bf16-valued (A_log.float()'s backward
+        # casts it). The triton backend must hand on the same.
+        for case in [c for c in CASES if c[2] == torch.bfloat16][:3]:
+            with self.subTest(case=case):
+                primals, tangents = self.make_inputs(case)
+                grads = []
+                for fn in (op.native_gdn_gate, self._triton):
+                    ps = [p.detach().requires_grad_(True) for p in primals]
+                    ps[2].grad_dtype = ps[3].grad_dtype = torch.float32
+                    outs = fn(*ps)
+                    torch.autograd.backward(outs, tangents)
+                    grads.append([ps[2].grad, ps[3].grad])
+                (n_A, n_dt), (k_A, k_dt) = grads
+                self.assertEqual(n_dt.dtype, torch.float32)
+                # the case this guards: an fp32 sum that isn't bf16-valued
+                self.assertFalse(torch.equal(n_dt, n_dt.bfloat16().float()))
+                self.assert_bitwise([k_A, k_dt], [n_A, n_dt])
+
+    @staticmethod
+    def _triton(*primals):
+        return op.gdn_gate(*primals, backend="triton")
+
     def test_triton_keeps_denormals(self):
         # exp(a + dt_bias) below about -87 is a denormal, which native keeps
         # (g is then a denormal too); libdevice must not flush it to zero.

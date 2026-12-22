@@ -373,8 +373,9 @@ def _column_partial_kernel(
 @triton.jit
 def _param_grad(A_LOG, GRAD_A_LOG, GRAD_DT, cols, cmask, s, w):
     # Native's per-head tail of sum w (0: A_log's, 1: dt_bias's): A_log's
-    # gradient is -sum * exp(A_log) (neg's and exp's backward), each cast to
-    # its parameter's dtype.
+    # gradient is -sum * exp(A_log) (neg's and exp's backward), cast to its
+    # dtype as A_log.float()'s backward does; dt_bias's is the fp32 sum
+    # itself, as the fp32 add's backward hands it on (GRAD_DT is fp32).
     if w == 0:
         e = libdevice.exp(tl.load(A_LOG + cols, mask=cmask, other=0.0).to(tl.float32))
         tl.store(
@@ -515,7 +516,12 @@ def backward(grad_g_TH, grad_beta_TH, a_TH, beta_TH, A_log_H, dt_bias_H):
             **_OPTIONS,
         )
     grad_A_log = torch.empty_like(A_log_H)
-    grad_dt = torch.empty_like(dt_bias_H)
+    # fp32 whatever dt_bias's dtype: native reads dt_bias in an fp32 add
+    # (a.float() + dt_bias), whose backward hands on the fp32 sum. Autograd
+    # casts it to the parameter's grad dtype: dt_bias's own for a plain bf16
+    # leaf, but fp32 for FSDP's unsharded parameter (grad_dtype = the reduce
+    # dtype), whose gradient must then be the unrounded sum.
+    grad_dt = torch.empty(h, device=device, dtype=torch.float32)
     sums = torch.empty(2, h, device=device, dtype=torch.float32)
     cb = min(triton.next_power_of_2(h), 128)
     for k, ((row0, rows), (warps, ctas, stride)) in enumerate(zip(pieces, configs)):
