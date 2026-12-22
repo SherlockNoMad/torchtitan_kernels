@@ -16,11 +16,22 @@ for the weight. These kernels do it in one pass per direction:
   per-row `rstd`, which the custom op saves with `x` and `weight` for the
   backward.
 - Backward: per row, `grad_x` and the bf16 product `grad_scaled * x` that
-  native's autograd forms. Two more kernels sum that product over rows in
-  the order of native's `sum_to_size(weight)`, ATen's column sum, from
-  `kernels/triton/column_sum_order.py`: fp32 partials per CTA of ATen's
-  grid, and a final combine that casts to bf16 once. A `[T, D]` past 2^31
-  bytes is summed in ATen's row pieces, added in fp32.
+  native's autograd forms, summed over rows in the order of native's
+  `sum_to_size(weight)`, ATen's column sum, from
+  `kernels/triton/column_sum_order.py`. That sum is `P = 4 * stride`
+  sequential fp32 sums ("chains"), chain c over rows c, c + P, c + 2P, ..
+  One program per chain takes its rows in that order and adds each row's
+  product into fp32 sums in registers, so the product never goes to memory.
+  While it works on a row, it prefetches the chain's next row into L2. Two
+  small kernels then add each CTA's chains and the CTAs as ATen does, and
+  cast to bf16 once. Below 1024 rows (at both uses' D), ATen's sum runs one
+  CTA per column block, and its 16 chains are too few programs: there one
+  program per row writes the product, and the first small kernel adds the
+  rows in ATen's order. A `[T, D]` past 2^31 bytes is summed in ATen's row
+  pieces, added in fp32. Before them, a tiny kernel rounds
+  `weight + gain_center` to bf16 once for the rows to load. The kernels
+  after it start as programmatic dependent launches; each waits for the
+  previous kernel to finish before it reads anything.
 
 The norm adds in the CuTe-DSL kernel's order, which the fused-norm kernels
 share from `kernels/triton/rmsnorm_order.py` (its docstring spells it out):
@@ -67,6 +78,19 @@ Verified bitwise against native on that target:
   bytes (T = 262144 and 300001 at D = 8192, 600000 at D = 4096, two or
   more row pieces).
 
+The backward's chain kernel, against native (output and both gradients):
+- D in {4096, 8192} at T in {0, 1, 2, 17, 63, 64, 129, 256, 512, 1000, 1023,
+  1024, 2048, 4096, 6144, 9999, 16384, 32768, 49152, 65536}, 2 to 4 seeds
+  each, with and without extreme values;
+- D in {8, 64, 128, 1024, 2880, 3584, 16384}, with other `gain_center` and
+  `eps`, at T in {1, 17, 4096, 20000}, 2 seeds each;
+- D in {4096, 8192} at 21 T from 3 to 131072 around the changes of ATen's
+  configuration, and past 2^31 bytes (T = 131073, 196608, 262144 and 300001
+  at D = 8192, 262145 and 600000 at D = 4096);
+- against eager, forward and backward captured in a CUDA graph and replayed
+  with other inputs, and back-to-back calls with alternating inputs: D in
+  {4096, 8192} at 7 T each from 1 to 140000.
+
 `tests/test_muse_spark_input_scaled_rmsnorm.py` checks each claim at the test
 cases and every use at 4096 tokens.
 
@@ -77,12 +101,16 @@ microseconds at 16k rows:
 
 | Use | D | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| post_ffn_norm | 8192 | 365.0 / 593.5 | 84.2 / 254.6 | 81.0 / 216.2 |
-| routed_experts.output_postprocess | 4096 | 181.8 / 339.0 | 46.2 / 135.6 | 42.1 / 113.8 |
+| post_ffn_norm | 8192 | 365.6 / 595.8 | 84.4 / 254.7 | 83.1 / 138.0 |
+| routed_experts.output_postprocess | 4096 | 188.4 / 339.5 | 45.8 / 134.6 | 45.8 / 81.6 |
 
 Over both uses at 4k to 256k rows:
-- forward: 3.1x to 4.7x native's speed (geomean 4.23x), and 0.96x
-  `torch.compile`'s time (geomean; 0.88x to 1.01x). At D = 4096 from 64k
+- forward: 3.1x to 4.7x native's speed (geomean 4.20x), and 0.97x
+  `torch.compile`'s time (geomean; 0.89x to 1.01x). At D = 4096 from 64k
   rows both run at about 90% of the DRAM roofline, a tie within 1%;
-- backward: 2.6x to 3.1x native's speed (geomean 2.87x), and 0.87x
-  `torch.compile`'s time (geomean; 0.83x to 0.96x).
+- backward: 2.7x to 5.0x native's speed (geomean 4.07x), and 0.61x
+  `torch.compile`'s time (geomean; 0.52x to 0.90x). It reaches 74% of the
+  DRAM roofline at D = 8192 from 16k rows and 81% at D = 4096 from 64k,
+  84% at both at 256k. The earlier backward, which wrote the product and
+  read it back for the weight gradient, moved 10 bytes per element instead
+  of 6 and reached 47% to 53% there.
