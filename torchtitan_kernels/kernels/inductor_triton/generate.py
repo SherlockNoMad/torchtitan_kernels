@@ -1298,7 +1298,10 @@ def _generate_specialization(
     spec: str,
     case: dict[str, Any],
     out_dir: Path,
+    previous: dict[str, tuple[str, dict[str, int]]],
 ) -> dict[str, Any]:
+    """``previous``: the previous output's kernels at ``spec``, by name
+    (``_kernel_configs`` entries)."""
     torch._dynamo.reset()
     shape_envs.clear()
     torch.manual_seed(0)
@@ -1418,11 +1421,53 @@ def _generate_specialization(
         raise SystemExit(
             f"{spec}: generated module differs from the compiled reference"
         )
+
+    # A tuned kernel whose code is unchanged keeps its previous config, as
+    # retuning would change configs on timing noise alone. That config was
+    # checked bitwise against the compiled reference of the run that tuned
+    # it. This compile's reference can add in another order: Inductor picks a
+    # reduction's config by timing (mse_loss's R0_BLOCK 1024 and 4096 time
+    # the same at its size hint), so checking the kept config against it
+    # would retune on noise too. The reference that tuning and _verify check
+    # the other kernels against is this module with the kept configs.
+    kernels = forward.kernels + ([] if backward is None else backward.kernels)
+    code = _kernel_configs(source)
+    kept = []
+    for kernel in kernels:
+        old = previous.get(kernel["name"])
+        candidates = _candidates(kernel)
+        if old is None or old[0] != code[kernel["name"]][0] or len(candidates) == 1:
+            continue
+        # Keys every candidate holds at this compile's value, such as a
+        # mix-order reduction's RSPLIT_SIZE, which sized this compile's
+        # workspace: a config that differs there can't run.
+        held = {
+            k: v
+            for k, v in candidates[0].items()
+            if all(c.get(k) == v for c in candidates)
+        }
+        differs = {k: old[1].get(k) for k in held if old[1].get(k) != held[k]}
+        if differs:
+            this = {k: held[k] for k in differs}
+            print(
+                f"  {spec} {kernel['name']}: code unchanged, but its kept config "
+                f"has {differs} where this compile has {this}, which tuning "
+                "holds fixed; retuning"
+            )
+            continue
+        _set_launch_config(kernel["launch"], old[1])
+        kept.append(kernel["name"])
+    if kept:
+        source = render()
+        path.write_text(source)
+        del frozen, want, outputs, grads  # the compiled run's, first
+        want = _frozen_forward_backward(_run_module(path), primals, tangents)
     return {
         "file": f"generated/{spec}.py",
         "sha256": hashlib.sha256(source.encode()).hexdigest(),
         "case": case,
-        "kernels": forward.kernels + ([] if backward is None else backward.kernels),
+        "kernels": kernels,
+        "kept": kept,
         "render": render,
         "reference": {
             "args": layout_args,
@@ -1518,6 +1563,15 @@ _TIMED_BYTES = 512 * 2**20
 # still make a replay long enough to time.
 _MAX_COPIES = 100
 _TIMED_REPLAYS = 50
+# Seeds of the draws of a case's inputs, after its first (seed 0), on which a
+# reduction's candidate configs must also write what Inductor's config
+# writes. A config that adds in another order still matches on a draw where
+# rounding to bf16 hides the difference in every output. In the backward of
+# a bf16 (x_TD * w_D).sum(-1), 18 configs of the persistent reduction matched
+# at all 4 tuned shapes on one draw each, 7 on four draws, 3 on 16. A draw
+# runs the module once and each still-matching candidate once per launch,
+# untimed; timing a candidate takes 50 replays of up to 100 launches.
+_EXTRA_DRAW_SEEDS = tuple(range(1, 16))
 # Fraction of the fastest and of the slowest replays left out of the mean.
 _TRIM = 0.1
 
@@ -1571,6 +1625,8 @@ def _time_launches(
     module: ModuleType,
     primals: list[torch.Tensor],
     kernels: dict[str, tuple[dict[str, Any], list[dict[str, int]]]],
+    *,
+    timing: bool,
 ) -> dict[str, list[dict[tuple, float]]]:
     """Run ``module``'s forward and backward on ``primals``, timing each launch
     of a kernel in ``kernels`` (name -> kernel and its candidate configs) just
@@ -1587,7 +1643,7 @@ def _time_launches(
         def run(*args: Any) -> None:
             name = kernel.fn.__name__
             if name in kernels:
-                found = _time_configs(kernel, *kernels[name], args)
+                found = _time_configs(kernel, *kernels[name], args, timing=timing)
                 times.setdefault(name, []).append(found)
             runtime.FrozenTritonKernel.run(kernel, *args)
 
@@ -1631,10 +1687,13 @@ def _time_configs(
     kernel: dict[str, Any],
     candidates: list[dict[str, int]],
     args: tuple[Any, ...],
+    *,
+    timing: bool,
 ) -> dict[tuple, float]:
     """Milliseconds per launch on copies of ``args`` (a launch's arguments,
     before it runs), for each of ``kernel``'s ``candidates`` that writes what
-    ``frozen`` (as loaded: Inductor's config) writes there, bit for bit."""
+    ``frozen`` (as loaded: Inductor's config) writes there, bit for bit (0 for
+    each if not ``timing``)."""
     expected = [_exact_copy(a) if isinstance(a, torch.Tensor) else a for a in args]
     runtime.FrozenTritonKernel.run(frozen, *expected)
     # ws_ptr: a mix-order reduction's workspace of partial sums, which the
@@ -1668,7 +1727,10 @@ def _time_configs(
             # Too much shared memory, say for a mix-order reduction's
             # pipelined loads at a larger XBLOCK.
             continue
-        if all(_same_bits(trial_args[i], out) for i, out in expected.items()):
+        bitwise = all(_same_bits(trial_args[i], out) for i, out in expected.items())
+        if bitwise and not timing:
+            times[tuple(config.items())] = 0.0
+        elif bitwise:
             timed = [trial_args] + [
                 [_exact_copy(a) if isinstance(a, torch.Tensor) else a for a in args]
                 for _ in range(copies - 1)
@@ -1725,15 +1787,47 @@ def _case_samples(
     except ValueError as e:
         print(f"  {case}: not tuned, no specialization fits ({str(e)[:60]}...)")
         return None
-    per_kernel = _time_launches(
-        region.specializations[spec],
-        _tensors(ref_args),
-        {
-            name: (kernels[(s, name)], candidates)
-            for (s, name), candidates in to_tune.items()
-            if s == spec
-        },
-    )
+    module = region.specializations[spec]
+    mine = {
+        name: (kernels[(s, name)], candidates)
+        for (s, name), candidates in to_tune.items()
+        if s == spec
+    }
+    per_kernel = _time_launches(module, _tensors(ref_args), mine, timing=True)
+    # A reduction's candidate that adds in another order than Inductor's
+    # config writes the same bits where rounding hides the difference, so it
+    # must match on more draws too (checked untimed). A pointwise kernel
+    # computes each element alone: a config can't change its bits.
+    for seed in _EXTRA_DRAW_SEEDS:
+        admitted = {
+            name: set.intersection(*map(set, runs))
+            for name, runs in per_kernel.items()
+            if mine[name][0]["kind"] != "pointwise"
+        }
+        admitted = {name: a for name, a in admitted.items() if len(a) > 1}
+        if not admitted:
+            break
+        del ref_args  # this draw's inputs, before the next's
+        torch.manual_seed(seed)
+        ref_args, _ = _reference_args(recipe, case)
+        checked = _time_launches(
+            module,
+            _tensors(ref_args),
+            {
+                name: (
+                    mine[name][0],
+                    [c for c in mine[name][1] if tuple(c.items()) in a],
+                )
+                for name, a in admitted.items()
+            },
+            timing=False,
+        )
+        for name, runs in checked.items():
+            bitwise = admitted[name].intersection(*map(set, runs))
+            per_kernel[name] = [
+                {c: t for c, t in times.items() if c in bitwise}
+                for times in per_kernel[name]
+            ]
     return spec, {
         name: {
             config: sum(times[config] for times in runs)
@@ -1791,7 +1885,6 @@ def _tune(
     package: str,
     recipe: ModuleType,
     results: dict[str, Any],
-    previous: dict[str, dict[str, tuple[str, dict[str, int]]]],
     compile_cases: dict[str, dict[str, Any]],
 ) -> list[str | None]:
     """Tune each pointwise kernel's launch config at ``recipe.TUNE_CASES``,
@@ -1801,15 +1894,8 @@ def _tune(
     would otherwise keep Inductor's config, picked at its size hint.
 
     A kernel gets the config whose worst slowdown against the fastest at any
-    tuned shape is smallest. A kernel whose code is unchanged keeps its config
-    from ``previous`` (spec -> kernel name -> ``_kernel_configs`` entry)
-    instead, as retuning would change configs on timing noise alone; but only
-    if that config writes what this run's Inductor config writes at every
-    tuned shape. Inductor picks a reduction's config (its block sizes, so its
-    summation order) by timing too, so its pick can flip between runs; a kept
-    config that no longer matches it is retuned, and so is one that differs
-    from this compile's config where every candidate keeps it (a mix-order
-    reduction's RSPLIT_SIZE, which sizes this compile's workspace).
+    tuned shape is smallest. A kernel whose code is unchanged isn't tuned: it
+    keeps the config _generate_specialization gave it, its previous one.
 
     A case that runs out of GPU memory is skipped. Returns those cases' specs
     (None for a TUNE_CASE), which the manifest doesn't record as tuned.
@@ -1822,69 +1908,18 @@ def _tune(
         for kernel in result["kernels"]
     }
     # Kernels to time, with their candidate configs. Untuned ones (one
-    # candidate) keep this compile's config. A kernel whose code is unchanged
-    # times only its previous config, to check it against this run's Inductor
-    # config (the generated module as loaded).
+    # candidate) keep this compile's config.
     to_tune: dict[tuple[str, str], list[dict[str, int]]] = {}
-    kept: dict[tuple[str, str], dict[str, int]] = {}
     for spec, result in results.items():
-        current = _kernel_configs(result["render"]())
         for kernel in result["kernels"]:
-            candidates = _candidates(kernel)
-            if len(candidates) == 1:
-                continue
-            code, _ = current[kernel["name"]]
-            old = previous.get(spec, {}).get(kernel["name"])
-            key = (spec, kernel["name"])
-            if old is not None and old[0] == code:
-                # Keys every candidate holds at this compile's value, such as
-                # a mix-order reduction's RSPLIT_SIZE, which sized this
-                # compile's workspace: a config that differs there can't run.
-                held = {
-                    k: v
-                    for k, v in candidates[0].items()
-                    if all(c.get(k) == v for c in candidates)
-                }
-                differs = {k: old[1].get(k) for k in held if old[1].get(k) != held[k]}
-                if not differs:
-                    kept[key] = old[1]
-                    to_tune[key] = [old[1]]
-                    continue
-                this = {k: held[k] for k in differs}
-                print(
-                    f"  {spec} {kernel['name']}: code unchanged, but its kept "
-                    f"config has {differs} where this compile has {this}, which "
-                    "tuning holds fixed; retuning"
-                )
-            to_tune[key] = candidates
+            if kernel["name"] in result["kept"]:
+                print(f"  {spec} {kernel['name']}: code unchanged, config kept")
+            elif len(candidates := _candidates(kernel)) > 1:
+                to_tune[(spec, kernel["name"])] = candidates
     samples, out_of_memory = _tune_samples(
         recipe, region, to_tune, kernels, compile_cases
     )
-    checked = set()
-    flipped = {}
-    for (spec, name), config in sorted(kept.items()):
-        shapes = samples.pop((spec, name), [])
-        if not shapes:
-            continue
-        if all(shapes):
-            _set_launch_config(kernels[(spec, name)]["launch"], config)
-            print(f"  {spec} {name}: code unchanged, config kept")
-            checked.add((spec, name))
-        else:
-            inductor = _launch_config_of(kernels[(spec, name)]["launch"])
-            print(
-                f"  {spec} {name}: code unchanged, but its kept config {config} "
-                f"doesn't write what this run's Inductor config {inductor} writes "
-                "at every tuned shape; retuning"
-            )
-            flipped[(spec, name)] = _candidates(kernels[(spec, name)])
-    if flipped:
-        retuned, more_out_of_memory = _tune_samples(
-            recipe, region, flipped, kernels, compile_cases
-        )
-        samples.update(retuned)
-        out_of_memory += more_out_of_memory
-    for spec, name in sorted(set(to_tune) - checked - set(samples)):
+    for spec, name in sorted(set(to_tune) - set(samples)):
         print(f"  {spec} {name}: no tuned case, Inductor's config kept")
     for (spec, name), shapes in sorted(samples.items()):
         launch = kernels[(spec, name)]["launch"]
@@ -1960,9 +1995,16 @@ def _verify(
         torch.manual_seed(1)
         want = _forward_backward(recipe.REFERENCE, args, kwargs)
         bitwise = all(_same_bits(g, w) for g, w in zip(got, want, strict=True))
-        print(f"  {case} -> {spec}: {'bitwise' if bitwise else 'DIFFERS'} with native")
-        if not bitwise and kernel.REGION.numerics(spec).is_bitwise:
+        if bitwise:
+            verdict = "bitwise with native"
+        elif kernel.REGION.numerics(spec).is_bitwise:
+            verdict = "DIFFERS with native"
             mismatches.append((case, spec))
+        else:
+            verdict = (
+                f"differs from native, as allowed ({spec} doesn't declare is_bitwise)"
+            )
+        print(f"  {case} -> {spec}: {verdict}")
         # Free this case before the next one's inputs.
         del args, got, want
     if mismatches:
@@ -2271,7 +2313,7 @@ def main() -> None:
             backend=functools.partial(backend, inductor_config=inductor_config),
         )
         results[spec] = _generate_specialization(
-            recipe, compiled, shape_envs, spec, kwargs, out_dir
+            recipe, compiled, shape_envs, spec, kwargs, out_dir, previous.get(spec, {})
         )
 
     manifest = {
@@ -2306,7 +2348,7 @@ def main() -> None:
                 f"SPECIALIZATION_MIN_SIZES, list it before {runs})"
             )
     print("tuning launch configs")
-    out_of_memory = _tune(args.package, recipe, results, previous, compile_cases)
+    out_of_memory = _tune(args.package, recipe, results, compile_cases)
     for spec, r in results.items():
         manifest["specializations"][spec]["sha256"] = r["sha256"]
         if spec in compile_case_sha256 and spec not in out_of_memory:

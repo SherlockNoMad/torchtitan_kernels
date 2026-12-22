@@ -197,7 +197,10 @@ the target GPU:
 
 Looped reductions are tuned the same way, but their tile sizes and
 `num_warps` can change the order in which Triton adds, so the bitwise check
-keeps only the configs that add in Inductor's order at every tuned shape.
+keeps only the configs that add in Inductor's order at every tuned shape. A
+config that adds in another order can still write the same bits on one draw
+of the inputs, where rounding to bf16 hides the difference in every output,
+so a reduction's configs are checked on 15 more draws (untimed).
 Persistent reductions (each row held whole, so `R0_BLOCK` is fixed in the
 code) are tuned over `XBLOCK` and `num_warps` with the same check. A
 mix-order one keeps its `RSPLIT_SIZE` (which sizes the wrapper's workspace),
@@ -207,11 +210,14 @@ config.
 **Regenerating.** Timing noise decides between near-equal configs, so tuning
 twice can pick different ones. Regenerating therefore keeps the config of
 every tuned kernel whose code is unchanged, and tunes only new or changed
-kernels. Inductor picks a reduction's config by timing too, and a different
-pick can add in a different order. So a kept config is checked to write what
-this run's Inductor config writes at every tuned shape, and the kernel is
-retuned if not (or if the kept config's `RSPLIT_SIZE` isn't this compile's);
-a regeneration can change configs even when the code is unchanged.
+kernels (a kernel whose kept config's `RSPLIT_SIZE` isn't this compile's is
+retuned too). Inductor picks a reduction's config by timing as well, so this
+run's pick may add in another order than the kept config: at `mse_loss`'s
+size hint, `R0_BLOCK` 1024 and 4096 time the same. A kept config therefore
+isn't checked against this run's pick. It was checked bitwise against the
+compiled reference of the run that tuned it, and the reference this run
+checks the other kernels against is the module with the kept configs in
+place. Regenerating unchanged code keeps every tuned config.
 
 These retune every kernel: changing `TUNE_CASES`, the GPU or the Triton
 version, and `--retune` (after changing how `generate` tunes). Changing a
