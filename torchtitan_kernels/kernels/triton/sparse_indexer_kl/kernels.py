@@ -33,10 +33,12 @@ kernels reproduce its sums:
   stats with 2 warps per row (lane l's chain runs through the row's two
   warps in turn, the same order), then their terms. Larger CTAs run two:
   ``_row_stats_2048_kernel``, one warp per row, which also writes the
-  row's last valid slot, and ``_block_sum_kernel``, which splits each CTA
-  by slots into blocks of 512, one program per block, adding the CTA's
-  rows in order and skipping a row with no valid slot in its block; the
-  CTA's last block program runs the CTA's tree.
+  row's last valid slot, then the CTA sums: up to 8 rows per CTA
+  ``_cta_rows_kernel``, one program per CTA adding its rows in order up to
+  each row's last valid slot; more rows ``_block_sum_kernel``, which
+  splits each CTA by slots into blocks of 512, one program per block,
+  adding the CTA's rows in order and skipping a row with no valid slot in
+  its block; the CTA's last block program runs the CTA's tree.
 - Backward, the row sum ``S`` of log_softmax's output gradient: for
   K <= 1024 in the forward's lane order; for K = 2048, 256 lanes, lane t
   adds the elements of its 4-vectors t and t + 256 in order, then a halving
@@ -540,6 +542,53 @@ def _row_stats_2048_kernel(LOGITS, VALID, MAX, LOG_SUM, LAST, one, K: tl.constex
 
 
 @triton.jit
+def _cta_rows_kernel(
+    LOGITS,
+    VALID,
+    T_,
+    W,
+    MAX,
+    LOG_SUM,
+    LAST,
+    CTA_SUM,
+    TICKETS,
+    LOSS,
+    T,
+    CTAS,
+    K: tl.constexpr,
+    MASS_WEIGHTED: tl.constexpr,
+):
+    """ATen's CTA c (rows c, c + CTAS, .., one per chunk at K = 2048) in
+    one program, for CTAs of few rows: each row's terms in order, read only
+    in 4-vectors up to the row's last valid slot (``LAST``; the rest are
+    +0, which ATen adds), the next row's last slot loaded a row ahead; then
+    ``_store_loss``."""
+    c = tl.program_id(0)
+    my_rows = tl.cdiv(T - c, CTAS)
+    # [K / 4, 4]: ATen's thread x holds slots 4 x .. 4 x + 3 of a row.
+    v4 = tl.arange(0, K // 4)[:, None] * 4
+    cols = v4 + tl.arange(0, 4)[None, :]
+    acc = tl.zeros([K // 4, 4], tl.float32)
+    last = tl.load(LAST + c)
+    for j in range(0, my_rows):
+        row = c + j * CTAS
+        ok = v4 <= last
+        slots = row.to(tl.int64) * K + cols
+        valid = tl.load(VALID + slots, mask=ok, other=0) != 0
+        x = tl.load(LOGITS + slots, mask=ok, other=0.0)
+        t = tl.load(T_ + slots, mask=ok, other=0.0)
+        if MASS_WEIGHTED:
+            w = tl.load(W + slots, mask=ok, other=0.0)
+        else:
+            w = t
+        mx = tl.load(MAX + row, mask=last >= 0, other=0.0)
+        log_sum = tl.load(LOG_SUM + row, mask=last >= 0, other=0.0)
+        last = tl.load(LAST + row + CTAS, mask=j + 1 < my_rows, other=-1)
+        acc += _slot_terms(valid, x, t, w, mx, log_sum, MASS_WEIGHTED)
+    _store_loss(acc, CTA_SUM, TICKETS, LOSS, c, CTAS, K // 4, True)
+
+
+@triton.jit
 def _block_slots(
     LOGITS, VALID, T_, W, row, ok, cols, K: tl.constexpr, MASS_WEIGHTED: tl.constexpr
 ):
@@ -785,9 +834,13 @@ _SUM_WARPS = {1024: 8, 2048: 16}
 _FUSED_SLOTS = 512
 # K = 2048: CTAs of up to _ROWS_MAX rows run _rows_kernel, with
 # _ROWS_H warps per row for the stats; more rows per CTA run
-# _row_stats_2048_kernel and _block_sum_kernel, which takes slots in blocks
-# of _BLOCK with _BLOCK_WARPS warps.
+# _row_stats_2048_kernel, then _cta_rows_kernel up to _CTA_ROWS_MAX rows
+# per CTA (~4.8k tokens; there the block programs' extra waves and tickets
+# cost more than their skipping saves when most slots are valid), else
+# _block_sum_kernel, which takes slots in blocks of _BLOCK with
+# _BLOCK_WARPS warps.
 _ROWS_MAX = 4
+_CTA_ROWS_MAX = 8
 _ROWS_H = 2
 _BLOCK = 512
 _BLOCK_WARPS = 4
@@ -856,6 +909,26 @@ def _forward_2048(
         num_warps=1,
         **_OPTIONS,
     )
+    if triton.cdiv(num_tokens, ctas) <= _CTA_ROWS_MAX:
+        _cta_rows_kernel[(ctas,)](
+            logits_TK,
+            slot_valid_TK,
+            t_TK,
+            w_TK,
+            max_T,
+            log_sum_T,
+            last_T,
+            torch.empty(ctas, **f32),
+            counters[-1:],
+            loss,
+            num_tokens,
+            ctas,
+            K=num_slots,
+            MASS_WEIGHTED=mass_weighted,
+            num_warps=num_slots // 128,
+            **_OPTIONS,
+        )
+        return loss
     _block_sum_kernel[(ctas * (num_slots // _BLOCK),)](
         logits_TK,
         slot_valid_TK,
