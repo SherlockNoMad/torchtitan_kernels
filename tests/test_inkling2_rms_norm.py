@@ -106,27 +106,6 @@ class TestInkling2RMSNorm(OpContract, unittest.TestCase):
                 with self.subTest(backend=backend, case=case):
                     self.assert_bitwise(grads(self.OP, backend=backend), want)
 
-    def test_weight_gradient_in_fsdp_grad_dtype(self):
-        # FSDP2's mixed precision computes with bf16 parameters whose
-        # grad_dtype is fp32, so autograd keeps native's fp32 weight gradient
-        # (the mul's sum over T) instead of rounding it to bf16: the kernel
-        # must hand autograd that same fp32 sum. The contract's checks use
-        # plain bf16 leaves, where both round to bf16.
-        for case in CASES[0], CASES[8]:
-            primals, (tangent_TD,) = self.make_inputs(case)
-
-            def grads(fn, **backend):
-                x_TD, weight_D = (p.detach().requires_grad_() for p in primals)
-                weight_D.grad_dtype = torch.float32
-                fn(x_TD, weight_D, EPS, **backend).backward(tangent_TD)
-                return [x_TD.grad, weight_D.grad]
-
-            want = grads(self.NATIVE)
-            self.assertEqual(want[1].dtype, torch.float32)
-            for backend in self._accelerated_backends():
-                with self.subTest(backend=backend, case=case):
-                    self.assert_bitwise(grads(self.OP, backend=backend), want)
-
     def torchtitan_reference(self):
         # SherlockNoMad/torchtitan#12 declares the override point; torchtitan
         # without it has no reference.

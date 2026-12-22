@@ -30,6 +30,16 @@ every backend that declares the property; the bitwise check runs the CASES and
 every model's case at 4096 tokens. The ``REGION`` checks below are the
 ``inductor_triton`` backend's alone.
 
+The bitwise check runs again on the CASES with FSDP's parameter gradients:
+each argument ``FSDP_BF16_PARAMETERS`` lists, where a case passes it in bf16,
+gets ``grad_dtype`` fp32, as FSDP2 sets on its unsharded parameters (the
+reduce dtype). Autograd then casts the parameter's gradient to fp32, not to
+bf16, so it keeps the precision of the node that hands it on: unrounded fp32
+where native reads the parameter by type promotion in an fp32 op
+(``a.float() + dt_bias``), bf16 where an explicit cast's backward rounds it
+(``A_log.float()``). A kernel must hand on the same bits. Plain bf16 leaves,
+as the other checks use, round native's gradient to bf16 too.
+
 ``COMPILE_OPTIONS`` records the Inductor options that ``torch.compile`` of the
 native reference takes in benchmarks/bench.py, its baseline for the op's
 kernels: the options of the kernel's recipe (such as ``strict_pointwise``,
@@ -69,6 +79,7 @@ hide at 2.
 
 import importlib
 import importlib.util
+import inspect
 from unittest import mock
 
 import torch
@@ -89,17 +100,52 @@ _FAKE_ERRORS = (
 )
 
 
+# Each interface's arguments (named as in the test's ``NATIVE``) that are
+# model parameters bf16 under FSDP mixed precision in some model. Not listed:
+# parameters every model keeps in fp32 (``preserve_dtype_params``: GDN's A_log
+# and dt_bias in Qwen3.5-3.8, the Qwen3.5 gated norm's weight, DeepSeek V4's
+# hc_*, Inkling 2's short convolution weights and block-mix queries) and
+# buffers (expert biases, RoPE caches).
+FSDP_BF16_PARAMETERS: dict[str, tuple[str, ...]] = {
+    "attention_residual": ("projection_weight_1D", "norm_weight_D"),
+    "deepseek_v4_compressor_pool": ("norm_weight_D",),
+    "flux_qkv_split_qk_norm": ("query_weight_K", "key_weight_K"),
+    "gdn_gate": ("A_log_H", "dt_bias_H"),
+    "gpt_oss_expand_grouped_bias": ("bias_EO",),
+    "grouped_offset_rmsnorm": ("weight_C",),
+    "inkling2_dynamic_convolution": ("static_KD",),
+    "inkling2_l2_clip": ("scale",),
+    "inkling2_rms_norm": ("weight_D",),
+    "input_dtype_sigmoid_gated_rmsnorm": ("weight_V",),
+    "layer_norm": ("weight", "bias"),
+    "muse_spark_input_scaled_rmsnorm": ("weight_D",),
+    "muse_spark_residual": ("gate_D",),
+    "muse_spark_rmsnorm": ("weight_D",),
+    "offset_rmsnorm": ("weight_D",),
+    "ple_conv": ("conv_weight_C1W",),
+    "ple_gate": ("norm_key_weight_C", "norm_query_weight_C", "norm_conv_weight_C"),
+    "residual_sum_and_offset_rmsnorm": ("weight_D",),
+    "residual_sum_and_rmsnorm": ("weight_D",),
+    "sigmoid_gated_rmsnorm": ("weight_V",),
+}
+
+
 def as_tuple(outputs):
     return (outputs,) if isinstance(outputs, torch.Tensor) else tuple(outputs)
 
 
-def forward_backward(fn, primals, tangents, **kwargs):
-    """Outputs, then the gradient of every primal that requires grad."""
+def forward_backward(fn, primals, tangents, *, fsdp_params=(), **kwargs):
+    """Outputs, then the gradient of every primal that requires grad.
+
+    ``fsdp_params``: the indices of primals that stand for FSDP's unsharded
+    parameters, whose ``grad_dtype`` is the fp32 reduce dtype."""
     # detach, not clone: a clone of a strided view is contiguous.
     primals = [
         p.detach().requires_grad_(p.requires_grad) if isinstance(p, torch.Tensor) else p
         for p in primals
     ]
+    for i in fsdp_params:
+        primals[i].grad_dtype = torch.float32
     outputs = as_tuple(fn(*primals, **kwargs))
     diff = [p for p in primals if isinstance(p, torch.Tensor) and p.requires_grad]
     diff_outputs = [o for o in outputs if o.requires_grad]
@@ -295,6 +341,49 @@ class OpContract:
                             self._run(kernel, primals, tangents, backend=backend, **kw),
                             want,
                         )
+
+    def test_param_grads_under_fsdp_grad_dtype(self):
+        # The bitwise check, with FSDP's grad_dtype on the bf16 parameters (see
+        # the module docstring).
+        op_name = type(self).OP.__module__.rsplit(".", 1)[1]
+        names = FSDP_BF16_PARAMETERS.get(op_name, ())
+        if not names:
+            self.skipTest("no parameter that is bf16 under FSDP")
+        if not self._claimed("is_bitwise"):
+            self.skipTest("no backend or kernel besides native claims bitwise")
+        args = list(
+            inspect.signature(type(self).NATIVE, follow_wrapped=False).parameters
+        )
+        params = [args.index(name) for name in names]
+        checked = set()
+        for case in self.CASES:
+            primals, tangents = self.make_inputs(case)
+            fsdp_params = [
+                i
+                for i in params
+                if isinstance(primals[i], torch.Tensor)
+                and primals[i].dtype == torch.bfloat16
+            ]
+            if not fsdp_params:
+                continue
+            checked.update(fsdp_params)
+            kw = self.scalars(case)
+            run = dict(kw, fsdp_params=fsdp_params)
+            want = None
+            for backend in self._accelerated_backends():
+                for kernel in self._kernels(backend, "is_bitwise", primals, kw):
+                    with self.subTest(backend=backend, kernel=kernel, case=case):
+                        if want is None:
+                            want = forward_backward(
+                                type(self).NATIVE, primals, tangents, **run
+                            )
+                        self.assert_bitwise(
+                            self._run(
+                                kernel, primals, tangents, backend=backend, **run
+                            ),
+                            want,
+                        )
+        self.assertEqual(checked, set(params), "a parameter no case passes in bf16")
 
     def test_native_matches_torchtitan(self):
         in_upstream = importlib.import_module(
