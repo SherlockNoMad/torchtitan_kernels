@@ -57,7 +57,7 @@ def triton_poi_fused_mul_sigmoid_0(in_ptr0, in_ptr1, out_ptr0, ks0: tl.int64, ks
 
 
 # Topologically Sorted Source Nodes: [view_1, mul_7, sigmoid, mul_8, convert_element_type, convert_element_type_1, sub, mul_9, mul_10, convert_element_type_2], Original ATen: [aten.view, aten.mul, aten.sigmoid, aten.sigmoid_backward]
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=2, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128, YBLOCK=8)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=8, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128, YBLOCK=16)
 @triton.jit
 def triton_poi_fused_mul_sigmoid_sigmoid_backward_view_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, out_ptr1, ks0: tl.int64, ks1: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     yoffset = (tl.program_id(1) + tl.program_id(2) * tl.num_programs(1)).to(tl.int64) * YBLOCK
@@ -90,8 +90,8 @@ def triton_poi_fused_mul_sigmoid_sigmoid_backward_view_0(in_ptr0, in_ptr1, in_pt
     tmp19 = tmp8.to(tl.float32)
     tmp20 = tl.full([1, 1], 1.0, tl.float32)
     tmp21 = tmp20 - tmp19
-    tmp22 = tmp19 * tmp21
-    tmp23 = tmp18 * tmp22
+    tmp22 = tmp18 * tmp21
+    tmp23 = tmp22 * tmp19
     tmp24 = tmp23.to(tl.bfloat16)
     tmp25 = tmp24.to(tl.float32)
     tl.store(out_ptr0 + (x1 + ks0*y0), tmp11, xmask & ymask)

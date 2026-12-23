@@ -42,12 +42,12 @@ the DRAM roofline at 64k tokens after an L2 flush (84-89% at 256k); with
 a training step runs this op at, the gap grows: Inductor's forward takes
 1.29-1.36x this one's time.
 
-This keeps one of native's roundings that Inductor's own code drops: the
-sigmoid backward's product order. Inductor's `grad_sig * (sig * (1 - sig))`
-rounds differently from native's `(grad_sig * (1 - sig)) * sig` where the
-gate gradient is subnormal (the `inductor_triton` backend's kernels differ
-from native in 2.5e-4 to 2.6e-4 of the gate gradients with logits near -15
-and tiny output gradients).
+This keeps one of native's roundings that Inductor's own code drops, and
+that the `inductor_triton` recipe's decomposition restores: the sigmoid
+backward's product order. Inductor's `grad_sig * (sig * (1 - sig))` rounds
+differently from native's `(grad_sig * (1 - sig)) * sig` where the gate
+gradient is subnormal (in 2.5e-4 to 2.6e-4 of the gate gradients with logits
+near -15 and tiny output gradients).
 
 ## Inputs
 
@@ -95,9 +95,10 @@ four layouts (token-major or head-major `out_THV`, contiguous or packed
   `out_THV` layouts with a packed gate.
 
 On the subnormal-gradient inputs at T = 4097 (token-major `out_THV`, packed
-gate), main's `inductor_triton` kernels differ from native in 1653 (H = 6),
-2095 (8), 4201 (16), 6414 (24), 8437 (32) and 17032 (64) gate gradients;
-these kernels in none.
+gate), the `inductor_triton` kernels differed from native, before their
+recipe decomposed the sigmoid backward, in 1653 (H = 6), 2095 (8), 4201
+(16), 6414 (24), 8437 (32) and 17032 (64) gate gradients; these kernels in
+none.
 
 `tests/test_attn_output_gate.py` checks each claim at the test cases and
 every model at 4096 tokens, the fallback to native, and every
