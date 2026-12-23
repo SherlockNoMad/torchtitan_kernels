@@ -23,7 +23,9 @@ KERNEL = (
 # (the gather's backward sums in float32 there) and D = 33 (it rounds after
 # each add), more experts than int16 holds
 # (int64 sort keys), ids with repeats within a token (ties by route), and
-# padding tokens' ids -1 (negative int16 sort keys).
+# padding tokens' ids -1 (negative int16 sort keys); then past 8192 routes
+# (the triton backend's counting sort): uint8 and int16 keys over several
+# count blocks, and more experts than its exact buckets (ids past 2044).
 CASES = [
     (t, dims)
     for dims in {tuple(d.items()): d for d in op.MODEL_DIMS.values()}.values()
@@ -34,6 +36,9 @@ CASES = [
     (64, {"D": 64, "K": 2, "E": 40000}),
     (200, {"D": 128, "K": 8, "E": 6, "repeats": True}),
     (200, {"D": 128, "K": 8, "E": 300, "repeats": True, "padding": True}),
+    (1100, {"D": 64, "K": 8, "E": 512, "padding": True}),
+    (1100, {"D": 33, "K": 8, "E": 200, "repeats": True}),
+    (300, {"D": 64, "K": 32, "E": 3000, "repeats": True, "padding": True}),
 ]
 
 
