@@ -65,8 +65,10 @@ bf16 or fp32 `weight_V` `[128]` (the models keep it in fp32). `x_THV` is
 contiguous or token-minor (storage `[H, V, T]`, as the packed GatedDeltaNet
 kernel returns it). The forward reads a token-minor `x_THV` in place (a
 program takes a block of tokens of one head); the backward starts with one
-transposing copy of it. A non-contiguous gate is copied to contiguous. `eps`
-is a runtime argument. `kernels.covers` checks these; the interface runs
+transposing copy of it. A non-contiguous gate is copied to contiguous, and a
+tensor the kernels load as int32 pairs of bf16 (a contiguous `x_THV`, the
+gate, `dy`, a bf16 weight) that isn't 4-byte aligned to one that is. `eps` is
+a runtime argument. `kernels.covers` checks these; the interface runs
 native on other inputs, which is bitwise with itself.
 
 ## Numerics
