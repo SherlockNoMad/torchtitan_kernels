@@ -254,3 +254,31 @@ Each entry gives:
 - **Reconsider if:**
   - a model runs it at a much larger share of the step;
   - another backend needs the op. Restore the interface and tests.
+
+## `qwen3_8_flash_next_rope`
+
+- **Retired:** 2026-12-23, #487.
+- **Code:** last at 087e548. Restore the files with
+  `git checkout 087e548 -- torchtitan_kernels/interfaces/qwen3_8_flash_next_rope.py torchtitan_kernels/kernels/inductor_triton/qwen3_8_flash_next_rope tests/test_qwen3_8_flash_next_rope.py`.
+  Then put back these entries:
+  - its row in `interfaces/README.md`;
+  - `"qwen3_8_flash_next_rope": "qwen3_8_flash_next_rope"` in `_OPS` in `benchmarks/e2e/e2e_kernels.py`, removed from `_NO_OP`;
+  - `qwen3_8_flash_next_partial_rope.py`'s import of `native_qwen3_8_flash_next_rope`, in place of the `_rotate_rope` copy (with its `_cache_rows` and `_mrope_cache_rows`) that this retirement moved there;
+
+  Reverting #487's merge commit does all of this at once.
+- **What it was:**
+  - The op: Qwen3.8 Flash Next's MRoPE rotation of the attention and indexer queries and keys, with text and multimodal positions. Qwen4 reuses it.
+  - The torchtitan point: the `rope` region.
+  - The kernels: an inductor_triton backend, bitwise with native, one int64-indexed specialization per layout.
+  - **Still present:** its reference rotation lives on as `_rotate_rope` in `interfaces/qwen3_8_flash_next_partial_rope.py`, which `qwen3_8_flash_next_partial_rope` (kept) uses.
+- **Why:** its best end-to-end gain is under 0.3% of the step, the retirement threshold. On the d2e40da0 profiles:
+  - **Qwen4 35B-A3B:** native 3.72 ms per step, 0.131% of the step. The kernel took 0.47 ms and saved 0.114% of the step.
+  - **Qwen3.8 Flash Next 125B-A6B:** native 6.73 ms per step, 0.155% of the step. Its one-override run is within noise.
+  - **RL:** at RL sizes the forward was 3.65x native, about 21 us per call (0e7b2f36 sweep).
+- **History:**
+  - #52: the inductor_triton backend.
+  - #255: one int64-indexed specialization per layout.
+  - #326: the indexer query below 8k tokens saves only the inputs.
+- **Reconsider if:**
+  - a model runs it at a much larger share of the step;
+  - another backend needs the op. Restore the interface and tests.

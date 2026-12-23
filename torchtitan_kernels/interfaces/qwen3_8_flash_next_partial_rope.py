@@ -11,10 +11,10 @@ Copies torchtitan's ``partial_rope`` local_compile region
 Flash Next's ``QSAAttention`` (a ``Qwen35Attention``) runs it, with its
 ``MRoPE`` (``torchtitan.models.qwen3_8_flash_next.attention.MRoPE``): split
 each head into its first R (rotary) and remaining D - R channels, rotate the
-rotary channels with ``qwen3_8_flash_next_rope`` (cos and sin cast to the
+rotary channels as the ``rope`` region does (``_rotate_rope``; cos and sin cast to the
 activation dtype), and concatenate them back::
 
-    rotated_TNR, rotated_TKR = qwen3_8_flash_next_rope(query_TND[..., :R], key_TKD[..., :R], ...)
+    rotated_TNR, rotated_TKR = _rotate_rope(query_TND[..., :R], key_TKD[..., :R], ...)
     query_out_TND = cat([rotated_TNR, query_TND[..., R:]], -1)
 
 R is the cache's rotary width (``cache_PC.shape[-1] // 2``, the ``MRoPE``
@@ -43,9 +43,6 @@ from collections.abc import Sequence
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
-from torchtitan_kernels.interfaces.qwen3_8_flash_next_rope import (
-    native_qwen3_8_flash_next_rope,
-)
 from torchtitan_kernels.kernels.inductor_triton.qwen3_8_flash_next_partial_rope import (
     REGION as _INDUCTOR_TRITON_REGION,
 )
@@ -81,6 +78,73 @@ def get_numerics(backend: str) -> Numerics:
     return _NUMERICS[backend]
 
 
+def _mrope_cache_rows(
+    cache_PC: torch.Tensor, positions_T3: torch.Tensor, mrope_section: Sequence[int]
+) -> torch.Tensor:
+    """``MRoPE._compute_mrope_cache``: interleaved cos/sin rows for ``[T, 3]`` positions."""
+    rotary_dim = cache_PC.shape[-1] // 2
+    cos_cache_PR = cache_PC[:, :rotary_dim]
+    sin_cache_PR = cache_PC[:, rotary_dim:]
+    temporal_T = positions_T3[..., 0].long()
+    cos_TR = cos_cache_PR[temporal_T]
+    sin_TR = sin_cache_PR[temporal_T]
+    half = rotary_dim // 2
+    for section, offset in enumerate((1, 2), start=1):
+        length = mrope_section[section] * 3
+        low = torch.arange(offset, length, 3, device=cache_PC.device)
+        columns = torch.cat([low, low + half])
+        section_T = positions_T3[..., section].long()
+        cos_TR[..., columns] = cos_cache_PR[:, columns][section_T]
+        sin_TR[..., columns] = sin_cache_PR[:, columns][section_T]
+    return torch.cat([cos_TR, sin_TR], dim=-1).unsqueeze(1)
+
+
+def _cache_rows(
+    positions: torch.Tensor | None,
+    cache_PC: torch.Tensor,
+    num_tokens: int,
+    mrope_section: Sequence[int],
+) -> torch.Tensor:
+    """``MRoPE._reshape_cache``: each token's cos/sin row, ``[T, 1, C]``."""
+    if positions is not None and positions.ndim == 2:
+        if positions.shape[-1] != 3:
+            raise ValueError(
+                "2D MRoPE positions must have shape (num_tokens, 3), "
+                f"got {tuple(positions.shape)}."
+            )
+        return _mrope_cache_rows(cache_PC, positions, mrope_section)
+    if positions is None:
+        cache_TC = cache_PC[:num_tokens]
+    else:
+        cache_TC = cache_PC[positions]
+    return cache_TC.view(num_tokens, 1, cache_PC.shape[-1])
+
+
+def _rotate_rope(
+    query_TNR: torch.Tensor,
+    key_TKR: torch.Tensor | None,
+    positions: torch.Tensor | None,
+    cache_PC: torch.Tensor,
+    *,
+    inverse: bool = False,
+    mrope_section: Sequence[int],
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+    """The rotation of torchtitan's ``rope`` region (``MRoPE``), the same ops."""
+    cache_T1C = _cache_rows(positions, cache_PC, query_TNR.shape[0], mrope_section)
+    if inverse:
+        raise NotImplementedError("MRoPE does not support inverse rotation")
+    rotary_dim = query_TNR.shape[-1]
+    cos_T1R = cache_T1C[..., :rotary_dim].to(query_TNR.dtype)
+    sin_T1R = cache_T1C[..., rotary_dim:].to(query_TNR.dtype)
+
+    def rotate(x_TNR: torch.Tensor) -> torch.Tensor:
+        first_TNR, second_TNR = x_TNR.chunk(2, -1)
+        return x_TNR * cos_T1R + torch.cat((-second_TNR, first_TNR), -1) * sin_T1R
+
+    query_out_TNR = rotate(query_TNR)
+    return query_out_TNR if key_TKR is None else (query_out_TNR, rotate(key_TKR))
+
+
 def native_qwen3_8_flash_next_partial_rope(
     query_TND: torch.Tensor,
     key_TKD: torch.Tensor,
@@ -93,7 +157,7 @@ def native_qwen3_8_flash_next_partial_rope(
     rotary_dim = cache_PC.shape[-1] // 2
     query_TNR, query_TNU = query_TND[..., :rotary_dim], query_TND[..., rotary_dim:]
     key_TKR, key_TKU = key_TKD[..., :rotary_dim], key_TKD[..., rotary_dim:]
-    query_TNR, key_TKR = native_qwen3_8_flash_next_rope(
+    query_TNR, key_TKR = _rotate_rope(
         query_TNR, key_TKR, positions, cache_PC, mrope_section=mrope_section
     )
     query_TND = torch.cat([query_TNR, query_TNU], dim=-1)

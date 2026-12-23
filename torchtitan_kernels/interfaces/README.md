@@ -115,7 +115,6 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`residual_sum_and_rmsnorm`](residual_sum_and_rmsnorm.py) | `residual_sum_and_norm` | DeepSeek V3, gpt-oss, Kimi K2.7, Llama 3, Qwen3 | yes | yes |
 | [`complex_rope`](complex_rope.py) | `rope` | DeepSeek V3, DeepSeek V4, Kimi K2.7, Llama 3, Muse Glimmer, Muse Spark | yes | yes |
 | [`cos_sin_rope`](cos_sin_rope.py) | `rope` | gpt-oss, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8 | yes | yes |
-| [`qwen3_8_flash_next_rope`](qwen3_8_flash_next_rope.py) | `rope` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`scatter_vision_embeds`](scatter_vision_embeds.py) | `scatter_vision_embeds` (kernel override) | Kimi K2.7, Kimi K3, Qwen3.5, Qwen3.6, Qwen3.8-Flash-Next | yes | no: the vision gradient keeps a -0.0 only with one image in the batch |
 | [`shared_expert_gate`](shared_expert_gate.py) | `shared_expert_gate` | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`sparse_indexer_scores`](sparse_indexer_scores.py) | `sparse_indexer_scores` | DeepSeek V4, Kimi K3.1 | yes | yes |

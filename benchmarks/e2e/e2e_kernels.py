@@ -86,7 +86,6 @@ _OPS = {
     "muse_spark_logit_postprocess": "muse_spark_logit_postprocess",
     "complex_rope": "complex_rope",
     "cos_sin_rope": "cos_sin_rope",
-    "qwen3_8_flash_next_rope": "qwen3_8_flash_next_rope",
     "partial_rope": "partial_rope",
     "qwen3_8_flash_next_partial_rope": "qwen3_8_flash_next_partial_rope",
     "mla_qk": "mla_qk",
@@ -116,6 +115,7 @@ _NO_OP = (
     "sparse_indexer_kl",  # retired
     "qsa_block_kl",  # retired
     "gated_residual_mix_activation",  # retired
+    "qwen3_8_flash_next_rope",  # retired
 )
 
 #: Kernel backends in order of preference (only bitwise ones are bound).
