@@ -27,11 +27,13 @@ backward, plus a small sum for the weight gradient:
 
   The weight's bf16 pairs are widened in the inline asm. An fp32 weight takes
   2 warps, the sigmoid after the row sums, and no eviction hint.
-- Backward: native's persistent grid, one warp per program so that all of
-  its 16 programs per SM are resident at once. Each program computes `grad_x`
-  and `grad_gate` for its rows and accumulates the weight gradient over them
-  as native's kernel does. A second kernel adds the programs' partial sums in
-  native's order.
+- Backward: native's persistent grid of 16 programs per SM, 2 warps each at
+  126 registers, so 8 per SM are resident and the grid runs in two even
+  waves. Each program computes `grad_x` and `grad_gate` for its rows and
+  accumulates the weight gradient over them as native's kernel does, asking
+  L2 for its next tile (`cp.async.bulk.prefetch.L2`) while it computes this
+  one. A second kernel adds the programs' partial sums in native's order,
+  stored in the weight's dtype.
 
 The norm adds in the CuTe-DSL kernel's order, which
 [`rmsnorm_order.py`](../rmsnorm_order.py) spells out:
