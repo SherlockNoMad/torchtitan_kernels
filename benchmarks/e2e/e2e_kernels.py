@@ -75,7 +75,6 @@ _OPS = {
     "gdn_gate": "gdn_gate",
     "qsa_selected_block_scores": "qsa_selected_block_scores",
     "qsa_block_kl": "qsa_block_kl",
-    "ple_hash_ids": "ple_hash_ids",
     "ple_conv": "ple_conv",
     "gdn_split_projections": "gdn_split_projections",
     "gated_residual_mix_activation": "gated_residual_mix_activation",
@@ -116,6 +115,7 @@ _NO_OP = (
     "nvfp4_grouped_mm",  # #28
     "sparse_indexer_topk_scores",  # #35
     "muse_spark_rmsnorm",  # retired
+    "ple_hash_ids",  # retired
 )
 
 #: Kernel backends in order of preference (only bitwise ones are bound).

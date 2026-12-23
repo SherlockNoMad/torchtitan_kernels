@@ -50,3 +50,29 @@ Each entry gives:
 - **Reconsider if:**
   - native's RMSNorm loses its fused kernel, through a torch or GPU change;
   - another backend or hardware needs the op. Restore the interface and tests; the Triton kernels are optional.
+
+## `ple_hash_ids`
+
+- **Retired:** 2026-12-23, #480.
+- **Code:** last at 42a4a9d. Restore the files with
+  `git checkout 42a4a9d -- torchtitan_kernels/interfaces/ple_hash_ids.py torchtitan_kernels/kernels/inductor_triton/ple_hash_ids tests/test_ple_hash_ids.py`.
+  Then put back two entries:
+  - its row in `interfaces/README.md`;
+  - `"ple_hash_ids": "ple_hash_ids"` in `_OPS` in `benchmarks/e2e/e2e_kernels.py`, removed from `_NO_OP`.
+
+  Reverting #480's merge commit does all of this at once.
+- **What it was:**
+  - The op: Qwen3.8 Flash Next's per-layer-embedding n-gram hash ids. Each token's document-local n-grams are XOR-mixed and hashed into table rows. It is integer arithmetic in int64, with no gradient.
+  - The torchtitan point: the `ple_hash_ids` region (`NGramEmbedding.hash_ids` and `mix_hashes`).
+  - The kernels: an inductor_triton backend, bitwise with native.
+- **Why:** the native op is too small for a kernel to matter.
+  - **Native cost:** one forward call per step and no backward, at 0.14-0.21 ms of device time per step (Qwen3.8 Flash Next 0.143 ms, Qwen4 35B-A3B 0.205 ms; d2e40da0 profiles).
+  - **Training:** the kernel saved 0.13-0.19 ms per step, 0.005-0.007% of the step.
+  - **RL:** at RL sizes the forward was 6.6x native, about 75 us per call (0e7b2f36 sweep), but with one call per step that is still small.
+  - **Determinism:** it was also the one inductor_triton kernel whose regenerated config flipped in the 2026-12-23 determinism check (1 flip in 189 regenerations).
+- **History:**
+  - #43: the inductor_triton backend.
+  - #340: one history-start scan and one specialization. At 4k tokens it went from 1.20x to 0.70x torch.compile's time.
+- **Reconsider if:**
+  - a model calls it many times per step, or at much larger token counts;
+  - another backend needs the op. Restore the interface and tests.
