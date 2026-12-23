@@ -415,6 +415,11 @@ def _autotune_without_host_copies(fn: Callable) -> Callable:
     """
     from torch._inductor.runtime.triton_heuristics import CachingAutotuner
 
+    # TODO: private API. No Inductor config disables the pinned host copy:
+    # copy_args_to_cpu_if_needed is gated only by optimize_mem, which codegen
+    # sets from is_inference / is_backward. Drop this when a config exists.
+    # mock.patch.object raises AttributeError if a torch upgrade renames the
+    # method, so it fails loudly instead of pinning again.
     return mock.patch.object(
         CachingAutotuner, "copy_args_to_cpu_if_needed", lambda self, *a, **k: {}
     )(fn)
