@@ -17,9 +17,13 @@ from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import sparse_indexer_kl as op
 
 # (num_tokens, dims, mass_weighted): every model's dims at a few token counts,
-# with the default (unweighted) KL, and once mass weighted; at K = 2048, 99
-# and 37 tokens run the one-program-per-row forward (CTAs of up to 4 rows,
-# the last one of 3; one CTA of 37 rows).
+# with the default (unweighted) KL, and once mass weighted. The
+# one-program-per-row forward runs every K up to 128 tokens and K = 512 and
+# 1024 up to 1024: at K = 2048, 99 tokens are CTAs of up to 4 rows (the last
+# of 3), 37 one CTA with finishers and 17 one CTA without; at K = 512 and
+# 1024, 256 is CTAs of 4 chunks, 129 (K = 1024) CTAs whose last chunk is
+# partial, 99 and 37 one CTA with finishers and a partial last chunk, 17
+# one CTA without finishers, 2 one chunk.
 CASES = [
     (t, dims, mass_weighted)
     for dims in op.MODEL_DIMS.values()
@@ -29,6 +33,7 @@ CASES = [
         (129, False),
         (99, False),
         (37, True),
+        (17, False),
         (2, False),
     )
 ]
@@ -106,8 +111,8 @@ class TestSparseIndexerKl(OpContract, unittest.TestCase):
         backends = [b for b in self._backends("is_bitwise") if b != "native"]
         if not backends:
             self.skipTest("no backend besides native claims bitwise")
-        # 256 tokens, and 99 and 37 (at K = 2048, the one-program-per-row
-        # forward).
+        # 256 tokens, and 99 and 37 (the one-program-per-row forward, with
+        # finishers at 37 tokens, and at 99 for K = 512 and 1024).
         for dims in op.MODEL_DIMS.values():
             for num_tokens, in_valid_slots in itertools.product(
                 (256, 99, 37), (True, False)
