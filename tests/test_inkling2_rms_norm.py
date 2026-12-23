@@ -22,10 +22,13 @@ EPS = 1e-6
 
 # (num_tokens, use, weight dtype): every use's dims and layout at a few token
 # counts with the bf16 weight FSDP's mixed precision hands over, and the fp32
-# inputs with an fp32 weight (autocast instead).
-CASES = [
-    (t, use, torch.bfloat16) for use in op.MODEL_DIMS for t in (256, 129, 2, 1)
-] + [(256, use, torch.float32) for use in op.MODEL_DIMS if "embeddings" not in use]
+# inputs with an fp32 weight (autocast instead); 2-small's fp32 block mix at
+# 2048 tokens runs the two-pass forward (the others, the one-row kernel).
+CASES = (
+    [(t, use, torch.bfloat16) for use in op.MODEL_DIMS for t in (256, 129, 2, 1)]
+    + [(256, use, torch.float32) for use in op.MODEL_DIMS if "embeddings" not in use]
+    + [(2048, "Inkling 2 2-small block mix", torch.bfloat16)]
+)
 
 
 class TestInkling2RMSNorm(OpContract, unittest.TestCase):
