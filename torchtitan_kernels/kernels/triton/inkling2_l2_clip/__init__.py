@@ -165,7 +165,10 @@ def inkling2_l2_clip(
     # The norms only feed the backward: a call autograd won't record (by
     # TritonOp's own test) doesn't write them. The backwards take save_norm
     # with the other scalars; it's True whenever one runs.
-    if scale is not None and scale.dtype != torch.float32:
+    save_norm = torch.is_grad_enabled() and (
+        x.requires_grad or (scale is not None and scale.requires_grad)
+    )
+    if save_norm and scale is not None and scale.dtype != torch.float32:
         # A bf16 scale (FSDP's unsharded parameter) reaches autograd through
         # an fp32 cast, as native's scale.float(): the op takes the cast for
         # its gradient (fp32, which the cast's backward rounds to the bf16
@@ -173,12 +176,13 @@ def inkling2_l2_clip(
         # its loads. Native's graph then decides how the gradients of a scale
         # used by several calls (Inkling 2 Mini's recurrent layers) add up
         # and reach FSDP's reduce-scatter; with the op taking the parameter
-        # directly they added up in another order and precision.
+        # directly they added up in another order and precision. A call
+        # autograd won't record (inference) skips the cast, a kernel launch
+        # of its own: the forward reads the bf16 scale either way.
         primals = (x, scale.float(), scale.detach())
         op = _SCALED_CAST
     else:
         primals = (x,) if scale is None else (x, scale)
         op = _UNSCALED if scale is None else _SCALED
-    save_norm = torch.is_grad_enabled() and any(p.requires_grad for p in primals)
     (out,) = op(*primals, threshold=threshold, save_norm=save_norm)
     return out
