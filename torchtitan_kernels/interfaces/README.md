@@ -58,7 +58,6 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`deepseek_v4_hc_pre_reduce`](deepseek_v4_hc_pre_reduce.py) | `deepseek_v4_hc_pre_reduce` (kernel override) | DeepSeek V4 | yes | no: eager's fp32 sum over D (`pre`'s gradient) changes order with the token count |
 | [`deepseek_v4_hc_post`](deepseek_v4_hc_post.py) | `deepseek_v4_hc_post` (kernel override) | DeepSeek V4 | yes | no: eager's fp32 sums over D (`post`'s and `comb`'s gradients) change order with the token count |
 | [`deepseek_v4_q_rms_rescale`](deepseek_v4_q_rms_rescale.py) | `deepseek_v4_q_rms_rescale` (kernel override) | DeepSeek V4 | yes | yes |
-| [`mask_padded_routes`](mask_padded_routes.py) | `dist_moe_padded_route_mask` | DeepSeek V3, Inkling 2, Kimi K2.7, Kimi K3, Kimi K3.1, Muse Spark, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`flux_gated_residual`](flux_gated_residual.py) | `flux_gated_residual` (kernel override) | Flux | yes | yes |
 | [`flux_qkv_split_qk_norm`](flux_qkv_split_qk_norm.py) | `flux_qkv_split_qk_norm` (kernel override) | Flux | yes | yes |
 | [`flux_adaln_modulate`](flux_adaln_modulate.py) | `flux_adaln_modulate` (kernel override) | Flux | yes | yes |
