@@ -72,7 +72,6 @@ _OPS = {
     "input_dtype_sigmoid_gated_rmsnorm": "input_dtype_sigmoid_gated_rmsnorm",
     "gdn_split_in_proj": "gdn_split_in_proj",
     "qsa_selected_block_scores": "qsa_selected_block_scores",
-    "qsa_block_kl": "qsa_block_kl",
     "ple_conv": "ple_conv",
     "gdn_split_projections": "gdn_split_projections",
     "gated_residual_mix_activation": "gated_residual_mix_activation",
@@ -116,6 +115,7 @@ _NO_OP = (
     "gdn_gate",  # retired
     "mask_padded_routes",  # retired
     "sparse_indexer_kl",  # retired
+    "qsa_block_kl",  # retired
 )
 
 #: Kernel backends in order of preference (only bitwise ones are bound).
