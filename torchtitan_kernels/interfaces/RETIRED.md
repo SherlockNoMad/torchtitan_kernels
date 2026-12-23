@@ -140,3 +140,30 @@ Each entry gives:
 - **Reconsider if:**
   - a model runs it at a much larger share of the step;
   - another backend needs the op. Restore the interface and tests.
+
+## `mask_padded_routes`
+
+- **Retired:** 2026-12-23, #483.
+- **Code:** last at 2da00c5. Restore the files with
+  `git checkout 2da00c5 -- torchtitan_kernels/interfaces/mask_padded_routes.py torchtitan_kernels/kernels/triton/mask_padded_routes tests/test_mask_padded_routes.py`.
+  Then put back two entries:
+  - its row in `interfaces/README.md`;
+  - `"mask_padded_routes": "mask_padded_routes"` in `_OPS` in `benchmarks/e2e/e2e_kernels.py`, removed from `_NO_OP`.
+
+  Reverting #483's merge commit does all of this at once.
+- **What it was:**
+  - The op: Dist-MoE's padded-route mask. Routes past each rank's real token count get zero scores and an out-of-range expert id.
+  - The torchtitan point: `dist_moe_padded_route_mask` (`dist_moe.routed_experts._mask_padded_routes`).
+  - The kernels: a hand-written Triton backend, bitwise with native, launched straight to its compiled kernel to skip `JITFunction`'s per-call host time.
+- **Why:** under 0.1% of the step in every config. It runs in all 18 Dist-MoE priority configs. On the d2e40da0 profiles:
+  - **Native cost:** 0.51-2.18 ms per step, at most 0.13% of the step (DeepSeek V3 671B, last PP stage: 0.61 ms).
+  - **Training:** the best saving was 0.09% of the step (that same config).
+  - **RL:** at RL sizes the forward was 1.93x native, about 6 us per call (0e7b2f36 sweep).
+- **History:**
+  - #3: the interface.
+  - #320: the Triton backend.
+  - #424: 512-route blocks.
+  - #447: 128-route forward blocks up to 2048 routes, for RL.
+- **Reconsider if:**
+  - a model runs it at a much larger share of the step;
+  - another backend needs the op. Restore the interface and tests.

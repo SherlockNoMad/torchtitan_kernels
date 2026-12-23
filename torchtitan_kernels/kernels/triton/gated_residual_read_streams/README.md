@@ -32,7 +32,7 @@ D is a compile-time constant (one compile per model D); a program's token
 offset is int64, so any token count runs, past 2^31 elements included. No fma
 contraction (`enable_fp_fusion=False`), no flush to zero. Launches after the
 first go straight to the compiled kernel (about 10 us less host time than a
-`JITFunction` launch, as `mask_padded_routes` does).
+`JITFunction` launch).
 
 Why the forward is faster than the `inductor_triton` kernel, which reads and
 writes the same bytes: it computes 4 sigmoids per output element, and

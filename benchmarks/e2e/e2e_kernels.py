@@ -58,7 +58,6 @@ _OPS = {
     "cross_entropy_loss": "cross_entropy_loss",
     "cross_entropy_and_logsumexp": "cross_entropy_and_logsumexp",
     "mse_loss": "mse_loss",
-    "mask_padded_routes": "mask_padded_routes",
     "fp32_to_bf16_split": "fp32_to_bf16_split",
     "microbatch_load_balance_local_stats": "microbatch_load_balance_local_stats",
     "attn_output_gate_flat": "attn_output_gate_flat",
@@ -116,6 +115,7 @@ _NO_OP = (
     "ple_hash_ids",  # retired
     "gated_residual_write_gates",  # retired
     "gdn_gate",  # retired
+    "mask_padded_routes",  # retired
 )
 
 #: Kernel backends in order of preference (only bitwise ones are bound).
