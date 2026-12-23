@@ -46,9 +46,14 @@ against the native runs on the override run's GPU, for the overrides the
 profiles can't attribute (``untrusted``: why) or any with a completed
 one-override run. A one-override gain smaller than ``NOISE_MULT`` noise floors
 is ``within_noise`` (rows paired on one GPU). With a profile, every row also
-carries the profile's figures (``attributed_ms``, ``attributed_pct``) and the
-share of the override's native device time that queued behind other device
-work (``queued_pct``: low where the host bounded its kernels).
+carries the profile's figures (``attributed_ms``, ``attributed_pct``; native's
+and the kernel's device time by phase, ``native_fwd_ms`` ... ``kernel_rc_ms``,
+and the kernel's total, ``kernel_ms``) and the share of the override's native
+device time that queued behind other device work (``queued_pct``: low where
+the host bounded its kernels). The case's ``profile`` gives how the device
+time no override's tags cover changed, all minus native
+(``unattributed_change_ms``; positive: the other kernels slowed, as under a
+lower clock), and its largest changes by kernel (``unattributed_delta_ms``).
 """
 
 import collections
@@ -74,6 +79,8 @@ from e2e_kernels import _OPS  # noqa: E402
 DRIFT_PCT = 1.0
 #: A gain within this many noise floors is within the case's noise.
 NOISE_MULT = 2.0
+#: The kernels with the largest unattributed change a case carries.
+UNATTRIBUTED_TOP = 8
 
 
 def _load(d: Path) -> dict | None:
@@ -734,6 +741,7 @@ def summarize(case_dirs: list[Path]) -> dict:
     # The timing runs' profiles: a row's gain where they give it and no
     # one-override run completed.
     prof = _profile(case_dirs)
+    untagged = lambda side: side["device_ms"] - side["attributed_ms"]  # noqa: E731
     out["profile"] = prof and {
         "steps": prof["steps"],  # per run
         "runs": prof["runs"],
@@ -741,6 +749,10 @@ def summarize(case_dirs: list[Path]) -> dict:
         "graphs": prof["graphs"],
         "native_device_busy_ms": prof["native"]["device_busy_ms"],
         "host_sync_pct": prof["host_sync_pct"],
+        "unattributed_change_ms": untagged(prof["all"]) - untagged(prof["native"]),
+        "unattributed_delta_ms": dict(
+            list(prof["unattributed_delta_ms"].items())[:UNATTRIBUTED_TOP]
+        ),
     }
     pct = lambda ms: (  # noqa: E731
         None if ms is None or not nt.get("step_ms") else 100 * ms / nt["step_ms"]
@@ -757,11 +769,25 @@ def summarize(case_dirs: list[Path]) -> dict:
             "attribution_noise_ms": p["noise_ms"],
             "attribution_noise_pct": pct(p["noise_ms"]),
             "queued_pct": p["queued_pct"],
+            **{f"native_{ph}_ms": p[f"native_{ph}_ms"] for ph in ("fwd", "bwd", "rc")},
+            # (by phase: not in older attribution.json)
+            **{
+                f"kernel_{ph}_ms": p.get(f"kernel_{ph}_ms")
+                for ph in ("fwd", "bwd", "rc")
+            },
+            "kernel_ms": p["kernel_ms"],
         }
         r = measured.get(name)
         if name in untrusted or (r is not None and r.get("gain_ms") is not None):
-            if r is not None:
-                r.update(fields)
+            if r is None:  # its one-override run not made yet
+                r = {
+                    "name": name,
+                    "op": _OPS.get(name),
+                    "step_ms": None,
+                    "error": "not run",
+                }
+                attribution.append(r)
+            r.update(fields)
             continue
         if r is not None:
             attribution.remove(r)  # a failed one-override run gives way
