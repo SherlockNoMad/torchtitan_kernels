@@ -5,7 +5,9 @@
     "triton.prefer_nd_tiling": true,
     "avoid_32bit_indexing_guards": true
   },
-  "decompositions": [],
+  "decompositions": [
+    "aten.sigmoid_backward.default"
+  ],
   "target": {
     "gpu": "NVIDIA GB300",
     "compute_capability": [
@@ -18,19 +20,19 @@
   "specializations": {
     "bf16_h96_v128": {
       "file": "generated/bf16_h96_v128.py",
-      "sha256": "ac2280acaa86be6e82a5e39aa7c1d57b2584c5a3a30c65b71eeef90663de9c29"
+      "sha256": "16353c419defa58ab3ab1d70e3e09c115b2ae1e229e4040377bdebbb7cb778d8"
     },
     "bf16_head_major_h96_v128": {
       "file": "generated/bf16_head_major_h96_v128.py",
-      "sha256": "a2c28c87d308c587bcec5a54c507c47e1e63ae9efe21492738e87ca8cbac0b02"
+      "sha256": "6aa7037d9525022dbcacd7c9cee9a394075784b1204910b6594eb43d415e06c5"
     },
     "bf16": {
       "file": "generated/bf16.py",
-      "sha256": "1654a104fa9600ab29da7c809e072374d603e7943a37ec2a79a6429834a94710"
+      "sha256": "f929a9ac1b7eb6cb8c09c640034423c614fee64cca0e3a1e89ee594386c0b994"
     },
     "bf16_head_major": {
       "file": "generated/bf16_head_major.py",
-      "sha256": "18c904fefab50305ddb79c94d37af52ece4887fea98405688559cea1ba30e647"
+      "sha256": "8d2f79c65ba75bbe16983b4b8155aba50b1af8c6bc1439fc987358e39070ecdf"
     }
   },
   "tune_cases_sha256": "356349050203712446f69bd531e16ac05e02f0b5437467ca3569b3e79a11dcdc"

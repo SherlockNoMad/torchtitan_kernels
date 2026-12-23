@@ -19,11 +19,30 @@ REFERENCE = native_attn_output_gate
 NUMERICS = get_numerics(Backend.INDUCTOR_TRITON.value)
 
 # strict_pointwise makes Inductor round and compute as CUDA eager does (bf16
-# rounding between ops, accurate exp and division).
+# rounding between ops, accurate exp and division), and DECOMPOSITIONS below
+# computes the sigmoid backward in ATen's order.
 INDUCTOR_CONFIG = {
     "strict_pointwise": True,
     "triton.prefer_nd_tiling": True,
     "avoid_32bit_indexing_guards": True,
+}
+
+
+def _sigmoid_backward_in_aten_order(grad: torch.Tensor, y: torch.Tensor):
+    """``aten.sigmoid_backward`` as ATen's CUDA kernel computes it, in fp32 and
+    rounded once: ``(grad * (1 - y)) * y``. Inductor's decomposition (and
+    generate's, which follows eager for fp32 only) computes bf16 as
+    ``grad * (y * (1 - y))``, which rounds differently where the gate
+    gradient is subnormal (2.5e-4 to 2.7e-4 of the gradients of logits near
+    -15 with tiny output gradients)."""
+    if y.dtype not in (torch.bfloat16, torch.float16, torch.float32):
+        return NotImplemented
+    grad_f, y_f = grad.float(), y.float()
+    return (grad_f * (1 - y_f) * y_f).to(grad.dtype)
+
+
+DECOMPOSITIONS = {
+    torch.ops.aten.sigmoid_backward.default: _sigmoid_backward_in_aten_order,
 }
 
 # Input layouts torchtitan's attentions produce (see make_primals).

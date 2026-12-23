@@ -244,9 +244,13 @@ def _test_case(op_name: str) -> OpContract:
 def _model_cases(
     test: OpContract, op_module: object, num_tokens: int
 ) -> list[tuple[object, list[str]]]:
-    """Each distinct case the op's models run at ``num_tokens``, with those models."""
+    """Each distinct case the op's models run at ``num_tokens``, with those models.
+    Debug models (torchtitan's debugmodel flavors, flux-debug, the debug vision
+    towers) are left out: they aren't perf targets."""
     cases: dict[str, tuple[object, list[str]]] = {}
     for model, dims in op_module.MODEL_DIMS.items():
+        if "debug" in model.lower():
+            continue
         case = test.model_case(model, dims, num_tokens)
         cases.setdefault(repr(case), (case, []))[1].append(model)
     return list(cases.values())

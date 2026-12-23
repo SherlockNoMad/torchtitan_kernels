@@ -102,6 +102,30 @@ class TestResidualSumAndOffsetRMSNorm(OpContract, unittest.TestCase):
                     ),
                 )
 
+    def test_triton_unaligned_rows(self):
+        # The one-pass backward (4096 tokens) prefetches each accumulator's
+        # next row into L2 only for 16-byte aligned rows: not at D % 8 == 4,
+        # nor for an output gradient that starts off a 16-byte boundary.
+        kw = self.scalars(CASES[0])
+        for name, dim, offset in (("D % 8 == 4", 1028, 0), ("tangent", 1024, 1)):
+            with self.subTest(name):
+                primals, tangents = self.make_inputs((4096, {"D": dim}))
+                if offset:
+                    buf = tangents[1].new_empty(tangents[1].numel() + offset)
+                    buf[offset:].copy_(tangents[1].flatten())
+                    tangents[1] = buf[offset:].view_as(tangents[1])
+                self.assert_bitwise(
+                    forward_backward(
+                        self._op, primals, tangents, backend="triton", **kw
+                    ),
+                    forward_backward(
+                        op.native_residual_sum_and_offset_rmsnorm,
+                        primals,
+                        tangents,
+                        **kw,
+                    ),
+                )
+
     def test_triton_keeps_denormals(self):
         # With eps = 0, a row of h below about 1e-19 has a denormal
         # mean(h^2) + eps, whose rsqrt native keeps finite; libdevice must not

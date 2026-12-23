@@ -19,6 +19,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks"))
 import bench  # noqa: E402
 
 
+class TestModelCases(unittest.TestCase):
+    def test_debug_models_left_out(self):
+        # Debug models aren't perf targets: no case of theirs is measured.
+        import importlib
+
+        for op_name in ("cos_sin_vision_rope", "layer_norm", "flux_apply_rope"):
+            op_module = importlib.import_module(
+                f"torchtitan_kernels.interfaces.{op_name}"
+            )
+            self.assertTrue(any("debug" in m.lower() for m in op_module.MODEL_DIMS))
+            cases = bench._model_cases(bench._test_case(op_name), op_module, 4096)
+            models = [m for _, ms in cases for m in ms]
+            self.assertTrue(models, op_name)
+            self.assertFalse([m for m in models if "debug" in m.lower()], op_name)
+
+
 class TestJobs(unittest.TestCase):
     def test_every_op_and_token_count_once_longest_first(self):
         ops, tokens = ["clamped_swiglu", "swiglu"], [4096, 262144]
