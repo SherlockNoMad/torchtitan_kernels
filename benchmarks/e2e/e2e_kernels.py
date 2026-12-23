@@ -72,7 +72,6 @@ _OPS = {
     "grouped_offset_rmsnorm": "grouped_offset_rmsnorm",
     "input_dtype_sigmoid_gated_rmsnorm": "input_dtype_sigmoid_gated_rmsnorm",
     "gdn_split_in_proj": "gdn_split_in_proj",
-    "gdn_gate": "gdn_gate",
     "qsa_selected_block_scores": "qsa_selected_block_scores",
     "qsa_block_kl": "qsa_block_kl",
     "ple_conv": "ple_conv",
@@ -116,6 +115,7 @@ _NO_OP = (
     "muse_spark_rmsnorm",  # retired
     "ple_hash_ids",  # retired
     "gated_residual_write_gates",  # retired
+    "gdn_gate",  # retired
 )
 
 #: Kernel backends in order of preference (only bitwise ones are bound).
