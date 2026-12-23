@@ -21,8 +21,9 @@ def _forward(
     primals: list[torch.Tensor], eps: float, dtype: torch.dtype
 ) -> list[torch.Tensor]:
     """``out_TG``, then ``rstd_2T`` (fp32, one per row of each input) for the
-    backward."""
-    x_TD, message_TD = primals
+    backward. ``primals`` are ``x_TD`` and a view of it, then ``message_TD``
+    and a view of it (see ``_OP``)."""
+    x_TD, _, message_TD, _ = primals
     return list(kernels.forward(x_TD, message_TD, eps=eps, dtype=dtype))
 
 
@@ -44,7 +45,8 @@ def _backward(
     eps: float,
     dtype: torch.dtype,
 ) -> list[torch.Tensor]:
-    """``x_TD``'s and ``message_TD``'s gradients."""
+    """``x_TD``'s and ``message_TD``'s gradients, each as native's two terms:
+    the product's, then the square's."""
     x_TD, message_TD = primals
     grad_TG = tangents[0].contiguous()
     return list(kernels.backward(grad_TG, x_TD, message_TD, results[0]))
@@ -58,9 +60,17 @@ def _backward_fake(
     dtype: torch.dtype,
 ) -> list[torch.Tensor]:
     x_TD = primals[0]
-    return [x_TD.new_empty(x_TD.shape), x_TD.new_empty(x_TD.shape)]
+    return [x_TD.new_empty(x_TD.shape) for _ in range(4)]
 
 
+# Native's gradient of each input reaches autograd as two terms, the
+# product's (x * rstd) and then the square's (x * x), and autograd adds each
+# to what the input's other uses (Inkling2MessageGate's combine, the other
+# gates of a shared x_TD) passed before; one summed gradient would round
+# differently. So each input is a primal twice, the second time as a view
+# (torch.compile doesn't trace one tensor passed twice): the backward's first
+# term reaches the input, and its second, through the view's node, comes
+# next, as native's do.
 _OP = TritonOp(
     "inkling2_message_gate_input",
     forward=_forward,
@@ -68,8 +78,9 @@ _OP = TritonOp(
     backward=_backward,
     backward_fake=_backward_fake,
     num_outputs=1,
-    grads=(0, 1),
+    grads=(0, 1, 2, 3),
     # x_TD, message_TD and rstd_2T, not the output.
+    saved_primals=(0, 2),
     saved_results=(1,),
 )
 
@@ -89,5 +100,12 @@ def inkling2_message_gate_input(
             f"{message_TD.dtype}{list(message_TD.shape)} stride "
             f"{message_TD.stride()}, dtype {dtype}"
         )
-    (out_TG,) = _OP(x_TD, message_TD, eps=eps, dtype=dtype)
+    (out_TG,) = _OP(
+        x_TD,
+        x_TD.view_as(x_TD),
+        message_TD,
+        message_TD.view_as(message_TD),
+        eps=eps,
+        dtype=dtype,
+    )
     return out_TG
