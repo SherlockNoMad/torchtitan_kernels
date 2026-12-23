@@ -78,7 +78,6 @@ _OPS = {
     "ple_conv": "ple_conv",
     "gdn_split_projections": "gdn_split_projections",
     "gated_residual_mix_activation": "gated_residual_mix_activation",
-    "gated_residual_write_gates": "gated_residual_write_gates",
     "gated_residual_read_streams": "gated_residual_read_streams",
     "gated_residual_add_residuals": "gated_residual_add_residuals",
     "sparse_indexer_scores": "sparse_indexer_scores",
@@ -116,6 +115,7 @@ _NO_OP = (
     "sparse_indexer_topk_scores",  # #35
     "muse_spark_rmsnorm",  # retired
     "ple_hash_ids",  # retired
+    "gated_residual_write_gates",  # retired
 )
 
 #: Kernel backends in order of preference (only bitwise ones are bound).

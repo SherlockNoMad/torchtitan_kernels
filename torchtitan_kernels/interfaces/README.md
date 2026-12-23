@@ -74,7 +74,6 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`gated_residual_add_residuals`](gated_residual_add_residuals.py) | `gated_residual` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`gated_residual_mix_activation`](gated_residual_mix_activation.py) | `gated_residual` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`gated_residual_read_streams`](gated_residual_read_streams.py) | `gated_residual` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
-| [`gated_residual_write_gates`](gated_residual_write_gates.py) | `gated_residual` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`input_dtype_sigmoid_gated_rmsnorm`](input_dtype_sigmoid_gated_rmsnorm.py) | `gated_rmsnorm` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`sigmoid_gated_rmsnorm`](sigmoid_gated_rmsnorm.py) | `gated_rmsnorm` | Kimi K3, Kimi K3.1 | yes | yes |
 | [`silu_gated_rmsnorm`](silu_gated_rmsnorm.py) | `gated_rmsnorm` | Qwen3.5, Qwen3.6, Qwen3.8 | yes | yes |
