@@ -39,7 +39,7 @@ runs their gradients and log_softmax's backward. These kernels:
   own rows' max and `log(sum)` (a chunk of a CTA holds whole rows), in the
   first kernel's order, so each slot is read from DRAM once. A CTA takes
   its chunks in pairs: the pair's rows' stats, one row per warp, then the
-  two chunks' terms in order. Its ticket counter is zeroed by a memset.
+  two chunks' terms in order. Its last CTA resets its ticket counter.
   K = 1024 keeps the two kernels, which are faster there.
 - Forward at K = 2048, where a chunk of ATen's sum is one row, in the same
   orders. Slots past a row's last valid slot add nothing to any sum, so
@@ -60,8 +60,11 @@ runs their gradients and log_softmax's backward. These kernels:
       4 rows' slots at once and skip a row with no valid slot in the
       block. The CTA's last block program to finish runs the CTA's halving
       tree; the last CTA adds the CTAs' sums.
-  - Their ticket counters are reset by the kernels (one buffer per device
-    and stream), not by a memset.
+  - Their ticket counters are reset by the kernels, not by a memset.
+- Every forward ticket counter but the two-kernel path's (its first
+  kernel zeroes that one) comes from a `TicketPool`
+  ([`ticket_pool.py`](../ticket_pool.py)): no call and no graph replay
+  needs a memset.
 - Backward: one warp per row (K <= 1024) or 8 warps (K = 2048). It sums
   log_softmax's output gradient `-g * w` over the row's valid slots in the
   order of native's log_softmax backward, then writes

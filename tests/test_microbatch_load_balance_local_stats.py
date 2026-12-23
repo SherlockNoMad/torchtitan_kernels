@@ -13,6 +13,10 @@ from unittest import mock
 import torch
 
 from contract import forward_backward, OpContract
+from ticket_graphs import (
+    check_new_pool_ordered_across_streams,
+    check_tickets_in_cuda_graphs,
+)
 from torchtitan_kernels.interfaces import microbatch_load_balance_local_stats as op
 
 # Each flavor's router: (top_k, score function).
@@ -126,88 +130,40 @@ class TestMicrobatchLoadBalanceLocalStats(OpContract, unittest.TestCase):
                 self.assert_bitwise(got, forward_backward(native, primals, grads))
 
     def test_forward_in_cuda_graphs(self):
-        # The forward's ticket counters (kernels._tickets): each launch in
-        # flight has its own (a call captured in a graph its own slot of the
-        # pool, made outside the capture; each stream's eager calls theirs),
-        # and each is zero again after each launch. Graphs captured on
-        # streams the op never ran on, replayed many times on new inputs,
-        # with two calls in one graph, a graph captured before the pool
-        # exists, and eager calls on two streams at once all match native.
+        # The forward's ticket counters (kernels._tickets, a TicketPool) in
+        # CUDA graphs, on several streams, and a new pool's first calls on two
+        # streams (tests/ticket_graphs.py).
         from torchtitan_kernels.kernels.triton.microbatch_load_balance_local_stats import (
             kernels,
         )
 
         native = op.native_microbatch_load_balance_local_stats
-        real_tickets = kernels._tickets
         # A program per chain of ATen's one CTA, and a program per CTA: both
         # take a ticket.
         for case in [(256, "DeepSeek-V3 236B", True), (2048, "DeepSeek-V3 16B", True)]:
             sets = []
-            for seed in range(4):
+            for seed in range(3):
                 primals, _ = self.make_inputs(case, seed=seed)
-                primals[0] = primals[0].detach()
-                sets.append(primals)
-            counters = []
-
-            def tickets(device, counters=counters):
-                counter = real_tickets(device)
-                counters.append(counter)
-                return counter
-
-            with (
-                self.subTest(case),
-                torch.no_grad(),
-                mock.patch.object(kernels, "_tickets", tickets),
-            ):
-                wants = [native(*primals) for primals in sets]
-                # Each call's inputs: static copies the graphs read.
-                a, b = ([x.clone() for x in sets[0]] for _ in range(2))
-                graphs = []
-                with mock.patch.dict(kernels._TICKET_POOLS, clear=True):
-                    graph = torch.cuda.CUDAGraph()
-                    with torch.cuda.graph(graph, stream=torch.cuda.Stream()):
-                        got_a = self._op(*a, backend="triton")
-                    graphs.append((graph, got_a, None))
-                self._op(*a, backend="triton")  # makes the pool if needed
-                pool = kernels._TICKET_POOLS[a[0].device][0]
-                first = len(counters)
-                for _ in range(2):
-                    graph = torch.cuda.CUDAGraph()
-                    with torch.cuda.graph(graph, stream=torch.cuda.Stream()):
-                        got_a = self._op(*a, backend="triton")
-                        got_b = self._op(*b, backend="triton")
-                    graphs.append((graph, got_a, got_b))
-                streams = [torch.cuda.Stream(), torch.cuda.Stream()]
-                for i in range(12):
-                    j, k = i % 4, (i + 1) % 4
-                    for graph, got_a, got_b in graphs:
-                        for x, y in zip(a + b, sets[j] + sets[k]):
-                            x.copy_(y)
-                        graph.replay()
-                        self.assert_bitwise(got_a, wants[j])
-                        if got_b is not None:
-                            self.assert_bitwise(got_b, wants[k])
-                    torch.cuda.synchronize()
-                    outs = []
-                    for stream, inputs in zip(streams, (sets[j], sets[k])):
-                        stream.wait_stream(torch.cuda.current_stream())
-                        with torch.cuda.stream(stream):
-                            outs.append(self._op(*inputs, backend="triton"))
-                    torch.cuda.synchronize()
-                    self.assert_bitwise(outs[0], wants[j])
-                    self.assert_bitwise(outs[1], wants[k])
-                    # Each counter is zero after its launches.
-                    self.assertEqual(torch.count_nonzero(pool).item(), 0)
-                    self.assertEqual(counters[0].item(), 0)
-                # The 4 captured calls and the 2 streams' eager calls: 6
-                # slots of the pool, none shared.
-                slots = {c.data_ptr() for c in counters[first:]}
-                self.assertEqual(len(slots), 6)
-                for c in counters[first:]:
-                    self.assertEqual(
-                        c.untyped_storage().data_ptr(),
-                        pool.untyped_storage().data_ptr(),
-                    )
+                sets.append([primals[0].detach(), *primals[1:]])
+            with self.subTest(case), torch.no_grad():
+                wants = [list(native(*x)) for x in sets]
+            with self.subTest(case):
+                check_tickets_in_cuda_graphs(
+                    self,
+                    kernels,
+                    "_tickets",
+                    lambda x: list(self._op(*x, backend="triton")),
+                    sets,
+                    wants,
+                )
+                check_new_pool_ordered_across_streams(
+                    self,
+                    kernels,
+                    "_tickets",
+                    lambda x: list(self._op(*x, backend="triton")),
+                    sets,
+                    wants,
+                )
 
     def torchtitan_reference(self):
         from torchtitan.models.common.moe.moe import (

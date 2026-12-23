@@ -19,6 +19,21 @@ over dim 0 adds. The kernels:
   (short rows keep only the threads that hold values), then the output in a
   plain coalesced layout. Writes each row's mean and rstd, which the custom
   op saves with `x` and the weight.
+- Forward of few rows (RL token counts: up to 2048 rows of 512 < D <= 2048
+  with a weight, 1024 for D 1028 to 1280; up to 256 rows of 2048 < D <=
+  4096 without, Flux's last layer): a kernel of its own with the same
+  order, one row per program of 2 warps (4 without a weight; 2 rows per
+  one-warp program from 1025 rows at D <= 1024). It loads `x`, the weight
+  and the bias together on the statistics' tiles and computes the output
+  from those registers, so the launch waits on one round of loads (the
+  general kernel reads the weight and bias, and `x` again, after the
+  statistics), and a partial last chunk is a whole chunk's tile, masked,
+  so its states never move between lanes or warps. CUPTI kernel time
+  after an L2 flush on GB300 (the general kernel, this one, torch.compile):
+  D = 768 at 16 rows 3.9, 2.3, 2.3 us; D = 1152 at 16 rows 3.6, 2.4, 2.5
+  us; D = 1536 at 16 rows 6.7, 2.4, 2.5 us and at 2048 rows 7.3, 5.4,
+  6.7 us. From 2049 rows (1025 at D 1028 to 1280) the general kernel
+  takes less time in 100 calls in one CUDA graph, so it runs there.
 - Forward at D = 128 (Kimi K3.1's indexer key norm, Qwen3.8's debug
   vision): a kernel of its own, one warp per program, each lane's part one
   asm block from its 16-byte loads to its stores. A row takes 4 lanes (8
@@ -102,6 +117,12 @@ subnormal output gradients), in default and deterministic mode. The D = 128
 forward also on every bf16 value of `x` (Inf and NaN too, bit for bit), of
 the weight and of the bias, on rows of subnormal, constant, signed zero and
 1e37-scale values, at 1 to 65537 rows, with and without a weight, and on
-strided, sliced and 8-byte aligned `x`. `tests/test_layer_norm.py` checks each claim at every
+strided, sliced and 8-byte aligned `x`. The few-rows forward (its output,
+mean and rstd) also on each of its launch shapes at D in {768, 1024, 1152,
+1536, 3072} at 1 to 9000 rows (every count to 64, then every 97th and each
+side of the launch switches) and D in {516, 640, 1028, 1280, 1792, 2048,
+2052, 4096} at up to 8193 rows, with and without a weight, normal and
+offset and scaled inputs, contiguous 2-D and 3-D, sliced and row-strided
+`x`. `tests/test_layer_norm.py` checks each claim at every
 call site's dims, every call site at 4096 tokens, and each of the weight
 gradients' row-count regimes.

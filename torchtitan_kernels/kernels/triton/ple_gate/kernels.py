@@ -178,6 +178,20 @@ def _score_ops_backward(grad_sig, score_sum, scale):
 
 
 @triton.jit
+def _prefetch_l1(ptrs):
+    # ask L1 for the 128-byte line at each pointer (no data, no fault); the
+    # output is a dummy (early-clobber, as every multi-step asm block's)
+    return tl.inline_asm_elementwise(
+        "prefetch.global.L1 [$1];\n\tmov.u32 $0, 0;",
+        "=&r,l",
+        [ptrs],
+        dtype=tl.int32,
+        is_pure=False,
+        pack=1,
+    )
+
+
+@triton.jit
 def _forward_kernel(
     KEY,
     X,
@@ -204,6 +218,7 @@ def _forward_kernel(
     UNROLL: tl.constexpr,
     KEEP: tl.constexpr,
     DROP: tl.constexpr,
+    STAGED: tl.constexpr,
 ):
     # rows r = t * S + s: the key and query norms of the group, their score,
     # the gate and the third norm
@@ -214,6 +229,30 @@ def _forward_kernel(
     wbase = ((rows % S) * D)[:, None, None]
     lane = tl.arange(0, L)
     e = tl.arange(0, 4)
+    if STAGED:
+        # Few rows per SM: each row's passes wait on their loads, and the
+        # last two passes' loads can't move above the stores before them
+        # (they may alias). So: every line of the row's key, x, value and
+        # weights into L1 first (D <= 3072: at most 48 lines each), then all
+        # of its value and conv weight loads, held in registers until gated
+        # and out are stored in one pass at the end.
+        prow = tl.minimum(rows, R - 1)
+        lines = tl.minimum(tl.arange(0, 64) * 64, D - 64)[None, :]
+        _prefetch_l1(KEY + (prow * D)[:, None] + lines)
+        _prefetch_l1(X + (prow * D)[:, None] + lines)
+        _prefetch_l1(VALUE + ((prow // S) * D)[:, None] + lines)
+        _prefetch_l1(WK + ((prow % S) * D)[:, None] + lines)
+        _prefetch_l1(WQ + ((prow % S) * D)[:, None] + lines)
+        _prefetch_l1(WC + ((prow % S) * D)[:, None] + lines)
+        values = ()
+        conv_weights = ()
+        for k in tl.static_range(K):
+            vcol = (k * L + lane)[None, :, None] * 4 + e[None, None, :]
+            vmask = row_mask[:, None, None] & (vcol < D)
+            values = values + (tl.load(VALUE + vbase + vcol, mask=vmask, other=0.0),)
+            conv_weights = conv_weights + (
+                tl.load(WC + wbase + vcol, mask=vmask, other=0.0),
+            )
     sk = tl.zeros([BM, L], tl.float32)
     sq = tl.zeros([BM, L], tl.float32)
     for k in tl.range(K, loop_unroll_factor=UNROLL):
@@ -242,7 +281,8 @@ def _forward_kernel(
     a5 = tl.zeros([BM, W], tl.float32)
     a6 = tl.zeros([BM, W], tl.float32)
     a7 = tl.zeros([BM, W], tl.float32)
-    for j in tl.range(J, loop_unroll_factor=UNROLL):
+    # staged: the loop in two unrolled halves
+    for j in tl.range(J, loop_unroll_factor=(J + 1) // 2 if STAGED else UNROLL):
         col = (j * W + wlane)[None, :, None] * 8 + e8[None, None, :]
         mask = row_mask[:, None, None] & (col < D)
         kx = tl.load(KEY + base + col, mask=mask, other=0.0, eviction_policy=DROP).to(
@@ -268,31 +308,55 @@ def _forward_kernel(
     sig = sig[:, None, None]
     # gated = bf16(sigmoid(score) * value) and its norm
     s = tl.zeros([BM, L], tl.float32)
-    for k in tl.range(K, loop_unroll_factor=UNROLL):
-        col = (k * L + lane)[None, :, None] * 4 + e[None, None, :]
-        mask = row_mask[:, None, None] & (col < D)
-        v = tl.load(VALUE + vbase + col, mask=mask, other=0.0).to(tl.float32)
-        gated = _bf16(sig * v)
-        tl.store(
-            GATED + base + col,
-            gated.to(GATED.dtype.element_ty),
-            mask=mask,
-            eviction_policy=DROP,
-        )
-        s = fma_chain(gated, gated, s, BM, L, 4)
-    rc = _rstd(s, eps, BM, L, D)[:, None, None]
-    tl.store(RSTD_C + rows[:, None, None], rc, mask=row_mask[:, None, None])
-    for k in tl.range(K, loop_unroll_factor=UNROLL):
-        col = (k * L + lane)[None, :, None] * 4 + e[None, None, :]
-        mask = row_mask[:, None, None] & (col < D)
-        v = tl.load(VALUE + vbase + col, mask=mask, other=0.0).to(tl.float32)
-        out = (_bf16(sig * v) * rc) * _offset(WC, wbase + col, mask)
-        tl.store(
-            OUT + base + col,
-            out.to(OUT.dtype.element_ty),
-            mask=mask,
-            eviction_policy=DROP,
-        )
+    if STAGED:
+        for k in tl.static_range(K):
+            gated = _bf16(sig * values[k].to(tl.float32))
+            s = fma_chain(gated, gated, s, BM, L, 4)
+        rc = _rstd(s, eps, BM, L, D)[:, None, None]
+        tl.store(RSTD_C + rows[:, None, None], rc, mask=row_mask[:, None, None])
+        for k in tl.static_range(K):
+            col = (k * L + lane)[None, :, None] * 4 + e[None, None, :]
+            mask = row_mask[:, None, None] & (col < D)
+            gated = _bf16(sig * values[k].to(tl.float32))
+            tl.store(
+                GATED + base + col,
+                gated.to(GATED.dtype.element_ty),
+                mask=mask,
+                eviction_policy=DROP,
+            )
+            out = (gated * rc) * (conv_weights[k].to(tl.float32) + 1.0)
+            tl.store(
+                OUT + base + col,
+                out.to(OUT.dtype.element_ty),
+                mask=mask,
+                eviction_policy=DROP,
+            )
+    else:
+        for k in tl.range(K, loop_unroll_factor=UNROLL):
+            col = (k * L + lane)[None, :, None] * 4 + e[None, None, :]
+            mask = row_mask[:, None, None] & (col < D)
+            v = tl.load(VALUE + vbase + col, mask=mask, other=0.0).to(tl.float32)
+            gated = _bf16(sig * v)
+            tl.store(
+                GATED + base + col,
+                gated.to(GATED.dtype.element_ty),
+                mask=mask,
+                eviction_policy=DROP,
+            )
+            s = fma_chain(gated, gated, s, BM, L, 4)
+        rc = _rstd(s, eps, BM, L, D)[:, None, None]
+        tl.store(RSTD_C + rows[:, None, None], rc, mask=row_mask[:, None, None])
+        for k in tl.range(K, loop_unroll_factor=UNROLL):
+            col = (k * L + lane)[None, :, None] * 4 + e[None, None, :]
+            mask = row_mask[:, None, None] & (col < D)
+            v = tl.load(VALUE + vbase + col, mask=mask, other=0.0).to(tl.float32)
+            out = (_bf16(sig * v) * rc) * _offset(WC, wbase + col, mask)
+            tl.store(
+                OUT + base + col,
+                out.to(OUT.dtype.element_ty),
+                mask=mask,
+                eviction_policy=DROP,
+            )
 
 
 @triton.jit
@@ -657,9 +721,13 @@ def forward(
     )
     # Launch shape only; the arithmetic order doesn't depend on it. Under
     # 2^15 rows (T = 4096 at S = 4) the forward is latency bound: one row per
-    # warp, with each loop unrolled twice, keeps more loads in flight. Larger
-    # inputs keep the default shape, which is faster there.
-    small = r < 2**15
+    # warp, with each loop unrolled twice, keeps more loads in flight. Up to
+    # 2^15 rows of D <= 3072 (one lane per thread) it also stages the row's
+    # loads (``_forward_kernel``): 0.27-0.98x main's time from 16 to 8192
+    # tokens at the uses' dims. Larger inputs keep the default shape, which
+    # is faster there (the staged rows' registers cap the warps per SM).
+    staged = cfg.get("staged", r <= 2**15 and lanes <= 32)
+    small = staged or r < 2**15
     bm, warps = _launch(
         lanes,
         *cfg.get("forward", (1, 1) if small else (None, None)),
@@ -693,6 +761,7 @@ def forward(
         # stream the outputs. They help the small, latency-bound launch only.
         KEEP="evict_last" if small else "",
         DROP="evict_first" if small else "",
+        STAGED=staged,
         num_warps=warps,
         enable_fp_fusion=False,
     )

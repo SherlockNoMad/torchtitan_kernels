@@ -71,6 +71,7 @@ from torchtitan_kernels.kernels.triton.column_sum_order import (
     warp_tree,
 )
 from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain, tree
+from torchtitan_kernels.kernels.triton.ticket_pool import TicketPool
 
 EXPERTS = (64, 160, 256)  # every model's E (MODEL_DIMS)
 EPS = 1e-12  # normalize's eps, which native's clamp_min takes as fp32
@@ -935,38 +936,9 @@ def _tile(num_experts: int, num_rows: int) -> tuple[int, int, int, int]:
     return vec, lanes, r, ep // r
 
 
-# _forward_chains_kernel's ticket counters: slots of a pool zeroed once per
-# device outside any CUDA graph capture. A counter is zero between launches,
-# as each launch's last program resets it, so no launch needs a memset (in a
-# graph one costs about 4 us per call). Launches on one stream don't overlap,
-# so a stream's eager launches share a slot; each launch captured in a graph
-# takes a slot of its own, so graphs replayed on other streams don't share.
-_TICKET_SLOTS = 4096
-_TICKET_POOLS: dict[torch.device, list] = {}  # device: [pool, slots used]
-_STREAM_TICKETS: dict[tuple[torch.device, int], torch.Tensor] = {}
-
-
-def _tickets(device: torch.device) -> torch.Tensor:
-    """A zero ticket counter for one _forward_chains_kernel launch."""
-    capturing = torch.cuda.is_current_stream_capturing()
-    if not capturing:
-        key = (device, torch.cuda.current_stream(device).cuda_stream)
-        tickets = _STREAM_TICKETS.get(key)
-        if tickets is not None:
-            return tickets
-    pool = _TICKET_POOLS.get(device)
-    if pool is None or pool[1] == _TICKET_SLOTS:
-        if capturing:
-            # No zeroed slot left outside the graph: the graph zeroes one at
-            # each replay.
-            return torch.zeros((), device=device, dtype=torch.int32)
-        pool = [torch.zeros(_TICKET_SLOTS, device=device, dtype=torch.int32), 0]
-        _TICKET_POOLS[device] = pool
-    tickets = pool[0][pool[1]]
-    pool[1] += 1
-    if not capturing:
-        _STREAM_TICKETS[key] = tickets
-    return tickets
+# _forward_chains_kernel's ticket counter (its last program resets it), with
+# no memset per call or graph replay.
+_tickets = TicketPool(1, slots=4096)
 
 
 # ATen's CTAs from which forward runs its two kernels instead of

@@ -14,6 +14,10 @@ from unittest import mock
 import torch
 
 from contract import forward_backward, OpContract
+from ticket_graphs import (
+    check_new_pool_ordered_across_streams,
+    check_tickets_in_cuda_graphs,
+)
 from torchtitan_kernels.interfaces import sparse_indexer_kl as op
 
 # (num_tokens, dims, mass_weighted): every model's dims at a few token counts,
@@ -100,6 +104,49 @@ class TestSparseIndexerKl(OpContract, unittest.TestCase):
                 self.assertEqual(spy.called, uses_native)
                 self.assert_bitwise(
                     got, forward_backward(native, primals, tangents, **kw)
+                )
+
+    def test_forward_in_cuda_graphs(self):
+        # The forward's ticket counters (kernels._counters, a TicketPool) in
+        # CUDA graphs, on several streams, and a new pool's first calls on two
+        # streams (tests/ticket_graphs.py).
+        from torchtitan_kernels.kernels.triton.sparse_indexer_kl import kernels
+
+        flash = op.MODEL_DIMS["DeepSeek-V4 deepseek_v4_flash"]
+        kimi = op.MODEL_DIMS["Kimi K3.1 Kimi-K3.1-Pro"]
+        # One program per row (K = 512, and K = 2048 with finishers), the
+        # fused K = 512 kernel, and K = 2048's CTAs of rows and block sums.
+        for case in [
+            (256, flash, False),
+            (37, kimi, True),
+            (2048, flash, False),
+            (1000, kimi, False),
+            (16384, kimi, False),
+        ]:
+            kw = self.scalars(case)
+            sets = []
+            for seed in range(3):
+                primals, _ = self.make_inputs(case, seed=seed)
+                sets.append([x.detach() for x in primals])
+            label = dict(tokens=case[0], K=case[1]["K"])
+            with self.subTest(**label), torch.no_grad():
+                wants = [[op.native_sparse_indexer_kl(*x, **kw)] for x in sets]
+            with self.subTest(**label):
+                check_tickets_in_cuda_graphs(
+                    self,
+                    kernels,
+                    "_counters",
+                    lambda x, kw=kw: [self._op(*x, backend="triton", **kw)],
+                    sets,
+                    wants,
+                )
+                check_new_pool_ordered_across_streams(
+                    self,
+                    kernels,
+                    "_counters",
+                    lambda x, kw=kw: [self._op(*x, backend="triton", **kw)],
+                    sets,
+                    wants,
                 )
 
     def test_nonfinite_rows(self):
