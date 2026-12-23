@@ -19,6 +19,23 @@ over dim 0 adds. The kernels:
   (short rows keep only the threads that hold values), then the output in a
   plain coalesced layout. Writes each row's mean and rstd, which the custom
   op saves with `x` and the weight.
+- Forward at D = 128 (Kimi K3.1's indexer key norm, Qwen3.8's debug
+  vision): a kernel of its own, one warp per program, each lane's part one
+  asm block from its 16-byte loads to its stores. A row takes 4 lanes (8
+  rows per program), or 8 lanes (4 rows) up to 8192 rows, where the launch
+  waits on a lane's chain more than on instructions per row. Lane j holds
+  ATen's threads `8 i + 2 j + e` (or `16 i + 2 j + e`): each pair of threads
+  (e = 0, 1) runs Welford's update as packed f32x2 ops, the combine tree's
+  levels by i add in registers, by j by butterfly shuffles (both lanes of a
+  pair combine in the same order), and level 1 in registers; the output
+  comes from the loaded values (`x - mean` as `sub.f32.bf16`), and the
+  weight and bias load with `x`, so a launch after an L2 flush waits on one
+  round of loads. About 60% of the general kernel's instructions per row
+  (362 against 605 per warp of 8 rows), which bound it from 64k rows and
+  after GEMMs, when clocks drop. It takes 16-byte aligned rows, weight and
+  bias (else the general kernel runs), and launches as the compiled kernel
+  after the first call, without `JITFunction.run`'s per-call specialization
+  (about 20 us less host time).
 - Input gradient: a few rows per program, ATen's two row sums
   (`layernorm_order`), then `dx`; rows over 512 values go one at a time,
   keeping the row's `dy * weight` and `x - mean` in registers from the sums
@@ -81,6 +98,10 @@ a weight, contiguous and sliced `x`, normal inputs and inputs offset by 50
 and scaled by 1e4; and D in {32, 64, 128, 192, 256, 384, 512, 640, 768,
 1024, 1152, 1280, 1536, 2048, 2304} at 65537, 70001, 131072, 262147 and
 416952 rows (with a weight; also Kimi's `[T / 4, 4, D]` projector view and
-subnormal output gradients), in default and deterministic mode. `tests/test_layer_norm.py` checks each claim at every
+subnormal output gradients), in default and deterministic mode. The D = 128
+forward also on every bf16 value of `x` (Inf and NaN too, bit for bit), of
+the weight and of the bias, on rows of subnormal, constant, signed zero and
+1e37-scale values, at 1 to 65537 rows, with and without a weight, and on
+strided, sliced and 8-byte aligned `x`. `tests/test_layer_norm.py` checks each claim at every
 call site's dims, every call site at 4096 tokens, and each of the weight
 gradients' row-count regimes.
