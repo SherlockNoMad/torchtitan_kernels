@@ -138,12 +138,11 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
 
     def test_every_bf16_value(self):
         # Every bf16 gate value (NaNs, infinities, subnormals, both zeros),
-        # then every bf16 out_THV value and output gradient, in both model
-        # layouts at the model head dim: bitwise with native, on each backend
-        # that claims it. Then subnormal gate gradients, which round as ATen's
-        # sigmoid backward orders its products: the triton backend (the
-        # inductor_triton kernels order them as Inductor does,
-        # a * (b * (1 - b)), which rounds differently in 3e-4 of these).
+        # then every bf16 out_THV value and output gradient, then subnormal
+        # gate gradients, which round as ATen's sigmoid backward orders its
+        # products ((a * (1 - b)) * b; Inductor's own a * (b * (1 - b))
+        # rounds differently in 3e-4 of these), in both model layouts at the
+        # model head dim: bitwise with native, on each backend that claims it.
         native = op.native_attn_output_gate
         backends = [b for b in self._backends("is_bitwise") if b != "native"]
         kw = dict(device="cuda", dtype=torch.bfloat16)
@@ -184,28 +183,15 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
             return [out.detach().requires_grad_(), gate.detach().requires_grad_()]
 
         for layout in recipe.LAYOUTS:
-            for name, out, gate, grad, case_backends in [
-                (
-                    "every gate",
-                    random_THV,
-                    every_THV,
-                    random_THV.flip(0).flatten(1),
-                    backends,
-                ),
+            for name, out, gate, grad in [
+                ("every gate", random_THV, every_THV, random_THV.flip(0).flatten(1)),
                 (
                     "every out and gradient",
                     every_THV,
                     random_THV,
                     every_THV.flip(2).flatten(1),
-                    backends,
                 ),
-                (
-                    "subnormal gate gradients",
-                    tiny_out_THV,
-                    tiny_gate_THV,
-                    tiny_grad_TD,
-                    ["triton"],
-                ),
+                ("subnormal gate gradients", tiny_out_THV, tiny_gate_THV, tiny_grad_TD),
             ]:
                 primals = placed(out, gate, layout)
                 want = forward_backward(native, primals, [grad])
@@ -213,7 +199,7 @@ class TestAttnOutputGate(OpContract, unittest.TestCase):
                 if name == "subnormal gate gradients":
                     grad_gate = want[2].float().abs()
                     self.assertTrue(((grad_gate > 0) & (grad_gate < 2**-126)).any())
-                for backend in case_backends:
+                for backend in backends:
                     with self.subTest(layout=layout, case=name, backend=backend):
                         self.assert_bitwise(
                             forward_backward(
