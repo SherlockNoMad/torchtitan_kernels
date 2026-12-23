@@ -112,15 +112,8 @@ def _flush_l2(buf: torch.Tensor, scratch: torch.Tensor) -> None:
     buf.zero_()
 
 
-def gpu_us(fn: Callable[[], object], *, reps: int) -> float:
-    """Mean GPU time of ``fn`` in microseconds over CUDA-graph replays with
-    L2 flushed before each, the fastest and slowest ``_TRIM`` left out.
-
-    A CUDA graph removes host launch overhead, so this is the kernels' time
-    alone (host time is measured separately). Not the median: a launch after a
-    flush takes one of a few times about 2 us apart, and the median jumps
-    between them from run to run, by 20% of a 10 us kernel.
-    """
+def _graph(fn: Callable[[], object]) -> torch.cuda.CUDAGraph:
+    """``fn`` warmed up and captured in a CUDA graph on the benchmark stream."""
     stream = _stream()
     stream.wait_stream(torch.cuda.current_stream())
     with torch.cuda.stream(stream):
@@ -130,10 +123,35 @@ def gpu_us(fn: Callable[[], object], *, reps: int) -> float:
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph, stream=stream):
         fn()
+    return graph
+
+
+def _flush_buffers() -> tuple[torch.Tensor, torch.Tensor]:
+    """The buffer ``_flush_l2`` flushes L2 with, and its scratch output."""
     flush = torch.empty(_L2_FLUSH_BYTES, dtype=torch.uint8, device="cuda")
     scratch = torch.empty(
         _L2_FLUSH_BYTES // _FLUSH_BLOCK, dtype=torch.int32, device="cuda"
     )
+    return flush, scratch
+
+
+def _trimmed_mean(times: list[float]) -> float:
+    times = sorted(times)
+    trim = int(_TRIM * len(times))
+    return statistics.fmean(times[trim : len(times) - trim])
+
+
+def gpu_us(fn: Callable[[], object], *, reps: int) -> float:
+    """Mean GPU time of ``fn`` in microseconds over CUDA-graph replays with
+    L2 flushed before each, the fastest and slowest ``_TRIM`` left out.
+
+    A CUDA graph removes host launch overhead, so this is the kernels' time
+    alone (host time is measured separately). Not the median: a launch after a
+    flush takes one of a few times about 2 us apart, and the median jumps
+    between them from run to run, by 20% of a 10 us kernel.
+    """
+    graph = _graph(fn)
+    flush, scratch = _flush_buffers()
     times = []
     for _ in range(reps):
         _flush_l2(flush, scratch)
@@ -144,9 +162,54 @@ def gpu_us(fn: Callable[[], object], *, reps: int) -> float:
         end.record()
         end.synchronize()
         times.append(start.elapsed_time(end) * 1e3)
-    times.sort()
-    trim = int(_TRIM * len(times))
-    return statistics.fmean(times[trim : len(times) - trim])
+    return _trimmed_mean(times)
+
+
+# What CUPTI records a call's device work as: kernels, memsets and memcopies.
+_DEVICE_ACTIVITIES = ("kernel", "gpu_memset", "gpu_memcpy")
+
+
+def kernel_us(fn: Callable[[], object], *, reps: int) -> float:
+    """Device time of ``fn``'s kernels per call in microseconds: the durations
+    CUPTI records (through ``torch.profiler``) for every kernel, memset and
+    memcopy of one replay of ``fn``'s CUDA graph, summed, with L2 flushed
+    before each replay as in ``gpu_us``; the mean over ``reps`` replays, the
+    fastest and slowest ``_TRIM`` left out.
+
+    It leaves out the graph launch and the gaps between kernels, which put a
+    few-microsecond ``gpu_us`` on one of a few steps about 2 us apart. CUPTI
+    gives every node of a graph launch the launch's correlation id, so a
+    call's kernels are those correlated with a ``cudaGraphLaunch``; the
+    flush's kernels and memset are launched one by one, outside any graph.
+    """
+    # Kineto prints two lines at each session's start and stop at its USDT
+    # level (5), above its errors (4), and this opens a session per row: 6
+    # silences them. Without TEARDOWN_CUPTI=1 it keeps CUPTI attached after a
+    # session, which slows every later launch (host_fwd_us by 17-35% on GB300).
+    os.environ.setdefault("KINETO_LOG_LEVEL", "6")
+    os.environ.setdefault("TEARDOWN_CUPTI", "1")
+    graph = _graph(fn)
+    flush, scratch = _flush_buffers()
+    with torch.profiler.profile(
+        activities=[torch.profiler.ProfilerActivity.CUDA]
+    ) as prof:
+        for _ in range(reps):
+            _flush_l2(flush, scratch)
+            graph.replay()
+        torch.cuda.synchronize()
+    events = prof.events()
+    calls = {e.id: [] for e in events if e.name == "cudaGraphLaunch"}
+    for e in events:
+        if e.activity_type in _DEVICE_ACTIVITIES and e.id in calls:
+            calls[e.id].append(e.time_range.elapsed_us())
+    counts = sorted({len(durations) for durations in calls.values()})
+    if len(calls) != reps or len(counts) != 1 or counts[0] == 0:
+        raise RuntimeError(
+            f"the profiler recorded {len(calls)} of {reps} graph launches, "
+            f"with {counts} kernels each; every replay runs the same kernels "
+            "(KINETO_LOG_LEVEL=0 shows the profiler's own messages)"
+        )
+    return _trimmed_mean([sum(durations) for durations in calls.values()])
 
 
 def host_us(fn: Callable[[], object], *, calls: int, repeats: int = 5) -> float:
@@ -319,7 +382,8 @@ def _bench_backend(
 ) -> dict[str, float]:
     """``fn``'s times on ``primals``. Its outputs, autograd graph and gradients
     are freed on return, before the next backend runs. ``forward_only``: the
-    forward alone, under inference mode, as an RL generator runs it."""
+    forward alone, under inference mode, as an RL generator runs it, also
+    timed by its kernels' device time (``kernel_us``)."""
     row = {}
     detached = [p.detach() if isinstance(p, torch.Tensor) else p for p in primals]
 
@@ -334,6 +398,11 @@ def _bench_backend(
     fwd_bytes = _nbytes(primals) + _nbytes(outputs)
     row["fwd_us"] = gpu_us(forward, reps=reps)
     row["fwd_%roofline"] = 100 * fwd_bytes / row["fwd_us"] / 1e3 / peak_gbps
+    if forward_only:
+        row["fwd_kernel_us"] = kernel_us(forward, reps=reps)
+        row["fwd_kernel_%roofline"] = (
+            100 * fwd_bytes / row["fwd_kernel_us"] / 1e3 / peak_gbps
+        )
     if backward is not None:
         backward_fn, grads = backward
         # The backward reads the tangents and every input, and writes the
@@ -374,7 +443,8 @@ def _bench_compile_tries(
     and on a busy GPU it can pick a slower one: the same op compiled twice can
     differ by ~10%. Each try compiles from empty Inductor caches (so it
     autotunes again), and each pass keeps its fastest try (the forward and the
-    backward are separate graphs, autotuned separately).
+    backward are separate graphs, autotuned separately; the forward's kernel
+    time keeps its own fastest try too).
     """
     from torch._inductor.utils import fresh_inductor_cache
 
@@ -391,7 +461,7 @@ def _bench_compile_tries(
                 peak_gbps=peak_gbps,
                 forward_only=forward_only,
             )
-        for p in ("fwd", "bwd"):
+        for p in ("fwd", "bwd", "fwd_kernel"):
             if f"{p}_us" in row and row[f"{p}_us"] < best.get(f"{p}_us", float("inf")):
                 best[f"{p}_us"] = row[f"{p}_us"]
                 best[f"{p}_%roofline"] = row[f"{p}_%roofline"]
@@ -638,10 +708,13 @@ def _print(rows: list[dict[str, object]]) -> None:
         "backend",
         "fwd_us",
         "fwd_%roofline",
+        "fwd_kernel_us",
+        "fwd_kernel_%roofline",
         "bwd_us",
         "bwd_%roofline",
         "host_fwd_us",
     ]
+    columns = [c for c in columns if any(c in row for row in rows)]
     table = [columns] + [
         [
             f"{row[c]:.1f}" if isinstance(row.get(c), float) else str(row.get(c, ""))
@@ -686,6 +759,8 @@ _DASHBOARD_METRICS = {
     "fwd_%roofline": ("fwd", "pct_roofline"),
     "bwd_%roofline": ("bwd", "pct_roofline"),
     "host_fwd_us": ("fwd", "host_us"),
+    "fwd_kernel_us": ("fwd", "kernel_us"),
+    "fwd_kernel_%roofline": ("fwd", "kernel_pct_roofline"),
 }
 
 

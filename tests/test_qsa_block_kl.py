@@ -13,6 +13,10 @@ from unittest import mock
 import torch
 
 from contract import forward_backward, OpContract
+from ticket_graphs import (
+    check_new_pool_ordered_across_streams,
+    check_tickets_in_cuda_graphs,
+)
 from torchtitan_kernels.interfaces import qsa_block_kl as op
 
 # Distinct dims (Flash Next and Qwen4 share their indexer).
@@ -53,6 +57,37 @@ class TestQsaBlockKl(OpContract, unittest.TestCase):
         # The summed loss is divided by the step's token count.
         grad_loss = torch.rand((), device="cuda") / num_tokens
         return [scores_QB, teacher_QB], [grad_loss]
+
+    def test_forward_in_cuda_graphs(self):
+        # The fused forward's counters (kernels._semaphores, a TicketPool) in
+        # CUDA graphs, on several streams, and a new pool's first calls on two
+        # streams (tests/ticket_graphs.py).
+        from torchtitan_kernels.kernels.triton.qsa_block_kl import kernels
+
+        for case in [(256, DIMS[0]), (4096, DIMS[0])]:
+            sets = []
+            for seed in range(3):
+                primals, _ = self.make_inputs(case, seed=seed)
+                sets.append([x.detach() for x in primals])
+            with self.subTest(case=case[0]), torch.no_grad():
+                wants = [[op.native_qsa_block_kl(*x)] for x in sets]
+            with self.subTest(case=case[0]):
+                check_tickets_in_cuda_graphs(
+                    self,
+                    kernels,
+                    "_semaphores",
+                    lambda x: [self._op(*x, backend="triton")],
+                    sets,
+                    wants,
+                )
+                check_new_pool_ordered_across_streams(
+                    self,
+                    kernels,
+                    "_semaphores",
+                    lambda x: [self._op(*x, backend="triton")],
+                    sets,
+                    wants,
+                )
 
     def test_triton_falls_back_to_native(self):
         # The model shapes run the kernels; inputs they don't take (a

@@ -13,7 +13,11 @@ These kernels run one pass over the tokens each way:
 
 - Forward: each output row is its vision row, cast to `inputs_embeds`' dtype,
   for a run row, and its `inputs_embeds` row otherwise; every element is read
-  once, from one of the two.
+  once, from one of the two. A program copies one block of up to 2048
+  columns of one row: it finds the row's run, then loads the block from that
+  row's one source, every load in flight at once. (Programs that copied all
+  the column blocks of a few rows, one after another, each block's loads
+  waiting for the store before it, took 3.4x as long at 16 tokens.)
 - Backward: each gradient row goes to `inputs_embeds`' gradient, as +0.0 for
   a run row, and a run row also goes to its vision row of `vision_embeds`'
   gradient, cast to its dtype. With two entries or more in
@@ -65,18 +69,30 @@ batch holds one entry.
 
 ## Performance
 
-`benchmarks/bench.py scatter_vision_embeds` on GB300, 4k to 256k tokens, both
-Qwen3.6 flavors (8 cases, packed as the tests pack them: 11 images at 4k
-tokens, about 570 at 256k): the time ratio of the `triton` kernels to the
-other backend.
+`benchmarks/bench.py scatter_vision_embeds` on GB300, both Qwen3.6 flavors,
+packed as the tests pack them (one image up to 256 tokens, 3 at 1k and 2k,
+11 at 4k, 151 at 64k): the time ratio of the `triton` kernels to the other
+backend.
+
+Training (`--tokens 4096 16384 65536`, forward and backward, 6 cases):
 
 | | fwd geomean | fwd worst | bwd geomean | bwd worst |
 |---|---:|---:|---:|---:|
-| vs `torch.compile` | 0.086 | 0.676 | 0.049 | 0.508 |
-| vs native | 0.286 | 0.451 | 0.007 | 0.072 |
+| vs `torch.compile` | 0.188 | 0.623 | 0.115 | 0.506 |
+| vs native | 0.315 | 0.422 | 0.015 | 0.071 |
 
-Native's backward grows with the images times the vision rows: 1.8 s at 256k
-tokens of the 27B, where these kernels take 1.1 ms. `torch.compile` unrolls
-the runs, and slows with them too (97 ms forward at 256k). These kernels run
-at the copy's bandwidth: the forward at 4k tokens takes as long as
-`inputs_embeds.clone()`.
+RL (`--regime rl`: the forward under inference mode, 16 to 8192 tokens, 12
+cases), by the kernel's CUPTI device time:
+
+| | fwd geomean | fwd worst |
+|---|---:|---:|
+| vs `torch.compile` | 0.726 | 1.006 |
+| vs native | 0.441 | 0.585 |
+
+From 16 to 256 tokens the forward takes 1.8 to 3.0 us, as long as
+`torch.compile`'s one kernel or less (at worst 1.83 against 1.82 us, at 16
+tokens of the 35B-A3B), and 100 back-to-back calls in a CUDA graph take 1.1
+to 1.8 us each. Native's backward grows with the images times the vision
+rows: 1.8 s at 256k tokens of the 27B, where these kernels take 1.1 ms.
+`torch.compile` unrolls the runs, and slows with them too (97 ms forward at
+256k).

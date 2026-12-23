@@ -183,6 +183,72 @@ class TestCrossEntropyAndLogsumexp(OpContract, unittest.TestCase):
                     got = self._op(pred_TV, labels_T, backend="triton")
                     self.assert_bitwise(got, want)
 
+    def test_forward_without_grad_lane_split(self):
+        # Rows of V <= 130560, which native never splits, split their lanes
+        # over 32 (up to 8 rows) or 16 programs per row in a forward
+        # autograd won't record, below the bound _lane_split sets; past it
+        # (80 rows here) a program per row runs. Outputs match native byte
+        # for byte either side, with non-finite rows and ignored labels, and
+        # replayed from a CUDA graph (the ticket counter resets each call).
+        if "triton" not in self._accelerated_backends():
+            self.skipTest("no triton backend")
+        from torchtitan_kernels.kernels.triton.cross_entropy_and_logsumexp import (
+            kernels,
+        )
+
+        inf, nan = float("inf"), float("nan")
+        dims = op.MODEL_DIMS
+        cases = [
+            # (num_tokens, model, programs per row, or None: a program per row)
+            (2, "DeepSeek-V3 671B", 32),
+            (16, "DeepSeek-V3 671B", 16),
+            (33, "DeepSeek-V3 671B", 16),
+            (64, "DeepSeek-V3 671B", 16),
+            (79, "DeepSeek-V3 671B", 16),
+            (80, "DeepSeek-V3 671B", None),
+            (2, "Llama 3 8B", 32),
+            (16, "Llama 3 8B", 16),
+            (33, "Llama 3 8B", 16),
+            (64, "Llama 3 8B", 16),
+            (80, "Llama 3 8B", None),
+        ]
+        for num_tokens, model, programs in cases:
+            case = (num_tokens, dims[model], torch.bfloat16)
+            split = kernels._lane_split(num_tokens, dims[model]["V"])
+            self.assertEqual(split and split[0], programs, case)
+            (pred_TV, labels_T), _ = self.make_inputs(case)
+            pred_TV = pred_TV.detach()
+            labels_T[1] = op.IGNORE_INDEX
+            if num_tokens > 5:
+                pred_TV[3, 5] = inf
+                pred_TV[4, 6] = nan
+                pred_TV[5] = -inf
+                labels_T[3:6] = torch.tensor([5, 6, 0])
+            want = type(self).NATIVE(pred_TV, labels_T)
+            for mode in (torch.no_grad, torch.inference_mode):
+                with self.subTest(case=case, mode=mode.__name__), mode():
+                    got = self._op(pred_TV, labels_T, backend="triton")
+                    self.assert_bitwise(got, want)
+
+        # A no-grad call captured on a fresh stream, replayed on new inputs.
+        case = (16, dims["DeepSeek-V3 671B"], torch.bfloat16)
+        (pred_TV, labels_T), _ = self.make_inputs(case)
+        pred_TV = pred_TV.detach()
+        with torch.no_grad():
+            self._op(pred_TV, labels_T, backend="triton")  # compiled
+            torch.cuda.synchronize()
+            graph = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graph, stream=torch.cuda.Stream()):
+                got = self._op(pred_TV, labels_T, backend="triton")
+        for seed in (1, 2, 3):
+            (new_pred_TV, new_labels_T), _ = self.make_inputs(case, seed=seed)
+            pred_TV.copy_(new_pred_TV.detach())
+            labels_T.copy_(new_labels_T)
+            graph.replay()
+            want = type(self).NATIVE(pred_TV, labels_T)
+            with self.subTest(replay=seed):
+                self.assert_bitwise(got, want)
+
     def test_out_of_range_label_asserts(self):
         # The triton kernels assert that each label is in [0, V) or
         # IGNORE_INDEX, as native's gather does, rather than read outside the
