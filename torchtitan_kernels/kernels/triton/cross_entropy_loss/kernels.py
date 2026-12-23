@@ -50,8 +50,13 @@ order:
   It reads each row twice: the max pass loads it with L2's evict_last
   priority and the sum pass with evict_first, so the sum pass finds the row
   in L2 while the rows in flight fit there (two programs per SM: bf16 rows
-  do, fp32 rows of 200k logits don't). bf16 logits load as int32 pairs where
-  they are 4-byte aligned.
+  do, fp32 rows of 200k logits don't). Past 1.5 fp32 rows per SM the max
+  pass reads each row's chunks last to first, software-pipelined, so the sum
+  pass finds its first chunks still in L2. The max is needed before any
+  ``exp(x - max)``, so a bitwise forward reads each row twice. On fp32 rows
+  the second read mostly comes from DRAM, about 1.5-1.6x the time of
+  ``torch.compile``'s single pass (an online softmax, in another order).
+  bf16 logits load as int32 pairs where they are 4-byte aligned.
 - ``_split_forward_kernel``, G = 8 programs per row, each holding 128 of
   native's lanes (lane t's vectors stay lane t's): few rows (where a program
   per row leaves most SMs idle) that the small kernel doesn't take, fp32
@@ -116,21 +121,38 @@ def _chunk_max(m, p):
 
 
 @triton.jit
-def _row_max(x_row, V, UNROLL: tl.constexpr):
+def _chunks_max(m, p, num_main, UNROLL: tl.constexpr, STAGES: tl.constexpr):
+    """``m`` after the whole 4096-element chunks at ``p``. With ``STAGES``
+    (fp32 rows) it reads them last to first, software-pipelined: the sum
+    pass, which reads them first to last, then finds its first chunks still
+    in L2. Max takes any order."""
+    if STAGES > 0:
+        chunks = num_main // 4096
+        for i in tl.range(0, chunks, num_stages=STAGES):
+            m = _chunk_max(m, p + (chunks - 1 - i) * 4096)
+    else:
+        for c in tl.range(0, num_main, 4096, loop_unroll_factor=UNROLL):
+            m = _chunk_max(m, p + c)
+    return m
+
+
+@triton.jit
+def _row_max(x_row, V, UNROLL: tl.constexpr, STAGES: tl.constexpr):
     """The max of a 16-byte-aligned row: its whole 4096-element chunks, then
     the rest. Max takes any order."""
     offs = tl.arange(0, 4096)
     num_main = V - V % 4096
     m = tl.full([4096], _NEG_INF, x_row.dtype.element_ty)
-    for c in tl.range(0, num_main, 4096, loop_unroll_factor=UNROLL):
-        m = _chunk_max(m, x_row + c)
+    m = _chunks_max(m, x_row, num_main, UNROLL, STAGES)
     x = tl.load(x_row + num_main + offs, mask=num_main + offs < V, other=_NEG_INF)
     mx = tl.maximum(tl.max(m, axis=0).to(tl.float32), tl.max(x.to(tl.float32), axis=0))
     return tl.maximum(mx, _FP32_LOWEST)
 
 
 @triton.jit
-def _row_max_unaligned(x_row, body, V, head, UNROLL: tl.constexpr):
+def _row_max_unaligned(
+    x_row, body, V, head, UNROLL: tl.constexpr, STAGES: tl.constexpr
+):
     """The max of a row that starts mid-vector: its vectors from the first
     16-byte boundary (``body``, ``head`` elements in), then the < 4 elements
     before it and the < 4 after its last whole vector. Max takes any order."""
@@ -138,8 +160,7 @@ def _row_max_unaligned(x_row, body, V, head, UNROLL: tl.constexpr):
     size = (V - head) // 4 * 4  # whole vectors from body
     num_main = size - size % 4096
     m = tl.full([4096], _NEG_INF, x_row.dtype.element_ty)
-    for c in tl.range(0, num_main, 4096, loop_unroll_factor=UNROLL):
-        m = _chunk_max(m, body + c)
+    m = _chunks_max(m, body, num_main, UNROLL, STAGES)
     x = tl.load(body + num_main + offs, mask=num_main + offs < size, other=_NEG_INF)
     e = tl.arange(0, 8)
     idx = tl.where(e < 4, e, head + size + e - 4)
@@ -296,6 +317,7 @@ def _forward_kernel(
     ALIGNED: tl.constexpr,
     UNROLL_MAX: tl.constexpr,
     UNROLL_SUM: tl.constexpr,
+    MAX_STAGES: tl.constexpr,
     WORDS: tl.constexpr,
     SUM_LOSS: tl.constexpr,
     NLL_THREADS: tl.constexpr,
@@ -305,7 +327,7 @@ def _forward_kernel(
     x_row = X + row * V
     shift = ((base_shift + row * V) % 4).to(tl.int32)
     if ALIGNED:
-        mx = _row_max(x_row, V, UNROLL_MAX)
+        mx = _row_max(x_row, V, UNROLL_MAX, MAX_STAGES)
         body = x_row
     else:
         # X_ALIGNED is the 16-byte boundary base_shift elements before X, so
@@ -318,6 +340,7 @@ def _forward_kernel(
             V,
             head,
             UNROLL_MAX,
+            MAX_STAGES,
         )
         start = tl.where(shift > 0, 1024 - shift, 0)
         body = X_ALIGNED + tl.multiple_of(base_shift + row * V + start, 4)
@@ -911,6 +934,14 @@ def forward(pred_TV, labels_T, *, ignore_index: int):
         unroll_max, unroll_sum = 4, 4
         if pred_TV.dtype == torch.float32 and num_tokens > 2 * num_sms:
             unroll_sum = 2
+        # fp32 rows (800 KB at 200k logits), a program per SM, don't all stay
+        # in L2 between the max and sum passes: the max pass reads each row's
+        # chunks last to first, software-pipelined, so the sum pass finds its
+        # first chunks still there (0.88-0.96x the time from 256 rows). Not
+        # up to 1.5 rows per SM (they mostly fit; 1.0-1.05x there) or for
+        # bf16 rows (they stay, and it slows them).
+        fp32_rows = pred_TV.dtype == torch.float32 and 2 * num_tokens > 3 * num_sms
+        max_stages = 4 if fp32_rows else 0
         _forward_kernel[(num_tokens,)](
             pred_TV,
             aligned_base,
@@ -927,6 +958,7 @@ def forward(pred_TV, labels_T, *, ignore_index: int):
             ALIGNED=aligned,
             UNROLL_MAX=unroll_max,
             UNROLL_SUM=unroll_sum,
+            MAX_STAGES=max_stages,
             num_warps=32,
             **nll,
             **_ASSERT_OPTIONS,
