@@ -79,8 +79,8 @@ def triton_poi_fused_mul_sigmoid_sigmoid_backward_view_0(in_ptr0, in_ptr1, in_pt
     tmp16 = tmp15.to(tl.float32)
     tmp17 = tl.full([1], 1.0, tl.float32)
     tmp18 = tmp17 - tmp16
-    tmp19 = tmp16 * tmp18
-    tmp20 = tmp9 * tmp19
+    tmp19 = tmp9 * tmp18
+    tmp20 = tmp19 * tmp16
     tmp21 = tmp20.to(tl.bfloat16)
     tmp22 = tmp21.to(tl.float32)
     tmp23 = tmp2 * tmp15

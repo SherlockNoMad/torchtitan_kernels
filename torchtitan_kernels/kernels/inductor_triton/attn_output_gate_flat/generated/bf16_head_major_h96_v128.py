@@ -58,7 +58,7 @@ def triton_poi_fused__unsafe_view_clone_mul_sigmoid_0(in_ptr0, in_ptr1, out_ptr0
 
 
 # Topologically Sorted Source Nodes: [flatten, mul_14, sigmoid, mul_15, convert_element_type, convert_element_type_1, sub, mul_16, mul_17, convert_element_type_2], Original ATen: [aten.clone, aten._unsafe_view, aten.mul, aten.sigmoid, aten.sigmoid_backward]
-@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=128, YBLOCK=16)
+@frozen_kernel(grid='Grid2DWithYZOverflow', num_warps=4, num_stages=1, options={'enable_fp_fusion': False, 'launch_pdl': False, 'enable_reflect_ftz': False}, XBLOCK=256, YBLOCK=8)
 @triton.jit
 def triton_poi_fused__unsafe_view_clone_mul_sigmoid_sigmoid_backward_0(in_ptr0, in_ptr1, in_ptr2, out_ptr0, out_ptr1, ks0: tl.int64, ynumel: tl.int64, xnumel: tl.int64, YBLOCK : tl.constexpr, XBLOCK : tl.constexpr):
     xnumel = 12288
@@ -89,8 +89,8 @@ def triton_poi_fused__unsafe_view_clone_mul_sigmoid_sigmoid_backward_0(in_ptr0, 
     tmp16 = tmp15.to(tl.float32)
     tmp17 = tl.full([1, 1], 1.0, tl.float32)
     tmp18 = tmp17 - tmp16
-    tmp19 = tmp16 * tmp18
-    tmp20 = tmp9 * tmp19
+    tmp19 = tmp9 * tmp18
+    tmp20 = tmp19 * tmp16
     tmp21 = tmp20.to(tl.bfloat16)
     tmp22 = tmp21.to(tl.float32)
     tmp23 = tmp2 * tmp15
