@@ -31,9 +31,15 @@ import meta  # noqa: E402
 SCHEMA = 1
 E2E_SCHEMA = "e2e/1"
 # Fields of an e2e case the page doesn't show and a public page shouldn't
-# carry (the machine and the GPU the case ran on; the page shows the GPU's
-# index), at any depth of the case.
-_E2E_DROP = ("host", "gpu_uuid")
+# carry (the machine and the GPU the case ran on), at any depth of the case.
+_E2E_DROP = ("host", "gpu_uuid", "gpu_index")
+
+
+def is_debug_model(key: str) -> bool:
+    """A ``MODEL_DIMS`` key of a debug model (torchtitan's debugmodel flavors,
+    flux-debug, the debug vision towers): not a perf target, so the page
+    leaves its shapes, cases and model out (bench.py doesn't measure them)."""
+    return "debug" in key.lower()
 
 
 def _git(*args: str) -> str:
@@ -87,12 +93,19 @@ def build(
             if rec["op"] not in ops:
                 warnings.append(f"{rec['src']}: no interface {rec['op']!r}; left out")
                 continue
+            models = rec.get("models") or []
+            if models and all(is_debug_model(m) for m in models):
+                continue  # a debug model's case (older runs measured them)
             records.append(rec)
 
     families: dict[str, set[str]] = {}
     for name, info in ops.items():
         info["key_models"] = {}
-        for key in info["model_dims"]:
+        if info.get("model_dims"):
+            info["model_dims"] = {
+                k: v for k, v in info["model_dims"].items() if not is_debug_model(k)
+            }
+        for key in info["model_dims"] or {}:
             fm = meta.model_of_key(key)
             if fm is None:
                 warnings.append(f"{name}: no model family for MODEL_DIMS key {key!r}")

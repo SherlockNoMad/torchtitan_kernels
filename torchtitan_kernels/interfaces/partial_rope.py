@@ -45,6 +45,11 @@ Backends:
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
       frozen (``kernels/inductor_triton/partial_rope``). Needs
       ``positions`` (``[T]`` or ``[T, 3]``), which torchtitan's models pass.
+    - TRITON: a hand-written Triton kernel (``kernels/triton/partial_rope``),
+      one launch forward and one backward for the query and key, rotating
+      each head's first R channels and copying the rest. Bitwise with native.
+      Needs ``positions`` too; takes any T, N and K and any strides; other
+      inputs raise ``ValueError``.
 """
 
 import enum
@@ -55,6 +60,9 @@ import torch
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.partial_rope import (
     REGION as _INDUCTOR_TRITON_REGION,
+)
+from torchtitan_kernels.kernels.triton.partial_rope import (
+    partial_rope as _triton_partial_rope,
 )
 
 IN_UPSTREAM_TORCHTITAN = True  # see README.md
@@ -83,6 +91,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 class Backend(enum.Enum):
     NATIVE = "native"
     INDUCTOR_TRITON = "inductor_triton"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -92,6 +101,9 @@ _NUMERICS: dict[str, Numerics] = {
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
     Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -198,7 +210,7 @@ def partial_rope(
             cos, then sin, of its angles (each frequency twice).
         mrope_section: How many of the R / 2 frequencies follow each of the
             temporal, height and width positions (``MRoPE.Config``'s).
-        backend: ``"native"`` or ``"inductor_triton"``.
+        backend: ``"native"``, ``"inductor_triton"`` or ``"triton"``.
 
     Returns:
         The query ``[T, N, D]`` and key ``[T, K, D]`` with their first R
@@ -209,8 +221,9 @@ def partial_rope(
     Raises:
         ValueError: An unknown backend, a mode the backend doesn't support
             (deterministic, batch invariant), inputs it doesn't support
-            (``inductor_triton``: no ``positions``), or 2D positions that are
-            not ``[T, 3]``.
+            (``inductor_triton``: no ``positions``; ``triton``: no
+            ``positions``, see its ``kernels.covers``), or 2D positions that
+            are not ``[T, 3]``.
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
@@ -219,6 +232,10 @@ def partial_rope(
             query_TND, key_TKD, positions, cache_PC, mrope_section=mrope_section
         )
     _NUMERICS[backend].check()
+    if backend == Backend.TRITON.value:
+        return _triton_partial_rope(
+            query_TND, key_TKD, positions, cache_PC, mrope_section=mrope_section
+        )
     if positions is None:
         raise ValueError(
             f"The {backend} backend needs positions; torchtitan's models pass them."

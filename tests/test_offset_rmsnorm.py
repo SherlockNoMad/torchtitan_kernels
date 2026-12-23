@@ -109,13 +109,43 @@ class TestOffsetRMSNorm(OpContract, unittest.TestCase):
                     got, forward_backward(native, primals, tangents, **kw)
                 )
 
+    def test_triton_forward_row_counts(self):
+        # The forward picks its kernel and launch by the row count
+        # (kernels.forward); each pick, on both sides of its bounds, is bitwise
+        # with native.
+        kw = self.scalars(CASES[0])
+        uses = (
+            "Qwen3.5 9B attention_norm/ffn_norm/norm",
+            "Qwen3.5 27B attention_norm/ffn_norm/norm",
+            "Qwen3.8 2.4T-A95B attention_norm/ffn_norm/norm",
+            "Qwen3.6 27B (TP4) k_norm",
+        )
+        for use in uses:
+            for t in (16, 128, 129, 512, 513, 1024, 1025, 4097, 8193):
+                with self.subTest(use=use, tokens=t):
+                    primals, tangents = self.make_inputs((t, use))
+                    self.assert_bitwise(
+                        forward_backward(
+                            self._op, primals, tangents, backend="triton", **kw
+                        ),
+                        forward_backward(
+                            op.native_offset_rmsnorm, primals, tangents, **kw
+                        ),
+                    )
+
     def test_triton_keeps_denormals(self):
         # With eps = 0, a row below about 1e-19 has a denormal mean(x^2) + eps,
         # whose rsqrt native keeps finite; libdevice must not flush it to zero.
-        # Both forward kernels: D = 4096, and heads of D = 256.
-        for use in ("Qwen3.5 9B attention_norm/ffn_norm/norm", "Qwen3.5 9B k_norm"):
-            with self.subTest(use):
-                primals, tangents = self.make_inputs((256, use))
+        # Every forward kernel: D = 4096 at 256 rows (shared memory), 1024
+        # (ATen's lanes) and 2048 (blocks of rows), D = 8192 at 256 (512
+        # lanes), and heads of D = 256.
+        flat = "Qwen3.5 9B attention_norm/ffn_norm/norm"
+        cases = [(256, flat), (1024, flat), (2048, flat)]
+        cases += [(256, "Qwen3.8 2.4T-A95B attention_norm/ffn_norm/norm")]
+        cases += [(256, "Qwen3.5 9B k_norm")]
+        for t, use in cases:
+            with self.subTest(use=use, tokens=t):
+                primals, tangents = self.make_inputs((t, use))
                 with torch.no_grad():
                     primals[0].mul_(1e-20)
                 self.assert_bitwise(

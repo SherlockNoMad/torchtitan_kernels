@@ -26,6 +26,15 @@ Backends:
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
       frozen (``kernels/inductor_triton/situ_glu``), compiled for the
       flavors' ``beta`` and ``linear_beta`` (and for ``linear_beta=None``).
+    - TRITON: hand-written Triton kernels (``kernels/triton/situ_glu``), one
+      launch each way, on bf16 pairs with packed fp32 math: libdevice's tanhf
+      and expf steps and IEEE division by its fast path, in native's order.
+      Bitwise with native on GB300 (sm_103) with torch
+      2.17.0.dev20261215+cu132 and Triton 3.9.0. At 4k to 256k tokens,
+      0.69x to 0.84x INDUCTOR_TRITON's time forward and 0.76x to 0.86x
+      backward (0.69x to 0.79x right after GEMMs); RL forward (16 to 8192
+      tokens) 0.64x to 0.89x its kernel time. Calls the kernels don't take
+      (see ``kernels.covers``: other dtypes, layouts or scalars) run native.
 """
 
 import enum
@@ -35,6 +44,10 @@ import torch
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.situ_glu import (
     REGION as _INDUCTOR_TRITON_REGION,
+)
+from torchtitan_kernels.kernels.triton.situ_glu import (
+    covers as _triton_covers,
+    run as _triton_run,
 )
 
 IN_UPSTREAM_TORCHTITAN = True  # see README.md
@@ -54,6 +67,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 class Backend(enum.Enum):
     NATIVE = "native"
     INDUCTOR_TRITON = "inductor_triton"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -63,6 +77,9 @@ _NUMERICS: dict[str, Numerics] = {
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
     Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -111,8 +128,9 @@ def situ_glu(
         beta: The gate's tanh bound.
         linear_beta: The up projection's tanh bound, or None to leave it
             unbounded.
-        backend: ``"native"`` or ``"inductor_triton"`` (``beta=4.0`` with
-            ``linear_beta`` 25.0 or None only).
+        backend: ``"native"``, ``"inductor_triton"`` (``beta=4.0`` with
+            ``linear_beta`` 25.0 or None only) or ``"triton"`` (native for
+            other calls).
 
     Returns:
         ``beta * tanh(g / beta) * sigmoid(g) * linear_beta * tanh(u / linear_beta)``
@@ -131,5 +149,13 @@ def situ_glu(
             gate_up_T2F, offsets=offsets, beta=beta, linear_beta=linear_beta
         )
     _NUMERICS[backend].check()
+    if backend == Backend.TRITON.value:
+        if not _triton_covers(gate_up_T2F, beta=beta, linear_beta=linear_beta):
+            # Calls the kernels don't take: native, which is bitwise with
+            # itself.
+            return native_situ_glu(
+                gate_up_T2F, offsets=offsets, beta=beta, linear_beta=linear_beta
+            )
+        return _triton_run(gate_up_T2F, linear_beta=linear_beta)
     (out_TF,) = _INDUCTOR_TRITON_REGION(gate_up_T2F, beta=beta, linear_beta=linear_beta)
     return out_TF
