@@ -60,10 +60,12 @@ MIN_TOKENS = 2048
 
 @gluon.jit
 def _unpack(x):
-    # two bf16 in one register (element 0 low) -> two fp32, exactly
+    # two bf16 in one register (element 0 low) -> two fp32, exactly. $0 is
+    # written before $2's second read: early-clobber outputs (=&r) keep them
+    # in registers apart from the input.
     return gl.inline_asm_elementwise(
         "{ shl.b32 $0, $2, 16; and.b32 $1, $2, 0xFFFF0000; }",
-        "=r,=r,r",
+        "=&r,=&r,r",
         [x],
         dtype=gl.float32,
         is_pure=True,
