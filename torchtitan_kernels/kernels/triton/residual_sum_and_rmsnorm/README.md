@@ -65,11 +65,12 @@ Contiguous bf16 `residual_TD` and `delta_TD` `[T, D]` with T >= 1, and a
 contiguous bf16 `weight_D` `[D]`, with D a multiple of 8 up to 16384: every
 model's D (1024 to 16384) at any token count. `eps` is a runtime argument.
 `kernels.covers` checks these, and the op raises `ValueError` on any other
-input. It never runs native.
+input.
 
-The backward matches native for an output gradient that is 16-byte aligned,
-as autograd allocates it. Native's RMSNorm backward takes another path for an
-unaligned gradient under 2^24 elements.
+On an output gradient that isn't 16-byte aligned (autograd allocates it
+aligned) the backward runs native's ops (`aten._fused_rms_norm_backward`,
+then the add) instead of the kernels: native's RMSNorm backward runs ATen's
+own kernel there, in another order, below 2^24 elements.
 
 ## Numerics
 
@@ -113,7 +114,8 @@ residual's and delta's gradients, and the weight's):
 (several rows per program), rows whose sum of squares overflows, underflows
 or is 0, a weight that takes no gradient (native compiles its backward
 without the partials), D = 3080, 3584 and 4088 (4 vectors per lane below
-4096), and D = 64, 128, 200 and 512 (tiles of several rows).
+4096), D = 64, 128, 200 and 512 (tiles of several rows), and an output
+gradient at 2-, 4-, 8- and 16-byte offsets.
 
 ## Performance
 
