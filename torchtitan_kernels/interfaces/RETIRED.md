@@ -76,3 +76,33 @@ Each entry gives:
 - **Reconsider if:**
   - a model calls it many times per step, or at much larger token counts;
   - another backend needs the op. Restore the interface and tests.
+
+## `gated_residual_write_gates`
+
+- **Retired:** 2026-12-23, #481.
+- **Code:** last at 2da00c5. Restore the files with
+  `git checkout 2da00c5 -- torchtitan_kernels/interfaces/gated_residual_write_gates.py torchtitan_kernels/kernels/inductor_triton/gated_residual_write_gates tests/test_gated_residual_write_gates.py`.
+  Then put back two entries:
+  - its row in `interfaces/README.md`;
+  - `"gated_residual_write_gates": "gated_residual_write_gates"` in `_OPS` in `benchmarks/e2e/e2e_kernels.py`, removed from `_NO_OP`.
+
+  Reverting #481's merge commit does all of this at once.
+- **What it was:**
+  - The op: the per-stream write gates of Qwen3.8 Flash Next's gated residual, `2 * sigmoid(inject_TS / num_streams)`. Qwen4-MoE reuses the module.
+  - The torchtitan point: the `gated_residual` region (`GatedResidual.write_gates`).
+  - The kernels: an inductor_triton backend, bitwise with native, including a specialization for the strided column slice that torchtitan_recipes' `FusedGatedResidual` passes.
+- **Why:** the native op is too small for a kernel to matter. On the d2e40da0 profiles, per step:
+
+  | Config | Native (forward, backward, recompute) | Kernel | Saved (% of step) |
+  |---|---|---|---|
+  | Qwen3.8 Flash Next 125B-A6B | 2.14 ms (0.80, 0.54, 0.80) | 0.77 ms | 0.03% |
+  | Qwen4 35B-A3B | 1.67 ms (0.62, 0.43, 0.62) | 0.73 ms | 0.033% |
+
+  Native is 0.05-0.06% of the step. At RL sizes the forward was 1.73x native, about 6 us per call (0e7b2f36 sweep).
+- **History:**
+  - #6: the interface.
+  - #49: the inductor_triton backend.
+  - #370: the strided column-slice specialization (#363).
+- **Reconsider if:**
+  - a model runs it at a much larger share of the step;
+  - another backend needs the op. Restore the interface and tests.
