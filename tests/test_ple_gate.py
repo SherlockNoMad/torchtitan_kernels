@@ -110,6 +110,40 @@ class TestPLEGate(OpContract, unittest.TestCase):
                     got, forward_backward(native, primals, tangents, **kw)
                 )
 
+    def test_triton_forward_paths(self):
+        # Up to 2**15 rows with D <= 3072 the forward stages each row's loads
+        # (kernels.forward); other inputs take the loop path. Both paths,
+        # forced at the uses' dims and at D with a partial last vector or
+        # fewer lanes, forward and backward bitwise with native.
+        from torchtitan_kernels.kernels.triton.ple_gate import kernels
+
+        forward = kernels.forward
+        cases = [
+            (1, {"S": 4, "D": 2560}),
+            (3, {"S": 4, "D": 2048}),
+            (129, {"S": 4, "D": 2560}),
+            (17, {"S": 2, "D": 2880}),
+            (17, {"S": 3, "D": 136}),
+            (17, {"S": 1, "D": 128}),
+            (5, {"S": 4, "D": 3072}),
+        ]
+        for case in cases:
+            primals, tangents = self.make_inputs(case)
+            kw = self.scalars(case)
+            want = forward_backward(op.native_ple_gate, primals, tangents, **kw)
+            for staged in (True, False):
+                with self.subTest(case=case, staged=staged), mock.patch.object(
+                    kernels,
+                    "forward",
+                    lambda *a, staged=staged, **k: forward(
+                        *a, **k, cfg={"staged": staged}
+                    ),
+                ):
+                    got = forward_backward(
+                        self._op, primals, tangents, backend="triton", **kw
+                    )
+                    self.assert_bitwise(got, want)
+
     def _reference(self, method):
         """``method(ple_layer, key_TC, x_TC, value_TD)`` with native's signature."""
         layers = _ple_layers()

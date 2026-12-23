@@ -91,6 +91,7 @@ from torchtitan_kernels.kernels.triton.softmax_order import (
     lane_offsets,
     lane_sum,
 )
+from torchtitan_kernels.kernels.triton.ticket_pool import TicketPool
 
 # K values native's log_softmax runs in the orders above.
 NUM_SLOTS = (512, 1024, 2048)
@@ -339,7 +340,7 @@ def _fused_kernel(
             acc += _terms(
                 LOGITS, VALID, t1, W, MAX, LOG_SUM, g1, N, K, R, MASS_WEIGHTED, True
             )
-    _store_loss(acc, CTA_SUM, TICKETS, LOSS, c, CTAS, BW)
+    _store_loss(acc, CTA_SUM, TICKETS, LOSS, c, CTAS, BW, True)
 
 
 @triton.jit
@@ -1051,25 +1052,10 @@ _ROWS_H = 2
 _BLOCK = 512
 _BLOCK_WARPS = 4
 
-_COUNTERS: dict[tuple[torch.device, int], torch.Tensor] = {}
-
-
-def _counters(device: torch.device) -> torch.Tensor:
-    """The K = 2048 kernels' ticket counters, zero between launches (the
-    kernels reset them): one per CTA plus the last CTA's, for the most CTAs
-    a launch takes (``MAX_VALUES`` slots). One buffer per device and stream,
-    as launches on one stream don't overlap; a zeroed buffer per launch would
-    cost a memset. A CUDA graph captured before its stream has one zeroes its
-    own at each replay."""
-    key = (device, torch.cuda.current_stream(device).cuda_stream)
-    if key not in _COUNTERS:
-        counters = torch.zeros(
-            config(MAX_VALUES, device).ctas + 1, device=device, dtype=torch.int32
-        )
-        if torch.cuda.is_current_stream_capturing():
-            return counters
-        _COUNTERS[key] = counters
-    return _COUNTERS[key]
+# The kernels' ticket counters (they reset them), with no memset per call or
+# graph replay: one per CTA plus the last CTA's, for the most CTAs a launch
+# takes (``MAX_VALUES`` slots).
+_counters = TicketPool(lambda device: config(MAX_VALUES, device).ctas + 1)
 
 
 def _row_programs(
@@ -1248,7 +1234,7 @@ def forward(p_TK, t_TK, logits_TK, slot_valid_TK, *, mass_weighted: bool):
             max_T,
             log_sum_T,
             torch.empty(ctas, **f32),
-            torch.zeros((), device=logits_TK.device, dtype=torch.int32),
+            _counters(logits_TK.device)[-1:],
             loss,
             n,
             num_tokens,
