@@ -52,6 +52,22 @@ _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 # ROWS * GROUPS dividing H. Launch shape only: tuned on GB300.
 _BACKWARD_LAUNCH = {(64, 512): (4, 2), (64, 1024): (2, 1), (32, 2048): (2, 1)}
 
+# Forward (BLOCK, num_warps) at H = 32 up to a token count (RL decode and
+# small prefills); more tokens take (256, 4).
+_FORWARD_LAUNCH_H32 = ((32, (64, 4)), (128, (128, 4)))
+
+
+def _forward_launch(num_tokens, num_heads):
+    """The forward's (BLOCK, num_warps). Launch shape only: tuned on GB300.
+    At H = 32 and few tokens, smaller blocks put more programs in flight (2
+    or 4 slot-head products per thread and step instead of 8)."""
+    if num_heads == 64:
+        return 128, 8
+    for max_tokens, launch in _FORWARD_LAUNCH_H32:
+        if num_tokens <= max_tokens:
+            return launch
+    return 256, 4
+
 
 @triton.jit
 def _relu(x):
@@ -130,18 +146,27 @@ def _forward_kernel(
     K: tl.constexpr,
     NUM_ACC: tl.constexpr,
     BLOCK: tl.constexpr,
+    TOKEN_MAJOR: tl.constexpr,
 ):
-    """BLOCK slots of one token per program."""
-    t = tl.program_id(0).to(tl.int64)
-    k = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+    """BLOCK slots of one token per program: program (t, b) of a 2D grid, or
+    with TOKEN_MAJOR program t * (K / BLOCK) + b of a 1D grid (a token's
+    blocks in consecutive programs). The mask is loaded before the heads'
+    loop, with the logits, not after it."""
+    if TOKEN_MAJOR:
+        pid = tl.program_id(0).to(tl.int64)
+        t = pid // (K // BLOCK)
+        k = (pid % (K // BLOCK)) * BLOCK + tl.arange(0, BLOCK)
+    else:
+        t = tl.program_id(0).to(tl.int64)
+        k = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
     j = tl.arange(0, NUM_ACC)
+    valid = tl.load(VALID + t * K + k) != 0
     acc = tl.zeros([BLOCK, NUM_ACC], tl.float32)
     for h in tl.range(0, H, NUM_ACC):
         x = tl.load(LOGITS + t * (H * K) + (h + j)[None, :] * K + k[:, None])
         w = tl.load(IDX_W + t * H + h + j)
         acc += _bf16(_relu(x.to(tl.float32)) * w.to(tl.float32)[None, :])
     scores = _heads_sum(acc, NUM_ACC)
-    valid = tl.load(VALID + t * K + k) != 0
     out = tl.where(valid, scores, float("-inf"))
     tl.store(SCORES + t * K + k, out.to(tl.bfloat16))
 
@@ -208,9 +233,10 @@ def forward(logits_THK, idx_w_TH, valid_TK):
     """The scores, ``[T, K]`` bf16."""
     num_tokens, num_heads, num_slots = logits_THK.shape
     scores_TK = logits_THK.new_empty(num_tokens, num_slots)
-    # Launch shape only: tuned on GB300.
-    block, num_warps = (128, 8) if num_heads == 64 else (256, 4)
-    _forward_kernel[(num_tokens, num_slots // block)](
+    block, num_warps = _forward_launch(num_tokens, num_heads)
+    token_major = num_heads == 32
+    blocks = num_slots // block
+    _forward_kernel[(num_tokens * blocks,) if token_major else (num_tokens, blocks)](
         logits_THK,
         idx_w_TH,
         valid_TK,
@@ -219,6 +245,7 @@ def forward(logits_THK, idx_w_TH, valid_TK):
         K=num_slots,
         NUM_ACC=16 if num_heads == 64 else 4,
         BLOCK=block,
+        TOKEN_MAJOR=token_major,
         num_warps=num_warps,
         **_OPTIONS,
     )
