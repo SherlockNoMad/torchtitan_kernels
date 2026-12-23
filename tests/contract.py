@@ -120,7 +120,6 @@ FSDP_BF16_PARAMETERS: dict[str, tuple[str, ...]] = {
     "layer_norm": ("weight", "bias"),
     "muse_spark_input_scaled_rmsnorm": ("weight_D",),
     "muse_spark_residual": ("gate_D",),
-    "muse_spark_rmsnorm": ("weight_D",),
     "offset_rmsnorm": ("weight_D",),
     "ple_conv": ("conv_weight_C1W",),
     "ple_gate": ("norm_key_weight_C", "norm_query_weight_C", "norm_conv_weight_C"),
