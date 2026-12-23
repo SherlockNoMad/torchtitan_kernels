@@ -507,6 +507,7 @@ def _grad_columns_kernel(
     CB: tl.constexpr,
     HAS_PARTIAL: tl.constexpr,
     CONTIG: tl.constexpr,
+    ROWS32: tl.constexpr,
     ALIGN: tl.constexpr,
     STAGES: tl.constexpr,
 ):
@@ -521,7 +522,10 @@ def _grad_columns_kernel(
     # last, partial one masked.
     cols = tl.program_id(0) * CB + tl.arange(0, CB)
     z = tl.program_id(1)
-    row0 += tl.program_id(2) * R
+    if ROWS32:  # every row index fits in 32 bits (checked on the host)
+        row0 += tl.program_id(2) * R
+    else:
+        row0 = tl.cast(row0, tl.int64) + tl.program_id(2).to(tl.int64) * R
     OUTPART += tl.program_id(2).to(tl.int64) * part_strides[0]
     EVEN: tl.constexpr = D % CB == 0
     cmask = cols < D
@@ -557,6 +561,7 @@ def _grad_columns_kernel(
             D,
             HAS_PARTIAL,
             CONTIG,
+            ROWS32,
             ALIGN,
             not EVEN,
             False,
@@ -579,6 +584,7 @@ def _grad_columns_kernel(
             D,
             HAS_PARTIAL,
             CONTIG,
+            ROWS32,
             ALIGN,
             not EVEN,
             False,
@@ -601,6 +607,7 @@ def _grad_columns_kernel(
             D,
             HAS_PARTIAL,
             CONTIG,
+            ROWS32,
             ALIGN,
             not EVEN,
             False,
@@ -623,6 +630,7 @@ def _grad_columns_kernel(
             D,
             HAS_PARTIAL,
             CONTIG,
+            ROWS32,
             ALIGN,
             not EVEN,
             False,
@@ -671,6 +679,7 @@ def _grad_columns_kernel(
             D,
             HAS_PARTIAL,
             CONTIG,
+            ROWS32,
             ALIGN,
             not EVEN,
             True,
@@ -698,6 +707,7 @@ def _grad_columns_kernel(
             D,
             HAS_PARTIAL,
             CONTIG,
+            ROWS32,
             ALIGN,
             not EVEN,
             True,
@@ -725,6 +735,7 @@ def _grad_columns_kernel(
             D,
             HAS_PARTIAL,
             CONTIG,
+            ROWS32,
             ALIGN,
             not EVEN,
             True,
@@ -752,6 +763,7 @@ def _grad_columns_kernel(
             D,
             HAS_PARTIAL,
             CONTIG,
+            ROWS32,
             ALIGN,
             not EVEN,
             True,
@@ -782,6 +794,7 @@ def _load_rows(
     D: tl.constexpr,
     HAS_PARTIAL: tl.constexpr,
     CONTIG: tl.constexpr,
+    ROWS32: tl.constexpr,
     ALIGN: tl.constexpr,
     COL_MASK: tl.constexpr,
     ROW_MASK: tl.constexpr,
@@ -793,12 +806,16 @@ def _load_rows(
     # block residual and its gradient to the partial block and its gradient),
     # so each value takes one load and one store. A select hides the offsets'
     # divisibility from the compiler, which then loads one value at a time;
-    # ALIGN (checked on the host) restores it. The index math is 32-bit
-    # where it can't overflow (rows < 2^31) and widens each product to 64
-    # bits; with CONTIG (a contiguous block residual) a block row's value and
-    # gradient sit at the same offset, (t N + m) D = (row - t) D with a
-    # partial block (M = N + 1), row D without.
-    t = (rows.to(tl.uint32) // M).to(tl.int32)
+    # ALIGN (checked on the host) restores it. With ROWS32 (the host checked
+    # that every row index is below ROWS32_LIMIT = 2^31) a row's token and
+    # entry are 32-bit math, each product widened to 64 bits; without, all of
+    # it is 64-bit. With CONTIG (a contiguous block residual) a block row's
+    # value and gradient sit at the same offset, (t N + m) D = (row - t) D
+    # with a partial block (M = N + 1), row D without.
+    if ROWS32:
+        t = (rows.to(tl.uint32) // M).to(tl.int32)
+    else:
+        t = rows.to(tl.int64) // M
     t64 = t.to(tl.int64)
     tD = t64 * D
     if HAS_PARTIAL:
@@ -914,6 +931,9 @@ def _output_block(entries: int) -> tuple[int, int]:
 
 # (columns per program, warps, pipeline stages) of the column kernel
 COLUMN_BLOCK = (128, 2, 3)
+# Below this many rows (T * entries) the column kernel's row index math is
+# 32-bit; from it on, 64-bit.
+ROWS32_LIMIT = 2**31
 # Up to this many rows the forward's rows kernel computes the score weight
 # itself, saving a launch; past it, a kernel computes it once.
 FUSE_SW_ROWS = 4096
@@ -1186,6 +1206,7 @@ def _columns(
     offsets = (bres.stride(0), bres.stride(1), sp_t, dim, pdelta, gdelta)
     align = 8 if all(o % 8 == 0 for o in offsets) else 1
     contig = bres.stride(1) == dim and bres.stride(0) == num_blocks * dim
+    rows32 = rows < ROWS32_LIMIT
     sums = torch.empty(len(pieces), dim, device=bres.device, dtype=torch.float32)
     k = 0
     for row0, n, count in groups:
@@ -1214,6 +1235,7 @@ def _columns(
             CB=cols,
             HAS_PARTIAL=has_partial,
             CONTIG=contig,
+            ROWS32=rows32,
             ALIGN=align,
             STAGES=stages,
             num_warps=warps,

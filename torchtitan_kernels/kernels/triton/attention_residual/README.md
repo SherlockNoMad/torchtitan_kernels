@@ -107,10 +107,11 @@ At 4k to 64k tokens:
 - backward: 17.0x to 19.3x native's speed (geomean 18.4x), and 0.16x
   `torch.compile`'s time (geomean, up to 0.56x at 4k tokens).
 
-The backward's column kernel does its index math in 32 bits, widening each
-product to 64 bits (and, for a contiguous block residual, with no
-multiplies by runtime strides), and loads a step's four row blocks before
-its math. At 4096 tokens and the model's 4 to 9 entries the backward takes
+The backward's column kernel does its row index math in 32 bits when the
+host has checked that every row index fits (fewer than 2^31 rows; 64-bit
+math otherwise), widening each product to 64 bits (and, for a contiguous
+block residual, with no multiplies by runtime strides), and loads a step's
+four row blocks before its math. At 4096 tokens and the model's 4 to 9 entries the backward takes
 0.96x to 0.97x the time of the kernel before it, and 0.93x right after
 about 30 ms of GEMMs (the GPU at lowered clocks, as in a model step).
 
