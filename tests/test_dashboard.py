@@ -1466,7 +1466,11 @@ class TestE2EPageRender(unittest.TestCase):
         self.assertTrue(
             self._find(page, text="5.00%", title="offset_rmsnorm: saves 50.0 ms")
         )
-        self.assertIn("One-override run", page["text"])
+        # no one-override column: the run's gain under the row it gives (the
+        # profiles can't attribute it), and no noise next to a profiled share
+        self.assertNotIn("One-override run", page["text"])
+        self.assertIn("not used: host-boundone-override run: +10.00%", page["text"])
+        self.assertNotIn("5.00% \u00b1", page["text"])
         # "By override" on both e2e tabs: the chip says where its gain comes from
         for tab in ("#/e2e", "#/e2e/priority"):
             chip = self._find(self._render(tab), "chip", title="Qwen3.6 35B-A3B")
@@ -1516,7 +1520,7 @@ class TestE2EAttributionView(unittest.TestCase):
     profiles as before."""
 
     CASE = "#/e2e/case/qwen3_5_397b_a17b_dist_moe_tp2_ep64"
-    # the table's rows: [name, native, kernel, saved, attributed, one-override]
+    # the table's rows: [name, native, kernel, saved, attributed]
     ROWS = (
         "out.rows = page.view.querySelector('table.atable').querySelector('tbody')"
         ".children.map(tr => tr.children.map(text));"
@@ -1605,7 +1609,7 @@ class TestE2EAttributionView(unittest.TestCase):
             + "out.heads = all('th', page.view.querySelector('table.atable'));"
             "const t = page.view.querySelector('table.atable');"
             "out.muted = t.querySelectorAll('span.muted').map(text);"
-            "out.bad = t.querySelectorAll('td.bad').map(n => [text(n), n.getAttribute('title')]);"
+            "out.bad = t.querySelectorAll('div.bad').map(n => [text(n), n.getAttribute('title')]);"
         )
         got = self._page(_e2e_profiled(), self.CASE, steps)
         self.assertEqual(
@@ -1616,7 +1620,6 @@ class TestE2EAttributionView(unittest.TestCase):
                 "Kernel fwd / bwd / recompute (ms)",
                 "Saved (ms)",
                 "Attributed (% of step)",
-                "One-override run",
             ],
         )
         rows = got["rows"]
@@ -1632,22 +1635,23 @@ class TestE2EAttributionView(unittest.TestCase):
                 "104.0 / 105.0 / 101.0",
                 "4.0 / 5.0 / 1.0",
                 "300.0",
-                "3.00% \u00b10.01",
-                "\u2013",
+                "3.00%",
             ],
         )
-        self.assertEqual(rows[3][5], "+0.60%")  # swiglu's one-override run
+        # swiglu's one-override run isn't shown where the profile gives the gain
+        self.assertEqual(rows[3][4], "0.80%")
         # the profiles can't attribute these: not used, the one-override run
-        # instead (gray within the case's noise), or not run yet (red)
-        self.assertEqual(rows[5][4], "0.40% \u00b10.01not used: host-bound")
-        self.assertEqual(rows[5][5], "+0.25%")
+        # under it instead (gray within the case's noise), or not run yet (red)
+        self.assertEqual(
+            rows[5][4], "0.40%not used: host-boundone-override run: +0.25%"
+        )
         self.assertIn("+0.25%", got["muted"])
-        self.assertEqual(rows[8][5], "not run")
+        self.assertTrue(rows[8][4].endswith("one-override run: not run"))
         self.assertEqual(
             got["bad"],
             [
                 [
-                    "not run",
+                    "one-override run: not run",
                     "Needed: the profiles can't attribute it (host-bound: 20% queued); not run yet",
                 ]
             ],
@@ -1665,7 +1669,6 @@ class TestE2EAttributionView(unittest.TestCase):
                 "28.0 / 35.0 / 7.0",
                 "780.0",
                 "7.80%",
-                "+0.85%",
             ],
         )
         self.assertEqual(
@@ -1676,7 +1679,6 @@ class TestE2EAttributionView(unittest.TestCase):
                 "\u2013",
                 "700.0",
                 "7.00% \u00b10.20%",
-                "\u2013",
             ],
         )
         # older data, no phases: the kernel's total
@@ -1709,7 +1711,7 @@ class TestE2EAttributionView(unittest.TestCase):
             self.assertEqual(got["after"], 0, tab)
             self.assertEqual(
                 got["chip"],
-                [["Qwen3.5 397B-A17B 100 ms \u00b7 1.00% \u00b10.60", "muted"]],
+                [["Qwen3.5 397B-A17B 100 ms \u00b7 1.00%", "muted"]],
                 tab,
             )
 
@@ -1843,17 +1845,14 @@ class TestE2EAttributionView(unittest.TestCase):
         self.assertEqual(
             got["heads"][:3], ["Model \u00b7 layout", "Calls / step", "Native step, ms"]
         )
-        self.assertEqual(
-            got["heads"][-2:], ["Attributed (% of step)", "One-override run"]
-        )
+        self.assertEqual(got["heads"][-2:], ["Saved (ms)", "Attributed (% of step)"])
         self.assertEqual(
             got["rows"][0][3:],
             [
                 "37.3 / 38.3 / 34.3",
                 "4.0 / 5.0 / 1.0",
                 "100.0",
-                "1.00% \u00b10.60",
-                "\u2013",
+                "1.00%",
             ],
         )
 
