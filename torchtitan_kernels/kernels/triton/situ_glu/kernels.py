@@ -367,7 +367,8 @@ def _ptx(backward: bool, words: int, bounded: bool) -> tuple[str, str]:
 
 
 def _constraints(outs, ins):
-    return ",".join(["=r"] * outs + ["r"] * ins)
+    # Outputs are early-clobber (=&): the asm writes outputs before it has read all inputs.
+    return ",".join(["=&r"] * outs + ["r"] * ins)
 
 
 @triton.jit

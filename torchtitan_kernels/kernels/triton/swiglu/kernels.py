@@ -217,14 +217,15 @@ def _backward_ptx(n):
 _FORWARD_PTX = tl.constexpr(_forward_ptx(_FORWARD[0]))
 _FORWARD_SMALL_PTX = tl.constexpr(_forward_ptx(_FORWARD_SMALL[0]))
 _BACKWARD_PTX = tl.constexpr(_backward_ptx(_BACKWARD[0]))
+# Outputs are early-clobber (=&): the asm writes outputs before it has read all inputs.
 _FORWARD_CONSTRAINTS = tl.constexpr(
-    ",".join(["=r"] * _FORWARD[0] + ["r"] * 2 * _FORWARD[0])
+    ",".join(["=&r"] * _FORWARD[0] + ["r"] * 2 * _FORWARD[0])
 )
 _FORWARD_SMALL_CONSTRAINTS = tl.constexpr(
-    ",".join(["=r"] * _FORWARD_SMALL[0] + ["r"] * 2 * _FORWARD_SMALL[0])
+    ",".join(["=&r"] * _FORWARD_SMALL[0] + ["r"] * 2 * _FORWARD_SMALL[0])
 )
 _BACKWARD_CONSTRAINTS = tl.constexpr(
-    ",".join(["=r"] * 2 * _BACKWARD[0] + ["r"] * 3 * _BACKWARD[0])
+    ",".join(["=&r"] * 2 * _BACKWARD[0] + ["r"] * 3 * _BACKWARD[0])
 )
 _FORWARD_WORDS = tl.constexpr(_FORWARD[0])
 _FORWARD_SMALL_WORDS = tl.constexpr(_FORWARD_SMALL[0])

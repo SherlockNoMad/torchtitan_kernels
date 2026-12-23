@@ -800,8 +800,20 @@ _BWD_ASM = tl.constexpr(
         _pairs(["=&f"] + ["=&r"] * 4 + ["=&f"] * 8 + ["r"] * 12 + ["f"] * 9),
         _bwd_input_ptx(),
         _pairs(["=&r"] * 4 + ["=&f"] * 8 + ["r"] * 4 + ["f"] * 26),
+        # One thread of the program asks L2 for nbytes at ptr (16-byte
+        # aligned, a multiple of 16 bytes), without waiting; no registers
+        # hold the data (silu_gated_rmsnorm's).
+        "{ .reg .pred p; .reg .b32 t; mov.u32 t, %tid.x; setp.eq.u32 p, t, 0; "
+        "@p cp.async.bulk.prefetch.L2.global [$1], $2; mov.u32 $0, 0; }",
     )
 )
+
+
+@triton.jit
+def _prefetch_l2(ptr, nbytes):
+    return tl.inline_asm_elementwise(
+        _BWD_ASM[4], "=r,l,r", [ptr, nbytes], dtype=tl.int32, is_pure=False, pack=1
+    )
 
 
 @triton.jit
@@ -830,7 +842,19 @@ def _bwd_input(args):
 
 @triton.jit
 def _backward_kernel(
-    X, G, W, DY, RSTD, DX, DG, PART, M, NPROG, EVEN: tl.constexpr, OFF32: tl.constexpr
+    X,
+    G,
+    W,
+    DY,
+    RSTD,
+    DX,
+    DG,
+    PART,
+    M,
+    NPROG,
+    EVEN: tl.constexpr,
+    OFF32: tl.constexpr,
+    PREFETCH: tl.constexpr,
 ):
     # Program b is native's backward block b (see the module docstring); a
     # row's slot is its index in its tile. Every asm operand is in the bf16
@@ -875,6 +899,13 @@ def _backward_kernel(
     DX2 = DX.to(tl.pointer_type(tl.int32))
     DG2 = DG.to(tl.pointer_type(tl.int32))
     for t in range(pid, tl.cdiv(M, BM), NPROG):
+        # L2 prefetch of the program's next tile (whole tiles only)
+        if PREFETCH:
+            if (t + NPROG + 1) * BM <= M:
+                nxt = (t + NPROG).to(tl.int64) * (BM * N)
+                _prefetch_l2(X + nxt, BM * N * 2)
+                _prefetch_l2(G + nxt, BM * N * 2)
+                _prefetch_l2(DY + nxt, BM * N * 2)
         if OFF32:
             rows = t * BM + tl.arange(0, BM)
         else:
@@ -1108,12 +1139,17 @@ def backward(grad_THV, x_THV, gate_THV, weight_V, rstd_M):
     grad_gate_THV = torch.empty_like(x_THV)
     blocks = weight_grad_programs(num_rows, V, _sm_count(device.index))
     partial = torch.empty(blocks, V, device=device, dtype=torch.float32)
-    # Programs with 8 or more tiles each take one warp (4 rows per thread):
-    # at 128 registers every program of native's grid is resident (16 per SM),
-    # where 2 warps (96 registers) fit 10 and run the grid in two waves. With
-    # fewer tiles per program, 2 warps finish each tile sooner.
+    # 2 warps per program (2 rows per thread), at most 144 registers (ptxas
+    # takes 126, no spills): 8 programs per SM, so native's grid of 16 per SM
+    # runs in two even waves, and each program asks L2 for its next tile
+    # while it computes this one. At 1k to 256k tokens (H = 96) that took
+    # 0.93x to 0.95x the time of one warp of 4 rows per thread (all 16
+    # resident, 12 registers spilled) right after GEMMs, and 0.93x to 1.00x
+    # after an L2 flush; ptxas's own choice of 96 registers (10 programs per
+    # SM, waves of 10 and 6) was up to 6% slower after a flush.
     tiles = -(-num_rows // 8)
-    one_warp = tiles >= 8 * blocks
+    # the L2 prefetch takes 16-byte aligned tiles
+    prefetch = all(t.data_ptr() % 16 == 0 for t in (x_THV, gate_THV, grad_THV))
     _launch(
         _backward_kernel,
         blocks,
@@ -1128,9 +1164,10 @@ def backward(grad_THV, x_THV, gate_THV, weight_V, rstd_M):
             partial,
         ),
         (num_rows, blocks),
-        (num_rows % 8 == 0, tiles * 8 * (V // 2) < 2**31),  # EVEN, OFF32
-        1 if one_warp else 2,
-        128 if one_warp else None,
+        # EVEN, OFF32, PREFETCH
+        (num_rows % 8 == 0, tiles * 8 * (V // 2) < 2**31, prefetch),
+        2,
+        144,
     )
     # In the weight's dtype: the kernel's store rounds the fp32 sum to it
     # (cvt.rn, as ATen's cast does), one launch less than a cast after it.

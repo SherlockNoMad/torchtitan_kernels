@@ -25,7 +25,8 @@ vectors as ``[1, L, 8]`` blocks of a row:
   lane (a 64-byte fragment per thread, a partial vector counted whole:
   D > 3072 here) the fused kernel folds ``dy * w`` (exact for bf16) into
   the subtraction instead, so ``xh * mean`` rounds on its own:
-  ``dx = bf16((wdy - xh * mean) * rstd)``. Then
+  ``dx = bf16((wdy - xh * mean) * rstd)`` (with a frozen weight only from
+  D = 4096, where its launch config reloads ``dy``). Then
   ``grad_in = bf16(grad_h + dx)``, the gradient of both ``residual`` and
   ``delta``;
 - weight gradient (the fused kernel's): ``weight_grad_programs`` programs,
@@ -75,6 +76,8 @@ _MAX_D = 16384
 # reloads dy from shared memory after the row sum (reload_wdy); that config
 # counts the row's bytes per thread rounded down (48 at D = 3080), yet with
 # 4 vectors per lane the kernel folds dy * w at every D in (3072, 4096) too.
+# Without the weight's gradient (a frozen weight: no partial to hold) it
+# folds dy * w only where the config reloads dy, and xh * mean below that.
 _DY_RELOAD_BYTES = 64
 _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 _MAX_VECTORS_IN_REGS = 3
@@ -94,6 +97,14 @@ _HOLD_MAX_VECTORS = 15
 # their rows with evict_first: up to 5% faster at 4k and 16k rows, 1-3%
 # slower at 64k from D = 2880 (GB300).
 _EVICT_FIRST_MAX_ROWS = 32768
+# The output gradient's alignment, in bytes, that native's RMSNorm backward
+# needs to run the fused kernel these kernels model (its row alignment,
+# gcd(2 D, 16), with D a multiple of 8). On an output gradient at a 2-, 4- or
+# 8-byte offset it runs ATen's own RMSNorm backward instead (below 2^24
+# elements; past that it copies the gradient to an aligned buffer), whose
+# order differs; the alignment of h's gradient and of the inputs changes
+# nothing.
+_GRAD_OUT_ALIGN = 16
 
 
 @triton.jit
@@ -460,10 +471,24 @@ def _backward_launch(d: int) -> tuple[int, int, bool]:
     return 8, 1, True
 
 
-def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
+def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T, *, weight_grad: bool):
     """``(grad_in_TD, grad_weight_D)``: the gradient of ``residual_TD`` (and
-    of ``delta_TD``), and of ``weight_D``."""
+    of ``delta_TD``), and of ``weight_D``. ``weight_grad``: whether native's
+    backward computes the weight's gradient (the weight requires grad), which
+    changes its input gradient's rounding at D in (3072, 4096). Without it
+    the weight's gradient is a placeholder autograd drops (the kernels' sum,
+    or zeros on native's ops)."""
     t, d = h_TD.shape
+    if grad_out_TD.data_ptr() % _GRAD_OUT_ALIGN:
+        # Native's ops on native's operands (rstd is the fused forward's, bit
+        # for bit) with native's output mask: native's bits by construction,
+        # whichever kernel it picks.
+        grad_x_TD, grad_w = torch.ops.aten._fused_rms_norm_backward(
+            grad_out_TD, h_TD, [d], rstd_T.view(t, 1), weight_D, [True, weight_grad]
+        )
+        if not weight_grad:
+            grad_w = torch.zeros_like(weight_D)
+        return grad_h_TD + grad_x_TD, grad_w
     dev = h_TD.device
     grad_in = torch.empty_like(h_TD)
     lanes = backward_lanes(d, 2)
@@ -489,6 +514,11 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
             **_OPTIONS,
         )
         return grad_in, _reduce_partials(part, weight_D, programs, d)
+    # The fused kernel's fragment bytes per thread against _DY_RELOAD_BYTES:
+    # with the weight's gradient its vectors per lane, without it the reload
+    # config's count (elements per thread, rounded down).
+    frag = vectors * _VEC.value if weight_grad else d // lanes
+    fold_xh = frag * h_TD.element_size() < _DY_RELOAD_BYTES
     warps, stages, prefetch = _backward_launch(d)
     # The bulk prefetch faults on an address that isn't 16-byte aligned (a
     # gradient can be; rows are whole 16-byte units).
@@ -508,7 +538,7 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
         D=d,
         L=lanes,
         K=vectors,
-        FOLD_XH=vectors * _VEC.value * h_TD.element_size() < _DY_RELOAD_BYTES,
+        FOLD_XH=fold_xh,
         STAGES=stages,
         # Up to 3 vectors per lane the weight stays in registers across
         # rows; past that it costs more registers than its loads.
