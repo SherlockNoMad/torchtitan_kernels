@@ -188,7 +188,7 @@ A **record**:
 | `series` | the backend: `native`, `torch.compile`, `inductor_triton`, `triton` |
 | `kernel` | `inductor_triton` only: the specialization the case dispatched to |
 | `pass` | `fwd` or `bwd` |
-| `metric` | `gpu_us`, `host_us` (forward) or `pct_roofline` |
+| `metric` | `gpu_us`, `host_us` (forward) or `pct_roofline`; a `--regime rl` record can also be `kernel_us` or `kernel_pct_roofline` (forward: its kernels' device time, [`../README.md`](../README.md#what-it-measures)) |
 | `value` | the number, or `null` with `error` (`"out of memory"`) |
 | `raw` | the number as text, or the error |
 | `src` | its run id |
