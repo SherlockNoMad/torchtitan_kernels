@@ -50,7 +50,10 @@ Otherwise the thread's call runs libdevice's `expf` (from
 [`exact_div.py`](../exact_div.py)) and `div.rn`. The arithmetic runs packed,
 two elements per f32x2 instruction. Rows load as int32 pairs of bf16, and
 every inline-asm operand stays in that layout split by pair. That keeps
-`tl.sum` over a row's 16 lanes the halving tree native adds in.
+`tl.sum` over a row's 16 lanes the halving tree native adds in. Every output
+of a multi-step asm block is early-clobber (`=&r` / `=&f`): the blocks write
+some outputs before they read their last inputs, and a plain output may share
+a register with an input still to be read.
 
 ## Inputs
 
