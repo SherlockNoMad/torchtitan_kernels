@@ -68,6 +68,18 @@ Without it the page is the kernels' alone, as before.
   compute-bound ops aren't tagged. Over 100% means the byte count includes
   bytes the kernel doesn't move (an input it reads in part, a backward that
   doesn't read every input).
+- **RL shapes** (the "Shapes" switch, when a run has `bench.py --regime rl`
+  records). The columns become the RL generator's token counts (16 to 8K),
+  forward only. Where a run has the kernels' device time (`kernel_us`, from
+  CUPTI; repeatable to about 1%, where `gpu_us` moves in steps of about 2 µs
+  at these sizes), this view compares on it, and its roofline is
+  `kernel_pct_roofline`. The choice is per case: every backend of a case
+  (kernel, torch.compile, native) uses `kernel_us` when all of them have it,
+  else `gpu_us`, so a kernel time is never divided by an event time. The
+  cells, tiles, op page charts and case table follow it; the view says so,
+  and a case that fell back to `gpu_us` (or a cell with one) is marked `*`.
+  Data without `kernel_us`, and the training view (also its op pages' charts
+  at the RL token counts), stay on `gpu_us`.
 - **Model filter.** It keeps only the interfaces the model runs (from
   `MODEL_DIMS`), including those with no numbers yet, and only the cases that
   cover its shapes.
