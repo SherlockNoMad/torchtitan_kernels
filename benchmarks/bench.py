@@ -401,6 +401,26 @@ def _bench_compile_tries(
     return best
 
 
+def _autotune_without_host_copies(fn: Callable) -> Callable:
+    """``fn`` with Inductor's autotuner cloning written arguments on the GPU only.
+
+    To time a config without clobbering an argument the kernel writes, the
+    autotuner clones it; where the clone would raise the peak GPU memory it
+    copies the argument to pinned host memory instead, restoring it after each
+    config. At the 256k-token cases that is a ~128 GiB host buffer (the
+    torch.compile backward of cross_entropy_and_logsumexp at V = 129280). Bench
+    only times, so a clone that doesn't fit on the GPU raises out of memory,
+    recorded like the case's other out-of-memory cells, and takes no host
+    memory.
+    """
+    from torch._inductor.runtime.triton_heuristics import CachingAutotuner
+
+    return mock.patch.object(
+        CachingAutotuner, "copy_args_to_cpu_if_needed", lambda self, *a, **k: {}
+    )(fn)
+
+
+@_autotune_without_host_copies
 def bench_op(
     op_name: str,
     *,
