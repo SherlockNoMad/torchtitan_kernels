@@ -34,6 +34,9 @@ CASES = [
         (129, 1, True),
         (129, 2, False),
         (2, 4, True),
+        # From 2048 tokens the forward runs fused.py's kernel.
+        (2048, 4, True),
+        (2048, 3, False),
     )
 ]
 

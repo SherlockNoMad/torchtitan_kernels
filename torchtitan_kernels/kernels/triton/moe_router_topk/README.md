@@ -26,10 +26,11 @@ themselves (lane r of a row holds pick r), not from a scan over the experts.
 
 Picks over slots, from 256 experts (and at 128 with K > 4 from 32k tokens):
 the K rounds pick over each lane's two largest scores per group (three at
-128), not over the whole row, after a few passes over each lane's registers
-find those and the largest score left out. A lane whose slot is picked moves
-the next one up. The picks are the same as over the whole row unless a score
-left out could be picked; then (its key not below the K-th pick's) the
+128, four at few tokens, below), not over the whole row, after a few passes
+over each lane's registers find those and the largest score left out. A
+lane whose slot is picked moves the next one up. The picks are the same as
+over the whole row unless a score left out could be picked; then (its key
+not below the K-th pick's) the
 program redoes the K rounds over its whole rows. On router scores that is a
 few percent of programs; on rows with many equal scores, most of them, at
 about the cost of both.
@@ -42,10 +43,14 @@ launch shapes; the picks and the column order are the same code:
   then over 4 registers and a whole-warp `redux`, not 16 registers and a
   partial-warp shuffle tree;
 - from 256 experts, up to 1024 tokens, at E * K >= 4096 (512 experts and
-  K = 10) or from 192 tokens: rounds over the whole rows, not over slots. A
-  program is as slow as its slowest row, and with K = 10 of 512 experts one
-  row in ten redoes its rounds (a lane holds three of the picks), so at 16
-  tokens most launches pay for a redo.
+  K = 10) or from 192 tokens, and up to 8192 tokens at E * K >= 4096: with
+  8 <= K <= 16, slots four deep (each lane's four largest of its 8 or 16);
+  other K, rounds over the whole rows. A program is as slow as its slowest
+  row: with two slots, K = 10 of 512 experts sends one row in ten to the
+  redo (a lane holds three of the picks), so at 16 tokens most launches
+  paid for one; with four, about one row in 4000 (a lane holding five of
+  the ten). Filling four slots takes four passes over a lane's registers,
+  about what four whole-row rounds cost, so below K = 8 the whole rows stay.
 
 ## Inputs
 
@@ -81,6 +86,16 @@ The launch shapes for few tokens: 2400 more runs, every model's (E, K) and
 (17, 3), (100, 64), (2, 2), (3, 1); T in {1, 2, 3, 16, 17, 129, 192, 1024,
 2048, 2049}; sigmoid, coarse-grid, {-1, 0, 1}, every-bit-pattern,
 special-value and all-equal scores, with and without a bias.
+
+The four-deep slots: 5856 more runs, 0 mismatches. Every model's (E, K)
+and (512, 64), (1000, 37), (1024, 1), (1024, 64), (300, 10), (8, 8), (6, 1),
+(17, 3), (100, 64), (2, 2), (3, 1), T in {1, 2, 3, 16, 17, 64, 129, 191,
+192, 256, 1024, 1025, 2048, 4096, 8192, 8193} (3840 runs, 936 of them four
+deep, under a wider rule); then under the final rule (256, 8), (256, 10),
+(256, 16), (384, 8), (512, 10), (512, 16), (1000, 10), (1024, 8), (1024,
+16), (300, 10), (512, 64), (384, 6) at T in {1, 2, 16, 17, 64, 191, 192,
+256, 1024, 1025, 2048, 4096, 8192, 8193} (2016 runs, 1080 four deep); all
+six score kinds above, with and without a bias.
 
 `tests/test_moe_router_topk.py` checks each claim at the test cases (special
 values included) and every model at 4096 tokens, and that uncovered inputs
@@ -150,3 +165,21 @@ torch.compile decomposes the top-k into rounds over the whole row (each a
 max, then its first index) and returns the experts in another column order on
 random scores (not bitwise); the slots cut the work per round from
 256 experts.
+
+### Four-deep slots at few tokens
+
+Main's launch shapes, these, main's again, on one GPU; torch.compile and
+native from the same job. Forward kernel time (`bench.py --regime rl`'s
+`fwd_kernel_us`: CUPTI over a CUDA-graph replay, L2 flushed), microseconds,
+main -> these (torch.compile):
+
+| Models | Dims | 16 tokens | 64 tokens | 256 tokens | 1024 tokens | 2048 tokens | 8192 tokens |
+|---|---|---|---|---|---|---|---|
+| Qwen3.5 397B-A17B | E=512 K=10 | 3.01 -> 2.62 (2.87) | 3.23 -> 2.67 (3.07) | 3.21 -> 2.83 (3.19) | 4.34 -> 3.56 (4.38) | 6.53 -> 5.00 (6.61) | 12.07 -> 11.86 (14.80) |
+
+Every model at 16 to 8192 tokens (66 cases): the 12 with four-deep slots
+(E = 512 and K = 10 at every count; E = 256 and 384 with K = 8 at 256 and
+1024 tokens) 0.77x to 0.99x main's kernel time; the other 54 run main's
+code (0.99x to 1.01x). At 4k, 16k and 64k tokens (kernel time, forward
+only): E = 512 and K = 10 at 4k 8.42 -> 7.14 us (0.85x); the other 32
+cases run main's code (0.99x to 1.02x).

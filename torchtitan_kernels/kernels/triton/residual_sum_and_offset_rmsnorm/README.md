@@ -19,6 +19,16 @@ to bf16. These kernels hold each row in registers:
   squares chunk by chunk with an in-thread `tl.cumsum`. A long row's chunks
   split over warps (at most 24 each), each warp's sums continuing from the
   previous warp's.
+- Forward, few rows (at most 256: an RL generator's decode and prefill): the
+  weight loads with the row, before the reduction, so its latency is off
+  the path from the reduction to the output. From D = 1024 with 32 lanes per
+  row (every model but D = 8192) a Gluon kernel (`_forward_row_kernel`)
+  takes them: one row per program over 8 warps (4 above 64 rows) loads
+  `residual`, `delta` and the weight in 16-byte vectors, stores `h`, puts
+  the squares in shared memory and reads them back as one (lane,
+  accumulator) chain per thread, added in order with an in-thread cumsum;
+  the chains' ends go through shared memory once more for the lane sums
+  and the halving tree, and the output is written from registers.
 - Backward, one pass (many tokens: at least one accumulator of ATen's column
   reduction per SM, with 4 rows each or more): one program per accumulator
   (CTA, warp, accumulator) visits that accumulator's rows in its order,
@@ -87,7 +97,8 @@ three gradients), with normal random inputs and `eps=1e-6`:
 test cases (the two-pass backward), every model at 4096 tokens (the one-pass
 backward), the two-pass backward with several CTAs, and the one-pass
 backward on rows the L2 prefetch skips (D = 1028, an unaligned output
-gradient).
+gradient), and the few-rows forward on both sides of its bounds (16, 65,
+256 and 257 rows) at every model's D, D = 128, 1028, 8160 and 16384.
 
 ## Performance
 
@@ -111,6 +122,24 @@ Over every model at 4k to 64k tokens:
   `torch.compile`'s time (geomean; up to 1.16x, at D = 5120; 1.10x at
   D = 4096 and 4k tokens, where 1024 accumulators of 4 rows each make two
   waves of programs).
+
+The RL generator's forward (`--regime rl`, inference mode), the kernels'
+CUPTI device time (`fwd_kernel_us`) in microseconds on GB300, before the
+few-rows forward / now / `torch.compile`:
+
+| Models | D | 16 tokens | 64 tokens | 256 tokens |
+|---|---|---|---|---|
+| Qwen3.5 0.8B | 1024 | 2.83 / 2.02 / 2.41 | 2.72 / 2.11 / 2.35 | 2.87 / 2.42 / 2.58 |
+| Qwen3.5 2B (+2) | 2048 | 2.98 / 2.19 / 19.35 | 3.19 / 2.37 / 2.50 | 3.50 / 2.83 / 2.81 |
+| Qwen3.5 4B | 2560 | 3.26 / 2.32 / 2.44 | 3.27 / 2.50 / 2.56 | 3.71 / 3.13 / 3.19 |
+| Qwen3.5 9B, 397B-A17B | 4096 | 3.11 / 2.51 / 5.21 | 3.27 / 2.69 / 2.80 | 4.00 / 3.79 / 3.75 |
+| Qwen3.5 27B (+2) | 5120 | 3.72 / 2.68 / 3.58 | 3.97 / 2.87 / 3.81 | 4.72 / 4.28 / 4.72 |
+| Qwen3.5 122B-A10B | 3072 | 3.90 / 2.33 / 2.46 | 4.03 / 2.51 / 2.54 | 4.56 / 3.35 / 3.36 |
+| Qwen3.8 2.4T-A95B | 8192 | 3.54 / 2.99 / 4.07 | 3.80 / 3.29 / 4.35 | 5.19 / 5.12 / 5.56 |
+
+(`torch.compile`'s 19.35 and 5.21 us at 16 tokens are a single compile's
+outliers.) From 257 tokens the forward is the kernel above, unchanged (the
+same PTX at every model's D).
 
 The one-pass backward reads the output gradient, `grad_h` and `h` once from
 DRAM and writes the input gradient once, the least its saved tensors allow;

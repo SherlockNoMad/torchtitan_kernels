@@ -7,6 +7,7 @@
 """Tests for ``torchtitan_kernels.interfaces.residual_sum_and_offset_rmsnorm``."""
 
 import inspect
+import itertools
 import types
 import unittest
 from unittest import mock
@@ -15,6 +16,7 @@ import torch
 
 from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import residual_sum_and_offset_rmsnorm as op
+from torchtitan_kernels.kernels.triton.residual_sum_and_offset_rmsnorm import kernels
 
 # (num_tokens, dims): every model's dims at a few token counts.
 CASES = [(t, dims) for dims in op.MODEL_DIMS.values() for t in (256, 129, 2)]
@@ -126,20 +128,47 @@ class TestResidualSumAndOffsetRMSNorm(OpContract, unittest.TestCase):
                     ),
                 )
 
+    def test_triton_few_rows_forward(self):
+        # Up to kernels._FEW_ROWS rows the forward loads the weight with the
+        # row; from D = 1024 with 32 lanes per row it is _forward_row_kernel
+        # (8 warps up to 64 rows, else 4): every model's D, D with masked
+        # columns (1028, 8160), the range's ends and 512 lanes (16384), on
+        # both sides of each bound, under inference mode as an RL generator
+        # runs it.
+        few = kernels._FEW_ROWS
+        dims = {d["D"] for d in op.MODEL_DIMS.values()} | {128, 1028, 8160, 16384}
+        tokens = (16, kernels._ROW_FORWARD_8_WARPS + 1, few, few + 1)
+        for dim, num_tokens in itertools.product(sorted(dims), tokens):
+            with self.subTest(dim=dim, num_tokens=num_tokens):
+                (residual_TD, delta_TD, weight_D), _ = self.make_inputs(
+                    (num_tokens, {"D": dim})
+                )
+                args = (residual_TD.detach(), delta_TD.detach(), weight_D.detach())
+                with torch.inference_mode():
+                    got = self._op(*args, eps=1e-6, backend="triton")
+                    want = op.native_residual_sum_and_offset_rmsnorm(*args, eps=1e-6)
+                self.assert_bitwise(got, want)
+
     def test_triton_keeps_denormals(self):
         # With eps = 0, a row of h below about 1e-19 has a denormal
         # mean(h^2) + eps, whose rsqrt native keeps finite; libdevice must not
-        # flush it to zero.
-        primals, tangents = self.make_inputs((256, {"D": 2048}))
-        with torch.no_grad():
-            primals[0].mul_(1e-20)
-            primals[1].mul_(1e-20)
-        self.assert_bitwise(
-            forward_backward(self._op, primals, tangents, backend="triton", eps=0.0),
-            forward_backward(
-                op.native_residual_sum_and_offset_rmsnorm, primals, tangents, eps=0.0
-            ),
-        )
+        # flush it to zero (both forward layouts: few rows and more).
+        for num_tokens in (256, kernels._FEW_ROWS + 1):
+            primals, tangents = self.make_inputs((num_tokens, {"D": 2048}))
+            with torch.no_grad():
+                primals[0].mul_(1e-20)
+                primals[1].mul_(1e-20)
+            self.assert_bitwise(
+                forward_backward(
+                    self._op, primals, tangents, backend="triton", eps=0.0
+                ),
+                forward_backward(
+                    op.native_residual_sum_and_offset_rmsnorm,
+                    primals,
+                    tangents,
+                    eps=0.0,
+                ),
+            )
 
     def torchtitan_reference(self):
         from torchtitan.models.common.norm import residual_sum_and_norm
