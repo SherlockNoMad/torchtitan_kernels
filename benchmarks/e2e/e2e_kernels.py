@@ -74,7 +74,6 @@ _OPS = {
     "qsa_selected_block_scores": "qsa_selected_block_scores",
     "ple_conv": "ple_conv",
     "gdn_split_projections": "gdn_split_projections",
-    "gated_residual_mix_activation": "gated_residual_mix_activation",
     "gated_residual_read_streams": "gated_residual_read_streams",
     "gated_residual_add_residuals": "gated_residual_add_residuals",
     "sparse_indexer_scores": "sparse_indexer_scores",
@@ -116,6 +115,7 @@ _NO_OP = (
     "mask_padded_routes",  # retired
     "sparse_indexer_kl",  # retired
     "qsa_block_kl",  # retired
+    "gated_residual_mix_activation",  # retired
 )
 
 #: Kernel backends in order of preference (only bitwise ones are bound).

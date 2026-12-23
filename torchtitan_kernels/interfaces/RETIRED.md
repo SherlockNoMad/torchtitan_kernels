@@ -227,3 +227,30 @@ Each entry gives:
   - a model runs it at a much larger share of the step;
   - RL generators become a priority for this op (3.1x native in the RL regime);
   - another backend needs the op. Restore the interface and tests.
+
+## `gated_residual_mix_activation`
+
+- **Retired:** 2026-12-23, #486.
+- **Code:** last at 087e548. Restore the files with
+  `git checkout 087e548 -- torchtitan_kernels/interfaces/gated_residual_mix_activation.py torchtitan_kernels/kernels/inductor_triton/gated_residual_mix_activation tests/test_gated_residual_mix_activation.py`.
+  Then put back these entries:
+  - its row in `interfaces/README.md`;
+  - `"gated_residual_mix_activation": "gated_residual_mix_activation"` in `_OPS` in `benchmarks/e2e/e2e_kernels.py`, removed from `_NO_OP`;
+
+  Reverting #486's merge commit does all of this at once.
+- **What it was:**
+  - The op: the mixing activation of Qwen3.8 Flash Next's gated residual. Qwen4-MoE reuses the module.
+  - The torchtitan point: the `gated_residual` region.
+  - The kernels: an inductor_triton backend, bitwise with native, with specializations for the strided column slices that torchtitan_recipes' `FusedGatedResidual` passes.
+- **Why:** its best end-to-end gain is under 0.3% of the step, the retirement threshold. On the d2e40da0 profiles:
+  - **Qwen4 35B-A3B:** native 5.28 ms per step, 0.186% of the step. The kernel took 2.17 ms and saved 0.109% of the step.
+  - **Qwen3.8 Flash Next 125B-A6B:** native 4.54 ms per step, 0.105% of the step. Its one-override run is within noise.
+  - **RL:** at RL sizes the forward was 1.65x native, about 4 us per call (0e7b2f36 sweep).
+- **History:**
+  - #5: the interface.
+  - #46: the inductor_triton backend.
+  - #330: benchmarked against strict-pointwise torch.compile.
+  - #369: strided column-slice specializations.
+- **Reconsider if:**
+  - a model runs it at a much larger share of the step;
+  - another backend needs the op. Restore the interface and tests.
