@@ -23,16 +23,21 @@ native's:
   few tokens in flight, the output's second read of a token's states mostly
   hits L2 instead of DRAM. The kernel saves the per-token rstd and the
   probabilities.
-- Backward, three steps:
-  - A persistent kernel, one token at a time, computes each state's
-    probability gradient (row sums over D, the same tile of blocks), the
-    softmax backward, and the rstd's gradient (a row sum).
-  - A 2D kernel over (tokens, columns) writes each block's gradient and the
-    partial block's: for each block, and for an fp32 partial block, as two
-    tensors (below).
+- Backward, two steps:
+  - One kernel, a warp per token, reads the token's rows (the output's
+    gradient, the blocks, the partial block) once from DRAM for each
+    state's probability gradient (row sums over D, the same tile of blocks)
+    and the softmax backward. It then re-reads them from L1/L2 to write each
+    block's gradient and the partial block's, for each block, and for an
+    fp32 partial block, as two tensors (below), and to sum the rstd's
+    gradient (a row sum).
   - The query's gradient: per state, a sum over T in the order of ATen's
-    column sum (the shared `column_sum_order.py`). The M sums are then added
-    in the order autograd accumulates them.
+    column sum (the shared `column_sum_order.py`); a program takes a block
+    of model dims for every query, so each row of a state is read once. The
+    M sums are then added in the order autograd accumulates them. The
+    programs that read the partial block also write an fp32 partial block's
+    second gradient term (the square's), which needs only the partial block
+    and the rstd's gradient.
 
 The orders, from ATen's kernels (`kernels.py`'s docstring spells out each
 rounding):
@@ -131,62 +136,81 @@ gradient (query, partial block, each block), at D = 4608:
   with only this kernel and with every kernel: loss, grad norm and every
   parameter's gradient equal native's, and no call runs native.
 
+The backward was then rewritten (one main kernel, and the query gradient's
+programs taking every query; same roundings and orders) and re-verified
+bitwise against native, for the output and every gradient, at D = 2304 and
+4608:
+- the four call sites (Q = 1 with an fp32 partial, Q = 3, Q = 1 and Q = 4
+  with a bf16 partial), 1, 2, 3 and 8 blocks, at T in
+  {1, 2, 3, 15, 16, 17, 129, 1000}, 2 seeds; with extreme values (as above)
+  at 1 and 8 blocks, T in {1, 2, 3, 16, 129, 1000, 4096}, 2 seeds;
+- Q = 3 and Q = 4 with an fp32 partial block, 1, 2 and 8 blocks, at T in
+  {1, 2, 3, 16, 129, 1000, 4096}, plain and with extreme values;
+- T = 65536 at every call site and T = 131072 for the MLP, full-attention
+  and message mixes, past the query gradient's 32-bit split, with extreme
+  values at T = 65536 (MLP, message) and 131072 (MLP); the benchmark's
+  cases at 4096 and 16384 tokens; T = 262144 for the MLP mix at 2 blocks.
+The captured-layer and training checks above predate the rewrite.
+
 `tests/test_inkling2_block_mix.py` checks each claim at the test cases and
 the model at 4096 tokens, and the gradients where other uses of every input
 add to them.
 
 ## Performance
 
-`python benchmarks/bench.py inkling2_block_mix` on GB300 (the MLP mix: Q = 1,
-an fp32 partial block and 8 blocks), microseconds:
+`python benchmarks/bench.py inkling2_block_mix` on GB300 (Inkling 2
+2-small's MLP mix: Q = 1, an fp32 partial block and 8 blocks, D = 4608),
+microseconds:
 
 | tokens | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|
-| 4k | 1422.7 / 2568.6 | 242.2 / 430.3 | 180.4 / 806.2 |
-| 16k | 5198.8 / 9051.8 | 839.2 / 1586.2 | 652.5 / 3015.1 |
-| 64k | 20214.7 / 35034.1 | 3211.2 / 6333.8 | 2491.1 / 11873.1 |
-| 256k | 80709.2 / 139450.9 | 12671.0 / 37982.1 | 9862.7 / 47363.8 |
-
-At 4k to 256k tokens:
-- forward: 7.9x to 8.2x native's speed (geomean 8.04x), and 0.75x to 0.78x
-  `torch.compile`'s time (geomean 0.77x);
-- backward: 2.9x to 3.2x native's speed (geomean 3.02x), and 1.25x to 1.90x
-  `torch.compile`'s time (geomean 1.70x).
-
-The backward writes each block's gradient, and an fp32 partial block's, as
-two terms, and autograd adds them: an fp32 `[T, D]` add per block and per
-fp32 partial block, outside the kernels. The kernels alone take 551 us at 4k
-tokens and 7472 us at 64k (the adds about 4.4 ms more). Native, in the
-model, materializes and adds the same two terms; `torch.compile` (one fused
-gradient per input) rounds as native only for inputs with no other use. With
-another use of every input whose gradient arrives first, as in Inkling 2,
-the whole backward at 8k tokens takes 2801 us against native's 6169 (the MLP
-mix) and 3585 against 16035 (the full-attention mix, Q = 3, a bf16 partial
-block).
+| 4k | 1419.6 / 2570.3 | 240.9 / 430.8 | 180.1 / 799.7 |
+| 16k | 5199.2 / 9056.2 | 848.3 / 1586.2 | 649.9 / 2962.1 |
+| 64k | 20195.1 / 35023.6 | 3209.4 / 6321.6 | 2492.4 / 11521.6 |
 
 Inkling 2 Mini's message mix (Q = 4, a bf16 partial block, 1 block,
 D = 2304), the same run:
 
 | tokens | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|
-| 4k | 556.2 / 1192.2 | 66.1 / 148.0 | 64.0 / 246.6 |
-| 16k | 2115.9 / 4417.2 | 216.1 / 492.2 | 228.5 / 869.7 |
-| 64k | 8274.3 / 17327.7 | 788.0 / 1850.7 | 884.2 / 3362.8 |
-| 256k | 32960.6 / 69922.6 | 3226.7 / 7099.5 | 3502.3 / 13422.1 |
+| 4k | 556.1 / 1192.3 | 66.2 / 148.2 | 64.2 / 139.1 |
+| 16k | 2114.8 / 4420.2 | 216.5 / 496.3 | 228.1 / 430.3 |
+| 64k | 8275.6 / 17320.2 | 789.2 / 1847.0 | 885.9 / 1593.8 |
 
-Forward 8.7x to 9.4x native's speed (geomean 9.18x) and 0.97x to 1.12x
-`torch.compile`'s time (geomean 1.06x); backward 4.8x to 5.2x native's speed
-(geomean 5.07x) and 1.67x to 1.89x `torch.compile`'s time (geomean 1.78x),
-for the two-term gradients above.
+Forward: 7.9x to 8.1x native's speed and 0.75x to 0.78x `torch.compile`'s
+time (2-small), 8.7x to 9.3x and 0.97x to 1.12x (2-mini). Backward: 3.0x to
+3.2x native's speed and 1.82x to 1.87x `torch.compile`'s time (2-small),
+8.6x to 10.9x and 0.86x to 0.94x (2-mini); geomean over the six cases 1.28x
+`torch.compile`'s time. Right after ~50 ms of bf16 GEMMs (the GPU at its
+power cap, as in a training step), the backward takes 1.56x to 1.67x
+`torch.compile`'s time (2-small) and 0.85x to 0.98x (2-mini).
 
-The other call sites, measured the same way at 4k to 64k tokens with 8
-blocks: the full-attention mix (Q = 3, a bf16 partial block) runs at 9.5x
-to 10.5x native's speed forward and 6.0x to 6.1x backward, the final mix
-(Q = 1, a bf16 partial block) at 8.1x to 8.8x and 3.2x to 3.4x. With one
-block the MLP mix runs at 5.3x to 5.6x and 2.9x to 3.0x.
+The backward writes each block's gradient, and an fp32 partial block's, as
+two terms, and autograd adds them: an fp32 `[T, D]` add per block and per
+fp32 partial block, outside the kernels. `torch.compile` writes one fused
+gradient per input, which rounds as native only for inputs with no other
+use (in Inkling 2 the blocks have other uses). The DRAM traffic of one
+backward of 2-small's MLP mix at 16k tokens (Nsight Compute, every kernel,
+caches kept between kernels), against the least the two terms need:
 
-Both passes still read the states twice. About half the bytes of the
-forward's second read, for the output, come from L2 (measured with Nsight
-Compute at 16k tokens). The backward's second read, for the query's
-gradient, goes to DRAM: its sum over tokens follows ATen's column order, so
-it can't share the per-token pass.
+| | triton | two-term floor | torch.compile |
+|---|---|---|---|
+| inputs (output's gradient, blocks, partial block) | 3.63 GB | 3.02 GB | 3.02 GB |
+| the query gradient's second read of the states | 2.72 GB | 2.72 GB | 2.42 GB |
+| gradients written | 5.47 GB | 5.44 GB | 3.03 GB |
+| autograd's adds of the two terms (9 x 0.91 GB) | 8.15 GB | 8.15 GB | none |
+| other | | | 0.94 GB |
+| total | 19.96 GB | 19.33 GB | 9.41 GB |
+| time | 2962 us (6.7 TB/s) | | 1586 us (5.9 TB/s) |
+
+The query gradient's sum over tokens follows ATen's column order (at 16k
+tokens, 272 interleaved row lanes of 4 accumulators per column and state),
+so it can't share the per-token pass and re-reads the states; the main
+kernel's second step re-reads the output's gradient and the partial block
+from L2, and at 8 blocks 0.60 GB of that misses. The kernels move 1.03x the
+floor's bytes, at 85% of the 7928 GB/s DRAM roofline (96% of what an
+elementwise kernel reaches, 6978 GB/s). At that elementwise speed the floor
+alone takes 2.77 ms, 1.75x `torch.compile`'s time; at the full roofline
+2.44 ms, 1.54x. For 2-mini (one block) the two terms cost little: at 16k
+tokens its backward moves 1.93 GB (floor 1.89 GB) against
+`torch.compile`'s 2.19 GB.
