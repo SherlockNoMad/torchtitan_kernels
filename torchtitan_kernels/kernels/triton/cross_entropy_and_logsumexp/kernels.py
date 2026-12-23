@@ -59,7 +59,14 @@ adds program z's partial of logsumexp's sum (its halving trees written out,
 so any number of warps adds in the same order), the row's last program to
 finish (a counter per row) adds the partials and writes the row's outputs,
 and the last row's sums ce over tokens. When ctas == 1 a program per row
-does both passes, and ATen sums ce.
+does both passes, and ATen sums ce; but a forward without the softmax's sum
+on few rows (below 80, by ``_lane_split``: on GB300 V <= 130560, so
+ctas == 1 at any T) splits each row's 512 lanes over P programs instead:
+the first kernel takes partial amaxes as above, the second gives program p
+of a row the lanes whose halving trees close before the last log2(P) steps
+(``_lanes_partial_sum``), and the grid's last program to finish (one
+counter) adds each row's partials by those steps, writes every row's
+outputs and sums ce over tokens.
 
 The softmax's sum only feeds the backward: the forward computes it only when
 autograd records the call (``save_softmax_sum``).
@@ -528,6 +535,145 @@ def _partial_sum_kernel(
 
 
 @triton.jit
+def _lanes_partial_sum(
+    x_row,
+    V,
+    max_lse,
+    shift,
+    p,
+    P: tl.constexpr,
+    Q: tl.constexpr,
+    BW: tl.constexpr,
+    BH: tl.constexpr,
+    CHUNKS: tl.constexpr,
+):
+    """ctas == 1 with a row's 512 lanes (lane t = x + BW y) split over P
+    programs: program ``p``'s partial of logsumexp's sum. The last log2(P)
+    halving steps of the row's tree are the ones between programs (over y,
+    then, when P > BH, over x's low bits), so program p holds lanes
+    x = p % Q + Q i (i < NX) of the rows y = p // Q + YP j (j < J), with
+    Q = max(1, P / BH), YP = P / Q, J = BH / YP and NX = BW / Q. Each lane
+    adds element e of its 4-vectors into accumulator e in order (the head
+    and leftover elements as ``_lse_partial_sum`` adds them), then its 4
+    accumulators in order; the program's lanes combine by halving trees
+    over its x's, then over its y's. The row's CHUNKS chunks of 2048
+    elements are unrolled, so the loads issue ahead of the sums."""
+    YP: tl.constexpr = P // Q
+    J: tl.constexpr = BH // YP
+    NX: tl.constexpr = BW // Q
+    i = tl.arange(0, 4 * J * NX)
+    slot = i % 4
+    lane = p % Q + Q * (i // 4 % NX) + BW * (p // Q + YP * (i // (4 * NX)))
+    offs = 4 * lane + slot
+    # head (shift > 0): lanes x in [shift, 4) of y = 0 add element x - shift
+    head = (shift > 0) & (slot == 0) & (lane >= shift) & (lane < 4) & (lane - shift < V)
+    x = tl.load(x_row + lane - shift, mask=head, other=_NEG_INF)
+    acc = tl.where(head, libdevice.exp(x.to(tl.float32) - max_lse), 0.0)
+    start = (4 - shift) % 4
+    num_vectors = (V - start) // 4
+    for k in tl.static_range(CHUNKS):
+        mask = k * 512 + lane < num_vectors
+        x = tl.load(x_row + start + k * 2048 + offs, mask=mask, other=_NEG_INF)
+        acc = acc + libdevice.exp(x.to(tl.float32) - max_lse)
+    # leftover elements: lanes x < (V - start) % 4 of y = 0
+    tail = (slot == 0) & (lane < V - start - num_vectors * 4)
+    x = tl.load(x_row + start + num_vectors * 4 + lane, mask=tail, other=_NEG_INF)
+    acc = acc + tl.where(tail, libdevice.exp(x.to(tl.float32) - max_lse), 0.0)
+    s = tree(lane_chain(tl.reshape(acc, [J, 4 * NX]), J, NX, 4), J, NX)
+    return tl.sum(tree(tl.reshape(s, [1, J]), 1, J), axis=0)
+
+
+@triton.jit
+def _lanes_sum_kernel(
+    X,
+    V,
+    PARTIAL_AMAX,
+    PARTIAL_SUM,
+    COUNT,
+    LABELS,
+    LSE,
+    CE,
+    LSE_OUT,
+    AMAX,
+    CE_SUM,
+    T,
+    IGNORE_INDEX: tl.constexpr,
+    CTAS: tl.constexpr,
+    P: tl.constexpr,
+    Q: tl.constexpr,
+    BW: tl.constexpr,
+    BH: tl.constexpr,
+    CHUNKS: tl.constexpr,
+    ROWS: tl.constexpr,
+):
+    """ctas == 1 with few rows (T < 128; grid T x P): program p adds its
+    lanes' partial of logsumexp's sum (``_lanes_partial_sum``, the row's max
+    from CTAS partial maxes), and each row's program 0 stores the max and
+    its label's logit. The grid's last program to finish (one counter)
+    adds each row's P partials by the tree's last steps and stores every
+    row's outputs, and sums ce over tokens in ``_token_sum``'s order from
+    registers (ROWS = 2 ^ floor(log2(T)) * 2 rows, +0 past T)."""
+    row = tl.program_id(0).to(tl.int64)
+    p = tl.program_id(1)
+    offs = tl.arange(0, 32)
+    partial_amax = tl.load(
+        PARTIAL_AMAX + row * CTAS + offs, mask=offs < CTAS, other=_NEG_INF
+    )
+    amax = tl.reduce(partial_amax, 0, _max_propagate_nan)
+    max_lse = tl.where(tl.abs(amax) == float("inf"), 0.0, amax)
+    shift = (row * V % 4).to(tl.int32)
+    partial = _lanes_partial_sum(
+        X + row * V, V, max_lse, shift, p, P, Q, BW, BH, CHUNKS
+    )
+    if p == 0:
+        label = tl.load(LABELS + row)
+        tl.device_assert(
+            (label == IGNORE_INDEX) | ((label >= 0) & (label < V)),
+            "cross_entropy_and_logsumexp: label out of range",
+        )
+        target = tl.load(X + row * V + tl.where(label != IGNORE_INDEX, label, 0))
+        tl.store(PARTIAL_SUM + T * P + row, target.to(tl.float32))
+        tl.store(AMAX + row, amax)
+    tl.store(PARTIAL_SUM + row * P + p, partial)
+    tl.debug_barrier()
+    ticket = tl.atomic_add(COUNT, 1, sem="acq_rel", scope="gpu")
+    if ticket == T * P - 1:
+        # The rows' partials, maxes and label logits, stored by other
+        # programs (.cg).
+        YP: tl.constexpr = P // Q
+        rows = tl.arange(0, ROWS)
+        in_rows = rows < T
+        partials = tl.load(
+            PARTIAL_SUM + rows[:, None] * P + tl.arange(0, P)[None, :],
+            mask=in_rows[:, None],
+            other=1.0,
+            cache_modifier=".cg",
+        )
+        s = tree(tl.reshape(partials, [ROWS * YP, Q]), ROWS * YP, Q)
+        sum_exp = tree(tl.reshape(s, [ROWS, YP]), ROWS, YP)
+        row_amax = tl.load(AMAX + rows, mask=in_rows, other=0.0, cache_modifier=".cg")
+        target = tl.load(
+            PARTIAL_SUM + T * P + rows, mask=in_rows, other=0.0, cache_modifier=".cg"
+        )
+        label = tl.load(LABELS + rows, mask=in_rows, other=IGNORE_INDEX)
+        valid = label != IGNORE_INDEX
+        lse = libdevice.log(sum_exp) + tl.where(
+            tl.abs(row_amax) == float("inf"), 0.0, row_amax
+        )
+        ce = tl.where(valid, lse - target, 0.0)
+        tl.store(LSE + rows, lse, mask=in_rows)
+        tl.store(CE + rows, ce, mask=in_rows)
+        tl.store(LSE_OUT + rows, tl.where(valid, lse, 0.0), mask=in_rows)
+        # _token_sum below 128 values: thread x of ROWS / 2 adds values x
+        # and x + ROWS / 2, then a halving tree.
+        pair = tl.sum(tl.reshape(ce, [2, ROWS // 2]), axis=0)
+        tl.store(
+            CE_SUM,
+            tl.sum(tree(tl.reshape(pair, [1, ROWS // 2]), 1, ROWS // 2), axis=0),
+        )
+
+
+@triton.jit
 def _softmax_sum_kernel(X, V, AMAX, SOFTMAX_SUM, UNROLL: tl.constexpr):
     """ctas > 1 on aligned rows: the softmax's sum, for the backward."""
     row = tl.program_id(0).to(tl.int64)
@@ -642,6 +788,21 @@ def covers(pred_TV, labels_T) -> bool:
     )
 
 
+def _lane_split(num_tokens: int, vocab_size: int) -> tuple[int, int, int] | None:
+    """``(programs, amax_programs, warps)`` per row for a forward without the
+    softmax's sum on rows native doesn't split (ctas == 1) but too few, and
+    long enough, that a program per row leaves the GPU idle; None (a
+    program per row) otherwise. Launch shape only, tuned on GB300: where it
+    runs it takes 0.4x to 0.9x the time of a program per row (the kernels'
+    time after an L2 flush) and 0.4x to 0.93x back to back in a CUDA graph;
+    nearer the bound a program per row wins back to back."""
+    if num_tokens >= 100 or vocab_size * (100 - num_tokens) < 5 * 2**19:
+        return None
+    if num_tokens <= 8:
+        return 32, 32, 2
+    return 16, (32 if num_tokens <= 32 else 16), 4
+
+
 def _base_shift(pred_TV) -> int:
     """The misalignment, in elements, of the fp32 logits native's softmax
     reads: these themselves (a chunk view may start mid-vector), or a fresh,
@@ -666,6 +827,49 @@ def forward(pred_TV, labels_T, *, ignore_index: int, save_softmax_sum: bool):
     # Launch shape only: tuned on GB300.
     unroll = 4 if aligned else 1
     outputs = (lse_T, ce_T, lse_out_T, amax_T)
+    split = None
+    if ctas == 1 and not save_softmax_sum:
+        split = _lane_split(num_tokens, vocab_size)
+    if split is not None:
+        programs, amax_programs, warps = split
+        partial_amax = torch.empty(num_tokens, amax_programs, **f32)
+        # Each program's partial, then each row's label logit.
+        partial_sum = torch.empty(num_tokens * (programs + 1), **f32)
+        # Programs past their partial sum (the amax kernel zeroes it).
+        count = torch.empty(num_tokens + 1, device=pred_TV.device, dtype=torch.int32)
+        ce = torch.empty((), **f32)
+        _partial_amax_kernel[(num_tokens, amax_programs)](
+            pred_TV,
+            vocab_size,
+            partial_amax,
+            count,
+            CTAS=amax_programs,
+            UNROLL=_AMAX_UNROLL,
+            num_warps=8,
+            **_OPTIONS,
+        )
+        _lanes_sum_kernel[(num_tokens, programs)](
+            pred_TV,
+            vocab_size,
+            partial_amax,
+            partial_sum,
+            count,
+            labels_T,
+            *outputs,
+            ce,
+            num_tokens,
+            IGNORE_INDEX=ignore_index,
+            CTAS=amax_programs,
+            P=programs,
+            Q=max(1, programs // bh),
+            BW=bw,
+            BH=bh,
+            CHUNKS=triton.cdiv(vocab_size, 2048),
+            ROWS=2 * _token_sum_threads(num_tokens),
+            num_warps=warps,
+            **_ASSERT_OPTIONS,
+        )
+        return ce, lse_out_T, amax_T, lse_T, softmax_sum_T
     if ctas == 1 and aligned:
         _forward_aligned_kernel[(num_tokens,)](
             pred_TV,
