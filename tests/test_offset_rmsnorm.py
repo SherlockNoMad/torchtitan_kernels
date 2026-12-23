@@ -110,20 +110,38 @@ class TestOffsetRMSNorm(OpContract, unittest.TestCase):
                 )
 
     def test_triton_forward_row_counts(self):
-        # The forward picks its kernel and launch by the row count
+        # The forward picks its kernel and launch by D and the row count
         # (kernels.forward); each pick, on both sides of its bounds, is bitwise
-        # with native.
+        # with native, with autograd and without (no rstd written), at row
+        # counts that are and aren't multiples of the rows per program.
         kw = self.scalars(CASES[0])
-        uses = (
-            "Qwen3.5 9B attention_norm/ffn_norm/norm",
-            "Qwen3.5 27B attention_norm/ffn_norm/norm",
-            "Qwen3.8 2.4T-A95B attention_norm/ffn_norm/norm",
-            "Qwen3.6 27B (TP4) k_norm",
-        )
-        for use in uses:
-            for t in (16, 128, 129, 512, 513, 1024, 1025, 4097, 8193):
-                with self.subTest(use=use, tokens=t):
-                    primals, tangents = self.make_inputs((t, use))
+        flat = "attention_norm/ffn_norm/norm"
+        tokens = [
+            # D = 1024: a row per program (lanes), 2 per warp, lanes again,
+            # then blocks of rows
+            (f"Qwen3.5 0.8B {flat}", (513, 1024, 1025, 1027, 4096, 4097, 8192, 8193)),
+            (f"Qwen3.5 2B {flat}", (1025, 2048, 2049)),
+            (f"Qwen3.5 4B {flat}", (1025, 2048, 2049, 8192, 8193)),
+            (f"Qwen3.5 122B-A10B {flat}", (1024, 1025, 8192, 8193)),
+            (f"Qwen3.5 9B {flat}", (16, 128, 129, 512, 513, 1024, 1025, 4097, 8193)),
+            (f"Qwen3.5 27B {flat}", (512, 513, 1024, 1025, 2048, 2049, 4096, 4097)),
+            (f"Qwen3.8 2.4T-A95B {flat}", (16, 128, 129, 256, 257, 8193)),
+            # D = 256, rows = tokens: 4 rows per program, 8, then 16
+            ("Qwen3.6 27B (TP4) k_norm", (16, 17, 1023, 4095, 4096, 4097, 4099)),
+            ("Qwen3.6 27B (TP4) k_norm", (8193, 131071, 131072, 131073)),
+            # the query half of [T, 32, 512]: 32 rows per token
+            ("Qwen3.5 397B-A17B q_norm", (1, 127, 128, 129, 4096, 4097)),
+            # D = 128: the query columns of the indexer's projection (4 rows
+            # per token, not evenly spaced), and contiguous rows
+            ("Qwen3.8 Flash Next 125B-A6B indexer.q_layernorm", (4, 1023, 1024, 1025)),
+            ("Qwen3.8 Flash Next 125B-A6B indexer.q_layernorm", (32768, 32769)),
+            ("Qwen3.8 Flash Next 125B-A6B indexer.k_layernorm", (16, 4095, 4097)),
+            ("Qwen3.8 Flash Next 125B-A6B indexer.k_layernorm", (131073,)),
+        ]
+        for use, counts in tokens:
+            for t in counts:
+                primals, tangents = self.make_inputs((t, use))
+                with self.subTest(use=use, tokens=t, grad=True):
                     self.assert_bitwise(
                         forward_backward(
                             self._op, primals, tangents, backend="triton", **kw
@@ -132,6 +150,42 @@ class TestOffsetRMSNorm(OpContract, unittest.TestCase):
                             op.native_offset_rmsnorm, primals, tangents, **kw
                         ),
                     )
+                with self.subTest(use=use, tokens=t, grad=False):
+                    x_TD, weight_D = (p.detach() for p in primals)
+                    with torch.inference_mode():
+                        self.assert_bitwise(
+                            [self._op(x_TD, weight_D, backend="triton", **kw)],
+                            [op.native_offset_rmsnorm(x_TD, weight_D, **kw)],
+                        )
+
+    def test_triton_saves_rstd_only_for_autograd(self):
+        # rstd only feeds the backward: a call autograd won't record doesn't
+        # write it (the op's forward returns an empty one), and its output is
+        # the same.
+        from torchtitan_kernels.kernels.triton.offset_rmsnorm import (
+            kernels as triton_kernels,
+        )
+
+        kw = self.scalars(CASES[0])
+        for t, use in [(256, "Qwen3.5 397B-A17B q_norm"), (64, "Qwen3.5 9B k_norm")]:
+            (x_TD, weight_D), _ = self.make_inputs((t, use))
+            x_TD, weight_D = x_TD.detach(), weight_D.detach()
+            with self.subTest(use=use):
+                out, rstd = triton_kernels.forward(x_TD, weight_D, **kw)
+                out_nr, rstd_nr = triton_kernels.forward(
+                    x_TD, weight_D, save_rstd=False, **kw
+                )
+                self.assertEqual(rstd.numel(), x_TD.numel() // x_TD.shape[-1])
+                self.assertEqual(rstd_nr.numel(), 0)
+                self.assert_bitwise([out_nr], [out])
+                with mock.patch.object(
+                    triton_kernels, "forward", wraps=triton_kernels.forward
+                ) as spy:
+                    with torch.no_grad():
+                        self._op(x_TD, weight_D, backend="triton", **kw)
+                    self.assertFalse(spy.call_args.kwargs["save_rstd"])
+                    self._op(x_TD.requires_grad_(), weight_D, backend="triton", **kw)
+                    self.assertTrue(spy.call_args.kwargs["save_rstd"])
 
     def test_triton_keeps_denormals(self):
         # With eps = 0, a row below about 1e-19 has a denormal mean(x^2) + eps,

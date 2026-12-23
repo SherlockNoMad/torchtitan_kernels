@@ -25,16 +25,20 @@ Its autograd runs the same ops' backward formulas, one kernel each:
 These kernels:
 
 - forward: adds each row's squares in ATen's row order
-  (``kernels/triton/row_sum_order.py``), keeps its rstd for the backward,
-  then writes the output. At D = 128 and 256 a program takes a block of
-  rows, held in registers between the two (``_forward_small_kernel``). Wider
-  rows, few of them (an RL generator's decode and prefill): one program per
-  row loads x and the weight at once and writes the output from its
-  registers; its squares' chains go through shared memory as in
-  ``_backward_kernel`` (``_forward_row_kernel``, 32 lanes) or are in-thread
-  in ATen's lane layout (``_forward_lane_kernel``). More rows: a program per
-  block of rows reads each row twice (``_forward_kernel``, the second read
-  from cache).
+  (``kernels/triton/row_sum_order.py``), keeps its rstd for the backward
+  (only where autograd records the call), then writes the output. At D =
+  128 and 256 a program takes a block of rows, held in registers between
+  the two: up to 131072 rows as 16-byte vectors, two lanes' columns per
+  thread, with x and the weight loaded at once (``_forward_block_kernel``),
+  above in ATen's lanes (``_forward_small_kernel``). Wider rows, few of them
+  (an RL generator's decode and prefill): one program per row loads x and
+  the weight at once and writes the output from its registers; its
+  squares' chains go through shared memory as in ``_backward_kernel``
+  (``_forward_row_kernel``, 32 lanes) or are in-thread in ATen's lane
+  layout (``_forward_lane_kernel``); at D = 1024 from 1025 to 4096 rows, two
+  rows per warp as the block kernel holds them (``_forward_wide_kernel``).
+  More rows: a program per block of rows reads each row twice
+  (``_forward_kernel``, the second read from cache).
 - backward at D = 128 and 256 (``_backward_small_kernel``): one pass in the
   column-sum order of ``kernels/triton/column_sum_order.py``. Each program
   is one of ATen's CTAs and owns whole rows: per step it takes the rows of
@@ -110,19 +114,26 @@ FOLD_WARPS = 4
 # (columns per program, loads of 4 per stage, stages) of the dW combine.
 FINAL_LAUNCH = (2, 8, 4)
 FUSED_STAGES = 4
-# The forward at D = 128 and 256 (4 warps): rows per program up to each
-# number of rows, and the weight loaded with x; above, 16 rows per program
-# and the weight loaded for the output.
-SMALL_FORWARD_ROWS = ((4096, 4), (8192, 8))
+# The forward at D = 128 and 256: (up to rows, rows per program, warps,
+# maxnreg) of _forward_block_kernel; above the last bound,
+# _forward_small_kernel (16 rows and SMALL_FORWARD_WARPS warps per program).
+# With 2 rows per thread, ptxas otherwise issues the second row's loads after
+# the first row's sum (maxnreg 64 keeps them first).
+BLOCK_FORWARD_LAUNCH = ((4096, 4, 2, None), (1 << 17, 8, 2, 64))
 SMALL_FORWARD_WARPS = 4
+# _forward_block_kernel at other D (D / 128 a power of 2): (above rows, up to
+# rows, rows per program, warps, maxnreg) by D.
+WIDE_FORWARD_LAUNCH = {1024: (1024, 4096, 2, 1, None)}
 # Other D from SHARED_FROM, up to this many rows with 32 lanes: one row per
 # program, its squares' chains through shared memory (_forward_row_kernel;
 # 8 warps from D = 4096 up to 128 rows, else 4).
 ROW_FORWARD_ROWS = 512
-# Then, up to these rows by lanes, one row per program held in ATen's lanes
-# (_forward_lane_kernel), at D up to LANE_FORWARD_MAX_D with 32 lanes (each
-# thread holds D / 32 columns). More rows: _forward_kernel.
+# Then, up to these rows by lanes (by D where it differs), one row per
+# program held in ATen's lanes (_forward_lane_kernel), at D up to
+# LANE_FORWARD_MAX_D with 32 lanes (each thread holds D / 32 columns). More
+# rows: _forward_kernel.
 LANE_FORWARD_ROWS = {32: 1024, 512: 256}
+LANE_FORWARD_ROWS_BY_D = {1024: 8192, 2048: 2048, 2560: 2048}
 LANE_FORWARD_MAX_D = 5120
 # From this D the forward keeps x in L2 for its second read and streams the
 # output past it.
@@ -148,9 +159,21 @@ FORWARD_LAUNCH_BY_D = {
     5120: (2, 4, 8),
     8192: (1, 8, 2),
 }
+# ... and where it differs at some row counts (an RL generator's prefill):
+# (above rows, up to rows, (rows per program, warps, unroll)) by D.
+FORWARD_LAUNCH_BY_ROWS = {
+    2560: (2048, 8192, (1, 2, 4)),
+    3072: (1024, 8192, (1, 2, 4)),
+    5120: (2048, 4096, (1, 2, 4)),
+}
 
 
-def _row_launch(launch, lanes: int, d: int, by_d=None) -> tuple[int, int, int]:
+def _row_launch(
+    launch, lanes: int, d: int, by_d=None, rows=None
+) -> tuple[int, int, int]:
+    by_rows = FORWARD_LAUNCH_BY_ROWS.get(d) if rows is not None else None
+    if by_rows is not None and by_rows[0] < rows <= by_rows[1]:
+        by_d = {d: by_rows[2]}
     rows, warps, unroll = (by_d or {}).get(d) or launch[lanes]
     steps = triton.cdiv(d, 4 * lanes)
     while steps % unroll:
@@ -200,13 +223,10 @@ def _forward_small_kernel(
     L: tl.constexpr,
     BM: tl.constexpr,
     NC: tl.constexpr,
-    W_FIRST: tl.constexpr,
 ):
     # D = 128 or 256 (one or two chunks of 4 L = 128 columns): each row is
     # read once; its squares are added by chunks onto +0 in ATen's row order
-    # and the chunks stay in registers for the output. W_FIRST (few rows):
-    # the weight is loaded with x, not after the sum's barriers; with many
-    # rows it is loaded for the output.
+    # and the chunks stay in registers for the output.
     tl.static_assert(4 * L == 128 and D == NC * 128, "D = 128 or 256")
     rows = tl.program_id(0) * BM + tl.arange(0, BM)
     rmask = rows < R
@@ -214,42 +234,25 @@ def _forward_small_kernel(
     x_row = _row_offsets(rows, H, stride_t, stride_h)[:, None]
     y_row = rows.to(tl.int64)[:, None] * D
     step = tl.arange(0, 128)
-    if W_FIRST:
-        w0 = tl.load(W + step)
-        x0 = tl.load(X + x_row + step[None, :], mask=mask, other=0.0).to(tl.float32)
-        if NC == 2:
-            w1 = tl.load(W + 128 + step)
-            x1 = tl.load(X + x_row + (step + 128)[None, :], mask=mask, other=0.0).to(
-                tl.float32
-            )
-        acc = tl.zeros([BM, 128], tl.float32)
-        acc += x0 * x0
-        if NC == 2:
-            acc += x1 * x1
-    else:
-        x0 = tl.load(X + x_row + step[None, :], mask=mask, other=0.0).to(tl.float32)
-        acc = tl.zeros([BM, 128], tl.float32)
-        acc += x0 * x0
-        if NC == 2:
-            x1 = tl.load(X + x_row + (step + 128)[None, :], mask=mask, other=0.0).to(
-                tl.float32
-            )
-            acc += x1 * x1
+    x0 = tl.load(X + x_row + step[None, :], mask=mask, other=0.0).to(tl.float32)
+    acc = tl.zeros([BM, 128], tl.float32)
+    acc += x0 * x0
+    if NC == 2:
+        x1 = tl.load(X + x_row + (step + 128)[None, :], mask=mask, other=0.0).to(
+            tl.float32
+        )
+        acc += x1 * x1
     rstd = libdevice.rsqrt(_row_sum(acc, BM, L) * factor + eps)
     tl.store(RSTD + rows, rstd, mask=rmask)
     r = rstd[:, None]
-    if not W_FIRST:
-        w0 = tl.load(W + step)
-    w10 = 1.0 + w0.to(tl.float32)
+    w10 = 1.0 + tl.load(W + step).to(tl.float32)
     tl.store(
         Y + y_row + step[None, :],
         (w10[None, :] * (x0 * r)).to(Y.dtype.element_ty),
         mask=mask,
     )
     if NC == 2:
-        if not W_FIRST:
-            w1 = tl.load(W + 128 + step)
-        w11 = 1.0 + w1.to(tl.float32)
+        w11 = 1.0 + tl.load(W + 128 + step).to(tl.float32)
         tl.store(
             Y + y_row + (step + 128)[None, :],
             (w11[None, :] * (x1 * r)).to(Y.dtype.element_ty),
@@ -601,6 +604,157 @@ def _forward_row_kernel(
     _store_out(Y, r, D, col_a, m_a, w_a, xf_a, rstd, EVEN)
     if NB > 0:
         _store_out(Y, r, D, col_b, m_b, w_b, xf_b, rstd, EVEN)
+
+
+@gluon.jit
+def _lane_pair_sums(acc, BM: gl.constexpr):
+    # [BM, 128] lane accumulators (column 4 lane + e), 8 adjacent columns
+    # (lanes 2 t and 2 t + 1) per thread -> [BM] row sums: lane_chain
+    # in-thread, then the lanes' halving tree, whose steps but the last pair
+    # even lanes with even and odd with odd: two butterflies over the 16
+    # threads, then the even sum plus the odd one.
+    q0, q1 = gl.split(gl.reshape(acc, [BM, 16, 2, 2, 2]))
+    e0, e2 = gl.split(q0)
+    e1, e3 = gl.split(q1)
+    even, odd = gl.split(((e0 + e1) + e2) + e3)
+    return gl.sum(even, axis=1) + gl.sum(odd, axis=1)
+
+
+@gluon.jit
+def _forward_block_kernel(
+    X,
+    W,
+    Y,
+    RSTD,
+    R,
+    H: gl.constexpr,
+    stride_t,
+    stride_h,
+    factor,
+    eps,
+    D: gl.constexpr,
+    BM: gl.constexpr,
+    XL: gl.constexpr,
+    EVEN: gl.constexpr,
+    SAVE: gl.constexpr,
+):
+    # D = 128 or 256 (one or two chunks of 4 L = 128 columns, 32 lanes): BM
+    # rows per program as 16-byte vectors. A thread holds 8 adjacent columns
+    # (lanes 2 t and 2 t + 1) of each chunk of its rows (XL), so each lane's
+    # sum over the chunks, onto +0, and over its 4 columns is in-thread, then
+    # _lane_pair_sums. x and the weight are loaded at once (x evict_first:
+    # read once; the weight evict_last: every program reads it), and the
+    # output is written from the registers. EVEN: R is a multiple of BM, no
+    # masks (masked, the loads and stores of a block of 32k rows of 512-byte
+    # rows with 1 KB between them take 6% longer on GB300).
+    NC: gl.constexpr = D // 128
+    rows = gl.program_id(0) * BM + gl.arange(0, BM, layout=gl.SliceLayout(1, XL))
+    rmask = rows < R
+    t = gl.expand_dims(gl.arange(0, 128, layout=gl.SliceLayout(0, XL)), 0)
+    r = rows.to(gl.int64)
+    x_ptr = X + gl.expand_dims(_gl_row_offsets(r, H, stride_t, stride_h), 1) + t
+    y_ptr = Y + gl.expand_dims(r * D, 1) + t
+    m = gl.expand_dims(rmask, 1) & (t < 128)
+    w0 = gl.load(W + t, eviction_policy="evict_last")
+    x0 = _gl_load_rows(x_ptr, m, EVEN).to(gl.float32)
+    acc = 0.0 + x0 * x0
+    if NC == 2:
+        w1 = gl.load(W + 128 + t, eviction_policy="evict_last")
+        x1 = _gl_load_rows(x_ptr + 128, m, EVEN).to(gl.float32)
+        acc = acc + x1 * x1
+    rstd = gl.convert_layout(
+        libdevice.rsqrt(_lane_pair_sums(acc, BM) * factor + eps),
+        gl.SliceLayout(1, XL),
+    )
+    if SAVE:
+        if EVEN:
+            gl.store(RSTD + rows, rstd)
+        else:
+            gl.store(RSTD + rows, rstd, mask=rmask)
+    rs = gl.expand_dims(rstd, 1)
+    _gl_store_rows(y_ptr, (1.0 + w0.to(gl.float32)) * (x0 * rs), m, EVEN)
+    if NC == 2:
+        _gl_store_rows(y_ptr + 128, (1.0 + w1.to(gl.float32)) * (x1 * rs), m, EVEN)
+
+
+@gluon.jit
+def _gl_load_rows(ptr, m, EVEN: gl.constexpr):
+    # x's rows, read once (L2's evict_first)
+    if EVEN:
+        return gl.load(ptr, eviction_policy="evict_first")
+    else:
+        return gl.load(ptr, mask=m, other=0.0, eviction_policy="evict_first")
+
+
+@gluon.jit
+def _gl_store_rows(ptr, y, m, EVEN: gl.constexpr):
+    y = y.to(ptr.dtype.element_ty)
+    if EVEN:
+        gl.store(ptr, y)
+    else:
+        gl.store(ptr, y, mask=m)
+
+
+@gluon.jit
+def _forward_wide_kernel(
+    X,
+    W,
+    Y,
+    RSTD,
+    R,
+    H: gl.constexpr,
+    stride_t,
+    stride_h,
+    factor,
+    eps,
+    D: gl.constexpr,
+    BM: gl.constexpr,
+    XL: gl.constexpr,
+    AL: gl.constexpr,
+    EVEN: gl.constexpr,
+    SAVE: gl.constexpr,
+):
+    # _forward_block_kernel's layout at D = 128 NC, NC a power of 2 from 4,
+    # all of a row's chunks held at once (XL: [BM, NC, 128], a thread's
+    # chunks in-thread): each lane's chains over the chunks are in-thread
+    # cumsums (Triton 3.9 runs them in order; the bitwise tests guard this).
+    # The rows are clamped to valid ones for the loads.
+    NC: gl.constexpr = D // 128
+    RL: gl.constexpr = gl.SliceLayout(1, gl.SliceLayout(2, XL))
+    WL: gl.constexpr = gl.SliceLayout(0, XL)
+    rows = gl.program_id(0) * BM + gl.arange(0, BM, layout=RL)
+    rmask = rows < R
+    if not EVEN:
+        rows = gl.minimum(rows, R - 1)
+    cw = gl.expand_dims(gl.arange(0, NC, layout=gl.SliceLayout(1, WL)), 1) * 128
+    cw = cw + gl.expand_dims(gl.arange(0, 128, layout=gl.SliceLayout(0, WL)), 0)
+    col = gl.expand_dims(cw, 0)
+    r = rows.to(gl.int64)
+    x_row = gl.expand_dims(
+        gl.expand_dims(_gl_row_offsets(r, H, stride_t, stride_h), 1), 2
+    )
+    w = gl.load(W + cw, eviction_policy="evict_last")
+    xf = gl.load(X + x_row + col, eviction_policy="evict_first").to(gl.float32)
+    c = gl.arange(0, NC, layout=gl.SliceLayout(0, gl.SliceLayout(2, XL)))
+    cidx = gl.expand_dims(gl.expand_dims(c, 0), 2)
+    v = xf * xf
+    v = gl.where(cidx == 0, v + 0.0, v)
+    ends = gl.sum(gl.where(cidx == NC - 1, gl.cumsum(v, axis=1), -0.0), axis=1)
+    s = _lane_pair_sums(gl.convert_layout(ends, AL), BM)
+    rstd = gl.convert_layout(libdevice.rsqrt(s * factor + eps), RL)
+    if SAVE:
+        if EVEN:
+            gl.store(RSTD + rows, rstd)
+        else:
+            gl.store(RSTD + rows, rstd, mask=rmask)
+    rs = gl.expand_dims(gl.expand_dims(rstd, 1), 2)
+    y = (gl.expand_dims(1.0 + w.to(gl.float32), 0) * (xf * rs)).to(Y.dtype.element_ty)
+    y_row = gl.expand_dims(gl.expand_dims(r * D, 1), 2)
+    if EVEN:
+        gl.store(Y + y_row + col, y)
+    else:
+        m = gl.expand_dims(gl.expand_dims(rmask, 1), 2) & (col < D)
+        gl.store(Y + y_row + col, y, mask=m)
 
 
 @gluon.jit
@@ -1119,19 +1273,58 @@ def covers(x_TD, weight_D) -> bool:
     return row_sum_order.config(x_TD.numel() // d, d, element_size=4) is not None
 
 
-def forward(x_TD, weight_D, *, eps: float):
+def forward(x_TD, weight_D, *, eps: float, save_rstd: bool = True):
     """``(out_TD, rstd_R)``: the output (contiguous, ``x_TD``'s dtype) and each
-    row's fp32 rstd, for the backward."""
+    row's fp32 rstd, for the backward (empty unless ``save_rstd``; the block
+    kernels then don't write it, the others do, as their codegen without the
+    store runs slower)."""
     d = x_TD.shape[-1]
     num_rows, num_heads, stride_t, stride_h = _layout(x_TD)
     lanes = row_sum_order.config(num_rows, d, element_size=4).lanes
     out = torch.empty(x_TD.shape, dtype=x_TD.dtype, device=x_TD.device)
-    rstd = torch.empty(num_rows, dtype=torch.float32, device=x_TD.device)
     factor = row_sum_order.mean_factor(num_rows, d)
+    block = _block_launch(d, lanes, num_rows)
+    rstd = torch.empty(
+        num_rows if save_rstd or block is None else 0,
+        dtype=torch.float32,
+        device=x_TD.device,
+    )
+    out_rstd = rstd if save_rstd else rstd.new_empty(0)
+    if block is not None:
+        rows, warps, maxnreg = block
+        args = (x_TD, weight_D, out, rstd, num_rows, num_heads, stride_t, stride_h)
+        lanes2d = gl.BlockedLayout([1, 8], [2, 16], [warps, 1], [1, 0])
+        launch = dict(num_warps=warps, maxnreg=maxnreg, **_OPTIONS)
+        grid = (triton.cdiv(num_rows, rows),)
+        if d in (128, 256):
+            _forward_block_kernel[grid](
+                *args,
+                factor,
+                eps,
+                D=d,
+                BM=rows,
+                XL=lanes2d,
+                EVEN=num_rows % rows == 0,
+                SAVE=save_rstd,
+                **launch,
+            )
+        else:
+            nc = d // 128
+            _forward_wide_kernel[grid](
+                *args,
+                factor,
+                eps,
+                D=d,
+                BM=rows,
+                XL=gl.BlockedLayout([1, nc, 8], [2, 1, 16], [warps, 1, 1], [2, 1, 0]),
+                AL=lanes2d,
+                EVEN=num_rows % rows == 0,
+                SAVE=save_rstd,
+                **launch,
+            )
+        return out, rstd
     if d in (128, 256) and lanes == 32:
-        few = num_rows <= SMALL_FORWARD_ROWS[-1][0]
-        rows = next((bm for n, bm in SMALL_FORWARD_ROWS if num_rows <= n), 16)
-        _forward_small_kernel[(triton.cdiv(num_rows, rows),)](
+        _forward_small_kernel[(triton.cdiv(num_rows, 16),)](
             x_TD,
             weight_D,
             out,
@@ -1144,13 +1337,12 @@ def forward(x_TD, weight_D, *, eps: float):
             eps,
             D=d,
             L=lanes,
-            BM=rows,
+            BM=16,
             NC=d // 128,
-            W_FIRST=few,
             num_warps=SMALL_FORWARD_WARPS,
             **_OPTIONS,
         )
-        return out, rstd
+        return out, out_rstd
     chunk = 4 * lanes
     na, nb = _pieces(triton.cdiv(d, chunk))
     args = (x_TD, weight_D, out, rstd, num_heads, stride_t, stride_h, factor, eps)
@@ -1171,10 +1363,13 @@ def forward(x_TD, weight_D, *, eps: float):
             num_warps=warps,
             **_OPTIONS,
         )
-        return out, rstd
+        return out, out_rstd
+    lane_rows = LANE_FORWARD_ROWS[lanes]
+    if lanes == 32:
+        lane_rows = LANE_FORWARD_ROWS_BY_D.get(d, lane_rows)
     if (
         d >= SHARED_FROM
-        and num_rows <= LANE_FORWARD_ROWS[lanes]
+        and num_rows <= lane_rows
         and (lanes > 32 or d <= LANE_FORWARD_MAX_D)
     ):
         warps = lanes // 32
@@ -1190,8 +1385,10 @@ def forward(x_TD, weight_D, *, eps: float):
             num_warps=warps,
             **_OPTIONS,
         )
-        return out, rstd
-    rows, warps, unroll = _row_launch(FORWARD_LAUNCH, lanes, d, FORWARD_LAUNCH_BY_D)
+        return out, out_rstd
+    rows, warps, unroll = _row_launch(
+        FORWARD_LAUNCH, lanes, d, FORWARD_LAUNCH_BY_D, num_rows
+    )
     _forward_kernel[(triton.cdiv(num_rows, rows),)](
         x_TD,
         weight_D,
@@ -1212,7 +1409,23 @@ def forward(x_TD, weight_D, *, eps: float):
         num_warps=warps,
         **_OPTIONS,
     )
-    return out, rstd
+    return out, out_rstd
+
+
+def _block_launch(d: int, lanes: int, rows: int):
+    """``(rows per program, warps, maxnreg)`` of ``_forward_block_kernel`` for
+    ``rows`` rows of D columns, or None where another kernel runs."""
+    if lanes != 32:
+        return None
+    if d in (128, 256):
+        return next(
+            ((bm, nw, mr) for n, bm, nw, mr in BLOCK_FORWARD_LAUNCH if rows <= n),
+            None,
+        )
+    wide = WIDE_FORWARD_LAUNCH.get(d)
+    if wide is None or not wide[0] < rows <= wide[1]:
+        return None
+    return wide[2:]
 
 
 def _row_layout(chunks: int, warps: int):
