@@ -56,6 +56,8 @@ CUDA; other torch builds or GPUs (the SM count sets the sums over tokens'
 split) can change them.
 """
 
+import functools
+
 import torch
 import triton
 import triton.language as tl
@@ -933,28 +935,46 @@ def _tile(num_experts: int, num_rows: int) -> tuple[int, int, int, int]:
     return vec, lanes, r, ep // r
 
 
-_TICKETS: dict[tuple[torch.device, int], torch.Tensor] = {}
+# _forward_chains_kernel's ticket counters: slots of a pool zeroed once per
+# device outside any CUDA graph capture. A counter is zero between launches,
+# as each launch's last program resets it, so no launch needs a memset (in a
+# graph one costs about 4 us per call). Launches on one stream don't overlap,
+# so a stream's eager launches share a slot; each launch captured in a graph
+# takes a slot of its own, so graphs replayed on other streams don't share.
+_TICKET_SLOTS = 4096
+_TICKET_POOLS: dict[torch.device, list] = {}  # device: [pool, slots used]
+_STREAM_TICKETS: dict[tuple[torch.device, int], torch.Tensor] = {}
 
 
 def _tickets(device: torch.device) -> torch.Tensor:
-    """_forward_chains_kernel's ticket counter, zero between launches (its
-    last program resets it). One per device and stream, as launches on one
-    stream don't overlap; a zeroed counter per launch would cost a memset. A
-    CUDA graph captured before its stream has one zeroes its own at each
-    replay."""
-    key = (device, torch.cuda.current_stream(device).cuda_stream)
-    if key not in _TICKETS:
-        tickets = torch.zeros((), device=device, dtype=torch.int32)
-        if torch.cuda.is_current_stream_capturing():
+    """A zero ticket counter for one _forward_chains_kernel launch."""
+    capturing = torch.cuda.is_current_stream_capturing()
+    if not capturing:
+        key = (device, torch.cuda.current_stream(device).cuda_stream)
+        tickets = _STREAM_TICKETS.get(key)
+        if tickets is not None:
             return tickets
-        _TICKETS[key] = tickets
-    return _TICKETS[key]
+    pool = _TICKET_POOLS.get(device)
+    if pool is None or pool[1] == _TICKET_SLOTS:
+        if capturing:
+            # No zeroed slot left outside the graph: the graph zeroes one at
+            # each replay.
+            return torch.zeros((), device=device, dtype=torch.int32)
+        pool = [torch.zeros(_TICKET_SLOTS, device=device, dtype=torch.int32), 0]
+        _TICKET_POOLS[device] = pool
+    tickets = pool[0][pool[1]]
+    pool[1] += 1
+    if not capturing:
+        _STREAM_TICKETS[key] = tickets
+    return tickets
 
 
 # ATen's CTAs from which forward runs its two kernels instead of
 # _forward_chains_kernel, by E: from there the last program's sum over the
-# CTAs costs more than the final kernel's launch (GB300, fwd kernel time).
-_CHAINS_MAX_CTAS = {64: 128, 160: 32, 256: 32}
+# CTAs costs more than the final kernel's launch (GB300, kernel time of one
+# call and of back-to-back calls in a CUDA graph). At E = 160 and 256 the
+# two kernels win from 2 CTAs on.
+_CHAINS_MAX_CTAS = {64: 64, 160: 1, 256: 1}
 
 
 def _chains_config(
@@ -981,6 +1001,35 @@ def _chains_config(
     return 1, u, 4 if height > 1 and u <= 16 else 8
 
 
+@functools.cache
+def _forward_plan(num_rows: int, num_experts: int, device: torch.device) -> tuple:
+    """forward's launches for a ``[num_rows, num_experts]`` input, computed
+    once per shape: ``("chains", kernel arguments)``, or ``("pieces",
+    tile, [per row piece: (start, rows, height, ctas, stride, final
+    columns, final warps)])`` for the two kernels."""
+    vec, lanes, r, c = _tile(num_experts, num_rows)
+    height, ctas, stride = column_sum_config(num_rows, num_experts, device)
+    config = _chains_config(num_experts, num_rows, height, ctas)
+    if config is not None:
+        # One launch (fewer than 2^31 bytes here: no row pieces).
+        ch, u, warps = config
+        multi = ctas > 1
+        return (
+            "chains",
+            (vec, lanes, r, c, height, ctas, stride, ch, u, warps, multi),
+        )
+    pieces = []
+    # A [T, E] whose byte offsets pass 32 bits sums over tokens in row
+    # pieces (ATen's 32-bit indexing), each piece's sum added in order.
+    for start, n in row_pieces(num_rows, num_experts, element_size=4):
+        height, ctas, stride = column_sum_config(n, num_experts, device)
+        # 16 threads per program: latency-bound chains, spread over more SMs.
+        cb = min(r * c, max(1, 16 // height), 128)
+        warps = max(1, min(16, height * cb // 32))
+        pieces.append((start, n, height, ctas, stride, cb, warps))
+    return "pieces", (vec, lanes, r, c), pieces
+
+
 def forward(scores_TE, routing_map_TE, padding_mask_T):
     """``counts_E``, ``prob_sums_E`` and each token's L1 norm ``norm_T``
     (fp32, for the backward)."""
@@ -990,13 +1039,9 @@ def forward(scores_TE, routing_map_TE, padding_mask_T):
     prob_sums_E = torch.empty_like(counts_E)
     norm_T = torch.empty(num_rows, device=device, dtype=torch.float32)
     has_mask = padding_mask_T is not None
-    vec, lanes, r, c = _tile(num_experts, num_rows)
-    height, ctas, stride = column_sum_config(num_rows, num_experts, device)
-    config = _chains_config(num_experts, num_rows, height, ctas)
-    if config is not None:
-        # One launch (fewer than 2^31 bytes here: no row pieces).
-        ch, u, warps = config
-        multi = ctas > 1
+    plan = _forward_plan(num_rows, num_experts, device)
+    if plan[0] == "chains":
+        vec, lanes, r, c, height, ctas, stride, ch, u, warps, multi = plan[1]
         programs = ctas if multi else 4 * height // ch
         rows = ctas if multi else 4 * height
         _forward_chains_kernel[(programs,)](
@@ -1005,7 +1050,8 @@ def forward(scores_TE, routing_map_TE, padding_mask_T):
             padding_mask_T if has_mask else scores_TE,
             norm_T,
             torch.empty(2, rows, r * c, device=device, dtype=torch.float32),
-            _tickets(device),
+            # One program takes no ticket.
+            _tickets(device) if programs > 1 else norm_T,
             counts_E,
             prob_sums_E,
             num_rows,
@@ -1026,10 +1072,8 @@ def forward(scores_TE, routing_map_TE, padding_mask_T):
             **_CHAINS_LAUNCH,
         )
         return counts_E, prob_sums_E, norm_T
-    # A [T, E] whose byte offsets pass 32 bits sums over tokens in row
-    # pieces (ATen's 32-bit indexing), each piece's sum added in order.
-    for k, (start, n) in enumerate(row_pieces(num_rows, num_experts, element_size=4)):
-        height, ctas, stride = column_sum_config(n, num_experts, device)
+    _, (vec, lanes, r, c), pieces = plan
+    for k, (start, n, height, ctas, stride, cb, final_warps) in enumerate(pieces):
         part = partials(2, num_experts, height, ctas, device)
         _forward_kernel[(ctas,)](
             scores_TE[start : start + n],
@@ -1051,8 +1095,6 @@ def forward(scores_TE, routing_map_TE, padding_mask_T):
             num_warps=4,
             **_LAUNCH,
         )
-        # 16 threads per program: latency-bound chains, spread over more SMs.
-        cb = min(r * c, max(1, 16 // height), 128)
         _final_kernel[(triton.cdiv(num_experts, cb), 2)](
             part,
             counts_E,
@@ -1064,7 +1106,7 @@ def forward(scores_TE, routing_map_TE, padding_mask_T):
             CB=cb,
             UNROLL=_FINAL_UNROLL,
             ACCUMULATE=k > 0,
-            num_warps=max(1, min(16, height * cb // 32)),
+            num_warps=final_warps,
             **_LAUNCH,
         )
     return counts_E, prob_sums_E, norm_T
