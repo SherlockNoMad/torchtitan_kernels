@@ -177,9 +177,10 @@ def _load_vectors(ptr, k, W: tl.constexpr, D: tl.constexpr, EVEN: tl.constexpr):
 def _unpack(x):
     # Two bf16 in one register (element 0 low) -> two fp32, exactly: one
     # instruction each (a bf16 is an fp32's high half).
+    # Outputs are early-clobber (=&): the asm writes outputs before it has read all inputs.
     return tl.inline_asm_elementwise(
         "{ shl.b32 $0, $2, 16; and.b32 $1, $2, 0xFFFF0000; }",
-        "=r,=r,r",
+        "=&r,=&r,r",
         [x],
         dtype=tl.float32,
         is_pure=True,
@@ -192,9 +193,10 @@ def _unpack_again(x):
     # _unpack, written differently so that the compiler doesn't merge it
     # with an earlier _unpack of x and keep both fp32 values live instead of
     # the bf16 pair (twice the registers)
+    # Outputs are early-clobber (=&): the asm writes outputs before it has read all inputs.
     return tl.inline_asm_elementwise(
         "{ and.b32 $1, $2, 0xFFFF0000; shl.b32 $0, $2, 16; }",
-        "=r,=r,r",
+        "=&r,=&r,r",
         [x],
         dtype=tl.float32,
         is_pure=True,
