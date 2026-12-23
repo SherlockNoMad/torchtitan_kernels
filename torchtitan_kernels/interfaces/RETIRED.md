@@ -198,3 +198,32 @@ Each entry gives:
   - a model runs it at a much larger share of the step;
   - RL generators become a priority for this op (3.3x native in the RL regime);
   - another backend needs the op. Restore the interface and tests.
+
+## `qsa_block_kl`
+
+- **Retired:** 2026-12-23, #485.
+- **Code:** last at 087e548. Restore the files with
+  `git checkout 087e548 -- torchtitan_kernels/interfaces/qsa_block_kl.py torchtitan_kernels/kernels/triton/qsa_block_kl tests/test_qsa_block_kl.py`.
+  Then put back these entries:
+  - its row in `interfaces/README.md`;
+  - `"qsa_block_kl": "qsa_block_kl"` in `_OPS` in `benchmarks/e2e/e2e_kernels.py`, removed from `_NO_OP`;
+  - the `qsa_block_kl` mention in `kernels/triton/mse_loss/README.md`;
+
+  Reverting #485's merge commit does all of this at once.
+- **What it was:**
+  - The op: the query-selected-attention block KL loss of Qwen3.8 Flash Next and Qwen4: the indexer's block scores against the teacher's block distribution, summed over queries.
+  - The torchtitan point: the `indexer_loss` region.
+  - The kernels: a hand-written Triton backend, bitwise with native. Its fused forward's counters come from `kernels/triton/ticket_pool.py`.
+- **Why:** its best end-to-end gain is under 0.3% of the step, the retirement threshold. On the d2e40da0 profiles:
+  - **Qwen4 35B-A3B:** native 7.07 ms per step, 0.249% of the step. The kernel took 0.98 ms and saved 0.215% of the step.
+  - **Qwen3.8 Flash Next 125B-A6B:** native 4.09 ms per step, 0.094% of the step. Its one-override run is within noise.
+  - **RL:** at RL sizes the forward was 3.1x native, about 31 us per call (0e7b2f36 sweep).
+- **History:**
+  - #154: the Triton backend.
+  - #217: Triton kernels at torch.compile's speed.
+  - #238: every CTA's sum in the fused forward.
+  - #468: ticket pool.
+- **Reconsider if:**
+  - a model runs it at a much larger share of the step;
+  - RL generators become a priority for this op (3.1x native in the RL regime);
+  - another backend needs the op. Restore the interface and tests.
