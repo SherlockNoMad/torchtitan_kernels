@@ -47,7 +47,11 @@ The order is the fused kernel's, from `kernels/triton/rmsnorm_order.py`
   own. From D = 4096 its launch config reloads `dy` from shared memory after
   the row sum; between 3072 and 4096 that config counts the row's bytes per
   thread rounded down (48 at D = 3080) and does not reload `dy`, yet the
-  compiled kernel folds `dy * w` all the same.
+  compiled kernel folds `dy * w` all the same. Without the weight's gradient
+  (a frozen weight) the fused kernel holds no partial and folds `dy * w`
+  only where its config reloads `dy`: between 3072 and 4096 it folds
+  `xh * mean`, as below 3072. The op tells the backward whether the weight
+  requires grad, which sets native's output mask in a training step.
 - The weight partials depend on the SM count: `min(T, 16, 8, 4 or 2 x SMs)`
   programs at D <= 256, <= 1024, <= 2048 and wider (`weight_grad_programs`),
   each adding `fma(dy, xh, acc)` over its rows from +0. Rows up to 512 wide
@@ -107,15 +111,19 @@ residual's and delta's gradients, and the weight's):
   448, 504, 512 and 520 at T in {1, 7, 129, 1000, 4096, 9999}, and D = 8,
   64, 128, 136, 256, 264 and 512 at T in {40000, 131071} (several tiles per
   program); every multiple of 8 in (3072, 4096) at T in {4096, 9999}; normal
+  values and spread rows;
+- a frozen weight at every multiple of 8 up to 16384, at T = 4096, normal
   values and spread rows.
 
 `tests/test_residual_sum_and_rmsnorm.py` checks each claim at the test cases
 (2, 129 and 256 tokens: one row per program) and every model at 4096 tokens
 (several rows per program), rows whose sum of squares overflows, underflows
 or is 0, a weight that takes no gradient (native compiles its backward
-without the partials), D = 3080, 3584 and 4088 (4 vectors per lane below
-4096), D = 64, 128, 200 and 512 (tiles of several rows), and an output
-gradient at 2-, 4-, 8- and 16-byte offsets.
+without the partials) at D = 2048, 3072, 3080, 3584, 4088, 4096 and 8192,
+D = 3080, 3584 and 4088 (4 vectors per lane below 4096), D = 64, 128, 200
+and 512 (tiles of several rows), and an output gradient at 2-, 4-, 8- and
+16-byte offsets, also with a frozen weight at D = 3584 and 4096 below and
+from 2^24 elements.
 
 ## Performance
 
