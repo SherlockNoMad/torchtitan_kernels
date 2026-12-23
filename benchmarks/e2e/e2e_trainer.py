@@ -595,6 +595,9 @@ def configure_e2e(
         gpu_wait_limit_s=gpu_wait_s,
         gpu=torch.cuda.get_device_name(),
         torch=torch.__version__,
+        # The cuDNN torch loaded, e.g. 92900 (its SDPA kernels change native's
+        # attention time).
+        cudnn=torch.backends.cudnn.version(),
     )
     try:
         import triton

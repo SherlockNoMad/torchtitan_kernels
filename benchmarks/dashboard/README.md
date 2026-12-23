@@ -36,7 +36,7 @@ Without it the page is the kernels' alone, as before.
   with the other. Each section has its own summary tiles and a table with one
   row per op and one column per token count (4K, 16K, 64K, 256K). Each cell
   holds the geomean speedup of that backend over the model cases measured
-  there, the slowest-to-fastest case, and the case count. Filters set the model, the pass (fwd, bwd, or fwd + bwd summed per case),
+  there, the slowest-to-fastest case, and the case count. Filters set the model, the pass (fwd or bwd),
   the baseline ("Kernel vs": torch.compile, native, or roofline, below), the
   token count, and a search. Next to each op name, tags
   give its kernel's declared numerics (`interfaces/numerics.py`):
@@ -48,10 +48,7 @@ Without it the page is the kernels' alone, as before.
   of the DRAM roofline instead of a speedup: bench.py's `pct_roofline`, `100 *
   bytes / us / 1e3 / dram_roofline_gbps`, where the bytes are what a pass must
   move (forward: inputs and outputs; backward: tangents, inputs and gradients)
-  and the peak is the run's `environment.dram_roofline_gbps`. fwd + bwd weighs
-  the passes by bytes: `(fwd_bytes + bwd_bytes) / (fwd_us + bwd_us)` per case,
-  each pass's bytes recovered from its own run as `pct / 100 * us * peak *
-  1e3` (µs times GB/s is kB). Over cases the cell takes the geomean, as the
+  and the peak is the run's `environment.dram_roofline_gbps`. Over cases the cell takes the geomean, as the
   speedups do: a case moves the same bytes on every backend, so two backends'
   geomean shares are their geomean speedup apart. The colors run from full red at 0%
   (headroom) through neutral at 50% to full blue at 100% of the roofline, the
@@ -62,8 +59,7 @@ Without it the page is the kernels' alone, as before.
   and lowest op at the selected pass and token count; "most headroom first"
   orders the rows by the selected token count. On an op page the chart and the
   case table show every backend's share (native, torch.compile and the kernel,
-  on the same cases), and the speedup views' "kernel % roofline" column covers
-  fwd + bwd too, weighed the same way.
+  on the same cases), and the speedup views have a "kernel % roofline" column.
   The roofline is memory only. An op whose time includes real compute (a
   matrix multiply inside, much math per byte) or is a few µs (launch latency)
   sits far below it without memory headroom: the view says so, and tags "GEMM
@@ -93,7 +89,7 @@ Without it the page is the kernels' alone, as before.
   case: model, layout and world size, tokens per step, accelerator graphs,
   step time of both and the speedup (colored on the kernels' diverging
   scale, capped at 1.5x), the case's noise floor (how much its repeats on
-  one GPU differ; in red with a drift flag above 1%) and that GPU's index,
+  one GPU differ; in red with a drift flag above 1%),
   peak allocated and reserved memory of both (an
   increase over native highlighted in red), the bitwise check of loss and
   grad norm against eager (a check mark, in red what differs, or "not

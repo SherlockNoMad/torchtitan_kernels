@@ -27,8 +27,8 @@ on packed fp32 pairs, the full path behind one branch per four elements only
 for `1 + expf(-g)` at or past 2^126). From 2^28 elements (21846 tokens at
 Kimi K3's head shape) the token-major forward and the backward run
 Inductor's tiles, warps and sigmoid (`rcp.rn`, bit for bit `div.rn`)
-instead: the `inductor_triton` backend's kernels, but for the backward's
-product order.
+instead, as the `inductor_triton` backend's kernels ran them when these
+were tuned.
 
 H and V are compile-time constants (one compile per head shape and layout); a
 program's offsets are int64, so any token count runs, past 2^31 elements
@@ -53,12 +53,13 @@ ATen's sigmoid-backward order), which ties its kernels in both states. (Right af
 backward's and 0.87x the token-major forward's time there; and
 `torch.compile`'s kernels, 1D with int32 indexing, take 0.92-0.97x.)
 
-This keeps one of native's roundings that Inductor's own code drops: the
-sigmoid backward's product order. Inductor's `grad_sig * (sig * (1 - sig))`
-rounds differently from native's `(grad_sig * (1 - sig)) * sig` where the
-gate gradient is subnormal: the `inductor_triton` backend's kernels differ
-from native in 2.7e-4 of the gate gradients with logits near -15 and tiny
-output gradients, these in none.
+This keeps one of native's roundings that Inductor's own code drops, and
+that the `inductor_triton` recipe's decomposition restores: the sigmoid
+backward's product order. Inductor's `grad_sig * (sig * (1 - sig))` rounds
+differently from native's `(grad_sig * (1 - sig)) * sig` where the gate
+gradient is subnormal: the `inductor_triton` kernels differed from native,
+before their recipe decomposed it, in 2.7e-4 of the gate gradients with
+logits near -15 and tiny output gradients, these in none.
 
 ## Inputs
 
