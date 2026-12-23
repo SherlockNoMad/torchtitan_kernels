@@ -28,12 +28,16 @@ kernels reproduce its sums:
   run native's sum on them. At K = 512 the CTA's program computes its own
   rows' max and log-sum first (``_fused_kernel``), one launch instead of
   two.
-- Forward at K = 2048, where a chunk is one row (up to 2^29 slots): 2 to
-  128 tokens one kernel with one program per row (``_row_programs_kernel``):
-  the row's stats and terms (4 warps; lane l's chain runs through the
-  warps in turn, the same order), the terms stored to a scratch; the last
-  of a CTA's row programs to finish adds the CTA's rows' terms in order,
-  and the last CTA the CTAs' sums. Otherwise CTAs of up to 4 rows run one
+- Forward at RL token counts (K = 512 and 1024 up to 1024 tokens, K = 2048
+  from 2 to 128), one kernel with one program per row
+  (``_row_programs_kernel``): the row's stats and terms (4 warps; lane l's
+  chain runs through the warps in turn, the same order), the terms stored
+  to a scratch; the last of a CTA's row programs to finish adds the CTA's
+  chunks' terms in order, and the last CTA the CTAs' sums. A single CTA of
+  more than 4 chunks hands its sum to finisher programs (``_finish``), each
+  adding every chunk at a slice of the CTA's threads.
+- Forward at K = 2048, where a chunk is one row (up to 2^29 slots), other
+  token counts: CTAs of up to 4 rows run one
   kernel (``_rows_kernel``), the 4 rows' stats with 2 warps per row, then
   their terms. Larger CTAs run two:
   ``_row_stats_2048_kernel``, one warp per row, which also writes the
@@ -486,6 +490,66 @@ def _rows_kernel(
     _store_loss(acc, CTA_SUM, TICKETS, LOSS, c, CTAS, K // 4, True)
 
 
+@triton.jit
+def _chunks_sum(
+    TERMS, c, CTAS, N, cols, my_chunks, CH: tl.constexpr, FEW: tl.constexpr
+):
+    """``acc`` (``cols``' shape): CTA c's chunks c, c + CTAS, .. of TERMS
+    (CH slots each, ``my_chunks`` of them) added at ``cols`` in order from
+    +0, 4 chunks at a time (their loads at once; FEW: at most 4 chunks,
+    without a loop). The last chunk can end past slot N: its slots past N
+    add +0, as ATen adds nothing there."""
+    nfull = N // CH  # chunks that end by slot N
+    my_full = tl.maximum(tl.cdiv(nfull - c, CTAS), 0)
+    acc = tl.zeros(cols.shape, tl.float32)
+    if FEW:
+        for j in tl.static_range(4):
+            base = TERMS + (c + j * CTAS).to(tl.int64) * CH
+            acc += tl.load(
+                base + cols, mask=j < my_full, other=0.0, cache_modifier=".cg"
+            )
+    else:
+        for j0 in tl.range(0, my_full, 4, num_stages=1):
+            for j in tl.static_range(4):
+                base = TERMS + (c + (j0 + j) * CTAS).to(tl.int64) * CH
+                acc += tl.load(
+                    base + cols, mask=j0 + j < my_full, other=0.0, cache_modifier=".cg"
+                )
+    if my_chunks > my_full:
+        lim = N - nfull * CH
+        base = TERMS + nfull.to(tl.int64) * CH
+        acc += tl.load(base + cols, mask=cols < lim, other=0.0, cache_modifier=".cg")
+    return acc
+
+
+@triton.jit
+def _finish(TERMS, COUNTERS, PART, LOSS, f, NP, N, BW: tl.constexpr, FIN: tl.constexpr):
+    """Finisher f of FIN, when ATen's sum has one CTA: waits for the NP row
+    programs' terms, adds every chunk at its threads x in [f L, (f + 1) L)
+    (L = BW / FIN) in order, chains each thread's 4 accumulators and stores
+    them to PART; the last finisher to finish runs the CTA's halving tree
+    over PART into LOSS and zeroes both counters for the next launch."""
+    L: tl.constexpr = BW // FIN
+    cols = (f * L + tl.arange(0, L))[:, None] * 4 + tl.arange(0, 4)[None, :]
+    # Every row program is resident or done while a finisher (a later
+    # program) waits: the grid fits on the GPU at once
+    # (_FINISH_PROGRAMS_PER_SM).
+    done = tl.load(COUNTERS, volatile=True)
+    while done < NP:
+        done = tl.load(COUNTERS, volatile=True)
+    tl.atomic_add(COUNTERS, 0, sem="acquire", scope="gpu")
+    tl.debug_barrier()
+    acc = _chunks_sum(TERMS, 0, 1, N, cols, tl.cdiv(N, 4 * BW), 4 * BW, False)
+    lanes = lane_chain(tl.reshape(acc, [1, 4 * L]), 1, L, 4)
+    tl.store(PART + f * L + tl.arange(0, L)[None, :], lanes)
+    tl.debug_barrier()
+    if tl.atomic_add(COUNTERS + 1, 1, sem="acq_rel", scope="gpu") == FIN - 1:
+        tl.store(COUNTERS, 0)
+        tl.store(COUNTERS + 1, 0)
+        v = tl.load(PART + tl.arange(0, BW), cache_modifier=".cg")
+        tl.store(LOSS, tl.reshape(tree(tl.reshape(v, [1, BW]), 1, BW), []))
+
+
 @triton.jit(do_not_specialize=["one"])
 def _row_programs_kernel(
     LOGITS,
@@ -498,27 +562,37 @@ def _row_programs_kernel(
     CTA_SUM,
     COUNTERS,
     LOSS,
+    PART,
     T,
     CTAS,
     MAX_CTAS,
     one,
     K: tl.constexpr,
+    BW: tl.constexpr,
     H: tl.constexpr,
     MASS_WEIGHTED: tl.constexpr,
-    FEW_ROWS: tl.constexpr,
+    FEW_CHUNKS: tl.constexpr,
+    FIN: tl.constexpr,
 ):
-    """The whole forward at K = 2048 (a chunk of ATen's sum is one row), one
-    program per row: row r is row r // CTAS of CTA r % CTAS. The row's max
-    and log-sum (``_row_stats_h``'s, H warps), then its terms, stored to
-    TERMS. The last of a CTA's row programs to finish adds the CTA's rows'
-    terms in order (ATen's thread x adds slots 4 x .. 4 x + 3 of rows c,
-    c + CTAS, ..), 4 rows at a time (their loads at once; FEW_ROWS: CTAs of
-    at most 4 rows, without a loop), a row past the CTA's last adding +0 (as
-    ``_rows_kernel``'s), then runs the CTA's tree; the last CTA the
-    combine. Each last program zeroes its counter for the next launch."""
+    """The whole forward, one program per row (T programs), plus FIN
+    finishers when ATen's sum has one CTA (FIN = 0: none). ATen's chunk g
+    (4 BW slots) is rows g R .. g R + R - 1 (R = 4 BW / K), and CTA c adds
+    chunks c, c + CTAS, ... Row r: its max and log-sum (``_row_stats_h``'s,
+    H warps), then its terms, stored to TERMS. Without finishers, the last
+    of a CTA's row programs to finish adds the CTA's chunks in order (ATen's
+    thread x adds slots 4 x .. 4 x + 3 of each), a chunk past the CTA's
+    last adding +0 (as ``_rows_kernel``'s), then runs the CTA's tree; the
+    last CTA the combine. Each last program zeroes its counter for the next
+    launch. With finishers (``_finish``), the row programs only count."""
     r = tl.program_id(0)
-    c = r % CTAS
-    my_rows = tl.cdiv(T - c, CTAS)
+    # The slots: int32, as this kernel runs up to 1024 tokens (_row_programs).
+    N = T * K
+    if FIN > 0:
+        if r >= T:
+            _finish(TERMS, COUNTERS, PART, LOSS, r - T, T, N, BW, FIN)
+            return
+    R: tl.constexpr = 4 * BW // K
+    c = (r // R) % CTAS
     I: tl.constexpr = K // 32 // H
     ii = tl.arange(0, I)[:, None, None, None]
     hh = tl.arange(0, H)[None, :, None, None]
@@ -558,31 +632,20 @@ def _row_programs_kernel(
     )
     tl.store(TERMS + base + lanes, terms)
     tl.debug_barrier()
-    if tl.atomic_add(COUNTERS + c, 1, sem="acq_rel", scope="gpu") == my_rows - 1:
+    if FIN > 0:
+        tl.atomic_add(COUNTERS, 1, sem="release", scope="gpu")
+        return
+    # CTA c's rows: R per chunk it holds, fewer in a partial last chunk.
+    nfull = T // R
+    rows = tl.maximum(tl.cdiv(nfull - c, CTAS), 0) * R
+    rows += tl.where(nfull % CTAS == c, T % R, 0)
+    if tl.atomic_add(COUNTERS + c, 1, sem="acq_rel", scope="gpu") == rows - 1:
         tl.store(COUNTERS + c, 0)
-        # [K / 4, 4]: ATen's thread x holds slots 4 x .. 4 x + 3 of a row.
-        cols = tl.arange(0, K // 4)[:, None] * 4 + tl.arange(0, 4)[None, :]
-        acc = tl.zeros([K // 4, 4], tl.float32)
-        if FEW_ROWS:
-            for j in tl.static_range(4):
-                row = c + j * CTAS
-                acc += tl.load(
-                    TERMS + row.to(tl.int64) * K + cols,
-                    mask=j < my_rows,
-                    other=0.0,
-                    cache_modifier=".cg",
-                )
-        else:
-            for j0 in tl.range(0, my_rows, 4, num_stages=1):
-                for j in tl.static_range(4):
-                    row = c + (j0 + j) * CTAS
-                    acc += tl.load(
-                        TERMS + row.to(tl.int64) * K + cols,
-                        mask=j0 + j < my_rows,
-                        other=0.0,
-                        cache_modifier=".cg",
-                    )
-        total = tl.reshape(cta_sum(acc, K // 4), [])
+        # [BW, 4]: ATen's thread x holds slots 4 x .. 4 x + 3 of a chunk.
+        cols = tl.arange(0, BW)[:, None] * 4 + tl.arange(0, 4)[None, :]
+        my_chunks = tl.cdiv(tl.cdiv(N, 4 * BW) - c, CTAS)
+        acc = _chunks_sum(TERMS, c, CTAS, N, cols, my_chunks, 4 * BW, FEW_CHUNKS)
+        total = tl.reshape(cta_sum(acc, BW), [])
         if CTAS == 1:
             tl.store(LOSS, total)
         else:
@@ -592,17 +655,16 @@ def _row_programs_kernel(
             if last == CTAS - 1:
                 tl.store(COUNTERS + MAX_CTAS, 0)
                 # combine's order, as _store_loss writes it.
-                THREADS: tl.constexpr = K // 4
-                tt = tl.arange(0, THREADS)
-                sums = tl.zeros([THREADS], tl.float32)
-                for k in tl.range(0, CTAS, THREADS):
+                tt = tl.arange(0, BW)
+                sums = tl.zeros([BW], tl.float32)
+                for k in tl.range(0, CTAS, BW):
                     sums = sums + tl.load(
                         CTA_SUM + k + tt,
                         mask=k + tt < CTAS,
                         other=0.0,
                         cache_modifier=".cg",
                     )
-                loss = tree(tl.reshape(sums, [1, THREADS]), 1, THREADS)
+                loss = tree(tl.reshape(sums, [1, BW]), 1, BW)
                 tl.store(LOSS, tl.reshape(loss, []))
 
 
@@ -970,6 +1032,19 @@ _FUSED_SLOTS = 512
 # _BLOCK_WARPS warps.
 _ROW_PROGRAMS_TOKENS = 128
 _ROW_PROGRAMS_H = 4
+# K = 512 and 1024: up to _ROW_PROGRAMS_TOKENS_SMALL_K tokens run
+# _row_programs_kernel too (at ~2k tokens the existing kernels are as
+# fast). When ATen's sum has one CTA of more than 4 chunks and there are at
+# least _FINISH_MIN_TOKENS rows, the row programs hand the sum to
+# _FINISHERS finishers (one program adding every chunk is slower there;
+# with fewer rows, faster), as long as every program fits on the GPU at
+# once: at most _FINISH_PROGRAMS_PER_SM programs per SM (2 programs of 4
+# warps fit on any SM; the finishers wait for the row programs). One CTA
+# means under 256 tokens, 304 programs on GB300.
+_ROW_PROGRAMS_TOKENS_SMALL_K = 1024
+_FINISHERS = 16
+_FINISH_MIN_TOKENS = 32
+_FINISH_PROGRAMS_PER_SM = 2
 _ROWS_MAX = 4
 _CTA_ROWS_MAX = 8
 _ROWS_H = 2
@@ -997,40 +1072,74 @@ def _counters(device: torch.device) -> torch.Tensor:
     return _COUNTERS[key]
 
 
+def _row_programs(
+    t_TK, w_TK, logits_TK, slot_valid_TK, max_T, log_sum_T, *, mass_weighted
+):
+    """``forward``'s loss by ``_row_programs_kernel``."""
+    num_tokens, num_slots = logits_TK.shape
+    device = logits_TK.device
+    f32 = {"device": device, "dtype": torch.float32}
+    bw, ctas = config(num_tokens * num_slots, device)
+    chunks = triton.cdiv(num_tokens * num_slots, 4 * bw)
+    sms = torch.cuda.get_device_properties(device).multi_processor_count
+    fin = 0
+    if (
+        ctas == 1
+        and chunks > 4
+        and _FINISH_MIN_TOKENS <= num_tokens
+        and num_tokens + _FINISHERS <= _FINISH_PROGRAMS_PER_SM * sms
+    ):
+        fin = _FINISHERS
+    loss = torch.empty((), **f32)
+    counters = _counters(device)
+    _row_programs_kernel[(num_tokens + fin,)](
+        logits_TK,
+        slot_valid_TK,
+        t_TK,
+        w_TK,
+        max_T,
+        log_sum_T,
+        torch.empty(num_tokens, num_slots, **f32),
+        torch.empty(ctas, **f32),
+        counters,
+        loss,
+        torch.empty(bw, **f32),
+        num_tokens,
+        ctas,
+        counters.numel() - 1,
+        1,
+        K=num_slots,
+        BW=bw,
+        H=_ROW_PROGRAMS_H,
+        MASS_WEIGHTED=mass_weighted,
+        FEW_CHUNKS=triton.cdiv(chunks, ctas) <= 4,
+        FIN=fin,
+        num_warps=_ROW_PROGRAMS_H,
+        **_OPTIONS,
+    )
+    return loss
+
+
 def _forward_2048(
     t_TK, w_TK, logits_TK, slot_valid_TK, max_T, log_sum_T, *, mass_weighted
 ):
     """``forward`` at K = 2048, up to ``MAX_VALUES`` slots."""
     num_tokens, num_slots = logits_TK.shape
+    if 2 <= num_tokens <= _ROW_PROGRAMS_TOKENS:
+        return _row_programs(
+            t_TK,
+            w_TK,
+            logits_TK,
+            slot_valid_TK,
+            max_T,
+            log_sum_T,
+            mass_weighted=mass_weighted,
+        )
     device = logits_TK.device
     f32 = {"device": device, "dtype": torch.float32}
     ctas = config(num_tokens * num_slots, device).ctas
     loss = torch.empty((), **f32)
     counters = _counters(device)
-    if 2 <= num_tokens <= _ROW_PROGRAMS_TOKENS:
-        _row_programs_kernel[(num_tokens,)](
-            logits_TK,
-            slot_valid_TK,
-            t_TK,
-            w_TK,
-            max_T,
-            log_sum_T,
-            torch.empty(num_tokens, num_slots, **f32),
-            torch.empty(ctas, **f32),
-            counters,
-            loss,
-            num_tokens,
-            ctas,
-            counters.numel() - 1,
-            1,
-            K=num_slots,
-            H=_ROW_PROGRAMS_H,
-            MASS_WEIGHTED=mass_weighted,
-            FEW_ROWS=triton.cdiv(num_tokens, ctas) <= 4,
-            num_warps=_ROW_PROGRAMS_H,
-            **_OPTIONS,
-        )
-        return loss
     if triton.cdiv(num_tokens, ctas) <= _ROWS_MAX:
         _rows_kernel[(ctas,)](
             logits_TK,
@@ -1116,6 +1225,17 @@ def forward(p_TK, t_TK, logits_TK, slot_valid_TK, *, mass_weighted: bool):
     f32 = dict(device=logits_TK.device, dtype=torch.float32)
     max_T, log_sum_T = torch.empty(num_tokens, **f32), torch.empty(num_tokens, **f32)
     w_TK = p_TK if mass_weighted else t_TK
+    if num_slots <= 1024 and num_tokens <= _ROW_PROGRAMS_TOKENS_SMALL_K:
+        loss = _row_programs(
+            t_TK,
+            w_TK,
+            logits_TK,
+            slot_valid_TK,
+            max_T,
+            log_sum_T,
+            mass_weighted=mass_weighted,
+        )
+        return loss, max_T, log_sum_T
     if num_slots == _FUSED_SLOTS and n <= MAX_VALUES:
         bw, ctas = config(n, logits_TK.device)
         loss = torch.empty((), **f32)
