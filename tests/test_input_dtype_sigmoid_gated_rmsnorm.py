@@ -86,6 +86,32 @@ class TestInputDtypeSigmoidGatedRMSNorm(OpContract, unittest.TestCase):
                     got, forward_backward(native, primals, tangents, **kw)
                 )
 
+    def test_triton_misaligned(self):
+        # Contiguous tensors 2 and 4 bytes past a 16-byte boundary (a storage
+        # offset of 1 or 2 elements), forward and backward bitwise with
+        # native: the forward loads bf16 pairs as int32, so a 2-byte offset
+        # is copied first (it faulted the kernel before).
+        (x_THV, gate_THV, weight_V), (grad_THV,) = self.make_inputs(CASES[0])
+        kw = self.scalars(CASES[0])
+
+        def misaligned(t, offset):
+            flat = torch.empty(t.numel() + offset, device=t.device, dtype=t.dtype)
+            out = flat[offset:].view(t.shape)
+            out.copy_(t.detach())
+            return out.requires_grad_(t.requires_grad)
+
+        for offset in (1, 2):
+            primals = [misaligned(t, offset) for t in (x_THV, gate_THV, weight_V)]
+            tangents = [misaligned(grad_THV, offset)]
+            with self.subTest(offset=offset):
+                got = forward_backward(
+                    self._op, primals, tangents, backend="triton", **kw
+                )
+                want = forward_backward(
+                    op.native_input_dtype_sigmoid_gated_rmsnorm, primals, tangents, **kw
+                )
+                self.assert_bitwise(got, want)
+
     def torchtitan_reference(self):
         from torchtitan.models.common.activation import Sigmoid
         from torchtitan.models.qwen3_8_flash_next.norm import InputDtypeGatedRMSNorm

@@ -27,9 +27,17 @@ runs their gradients and log_softmax's backward. These kernels:
   K = 1024 keeps the two kernels, which are faster there.
 - Forward at K = 2048, where a chunk of ATen's sum is one row, in the same
   orders. Slots past a row's last valid slot add nothing to any sum, so
-  these kernels skip them, and read the logits, `t` and `w` only where a
-  4-vector, a tile or a block has a valid slot:
-  - CTAs of up to 4 rows (up to ~2.4k tokens): one kernel. A CTA's program
+  these kernels (all but the first below) skip them, and read the logits,
+  `t` and `w` only where a 4-vector, a tile or a block has a valid slot:
+  - 2 to 128 tokens: one kernel with one program per row (4 warps), which
+    computes the row's stats (lane l's chain runs through the 4 warps in
+    turn) and terms and stores the terms to a scratch. The last of a CTA's
+    row programs to finish (an atomic ticket per CTA) adds the CTA's rows'
+    terms in order and runs the CTA's halving tree; the last CTA adds the
+    CTAs' sums. It reads every slot (no skipping), but spreads a CTA's rows
+    over as many SMs, where one program per CTA leaves most SMs idle (16
+    CTAs at 64 tokens, one CTA of all the rows below 64).
+  - Other CTAs of up to 4 rows (1 token, and 129 to ~2.4k): one kernel. A CTA's program
     (8 warps) computes its 4 rows' stats with 2 warps per row (lane l's
     chain runs through the row's two warps in turn), then adds the rows'
     terms in order; `t` is prefetched into L2 first.
@@ -99,7 +107,8 @@ Verified bitwise against native on that target (loss and gradient, byte for
 byte):
 - K in {512, 1024, 2048}, with and without `mass_weighted`: 40 T from 1 to
   4097 (around 1, 16, 32, 64, 128, 256, 512, 608, 1024, 2048 and 4096), 3
-  seeds each; T in {8191, 8192, 16384, 32769, 65536}; and, without
+  seeds each; K = 2048 again with the one-program-per-row forward, 23 T
+  from 1 to 129, both weightings, 3 seeds each; T in {8191, 8192, 16384, 32769, 65536}; and, without
   `mass_weighted`, T = 2^29 / K (the largest loss summed in-kernel) and
   2^29 / K + 1 (native's sum splits);
 - rows with +inf, -inf or NaN logits and rows of all -inf or all NaN, in
@@ -137,7 +146,27 @@ Below ~256 tokens bench's times move in ~2 us steps, so small differences
 there are within one step. Warm (50 back-to-back calls in one CUDA graph),
 the RL forward takes 9.1 / 6.6 / 6.5 / 8.6 / 38.0 us per call at 16 / 64 /
 256 / 1k / 8k tokens, and `torch.compile`'s 21.3 / 4.6 / 5.2 / 14.6 / 49.0
-us.
+us. (Those times predate the one-program-per-row forward.)
+
+The RL forward's kernel time (bench's `fwd_kernel_us`, CUPTI, which leaves
+out the launch and the steps), Kimi K3.1, microseconds:
+
+| tokens | native | torch.compile | triton |
+|---|---|---|---|
+| 16 | 39.3 | 25.9 | 6.9 |
+| 32 | 43.3 | 5.9 | 8.4 |
+| 64 | 42.4 | 6.0 | 7.1 |
+| 128 | 41.2 | 23.3 | 7.5 |
+| 256 | 44.4 | 6.8 | 8.9 |
+| 1k | 63.9 | 24.4 | 12.6 |
+
+The one-program-per-row forward takes 0.52x / 0.49x / 0.87x / 0.91x the
+kernel time of one program per CTA at 16 / 32 / 64 / 128 tokens. Its two
+tickets (the CTA's, then the CTAs') cost about 3 us at 64 tokens, about
+what spreading the rows saves past ~192 tokens, so larger counts keep one
+program per CTA. `torch.compile` (not bitwise) sums each row first, then
+the rows, which takes no exchange between programs; its own time varies
+with the configs it autotunes to (25.9 and 5.9 us at 16 and 32 tokens).
 
 Over every model at 4k to 64k tokens:
 - forward: 4.0x to 13.5x native's speed (geomean 6.26x), and 0.98x
