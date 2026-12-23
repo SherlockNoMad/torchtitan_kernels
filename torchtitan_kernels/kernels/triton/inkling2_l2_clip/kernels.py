@@ -157,9 +157,10 @@ def _ratio(y, norm, r1, lo):
     # [N, W] vector_norm's backward ratio, div.rn(y, norm) (+0 where norm =
     # 0), for each row's norm [N, 1], r1 = _rcp_fast(norm) and lo =
     # _ratio_lo(norm), bit for bit
+    # Outputs are early-clobber (=&): the asm writes outputs before it has read all inputs.
     return tl.inline_asm_elementwise(
         _RATIO_ASM,
-        "=f,=f,=f,=f," + ",".join(["f"] * 16),
+        "=&f,=&f,=&f,=&f," + ",".join(["f"] * 16),
         [y, -norm, r1, lo],
         dtype=tl.float32,
         is_pure=True,
