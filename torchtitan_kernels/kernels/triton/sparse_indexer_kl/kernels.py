@@ -28,10 +28,14 @@ kernels reproduce its sums:
   run native's sum on them. At K = 512 the CTA's program computes its own
   rows' max and log-sum first (``_fused_kernel``), one launch instead of
   two.
-- Forward at K = 2048, where a chunk is one row (up to 2^29 slots): CTAs
-  of up to 4 rows (small T) run one kernel (``_rows_kernel``), the 4 rows'
-  stats with 2 warps per row (lane l's chain runs through the row's two
-  warps in turn, the same order), then their terms. Larger CTAs run two:
+- Forward at K = 2048, where a chunk is one row (up to 2^29 slots): 2 to
+  128 tokens one kernel with one program per row (``_row_programs_kernel``):
+  the row's stats and terms (4 warps; lane l's chain runs through the
+  warps in turn, the same order), the terms stored to a scratch; the last
+  of a CTA's row programs to finish adds the CTA's rows' terms in order,
+  and the last CTA the CTAs' sums. Otherwise CTAs of up to 4 rows run one
+  kernel (``_rows_kernel``), the 4 rows' stats with 2 warps per row, then
+  their terms. Larger CTAs run two:
   ``_row_stats_2048_kernel``, one warp per row, which also writes the
   row's last valid slot, then the CTA sums: up to 8 rows per CTA
   ``_cta_rows_kernel``, one program per CTA adding its rows in order up to
@@ -48,8 +52,9 @@ kernels reproduce its sums:
 
 Slots past a row's last valid slot add nothing to any of these sums (+0
 terms and exps, or NaN onto a sum that is already NaN), so at K = 2048 the
-kernels skip them, and read the logits, t and w only where a 4-vector, a
-16-iteration tile or a 512-slot block has a valid slot.
+kernels skip them (all but ``_row_programs_kernel``, which reads every
+slot), and read the logits, t and w only where a 4-vector, a 16-iteration
+tile or a 512-slot block has a valid slot.
 
 A row's max doesn't change the bits: it is exact without NaNs, and a NaN
 logit in a valid slot makes the row's sum, so every log-prob, NaN. A row
@@ -481,6 +486,126 @@ def _rows_kernel(
     _store_loss(acc, CTA_SUM, TICKETS, LOSS, c, CTAS, K // 4, True)
 
 
+@triton.jit(do_not_specialize=["one"])
+def _row_programs_kernel(
+    LOGITS,
+    VALID,
+    T_,
+    W,
+    MAX,
+    LOG_SUM,
+    TERMS,
+    CTA_SUM,
+    COUNTERS,
+    LOSS,
+    T,
+    CTAS,
+    MAX_CTAS,
+    one,
+    K: tl.constexpr,
+    H: tl.constexpr,
+    MASS_WEIGHTED: tl.constexpr,
+    FEW_ROWS: tl.constexpr,
+):
+    """The whole forward at K = 2048 (a chunk of ATen's sum is one row), one
+    program per row: row r is row r // CTAS of CTA r % CTAS. The row's max
+    and log-sum (``_row_stats_h``'s, H warps), then its terms, stored to
+    TERMS. The last of a CTA's row programs to finish adds the CTA's rows'
+    terms in order (ATen's thread x adds slots 4 x .. 4 x + 3 of rows c,
+    c + CTAS, ..), 4 rows at a time (their loads at once; FEW_ROWS: CTAs of
+    at most 4 rows, without a loop), a row past the CTA's last adding +0 (as
+    ``_rows_kernel``'s), then runs the CTA's tree; the last CTA the
+    combine. Each last program zeroes its counter for the next launch."""
+    r = tl.program_id(0)
+    c = r % CTAS
+    my_rows = tl.cdiv(T - c, CTAS)
+    I: tl.constexpr = K // 32 // H
+    ii = tl.arange(0, I)[:, None, None, None]
+    hh = tl.arange(0, H)[None, :, None, None]
+    # [I, H, 1, 32]: lane l of warp h holds slots 32 (h I + i) + l of the
+    # row, which starts at slot ``base`` (int64).
+    base = r.to(tl.int64) * K
+    lanes = (hh * I + ii) * 32 + tl.arange(0, 32)[None, None, None, :] * one
+    valid = tl.load(VALID + base + lanes) != 0
+    logits = tl.load(LOGITS + base + lanes)
+    t = tl.load(T_ + base + lanes)
+    if MASS_WEIGHTED:
+        w = tl.load(W + base + lanes)
+    else:
+        w = t
+    x = tl.where(valid, logits, _NEG_INF)
+    mx = tl.max(tl.max(tl.max(x, axis=0), axis=0), axis=1)
+    e = libdevice.exp(x - mx[None, None, :, None])
+    chain = tl.zeros_like(tl.max(tl.max(e, axis=0), axis=0))  # [1, 32]
+    for h in tl.static_range(H):
+        # Warp h's slots in order onto the chain so far, as _row_stats_h.
+        start = (hh == h) & (ii == 0)
+        partial = tl.cumsum(tl.where(start, chain[None, None, :, :] + e, e), axis=0)
+        end = (hh == h) & (ii == I - 1)
+        chain = tl.sum(tl.sum(tl.where(end, partial, 0.0), axis=0), axis=0)
+    # The butterfly over the 32 lanes.
+    log_sum = libdevice.log(tl.sum(chain, axis=1))
+    tl.store(MAX + r + tl.arange(0, 1), mx)
+    tl.store(LOG_SUM + r + tl.arange(0, 1), log_sum)
+    terms = _slot_terms(
+        valid,
+        logits,
+        t,
+        w,
+        mx[None, None, :, None],
+        log_sum[None, None, :, None],
+        MASS_WEIGHTED,
+    )
+    tl.store(TERMS + base + lanes, terms)
+    tl.debug_barrier()
+    if tl.atomic_add(COUNTERS + c, 1, sem="acq_rel", scope="gpu") == my_rows - 1:
+        tl.store(COUNTERS + c, 0)
+        # [K / 4, 4]: ATen's thread x holds slots 4 x .. 4 x + 3 of a row.
+        cols = tl.arange(0, K // 4)[:, None] * 4 + tl.arange(0, 4)[None, :]
+        acc = tl.zeros([K // 4, 4], tl.float32)
+        if FEW_ROWS:
+            for j in tl.static_range(4):
+                row = c + j * CTAS
+                acc += tl.load(
+                    TERMS + row.to(tl.int64) * K + cols,
+                    mask=j < my_rows,
+                    other=0.0,
+                    cache_modifier=".cg",
+                )
+        else:
+            for j0 in tl.range(0, my_rows, 4, num_stages=1):
+                for j in tl.static_range(4):
+                    row = c + (j0 + j) * CTAS
+                    acc += tl.load(
+                        TERMS + row.to(tl.int64) * K + cols,
+                        mask=j0 + j < my_rows,
+                        other=0.0,
+                        cache_modifier=".cg",
+                    )
+        total = tl.reshape(cta_sum(acc, K // 4), [])
+        if CTAS == 1:
+            tl.store(LOSS, total)
+        else:
+            tl.store(CTA_SUM + c, total)
+            tl.debug_barrier()
+            last = tl.atomic_add(COUNTERS + MAX_CTAS, 1, sem="acq_rel", scope="gpu")
+            if last == CTAS - 1:
+                tl.store(COUNTERS + MAX_CTAS, 0)
+                # combine's order, as _store_loss writes it.
+                THREADS: tl.constexpr = K // 4
+                tt = tl.arange(0, THREADS)
+                sums = tl.zeros([THREADS], tl.float32)
+                for k in tl.range(0, CTAS, THREADS):
+                    sums = sums + tl.load(
+                        CTA_SUM + k + tt,
+                        mask=k + tt < CTAS,
+                        other=0.0,
+                        cache_modifier=".cg",
+                    )
+                loss = tree(tl.reshape(sums, [1, THREADS]), 1, THREADS)
+                tl.store(LOSS, tl.reshape(loss, []))
+
+
 @triton.jit
 def _lane_tile(LOGITS, VALID, base, k, one, TI: tl.constexpr):
     """Iterations [TI k, TI (k + 1)) of a row's lane chains, ``[TI, 32]``
@@ -832,13 +957,19 @@ _SUM_WARPS = {1024: 8, 2048: 16}
 # The K that runs in one kernel (_fused_kernel); larger K run the row stats
 # and CTA sum kernels, which are faster there.
 _FUSED_SLOTS = 512
-# K = 2048: CTAs of up to _ROWS_MAX rows run _rows_kernel, with
+# K = 2048: 2 to _ROW_PROGRAMS_TOKENS tokens run _row_programs_kernel,
+# with _ROW_PROGRAMS_H warps per row (from ~192 tokens its terms' round trip
+# through L2 costs about what spreading the rows over more SMs saves, and a
+# single row has nothing to spread); else CTAs of up to _ROWS_MAX rows run
+# _rows_kernel, with
 # _ROWS_H warps per row for the stats; more rows per CTA run
 # _row_stats_2048_kernel, then _cta_rows_kernel up to _CTA_ROWS_MAX rows
 # per CTA (~4.8k tokens; there the block programs' extra waves and tickets
 # cost more than their skipping saves when most slots are valid), else
 # _block_sum_kernel, which takes slots in blocks of _BLOCK with
 # _BLOCK_WARPS warps.
+_ROW_PROGRAMS_TOKENS = 128
+_ROW_PROGRAMS_H = 4
 _ROWS_MAX = 4
 _CTA_ROWS_MAX = 8
 _ROWS_H = 2
@@ -876,6 +1007,30 @@ def _forward_2048(
     ctas = config(num_tokens * num_slots, device).ctas
     loss = torch.empty((), **f32)
     counters = _counters(device)
+    if 2 <= num_tokens <= _ROW_PROGRAMS_TOKENS:
+        _row_programs_kernel[(num_tokens,)](
+            logits_TK,
+            slot_valid_TK,
+            t_TK,
+            w_TK,
+            max_T,
+            log_sum_T,
+            torch.empty(num_tokens, num_slots, **f32),
+            torch.empty(ctas, **f32),
+            counters,
+            loss,
+            num_tokens,
+            ctas,
+            counters.numel() - 1,
+            1,
+            K=num_slots,
+            H=_ROW_PROGRAMS_H,
+            MASS_WEIGHTED=mass_weighted,
+            FEW_ROWS=triton.cdiv(num_tokens, ctas) <= 4,
+            num_warps=_ROW_PROGRAMS_H,
+            **_OPTIONS,
+        )
+        return loss
     if triton.cdiv(num_tokens, ctas) <= _ROWS_MAX:
         _rows_kernel[(ctas,)](
             logits_TK,

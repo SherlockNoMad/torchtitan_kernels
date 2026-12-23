@@ -93,6 +93,88 @@ class TestResidualSumAndRMSNorm(OpContract, unittest.TestCase):
                         p[128:136].zero_()
                 self._assert_triton_bitwise(primals, tangents, 1e-6)
 
+    def _width_inputs(self, dim, num_tokens, spread):
+        # Inputs at a width no model uses. With spread, rows over 80 octaves,
+        # the weight over 12 and the output gradient's rows over 40: a sum in
+        # another order rounds differently there, where normal values often
+        # hide it under the bf16 rounding.
+        g = torch.Generator(device="cuda").manual_seed(dim * 7 + num_tokens)
+
+        def randn(*shape):
+            return torch.randn(*shape, device="cuda", generator=g)
+
+        def octaves(*shape, n):
+            return torch.exp2(
+                torch.randint(-n, n, shape, device="cuda", generator=g).float()
+            )
+
+        residual, delta, grad_h, grad_out = (randn(num_tokens, dim) for _ in range(4))
+        weight = 1.0 + 0.1 * randn(dim)
+        if spread:
+            scale = octaves(num_tokens, 1, n=40)
+            residual, delta = residual * scale, delta * scale
+            weight = weight * octaves(dim, n=6)
+            grad_out = grad_out * octaves(num_tokens, 1, n=20)
+        primals = [
+            t.to(torch.bfloat16).requires_grad_(True) for t in (residual, delta, weight)
+        ]
+        return primals, [grad_h.to(torch.bfloat16), grad_out.to(torch.bfloat16)]
+
+    def test_triton_four_vectors_per_lane(self):
+        # Widths in (3072, 4096): 4 vectors per lane, a partial one counted
+        # whole, where the fused kernel folds dy * w into the input
+        # gradient's subtraction, as at 4096 (it differed in a few elements
+        # when xh * mean was folded there).
+        for dim in (3080, 3584, 4088):
+            for spread in (False, True):
+                with self.subTest(dim=dim, spread=spread):
+                    primals, tangents = self._width_inputs(dim, 4096, spread)
+                    self._assert_triton_bitwise(primals, tangents, 1e-5)
+
+    def test_triton_narrow_rows(self):
+        # Rows up to 512 wide: the forward on one warp (8 or 16 lanes per
+        # row at D <= 128, where it had no warp to launch on), and the
+        # backward's weight gradient in the fused kernel's tiles of 128 /
+        # lanes rows, each row slot its own sum, the slots added in order.
+        for dim in (64, 128, 200, 512):
+            for num_tokens in (7, 129, 4096):
+                with self.subTest(dim=dim, num_tokens=num_tokens):
+                    primals, tangents = self._width_inputs(dim, num_tokens, True)
+                    self._assert_triton_bitwise(primals, tangents, 1e-5)
+
+    def test_triton_misaligned_grad_out(self):
+        # An output gradient at a 2-, 4- or 8-byte offset: native's RMSNorm
+        # backward runs ATen's own kernel there (below 2^24 elements), in
+        # another order, and the op runs native's backward. At a 16-byte
+        # offset both run their fused kernels, as on a fresh gradient.
+        for dim in (512, 2048, 3072, 4096, 8192):
+            for num_tokens in (129, 4096):
+                for offset in (1, 2, 4, 8):
+                    with self.subTest(dim=dim, num_tokens=num_tokens, offset=offset):
+                        primals, (grad_h, grad_out) = self._width_inputs(
+                            dim, num_tokens, True
+                        )
+                        storage = grad_out.new_empty(grad_out.numel() + offset)
+                        shifted = storage[offset:].view_as(grad_out).copy_(grad_out)
+                        self._assert_triton_bitwise(primals, [grad_h, shifted], 1e-5)
+
+    def test_triton_misaligned_grad_out_frozen_weight(self):
+        # A frozen weight and an output gradient at a 2- or 8-byte offset:
+        # native's backward runs ATen's own kernel below 2^24 elements and,
+        # from 2^24, its fused kernel without the weight partials on an
+        # aligned copy (folding xh * mean at D = 3584); the op runs native's
+        # backward with native's output mask.
+        for dim, num_tokens in ((3584, 129), (3584, 4682), (4096, 129), (4096, 4096)):
+            for offset in (1, 4):
+                with self.subTest(dim=dim, num_tokens=num_tokens, offset=offset):
+                    primals, (grad_h, grad_out) = self._width_inputs(
+                        dim, num_tokens, True
+                    )
+                    primals[2] = primals[2].detach()
+                    storage = grad_out.new_empty(grad_out.numel() + offset)
+                    shifted = storage[offset:].view_as(grad_out).copy_(grad_out)
+                    self._assert_triton_bitwise(primals, [grad_h, shifted], 1e-5)
+
     def test_triton_frozen_weight(self):
         # Without the weight's gradient native's fused backward compiles
         # without the weight-gradient partials; the input gradient keeps its
@@ -102,6 +184,19 @@ class TestResidualSumAndRMSNorm(OpContract, unittest.TestCase):
                 primals, tangents = self.make_inputs((4096, model))
                 primals[2] = primals[2].detach()
                 self._assert_triton_bitwise(primals, tangents, 1e-5)
+
+    def test_triton_frozen_weight_widths(self):
+        # A frozen weight at D in (3072, 4096): there the fused backward
+        # compiled without the weight-gradient partials folds xh * mean into
+        # the input gradient's subtraction (it reloads dy, and folds dy * w,
+        # only from 4096), where with the partials it folds dy * w. Plus
+        # widths on either side.
+        for dim in (2048, 3072, 3080, 3584, 4088, 4096, 8192):
+            for spread in (False, True):
+                with self.subTest(dim=dim, spread=spread):
+                    primals, tangents = self._width_inputs(dim, 4096, spread)
+                    primals[2] = primals[2].detach()
+                    self._assert_triton_bitwise(primals, tangents, 1e-5)
 
     def torchtitan_reference(self):
         from torchtitan.models.common.nn_modules import RMSNorm

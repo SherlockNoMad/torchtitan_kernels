@@ -16,14 +16,25 @@ from torchtitan_kernels.kernels.triton.cross_entropy_and_logsumexp.kernels impor
 from torchtitan_kernels.kernels.triton.runtime import TritonOp
 
 
-def _forward(primals: list[torch.Tensor], ignore_index: int) -> list[torch.Tensor]:
+def _forward(
+    primals: list[torch.Tensor], ignore_index: int, save_softmax_sum: bool
+) -> list[torch.Tensor]:
     """``ce`` and ``lse_out_T``, then ``amax_T``, ``lse_T`` and
     ``softmax_sum_T`` (fp32) for the backward."""
     pred_TV, labels_T = primals
-    return list(kernels.forward(pred_TV, labels_T, ignore_index=ignore_index))
+    return list(
+        kernels.forward(
+            pred_TV,
+            labels_T,
+            ignore_index=ignore_index,
+            save_softmax_sum=save_softmax_sum,
+        )
+    )
 
 
-def _forward_fake(primals: list[torch.Tensor], ignore_index: int) -> list[torch.Tensor]:
+def _forward_fake(
+    primals: list[torch.Tensor], ignore_index: int, save_softmax_sum: bool
+) -> list[torch.Tensor]:
     pred_TV = primals[0]
     num_tokens = pred_TV.shape[0]
     return [pred_TV.new_empty((), dtype=torch.float32)] + [
@@ -36,6 +47,7 @@ def _backward(
     results: list[torch.Tensor],
     tangents: list[torch.Tensor],
     ignore_index: int,
+    save_softmax_sum: bool,
 ) -> list[torch.Tensor]:
     """``pred_TV``'s gradient."""
     pred_TV, labels_T = primals
@@ -60,6 +72,7 @@ def _backward_fake(
     results: list[torch.Tensor],
     tangents: list[torch.Tensor],
     ignore_index: int,
+    save_softmax_sum: bool,
 ) -> list[torch.Tensor]:
     return [torch.empty_like(primals[0])]
 
@@ -87,5 +100,14 @@ def cross_entropy_and_logsumexp(
             f"[T, V] logits with T >= 1 and {kernels.MIN_VOCAB} <= V <= "
             f"{kernels.MAX_VOCAB}, and int64 labels [T]"
         )
-    ce, lse_T = _OP(pred_TV, labels_T, ignore_index=ignore_index)
+    # The softmax's row sum only feeds the backward: a call autograd won't
+    # record doesn't compute it. The backward takes save_softmax_sum with the
+    # other scalars; it's True whenever one runs.
+    save_softmax_sum = torch.is_grad_enabled() and pred_TV.requires_grad
+    ce, lse_T = _OP(
+        pred_TV,
+        labels_T,
+        ignore_index=ignore_index,
+        save_softmax_sum=save_softmax_sum,
+    )
     return ce, lse_T
