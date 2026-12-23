@@ -6,6 +6,7 @@
 
 """Tests for ``torchtitan_kernels.interfaces.inkling2_l2_clip``."""
 
+import contextlib
 import functools
 import inspect
 import math
@@ -138,6 +139,36 @@ class TestInkling2L2Clip(OpContract, unittest.TestCase):
             )
         ]
         self.assertEqual(names, ["ToCopyBackward0", "ToCopyBackward0"])
+
+    def test_triton_forward_without_autograd(self):
+        # A call autograd won't record (an RL generator's inference forward)
+        # skips the fp32 cast of a bf16 scale and launches the forward alone,
+        # with the same bits; on few rows and many (both launch shapes).
+        from torchtitan_kernels.kernels.triton import inkling2_l2_clip as pkg
+
+        many = [
+            (4096, "queries", BF16, BF16, 48, 128),
+            (4096, "relative states", BF16, BF16, 48, 16),
+        ]
+        modes = {
+            "inference_mode": torch.inference_mode,
+            "no_grad": torch.no_grad,
+            "detached": contextlib.nullcontext,
+        }
+        for case in CASES + many:
+            (x, scale), _ = self.make_inputs(case)
+            x = x.detach()
+            scale = None if scale is None else scale.detach()
+            thr = self.scalars(case)["threshold"]
+            want = op.native_inkling2_l2_clip(x, thr, scale=scale)
+            for name, mode in modes.items():
+                with self.subTest(case=case, mode=name), mode():
+                    with mock.patch.object(
+                        pkg, "_SCALED_CAST", wraps=pkg._SCALED_CAST
+                    ) as cast_op:
+                        got = op.inkling2_l2_clip(x, thr, scale=scale, backend="triton")
+                    cast_op.assert_not_called()
+                    self.assert_bitwise([got], [want])
 
     def test_triton_row_pieces(self):
         # From 87382 tokens at H = 48, W = 128, ATen's sum of scale's
