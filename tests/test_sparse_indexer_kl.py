@@ -7,6 +7,7 @@
 """Tests for ``torchtitan_kernels.interfaces.sparse_indexer_kl``."""
 
 import inspect
+import itertools
 import unittest
 from unittest import mock
 
@@ -16,11 +17,20 @@ from contract import forward_backward, OpContract
 from torchtitan_kernels.interfaces import sparse_indexer_kl as op
 
 # (num_tokens, dims, mass_weighted): every model's dims at a few token counts,
-# with the default (unweighted) KL, and once mass weighted.
+# with the default (unweighted) KL, and once mass weighted; at K = 2048, 99
+# and 37 tokens run the one-program-per-row forward (CTAs of up to 4 rows,
+# the last one of 3; one CTA of 37 rows).
 CASES = [
     (t, dims, mass_weighted)
     for dims in op.MODEL_DIMS.values()
-    for t, mass_weighted in ((256, False), (256, True), (129, False), (2, False))
+    for t, mass_weighted in (
+        (256, False),
+        (256, True),
+        (129, False),
+        (99, False),
+        (37, True),
+        (2, False),
+    )
 ]
 
 
@@ -96,9 +106,13 @@ class TestSparseIndexerKl(OpContract, unittest.TestCase):
         backends = [b for b in self._backends("is_bitwise") if b != "native"]
         if not backends:
             self.skipTest("no backend besides native claims bitwise")
+        # 256 tokens, and 99 and 37 (at K = 2048, the one-program-per-row
+        # forward).
         for dims in op.MODEL_DIMS.values():
-            for in_valid_slots in (True, False):
-                case = (256, dims, False)
+            for num_tokens, in_valid_slots in itertools.product(
+                (256, 99, 37), (True, False)
+            ):
+                case = (num_tokens, dims, False)
                 primals, tangents = self.make_inputs(case)
                 p_TK, t_TK, logits_TK, slot_valid_TK = primals
                 with torch.no_grad():
