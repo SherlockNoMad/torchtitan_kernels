@@ -111,7 +111,6 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`ple_conv`](ple_conv.py) | `ple_conv` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`ple_gate`](ple_gate.py) | `ple_gate` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`residual_sum_and_offset_rmsnorm`](residual_sum_and_offset_rmsnorm.py) | `residual_sum_and_norm` | Qwen3.5, Qwen3.6, Qwen3.8 | yes | no: eager's `pow().mean()` changes order with the token count |
-| [`residual_sum_and_rmsnorm`](residual_sum_and_rmsnorm.py) | `residual_sum_and_norm` | DeepSeek V3, gpt-oss, Kimi K2.7, Llama 3, Qwen3 | yes | yes |
 | [`complex_rope`](complex_rope.py) | `rope` | DeepSeek V3, DeepSeek V4, Kimi K2.7, Llama 3, Muse Glimmer, Muse Spark | yes | yes |
 | [`cos_sin_rope`](cos_sin_rope.py) | `rope` | gpt-oss, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8 | yes | yes |
 | [`scatter_vision_embeds`](scatter_vision_embeds.py) | `scatter_vision_embeds` (kernel override) | Kimi K2.7, Kimi K3, Qwen3.5, Qwen3.6, Qwen3.8-Flash-Next | yes | no: the vision gradient keeps a -0.0 only with one image in the batch |

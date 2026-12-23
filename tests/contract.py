@@ -123,7 +123,6 @@ FSDP_BF16_PARAMETERS: dict[str, tuple[str, ...]] = {
     "ple_conv": ("conv_weight_C1W",),
     "ple_gate": ("norm_key_weight_C", "norm_query_weight_C", "norm_conv_weight_C"),
     "residual_sum_and_offset_rmsnorm": ("weight_D",),
-    "residual_sum_and_rmsnorm": ("weight_D",),
     "sigmoid_gated_rmsnorm": ("weight_V",),
 }
 

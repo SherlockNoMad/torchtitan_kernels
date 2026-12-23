@@ -64,7 +64,6 @@ _OPS = {
     "shared_expert_gate": "shared_expert_gate",
     "sigmoid_gated_rmsnorm": "sigmoid_gated_rmsnorm",
     "silu_gated_rmsnorm": "silu_gated_rmsnorm",
-    "residual_sum_and_rmsnorm": "residual_sum_and_rmsnorm",
     "offset_rmsnorm": "offset_rmsnorm",
     "residual_sum_and_offset_rmsnorm": "residual_sum_and_offset_rmsnorm",
     "grouped_offset_rmsnorm": "grouped_offset_rmsnorm",
@@ -116,6 +115,7 @@ _NO_OP = (
     "gated_residual_mix_activation",  # retired
     "qwen3_8_flash_next_rope",  # retired
     "attn_output_gate_flat",  # retired
+    "residual_sum_and_rmsnorm",  # retired
 )
 
 #: Kernel backends in order of preference (only bitwise ones are bound).
