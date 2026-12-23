@@ -16,12 +16,16 @@ from torchtitan_kernels.kernels.triton.residual_sum_and_rmsnorm.kernels import c
 from torchtitan_kernels.kernels.triton.runtime import TritonOp
 
 
-def _forward(primals: list[torch.Tensor], eps: float) -> list[torch.Tensor]:
+def _forward(
+    primals: list[torch.Tensor], eps: float, weight_grad: bool
+) -> list[torch.Tensor]:
     """``h_TD`` and ``out_TD``, then each row's rstd for the backward."""
     return list(kernels.forward(*primals, eps=eps))
 
 
-def _forward_fake(primals: list[torch.Tensor], eps: float) -> list[torch.Tensor]:
+def _forward_fake(
+    primals: list[torch.Tensor], eps: float, weight_grad: bool
+) -> list[torch.Tensor]:
     residual_TD = primals[0]
     rstd_T = residual_TD.new_empty(residual_TD.shape[0], dtype=torch.float32)
     return [torch.empty_like(residual_TD), torch.empty_like(residual_TD), rstd_T]
@@ -32,13 +36,18 @@ def _backward(
     results: list[torch.Tensor],
     tangents: list[torch.Tensor],
     eps: float,
+    weight_grad: bool,
 ) -> list[torch.Tensor]:
     """The gradient of ``residual_TD`` (which is ``delta_TD``'s too) and of
     ``weight_D``."""
     grad_h_TD, grad_out_TD = (t.contiguous() for t in tangents)
     (weight_D,) = primals
     h_TD, rstd_T = results
-    return list(kernels.backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T))
+    return list(
+        kernels.backward(
+            grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T, weight_grad=weight_grad
+        )
+    )
 
 
 def _backward_fake(
@@ -46,6 +55,7 @@ def _backward_fake(
     results: list[torch.Tensor],
     tangents: list[torch.Tensor],
     eps: float,
+    weight_grad: bool,
 ) -> list[torch.Tensor]:
     (weight_D,) = primals
     # residual_TD's gradient is laid out as h_TD (kernels.backward).
@@ -85,5 +95,10 @@ def residual_sum_and_rmsnorm(
             f"{delta_TD.dtype} {tuple(delta_TD.shape)}, weight {weight_D.dtype} "
             f"{tuple(weight_D.shape)}"
         )
-    h_TD, out_TD = _OP(residual_TD, delta_TD, weight_D, eps=eps)
+    # Native's backward computes the weight's gradient only if the weight
+    # requires grad, and rounds the input gradient differently without it
+    # (kernels.backward); the backward takes that with the other scalars.
+    h_TD, out_TD = _OP(
+        residual_TD, delta_TD, weight_D, eps=eps, weight_grad=weight_D.requires_grad
+    )
     return h_TD, out_TD
