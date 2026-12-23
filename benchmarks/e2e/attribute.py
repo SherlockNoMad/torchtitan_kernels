@@ -28,7 +28,11 @@ memcpy/memset) its tags cover, by phase:
 An eager kernel is matched to its launch (runtime or driver API call, so
 Triton launches count too) by correlation id, and the innermost tag range
 enclosing the launch on its thread decides; a replayed kernel carries its
-graph node's annotation. Untagged device time is "unattributed".
+graph node's annotation. Untagged device time is "unattributed". Per override,
+side and phase, ``compare`` also lists the kernels behind the figure, by
+their full names: device time and launches per step (the ``KERNELS_TOP``
+longest, the rest as one row), so the kernel's forward and backward kernels
+show apart from native's.
 
 Saved time = native's device time minus the kernel's, as a share of native's
 device-busy step; each side's figure is the mean over its runs' profiled
@@ -56,6 +60,9 @@ from typing import Any
 _GPU_CATS = ("kernel", "gpu_memcpy", "gpu_memset")
 _LAUNCH_CATS = ("cuda_runtime", "cuda_driver")
 _PHASES = ("fwd", "bwd", "rc")
+#: ``compare``'s per-kernel list keeps this many kernels per override, side and
+#: phase, by device time; the rest merge into one "other kernels (k)" row.
+KERNELS_TOP = 8
 #: A kernel that starts this long after its launch waited behind other device
 #: work: there the device, not the host, bounded the step (us).
 _QUEUED_US = 50
@@ -83,8 +90,10 @@ def _events(path: Path) -> list[dict[str, Any]]:
 
 def summarize(path: Path) -> dict[str, Any]:
     """One profiled run, per profiled step (lists, in ms): each override's
-    device time by phase, its queued device time and its calls; the step's
-    device time, device-busy time and host time blocked on the device."""
+    device time by phase, its queued device time and its calls, and by phase
+    each kernel it ran (``kernels_<phase>``: name -> device time and launches
+    per step); the step's device time, device-busy time and host time blocked
+    on the device."""
     events = _events(path)
     steps = sorted(
         (e["ts"], e["ts"] + e["dur"])
@@ -145,6 +154,9 @@ def summarize(path: Path) -> dict[str, Any]:
                 tags.append((ts + e["dur"], tag))
 
     dev: collections.Counter = collections.Counter()  # (step, name, phase) -> us
+    # (step, name, phase, kernel name) -> us, and -> launches
+    by_kernel: collections.Counter = collections.Counter()
+    launches: collections.Counter = collections.Counter()
     eager: collections.Counter = collections.Counter()  # (step, name) -> us
     queued: collections.Counter = collections.Counter()  # (step, name) -> us
     total, attributed = [0.0] * n, [0.0] * n
@@ -174,6 +186,8 @@ def summarize(path: Path) -> dict[str, Any]:
             unattributed[e["name"]] += e["dur"]
             continue
         dev[(step, *attr)] += e["dur"]
+        by_kernel[(step, *attr, e["name"])] += e["dur"]
+        launches[(step, *attr, e["name"])] += 1
         attributed[step] += e["dur"]
         if not replayed:  # a replay's kernels don't queue behind their launch
             eager[(step, attr[0])] += e["dur"]
@@ -192,6 +206,9 @@ def summarize(path: Path) -> dict[str, Any]:
 
     ms = lambda us: [round(x * 1e-3, 4) for x in us]  # noqa: E731
     names = sorted({k[1] for k in list(dev) + list(calls)})
+    ran: dict[tuple[str, str], set[str]] = collections.defaultdict(set)
+    for _, name, phase, kname in by_kernel:
+        ran[(name, phase)].add(kname)
     return {
         "steps": n,
         "graph_kernels": graph_kernels,
@@ -214,6 +231,19 @@ def summarize(path: Path) -> dict[str, Any]:
                 },
                 "eager_ms": ms([eager[(k, name)] for k in range(n)]),
                 "queued_ms": ms([queued[(k, name)] for k in range(n)]),
+                # unrounded: compare's per-kernel figures add up to device_<p>_ms
+                **{
+                    f"kernels_{p}": {
+                        kname: {
+                            "ms": [
+                                by_kernel[(k, name, p, kname)] * 1e-3 for k in range(n)
+                            ],
+                            "calls": [launches[(k, name, p, kname)] for k in range(n)],
+                        }
+                        for kname in sorted(ran[(name, p)])
+                    }
+                    for p in _PHASES
+                },
             }
             for name in names
         },
@@ -237,16 +267,56 @@ def _per_run(runs: list[dict[str, Any]], name: str, field: str) -> list[float]:
     return out
 
 
+def _kernels(
+    runs: list[dict[str, Any]], name: str, side: str, phase: str
+) -> list[dict[str, Any]]:
+    """The kernels an override ran in one phase on one side: each one's device
+    time and launches per step, the mean over the runs' profiled steps (0 in a
+    run that didn't run it), the longest first; past ``KERNELS_TOP`` the rest
+    as one "other kernels (k)" row (``other``: k). The rows add up to the
+    side's ``<side>_<phase>_ms``."""
+    mean = statistics.fmean
+    per: dict[str, list[float]] = collections.defaultdict(lambda: [0.0, 0.0])
+    for r in runs:
+        ks = (r["overrides"].get(name) or {}).get(f"kernels_{phase}", {})
+        for kname, v in ks.items():
+            per[kname][0] += mean(v["ms"]) / len(runs)
+            per[kname][1] += mean(v["calls"]) / len(runs)
+    ranked = sorted(per.items(), key=lambda kv: (-kv[1][0], kv[0]))
+    rows = [(kname, ms, calls, None) for kname, (ms, calls) in ranked]
+    if len(rows) > KERNELS_TOP + 1:  # a lone leftover keeps its own row
+        rest = rows[KERNELS_TOP:]
+        rows = rows[:KERNELS_TOP] + [
+            (
+                f"other kernels ({len(rest)})",
+                sum(r[1] for r in rest),
+                sum(r[2] for r in rest),
+                len(rest),
+            )
+        ]
+    out = []
+    for kname, ms, calls, other in rows:
+        row = {"side": side, "phase": phase, "name": kname}
+        row.update(ms=round(ms, 4), calls=round(calls, 2))
+        if other:
+            row["other"] = other
+        out.append(row)
+    return out
+
+
 def compare(
     native: list[dict[str, Any]], kernels: list[dict[str, Any]], bound: set[str]
 ) -> dict:
     """Per override bound in the all runs, from the profiled steps of the
     native runs (``summarize`` each) and of the all runs: native's device time
-    (by phase), the kernel's, the saved time (ms, and % of native's
-    device-busy step), each the mean over a side's runs; the saved time's
+    and the kernel's, by phase and in total (``kernel_ms``), the saved time
+    (ms, and % of native's device-busy step), each the mean over a side's
+    runs; the saved time's
     noise (the larger spread, max - min, of the override's device time between
-    the native runs and between the all runs; None with one run a side); and
-    the share of native's device time that queued behind other device work."""
+    the native runs and between the all runs; None with one run a side); the
+    share of native's device time that queued behind other device work; and
+    the kernels behind each side's phases (``kernels``: native's in the native
+    runs, the override's in the all runs; ``_kernels``)."""
     steps = {r["steps"] for r in native + kernels}
     if len(steps) != 1:
         raise ValueError(f"the runs profiled different numbers of steps: {steps}")
@@ -264,7 +334,8 @@ def compare(
             "calls_fwd": mean(_per_run(native, name, "calls_fwd")),
             "calls_rc": mean(_per_run(native, name, "calls_rc")),
             **{
-                f"native_{p}_ms": mean(_per_run(native, name, f"device_{p}_ms"))
+                f"{side}_{p}_ms": mean(_per_run(runs, name, f"device_{p}_ms"))
+                for side, runs in (("native", native), ("kernel", kernels))
                 for p in _PHASES
             },
             "kernel_ms": mean(ker),
@@ -274,6 +345,12 @@ def compare(
             # Where it is low, the host bounded these kernels (graphs off;
             # None for kernels replayed in a graph).
             "queued_pct": 100 * queued / eager if eager else None,
+            "kernels": [
+                k
+                for side, runs in (("native", native), ("kernel", kernels))
+                for p in _PHASES
+                for k in _kernels(runs, name, side, p)
+            ],
         }
     delta: collections.Counter = collections.Counter()
     for runs, sign in ((kernels, 1), (native, -1)):

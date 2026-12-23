@@ -14,12 +14,20 @@ from unittest import mock
 import torch
 
 from contract import forward_backward, OpContract
+from ticket_graphs import (
+    check_new_pool_ordered_across_streams,
+    check_tickets_in_cuda_graphs,
+)
 from torchtitan_kernels.interfaces import sparse_indexer_kl as op
 
 # (num_tokens, dims, mass_weighted): every model's dims at a few token counts,
-# with the default (unweighted) KL, and once mass weighted; at K = 2048, 99
-# and 37 tokens run the one-program-per-row forward (CTAs of up to 4 rows,
-# the last one of 3; one CTA of 37 rows).
+# with the default (unweighted) KL, and once mass weighted. The
+# one-program-per-row forward runs every K up to 128 tokens and K = 512 and
+# 1024 up to 1024: at K = 2048, 99 tokens are CTAs of up to 4 rows (the last
+# of 3), 37 one CTA with finishers and 17 one CTA without; at K = 512 and
+# 1024, 256 is CTAs of 4 chunks, 129 (K = 1024) CTAs whose last chunk is
+# partial, 99 and 37 one CTA with finishers and a partial last chunk, 17
+# one CTA without finishers, 2 one chunk.
 CASES = [
     (t, dims, mass_weighted)
     for dims in op.MODEL_DIMS.values()
@@ -29,6 +37,7 @@ CASES = [
         (129, False),
         (99, False),
         (37, True),
+        (17, False),
         (2, False),
     )
 ]
@@ -97,6 +106,49 @@ class TestSparseIndexerKl(OpContract, unittest.TestCase):
                     got, forward_backward(native, primals, tangents, **kw)
                 )
 
+    def test_forward_in_cuda_graphs(self):
+        # The forward's ticket counters (kernels._counters, a TicketPool) in
+        # CUDA graphs, on several streams, and a new pool's first calls on two
+        # streams (tests/ticket_graphs.py).
+        from torchtitan_kernels.kernels.triton.sparse_indexer_kl import kernels
+
+        flash = op.MODEL_DIMS["DeepSeek-V4 deepseek_v4_flash"]
+        kimi = op.MODEL_DIMS["Kimi K3.1 Kimi-K3.1-Pro"]
+        # One program per row (K = 512, and K = 2048 with finishers), the
+        # fused K = 512 kernel, and K = 2048's CTAs of rows and block sums.
+        for case in [
+            (256, flash, False),
+            (37, kimi, True),
+            (2048, flash, False),
+            (1000, kimi, False),
+            (16384, kimi, False),
+        ]:
+            kw = self.scalars(case)
+            sets = []
+            for seed in range(3):
+                primals, _ = self.make_inputs(case, seed=seed)
+                sets.append([x.detach() for x in primals])
+            label = dict(tokens=case[0], K=case[1]["K"])
+            with self.subTest(**label), torch.no_grad():
+                wants = [[op.native_sparse_indexer_kl(*x, **kw)] for x in sets]
+            with self.subTest(**label):
+                check_tickets_in_cuda_graphs(
+                    self,
+                    kernels,
+                    "_counters",
+                    lambda x, kw=kw: [self._op(*x, backend="triton", **kw)],
+                    sets,
+                    wants,
+                )
+                check_new_pool_ordered_across_streams(
+                    self,
+                    kernels,
+                    "_counters",
+                    lambda x, kw=kw: [self._op(*x, backend="triton", **kw)],
+                    sets,
+                    wants,
+                )
+
     def test_nonfinite_rows(self):
         # Rows with +inf, -inf or NaN logits in valid slots (one each, then
         # all three), and a row of all -inf: every bitwise backend matches
@@ -106,8 +158,8 @@ class TestSparseIndexerKl(OpContract, unittest.TestCase):
         backends = [b for b in self._backends("is_bitwise") if b != "native"]
         if not backends:
             self.skipTest("no backend besides native claims bitwise")
-        # 256 tokens, and 99 and 37 (at K = 2048, the one-program-per-row
-        # forward).
+        # 256 tokens, and 99 and 37 (the one-program-per-row forward, with
+        # finishers at 37 tokens, and at 99 for K = 512 and 1024).
         for dims in op.MODEL_DIMS.values():
             for num_tokens, in_valid_slots in itertools.product(
                 (256, 99, 37), (True, False)
