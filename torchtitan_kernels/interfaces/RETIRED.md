@@ -167,3 +167,34 @@ Each entry gives:
 - **Reconsider if:**
   - a model runs it at a much larger share of the step;
   - another backend needs the op. Restore the interface and tests.
+
+## `sparse_indexer_kl`
+
+- **Retired:** 2026-12-23, #484.
+- **Code:** last at 087e548. Restore the files with
+  `git checkout 087e548 -- torchtitan_kernels/interfaces/sparse_indexer_kl.py torchtitan_kernels/kernels/triton/sparse_indexer_kl tests/test_sparse_indexer_kl.py`.
+  Then put back these entries:
+  - its row in `interfaces/README.md`;
+  - `"sparse_indexer_kl": "sparse_indexer_kl"` in `_OPS` in `benchmarks/e2e/e2e_kernels.py`, removed from `_NO_OP`;
+  - the `sparse_indexer_kl` mention in `kernels/triton/mse_loss/README.md`;
+
+  Reverting #484's merge commit does all of this at once.
+- **What it was:**
+  - The op: the sparse-indexer KL loss of DeepSeek V4 and Kimi K3.1, the indexer's log-softmax over its K selected slots against the teacher distribution, optionally mass-weighted.
+  - The torchtitan point: the `indexer_loss` region.
+  - The kernels: a hand-written Triton backend, bitwise with native. Its last-arrival tickets come from `kernels/triton/ticket_pool.py`.
+- **Why:** its best end-to-end gain is under 0.3% of the step, the retirement threshold. On the d2e40da0 profiles:
+  - **Native cost:** 12.4 ms per step in Kimi K3.1 Pro (last PP stage), 0.095% of the step.
+  - **Training:** the kernel took 2.3 ms and saved 0.078% of the step.
+  - **RL:** at RL sizes the forward was 3.3x native, about 40 us per call (0e7b2f36 sweep). It was tuned for DeepSeek V4 RL in #452, #462 and #468.
+- **History:**
+  - #153: the Triton backend.
+  - #223 and #229: in-kernel loss in ATen's order.
+  - #329: one-kernel forward at K = 512.
+  - #428: K = 2048 kernels that skip slots past each row's last valid slot.
+  - #452 and #462: one program per row for RL sizes.
+  - #468: ticket pool.
+- **Reconsider if:**
+  - a model runs it at a much larger share of the step;
+  - RL generators become a priority for this op (3.3x native in the RL regime);
+  - another backend needs the op. Restore the interface and tests.

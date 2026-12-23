@@ -80,7 +80,6 @@ _OPS = {
     "gated_residual_add_residuals": "gated_residual_add_residuals",
     "sparse_indexer_scores": "sparse_indexer_scores",
     "sparse_indexer_teacher": "sparse_indexer_teacher",
-    "sparse_indexer_kl": "sparse_indexer_kl",
     "inkling2_block_mix": "inkling2_block_mix",
     "muse_glimmer_logit_postprocess": "muse_glimmer_logit_postprocess",
     "muse_spark_attention_output": "muse_spark_attention_output",
@@ -116,6 +115,7 @@ _NO_OP = (
     "gated_residual_write_gates",  # retired
     "gdn_gate",  # retired
     "mask_padded_routes",  # retired
+    "sparse_indexer_kl",  # retired
 )
 
 #: Kernel backends in order of preference (only bitwise ones are bound).

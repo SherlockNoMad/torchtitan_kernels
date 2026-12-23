@@ -19,8 +19,7 @@ kernels:
 Both passes read the inputs with `evict_first` (each value is read once).
 
 ATen's order for a contiguous fp32 vector of N >= 2048 values is
-[`full_sum_order.py`](../full_sum_order.py)'s, shared with `qsa_block_kl` and
-`sparse_indexer_kl`: 512-thread CTAs, each thread adding the 16-byte vectors
+[`full_sum_order.py`](../full_sum_order.py)'s, shared with `qsa_block_kl`: 512-thread CTAs, each thread adding the 16-byte vectors
 `z * 512 + x + k * 512 * ctas` into 4 accumulators, then
 `((a0 + a1) + a2) + a3` and a halving tree over the CTA's 512 threads. Once
 a thread would hold 256 values or more, ATen splits the vector over
