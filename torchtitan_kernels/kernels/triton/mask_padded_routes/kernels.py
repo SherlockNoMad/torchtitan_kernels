@@ -29,9 +29,14 @@ from triton.runtime import driver
 # Launch shape: routes per program and warps (the best of a sweep over the
 # models' top-k at 16 to 256k tokens). The forward's 512-route blocks give
 # 4x the programs of 2048 (320 at 16k tokens and K = 10, where 2048 left 80
-# of 152 SMs busy); the backward keeps 2048 past _BACKWARD_SMALL_ROUTES
-# routes, where 512 is up to 6% slower. The bits don't depend on it.
+# of 152 SMs busy); up to _FORWARD_SMALL_ROUTES routes (128 tokens at K =
+# 16, 256 at K = 8) it takes 128-route blocks, one route a lane: 0.07 to
+# 0.23 us less than 512 at 16 and 64 tokens, of 1.6 to 1.9. The backward
+# keeps 2048 past _BACKWARD_SMALL_ROUTES routes, where 512 is up to 6%
+# slower. The bits don't depend on it.
 _FORWARD_BLOCK = 512
+_FORWARD_SMALL_BLOCK = 128
+_FORWARD_SMALL_ROUTES = 2048
 _BACKWARD_BLOCK = 2048
 _BACKWARD_SMALL_BLOCK = 512
 _BACKWARD_SMALL_ROUTES = 2**17
@@ -219,7 +224,11 @@ def forward(
             ),
             num_routes,
             topk_expert_ids_TK.shape[1],
-            _FORWARD_BLOCK,
+            (
+                _FORWARD_SMALL_BLOCK
+                if num_routes <= _FORWARD_SMALL_ROUTES
+                else _FORWARD_BLOCK
+            ),
             (topk_expert_ids_TK.data_ptr() | topk_scores_TK.data_ptr()) % 16 == 0,
         )
     return ids_out_TK, scores_out_TK
