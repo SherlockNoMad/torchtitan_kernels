@@ -16,19 +16,25 @@ from torchtitan_kernels.kernels.triton.offset_rmsnorm.kernels import covers
 from torchtitan_kernels.kernels.triton.runtime import TritonOp
 
 
-def _forward(primals: list[torch.Tensor], eps: float) -> list[torch.Tensor]:
-    """``out_TD``, then ``rstd_R`` (fp32, one per row) for the backward."""
+def _forward(
+    primals: list[torch.Tensor], eps: float, save_rstd: bool
+) -> list[torch.Tensor]:
+    """``out_TD``, then ``rstd_R`` (fp32, one per row) for the backward if
+    ``save_rstd`` (else ``out_TD`` alone)."""
     x_TD, weight_D = primals
-    return list(kernels.forward(x_TD, weight_D, eps=eps))
+    out_TD, rstd_R = kernels.forward(x_TD, weight_D, eps=eps, save_rstd=save_rstd)
+    return [out_TD, rstd_R] if save_rstd else [out_TD]
 
 
-def _forward_fake(primals: list[torch.Tensor], eps: float) -> list[torch.Tensor]:
+def _forward_fake(
+    primals: list[torch.Tensor], eps: float, save_rstd: bool
+) -> list[torch.Tensor]:
     x_TD = primals[0]
-    num_rows = x_TD.numel() // x_TD.shape[-1]
-    return [
-        torch.empty(x_TD.shape, dtype=x_TD.dtype, device=x_TD.device),
-        x_TD.new_empty(num_rows, dtype=torch.float32),
-    ]
+    results = [torch.empty(x_TD.shape, dtype=x_TD.dtype, device=x_TD.device)]
+    if save_rstd:
+        num_rows = x_TD.numel() // x_TD.shape[-1]
+        results.append(x_TD.new_empty(num_rows, dtype=torch.float32))
+    return results
 
 
 def _backward(
@@ -36,6 +42,7 @@ def _backward(
     results: list[torch.Tensor],
     tangents: list[torch.Tensor],
     eps: float,
+    save_rstd: bool,
 ) -> list[torch.Tensor]:
     """``x_TD``'s and ``weight_D``'s gradients."""
     x_TD, weight_D = primals
@@ -48,6 +55,7 @@ def _backward_fake(
     results: list[torch.Tensor],
     tangents: list[torch.Tensor],
     eps: float,
+    save_rstd: bool,
 ) -> list[torch.Tensor]:
     x_TD, weight_D = primals
     return [
@@ -80,5 +88,12 @@ def offset_rmsnorm(
             "multiple of 4 from 128 to 16384, and a contiguous bf16 or fp32 "
             "weight [D]"
         )
-    (out_TD,) = _OP(x_TD, weight_D, eps=eps)
+    # rstd only feeds the backward: a call autograd won't record (an RL
+    # generator's, under inference mode) doesn't write or return it. The
+    # backward takes save_rstd with the other scalars; it's True whenever one
+    # runs.
+    save_rstd = torch.is_grad_enabled() and (
+        x_TD.requires_grad or weight_D.requires_grad
+    )
+    (out_TD,) = _OP(x_TD, weight_D, eps=eps, save_rstd=save_rstd)
     return out_TD

@@ -15,13 +15,21 @@ formulas, the pow's and the mul's input gradients added, and the sum over the
 rows of `grad * x_hat` for the weight. These kernels:
 
 - Forward: it adds each row's squares in the order of ATen's row sum, keeps
-  the row's rstd for the backward, then writes the output. At D = 128 and
-  256 a program takes a block of rows (4 to 16, by the row count) and keeps
-  them in registers between the two (one read of `x`). Wider rows, few of
-  them (up to 1024 at the model dims: an RL generator's decode and small
-  prefills): one program per row loads `x` and the weight at once and writes
-  the output from its registers. Its squares go through shared memory as in
-  the backward (up to 512 rows), or each thread holds its lane's columns.
+  the row's rstd for the backward, then writes the output. A call autograd
+  doesn't record (an RL generator's, under inference mode) doesn't write
+  the rstd. At D = 128 and 256 a program takes a block of rows and keeps
+  them in registers between the two (one read of `x`): up to 131072 rows, 4
+  rows per program (8 from 4097 rows) as 16-byte vectors, a thread holding
+  two lanes' columns of each 128-column chunk, so the sums over the chunks
+  and each lane's 4 columns are in-thread and the lanes' halving tree is two
+  butterflies over 16 threads (even lanes and odd lanes) and an add; `x`
+  and the weight are loaded at once. Above, 16 rows per program in ATen's
+  lanes. Wider rows, few of them (up to 1024 at the model dims, 2048 at D =
+  2048 and 2560, 8192 at D = 1024: an RL generator's decode and prefills):
+  one program per row loads `x` and the weight at once and writes the output
+  from its registers. Its squares go through shared memory as in the
+  backward (up to 512 rows), or each thread holds its lane's columns (at D =
+  1024 from 1025 to 4096 rows, two rows per warp in the layout of D = 256).
   With more rows a program per block of rows reads each row again from
   cache.
 - Backward at D = 128 and 256: one pass in the order of ATen's column sum.
@@ -51,6 +59,16 @@ rows of `grad * x_hat` for the weight. These kernels:
   order, its chains over the CTAs software-pipelined) after one. At D = 128
   and 256 the last step follows the fused pass. The products are never
   stored; each chain's (or CTA warp's) sum is.
+
+On the host the forward works out its launch once per shape and strides of
+`x` (the kernel, its launch shape and layouts, the mean factor) and keeps
+it. After the first call for a shape it launches the kernel as Triton
+compiled it, not through `JITFunction`, which specializes every argument
+again on each call; it still does with a launch hook set (a profiler's) or
+an `x` or weight that isn't 16-byte aligned. Without autograd it allocates
+no rstd for the block kernels and returns none. At an RL generator's token
+counts (`bench.py --regime rl`) a call takes 22 to 38 us of host time
+(`host_fwd_us`), 0.34x to 0.64x of the `JITFunction` launch's (46 to 74 us).
 
 Every op rounds as native's does: no fma contraction, libdevice's `rsqrt` (as
 ATen's, compiled without flushing denormals: with `eps = 0` a row below about
@@ -103,9 +121,13 @@ input gradient and weight gradient, through the interface:
   300, 513, 1000, 4096, 20001, 70001}, flat, as `[T, 3, D + 4][..., :D]` and
   as unevenly spaced heads (`[T, 4 D + 64][:, :3 D]`), each also with zero
   rows, -0 output gradients and negative weights (D = 64 and 16388 run
-  native).
+  native);
+- on the layouts at D = 128 and 256 at the T on both sides of 4096 and
+  131072 rows (T * H), 2 seeds each.
 
-`tests/test_offset_rmsnorm.py` checks each claim at the test cases.
+Each case also checks the forward under inference mode (no rstd written)
+against native's. `tests/test_offset_rmsnorm.py` checks each claim at the
+test cases.
 
 ## Performance
 
@@ -151,25 +173,37 @@ chain of ATen's weight sum has only 4 rows (D = 4096), so the start-up
 weighs more. The per-head backward at H = 1 and 2 (about 17 and 23 us at 16k
 tokens) is short enough for launch and latency to dominate.
 
+The tables above predate the RL forward below. At these token counts it
+changed the forward at D = 128 and 256 up to 131072 rows and at D = 1024 to
+5120 up to 8192 rows: in alternating runs the training forward (rstd
+saved) took 0.97x the previous kernels' time at 4096 tokens (geomean over
+the 52 uses), 0.99x at 16384 and 1.00x at 65536; the backward is unchanged.
+
 At an RL generator's token counts (`--regime rl`: the forward alone, under
-inference mode), microseconds, triton / torch.compile:
+inference mode), the forward's kernel time (`fwd_kernel_us`, CUPTI) in
+microseconds, triton / torch.compile:
 
 | Use | dims | 16 | 64 | 256 | 1024 | 2048 | 8192 |
 |---|---|---|---|---|---|---|---|
-| Qwen3.5 2B attention_norm/ffn_norm/norm | D = 2048 | 6.9 / 6.8 | 6.8 / 7.8 | 6.8 / 13.0 | 8.9 / 9.0 | 11.0 / 15.1 | 18.1 / 17.1 |
-| Qwen3.5 122B-A10B attention_norm/ffn_norm/norm | D = 3072 | 6.9 / 6.9 | 6.9 / 6.9 | 6.9 / 6.9 | 9.0 / 8.9 | 10.9 / 11.8 | 23.3 / 23.7 |
-| Qwen3.5 397B-A17B attention_norm/ffn_norm/norm | D = 4096 | 6.9 / 6.9 | 6.8 / 7.1 | 7.1 / 7.1 | 11.0 / 11.0 | 13.0 / 13.0 | 28.4 / 27.3 |
-| Qwen3.5 27B attention_norm/ffn_norm/norm | D = 5120 | 7.2 / 8.9 | 6.9 / 7.7 | 8.9 / 8.3 | 11.0 / 11.0 | 15.1 / 15.1 | 35.6 / 31.5 |
-| Qwen3.8 2.4T-A95B attention_norm/ffn_norm/norm | D = 8192 | 7.0 / 8.9 | 8.3 / 8.9 | 8.9 / 8.9 | 13.0 / 12.7 | 18.7 / 17.1 | 47.1 / 45.8 |
-| Qwen3.5 397B-A17B q_norm | H = 32, D = 256 | 6.8 / 6.8 | 6.9 / 6.9 | 8.9 / 11.0 | 13.0 / 12.7 | 18.1 / 17.1 | 46.0 / 45.8 |
-| Qwen3.5 397B-A17B k_norm | H = 2, D = 256 | 6.8 / 6.9 | 6.8 / 6.8 | 6.9 / 6.8 | 6.9 / 7.1 | 6.9 / 8.9 | 9.9 / 10.5 |
+| Qwen3.5 2B attention_norm/ffn_norm/norm | D = 2048 | 2.2 / 11.2 | 2.3 / 8.2 | 2.6 / 8.7 | 3.7 / 9.1 | 4.9 / 9.6 | 13.2 / 14.4 |
+| Qwen3.5 122B-A10B attention_norm/ffn_norm/norm | D = 3072 | 2.3 / 11.8 | 2.3 / 2.4 | 2.8 / 2.8 | 4.5 / 4.5 | 6.6 / 7.2 | 18.3 / 20.1 |
+| Qwen3.5 397B-A17B attention_norm/ffn_norm/norm | D = 4096 | 2.4 / 19.1 | 2.5 / 2.5 | 3.1 / 16.5 | 5.5 / 5.1 | 8.0 / 8.3 | 23.7 / 23.1 |
+| Qwen3.5 27B attention_norm/ffn_norm/norm | D = 5120 | 2.5 / 3.1 | 2.6 / 3.1 | 3.5 / 3.5 | 6.5 / 7.2 | 9.9 / 9.9 | 30.8 / 27.2 |
+| Qwen3.8 2.4T-A95B attention_norm/ffn_norm/norm | D = 8192 | 2.6 / 3.2 | 2.9 / 3.4 | 3.9 / 4.1 | 7.7 / 7.5 | 13.4 / 13.0 | 41.6 / 43.5 |
+| Qwen3.5 397B-A17B q_norm | H = 32, D = 256 | 2.1 / 2.0 | 2.4 / 2.8 | 3.5 / 6.1 | 7.2 / 7.2 | 12.2 / 12.3 | 41.7 / 40.8 |
+| Qwen3.5 397B-A17B k_norm | H = 2, D = 256 | 1.8 / 1.9 | 2.0 / 2.0 | 2.1 / 2.1 | 2.4 / 2.8 | 2.7 / 4.1 | 4.5 / 10.4 |
+| Qwen3.5 27B k_norm | H = 4, D = 256 | 2.0 / 2.0 | 2.0 / 2.0 | 2.2 / 2.2 | 2.7 / 4.2 | 3.4 / 3.6 | 7.1 / 7.2 |
+| Qwen3.8 Flash Next 125B-A6B indexer.q_layernorm | H = 4, D = 128 | 1.9 / 1.9 | 2.0 / 1.9 | 2.1 / 2.1 | 2.4 / 3.7 | 2.8 / 5.8 | 5.1 / 5.1 |
 
-With few rows the forward runs one program per row from D = 1024 (up to
-1024 rows; 256 at D = 8192) and 4 or 8 rows per program at D = 128 and 256
-(up to 8192 rows), the weight loaded with `x`: at 16 rows its kernel takes
-1.9 us at D = 2048 and 2.2 us at D = 4096 (profiler; the kernel for more
-rows, which reads each row twice, takes 2.9 and 4.0 us there).
-`bench.py`'s times after an L2 flush come in steps of about 2 us from
-6.6 us, so kernels this short read 6.6, 8.7 or 10.8 us from run to run.
-From 2048 tokens the kernels for many rows trail torch.compile by up to 13%
-(D = 5120 at 8192 tokens).
+Over the 312 cells (52 uses at 6 token counts) the forward takes 0.96x the
+time of the previous kernels (geomean; 0.80x to 1.01x, 0.84x for the query
+half of `[T, 32, 512]` at 1024 tokens) and 0.80x torch.compile's. Nine
+cells take more than 3% longer than torch.compile: D = 5120 at 8192 tokens
+(1.13x), D = 4096 at 1024 (1.06x), D = 8192 at 2048, D = 1024 at 1024 and
+24 heads at 8192 tokens (196608 rows, above the block kernel; 1.03x), and
+8 query heads at 64 tokens (1.04x, 0.08 us). At flat D, ATen's order keeps
+a row's sum in one warp (4 chains per lane over D / 128 chunks), so a row
+takes one warp's latency, where torch.compile spreads a row over 8 warps
+with a tree. At D = 256 the block kernel runs about as fast as the bytes
+move after an L2 flush: a copy of 32768 query halves takes about 6.9 us,
+the block kernel and torch.compile 7.1 to 7.3.
