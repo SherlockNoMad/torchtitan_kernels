@@ -577,12 +577,41 @@ _PROFILED_ROWS = [
 ]
 
 
-def _e2e_profiled(phases: bool = True) -> dict:
+#: Native's elementwise multiply and mean, as the profiler names them.
+_MUL = (
+    "void at::native::vectorized_elementwise_kernel<4, at::native::BinaryFunctor"
+    "<float, float, float, at::native::binary_internal::MulFunctor<float> >, "
+    "std::array<char*, 3ul> >(int, at::native::BinaryFunctor<float, float, float, "
+    "at::native::binary_internal::MulFunctor<float> >, std::array<char*, 3ul>)"
+)
+_MEAN = (
+    "void at::native::reduce_kernel<512, 1, at::native::ReduceOp<float, "
+    "at::native::MeanOps<float, float, float, float>, unsigned int, float, 4, 4> >"
+    "(at::native::ReduceOp<float, at::native::MeanOps<float, float, float, float>, "
+    "unsigned int, float, 4, 4>)"
+)
+#: offset_rmsnorm's kernels (attribute.py's list): (side, phase, name, ms,
+#: calls); native's backward with its tail merged, the kernel's recompute
+#: with none.
+_OFFSET_RMSNORM_KERNELS = [
+    ("native", "fwd", _MUL, 60.0, 160),
+    ("native", "fwd", _MEAN, 44.0, 80),
+    ("native", "bwd", _MUL, 100.0, 80),
+    ("native", "bwd", "other kernels (3)", 5.0, 240),
+    ("native", "rc", _MUL, 100.93, 80),
+    ("native", "rc", "Memcpy DtoD (Device -> Device)", 0.07, 80),
+    ("kernel", "fwd", "_forward_kernel", 4.0, 80),
+    ("kernel", "bwd", "_backward_kernel", 5.0, 80),
+]
+
+
+def _e2e_profiled(phases: bool = True, kernels: bool = False) -> dict:
     """collect.py's JSON for one case with the timing runs' profiles
     (graphs on, priority 1): every override of ``_PROFILED_ROWS``, a measured
     gain of 7% (noise floor 0.2%) against 7.8% attributed, the other kernels
     120 ms slower, no bitwise verdict. ``phases`` False: older data, the
-    kernel's total alone."""
+    kernel's total alone. ``kernels``: offset_rmsnorm lists its kernels
+    (``_OFFSET_RMSNORM_KERNELS``), the other rows none."""
     rows = []
     for name, ms, noise, untrusted, only in _PROFILED_ROWS:
         r = {
@@ -602,6 +631,14 @@ def _e2e_profiled(phases: bool = True) -> dict:
         }
         if phases:
             r.update(kernel_fwd_ms=4.0, kernel_bwd_ms=5.0, kernel_rc_ms=1.0)
+        if kernels:
+            r["kernels"] = None
+        if kernels and name == "offset_rmsnorm":
+            r["kernels"] = [
+                dict(side=side, phase=p, name=k, ms=ms, calls=calls)
+                | ({"other": 3} if k.startswith("other") else {})
+                for side, p, k, ms, calls in _OFFSET_RMSNORM_KERNELS
+            ]
         if r["source"] == "profile":
             r.update(gain_ms=ms, gain_pct=ms / 100, within_noise=ms / 100 < 2 * noise)
         elif only is not None:
@@ -663,6 +700,26 @@ def _e2e_profiled(phases: bool = True) -> dict:
         "attribution": sorted(rows, key=lambda r: -(r.get("gain_ms") or 0)),
     }
     return dict(_e2e(), cases=[case])
+
+
+#: Kernel names as the profiler gives them, and as the page shows them.
+_KERNEL_NAMES = {
+    _MUL: "at::native::vectorized_elementwise_kernel<\u2026, BinaryFunctor, \u2026>",
+    _MEAN: "at::native::reduce_kernel<\u2026, ReduceOp>",
+    "void cutlass::device_kernel<flash::FlashAttnFwdSm90<cutlass::bfloat16_t, 128> >"
+    "(flash::FlashAttnFwdSm90<cutlass::bfloat16_t, 128>::Params)": "cutlass::device_kernel<FlashAttnFwdSm90>",
+    "void at::native::elementwise_kernel<128, 2, at::native::gpu_kernel_impl_nocast<"
+    "at::native::tanh_kernel_cuda(at::TensorIteratorBase&)::{lambda(float)#1}>("
+    "at::TensorIteratorBase&, at::native::tanh_kernel_cuda(at::TensorIteratorBase&)"
+    "::{lambda(float)#1} const&)::{lambda(int)#1}>(int, at::native::gpu_kernel_impl_"
+    "nocast<int>::{lambda(int)#1})": "at::native::elementwise_kernel<\u2026, gpu_kernel_impl_nocast>",
+    "void at::native::(anonymous namespace)::CatArrayBatchedCopy<at::native::"
+    "(anonymous namespace)::OpaqueType<2u>, unsigned int, 2, 128, 1>(int*, int)": "at::native::CatArrayBatchedCopy<OpaqueType, \u2026>",
+    "void at::native::detail::chunk_cat_cuda_kernel<char, char>(char**, char*)": "at::native::detail::chunk_cat_cuda_kernel",
+    "_forward_kernel": "_forward_kernel",
+    "triton_red_fused__to_copy_add_mean_mul_pow_rsqrt_0": "triton_red_fused__to_copy_add_mean_mul_pow_rsqrt_0",
+    "Memcpy DtoD (Device -> Device)": "Memcpy DtoD (Device -> Device)",
+}
 
 
 def _without_profiles(e2e: dict) -> dict:
@@ -1091,9 +1148,10 @@ class TestTemplateScript(unittest.TestCase):
     def test_attribution_summary(self):
         e2e = render.e2e_data(_e2e_profiled())
         old = render.e2e_data(_without_profiles(_e2e()))
+        kern = render.e2e_data(_e2e_profiled(kernels=True))
         got = self._node(
             "const P = require(process.argv[1]);"
-            f"const E = {json.dumps(e2e)}, O = {json.dumps(old)};"
+            f"const E = {json.dumps(e2e)}, O = {json.dumps(old)}, K = {json.dumps(kern)};"
             "const S = P.e2eAttributionSummary(E, E.cases[0]);"
             "console.log(JSON.stringify({"
             " rows: S.rows.map(r => r.name), counted: S.counted, untrusted: S.untrusted,"
@@ -1103,6 +1161,9 @@ class TestTemplateScript(unittest.TestCase):
             " within: E.cases[0].attribution.map(P.e2eAttributedWithinNoise),"
             " old: O.cases.map(c => P.e2eAttributionSummary(O, c)),"
             " fmt: [P.fmtPct2(3.4249), P.fmtPct2(-0.004), P.fmtMs1(1234.56), P.fmtMs1(-0.04), P.fmtMs1(null)],"
+            f" short: {json.dumps(list(_KERNEL_NAMES))}.map(P.shortKernelName),"
+            " kernels: [P.e2eAttributionSummary(E, E.cases[0]).kernels,"
+            "  P.e2eAttributionSummary(K, K.cases[0]).kernels],"
             "}));"
         )
         names = [name for name, *_ in _PROFILED_ROWS]
@@ -1128,6 +1189,10 @@ class TestTemplateScript(unittest.TestCase):
         )
         self.assertEqual(got["old"], [None, None, None])  # no profiles: as before
         self.assertEqual(got["fmt"], ["3.42%", "0.00%", "1,234.6", "0.0", "\u2013"])
+        # kernel names for display: no "void ", template arguments or
+        # parameters; a template keeps its first argument that names something
+        self.assertEqual(got["short"], list(_KERNEL_NAMES.values()))
+        self.assertEqual(got["kernels"], [False, True])
 
     def test_roofline_logic(self):
         # The share of the DRAM roofline per case and over cases; fwd + bwd
@@ -1647,6 +1712,127 @@ class TestE2EAttributionView(unittest.TestCase):
                 [["Qwen3.5 397B-A17B 100 ms \u00b7 1.00% \u00b10.60", "muted"]],
                 tab,
             )
+
+    # The kernels toggles, a toggle, the kernels table's head, rows and the
+    # full names on hover, its muted cells, the row above it, the note.
+    KERNELS = (
+        "const toggles = () => page.findAll(n => n.tagName === 'button' && / kernels$/.test(text(n)));"
+        "const kt = () => page.view.querySelector('table.ktable');"
+        "const kernels = () => kt() && {"
+        " heads: all('th', kt()),"
+        " rows: kt().querySelector('tbody').children.map(tr => tr.children.map(text)),"
+        " titles: kt().querySelectorAll('span.mono').map(n => n.getAttribute('title')),"
+        " muted: kt().querySelectorAll('td.muted').map(n => [text(n), n.getAttribute('title')]),"
+        " above: (tr => text(tr.parentNode.children[tr.parentNode.children.indexOf(tr) - 1]"
+        ".children[0]))(page.view.querySelector('tr.kexpand')) };"
+    )
+
+    def test_kernels_by_phase(self):
+        # A row with its kernels expands into native's and the kernel's by
+        # phase, below it; rows without kernels have no toggle.
+        got = self._page(
+            _e2e_profiled(kernels=True),
+            self.CASE,
+            self.KERNELS
+            + "out.toggles = toggles().map(n => [text(n), n.getAttribute('aria-expanded')]);"
+            "out.before = kernels();"
+            "page.click(toggles()[0]);"
+            "out.open = toggles().map(n => [text(n), n.getAttribute('aria-expanded')]);"
+            "out.kernels = kernels();"
+            "out.src = all('div.src').join(' ');"
+            "page.click(toggles()[0]);"
+            "out.after = [kernels(), toggles().map(text)];",
+        )
+        self.assertEqual(got["toggles"], [["\u25b8 kernels", "false"]])
+        self.assertIsNone(got["before"])
+        self.assertEqual(got["open"], [["\u25be kernels", "true"]])
+        k = got["kernels"]
+        self.assertEqual(
+            k["heads"], ["Phase", "Side", "Kernel", "ms / step", "calls / step"]
+        )
+        mul, mean = _KERNEL_NAMES[_MUL], _KERNEL_NAMES[_MEAN]
+        self.assertEqual(
+            k["rows"],
+            [
+                ["fwd", "native", mul, "60.0", "160"],
+                ["", "", mean, "44.0", "80"],
+                ["", "kernel", "_forward_kernel", "4.0", "80"],
+                ["bwd", "native", mul, "100.0", "80"],
+                ["", "", "other kernels (3)", "5.0", "240"],
+                ["", "kernel", "_backward_kernel", "5.0", "80"],
+                ["recompute", "native", mul, "100.9", "80"],
+                ["", "", "Memcpy DtoD (Device -> Device)", "0.07", "80"],
+                ["", "kernel", "no kernels"],
+            ],
+        )
+        # the full names on hover
+        self.assertEqual(
+            k["titles"],
+            [_MUL, _MEAN, "_forward_kernel", _MUL, "_backward_kernel", _MUL]
+            + ["Memcpy DtoD (Device -> Device)"],
+        )
+        self.assertIn(
+            ["other kernels (3)", "The 3 other kernels of this phase, summed"],
+            k["muted"],
+        )
+        self.assertIn(["no kernels", None], k["muted"])
+        self.assertTrue(k["above"].startswith("offset_rmsnorm"), k["above"])
+        self.assertIn(
+            "\u25b8 kernels: the kernels behind an override's figures", got["src"]
+        )
+        self.assertEqual(got["after"], [None, ["\u25b8 kernels"]])
+
+    def test_kernels_in_the_cases_list(self):
+        # The same in a case's expanded row, on both tabs; still open after
+        # the list redraws.
+        for tab in ("#/e2e", "#/e2e/priority"):
+            got = self._page(
+                _e2e_profiled(kernels=True),
+                tab,
+                self.KERNELS
+                + "const by = () => page.button('\u25b8 by override') || page.button('\u25be by override');"
+                "page.click(by());"
+                "page.click(toggles()[0]);"
+                "out.rows = kernels().rows.map(r => r.slice(0, 3));"
+                "out.inside = page.view.querySelector('tr.expand').querySelectorAll('table.ktable').length;"
+                "page.click(by()); page.click(by());"
+                "out.redrawn = [kernels() && kernels().rows.length, toggles().map(text)];",
+            )
+            self.assertEqual(got["inside"], 1, tab)
+            self.assertEqual(
+                [r for r in got["rows"] if r[0]],
+                [
+                    r[:3]
+                    for r in [
+                        ["fwd", "native", _KERNEL_NAMES[_MUL]],
+                        ["bwd", "native", _KERNEL_NAMES[_MUL]],
+                        ["recompute", "native", _KERNEL_NAMES[_MUL]],
+                    ]
+                ],
+                tab,
+            )
+            self.assertIn(["", "kernel", "_backward_kernel"], got["rows"], tab)
+            self.assertEqual(got["redrawn"], [9, ["\u25be kernels"]], tab)
+
+    def test_without_kernels_as_before(self):
+        # Rows without the kernels (older attribution.json: null) render as
+        # rows without the key: no toggle, no note.
+        steps = (
+            "out.pages = {};"
+            "for (const route of ['#/e2e/case/qwen3_5_397b_a17b_dist_moe_tp2_ep64', '#/e2e']) {"
+            " page.go(route);"
+            " const by = page.button('\u25b8 by override'); if (by) page.click(by);"
+            " out.pages[route] = page.serialize(page.view); }"
+        )
+        null = _e2e_profiled(kernels=True)
+        for r in null["cases"][0]["attribution"]:
+            r["kernels"] = None
+        got = self._page(null, self.CASE, steps)
+        want = self._page(_e2e_profiled(), self.CASE, steps)
+        self.assertEqual(got, want)
+        for html in got["pages"].values():
+            for absent in ("\u25b8 kernels", "ktable", "kexpand"):
+                self.assertNotIn(absent, html)
 
     def test_override_page(self):
         got = self._page(

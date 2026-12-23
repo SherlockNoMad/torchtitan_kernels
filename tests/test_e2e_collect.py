@@ -17,6 +17,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "benchmarks" / "e2e"))
@@ -342,6 +343,14 @@ class TestCollectTiming(unittest.TestCase):
             },
             "only_runs": {K2: "host-bound: 20% of its native device time queued"},
         }
+        kernels = [
+            dict(
+                side="native", phase="fwd", name="void mul<4>(int)", ms=2.0, calls=8.0
+            ),
+            dict(side="kernel", phase="fwd", name="_fwd", ms=0.5, calls=4.0),
+            dict(side="kernel", phase="bwd", name="_bwd", ms=0.5, calls=4.0),
+        ]
+        prof["overrides"][K1]["kernels"] = kernels
         (d / "attribution.json").write_text(json.dumps(prof))
         c = collect.summarize([d])
         self.assertEqual(
@@ -364,6 +373,8 @@ class TestCollectTiming(unittest.TestCase):
             [0.5, 0.5, 1.0],
         )
         self.assertEqual((rows[K1]["native_rc_ms"], rows[K1]["kernel_ms"]), (4.75, 2.0))
+        # and the kernels behind them, as attribute.py lists them
+        self.assertEqual(rows[K1]["kernels"], kernels)
         # K1: the profile's gain and noise, of the timed native step (100
         # ms; the profile's own share is of its device-busy step), not within
         # its noise (4.75 > 2 x 0.25); no step of its own.
@@ -397,8 +408,9 @@ class TestCollectTiming(unittest.TestCase):
             (rows[K2]["attributed_ms"], rows[K2]["native_bwd_ms"]), (1.0, 3.0)
         )
         self.assertTrue(rows[K2]["untrusted"].startswith("host-bound"))
-        # Older attribution.json: the kernel's total alone.
+        # Older attribution.json: no kernels, the kernel's total alone.
         for o in prof["overrides"].values():
+            o.pop("kernels", None)
             for p in ("fwd", "bwd", "rc"):
                 del o[f"kernel_{p}_ms"]
         (d / "attribution.json").write_text(json.dumps(prof))
@@ -406,6 +418,7 @@ class TestCollectTiming(unittest.TestCase):
         self.assertEqual(
             (rows[K1]["kernel_fwd_ms"], rows[K1]["kernel_ms"]), (None, 2.0)
         )
+        self.assertEqual((rows[K1]["kernels"], rows[K2]["kernels"]), (None, None))
         # Older data, no profile: every row a one-override run.
         (d / "attribution.json").unlink()
         c = collect.summarize([d])
@@ -413,7 +426,9 @@ class TestCollectTiming(unittest.TestCase):
         self.assertEqual({r["source"] for r in c["attribution"]}, {"only-run"})
 
 
-def _trace(path: Path, steps: list[dict], graph: bool = False) -> Path:
+def _trace(
+    path: Path, steps: list[dict], graph: bool = False, names: dict | None = None
+) -> Path:
     """A profiler trace (chrome JSON, gzipped) with one profiled step per
     entry of ``steps`` (each override phase's kernel time, us).
 
@@ -424,7 +439,9 @@ def _trace(path: Path, steps: list[dict], graph: bool = False) -> Path:
     launching a kernel (``bwd``), then the engine's gradient accumulation
     outside it (``acc``), and inside a checkpoint node a ``ko::swiglu:rc``
     range (``rc``) and an op outside it. ``graph``: one graph launch replays
-    the kernels instead, each with its node's annotation."""
+    the kernels instead, each with its node's annotation. ``names``: a phase's
+    kernel name (``fwd``, ``bwd``, ``rc``; default ``k``)."""
+    names = names or {}
     ev = []
     for k, t in enumerate(steps):
         t0, c = 10000.0 * k, 100 * k  # this step's time and correlation ids
@@ -436,28 +453,32 @@ def _trace(path: Path, steps: list[dict], graph: bool = False) -> Path:
                 )
             )
 
-        def kernel(corr, ts, dur, cat="kernel", node=None, **annotation):
+        def kernel(corr, ts, dur, cat="kernel", node=None, kname="k", **annotation):
             """A kernel (or copy) of launch ``corr``; ``node``: replayed as that
             graph node, with its annotation."""
             # the profiler gives an eager kernel graph node id 0
-            x(cat, "k", ts, dur, tid=7, correlation=c + corr, **{"graph node id": 0})
+            x(cat, kname, ts, dur, tid=7, correlation=c + corr, **{"graph node id": 0})
             if node is not None:
                 ev[-1]["args"].update({"graph node id": (2 << 32) | node}, **annotation)
 
         x("user_annotation", f"e2e_step#{4 + k}", 0, 5000)
         if graph:
             x("cuda_runtime", "cudaGraphLaunch", 10, 5, correlation=c + 1)
-            kernel(1, 20, t["fwd"], node=0, name="ko::swiglu")
+            kernel(
+                1, 20, t["fwd"], node=0, kname=names.get("fwd", "k"), name="ko::swiglu"
+            )
             kernel(1, 1200, 300, node=1)  # no annotation
             bwd = dict(name="ko::swiglu", autograd_phase="backward")
-            kernel(1, 1700, t["bwd"], node=2, **bwd)
+            kernel(1, 1700, t["bwd"], node=2, kname=names.get("bwd", "k"), **bwd)
             kernel(1, 1800, t["acc"], node=3)
-            kernel(1, 1900, t["rc"], node=4, name="ko::swiglu", phase="rc")
+            rc = dict(name="ko::swiglu", phase="rc")
+            kernel(1, 1900, t["rc"], node=4, kname=names.get("rc", "k"), **rc)
             continue
         x("user_annotation", "ko::swiglu", 10, 50)
         x("cpu_op", "aten::mul", 12, 20)
         x("cuda_runtime", "cudaLaunchKernel", 14, 5, correlation=c + 1)
-        kernel(1, 20, t["fwd"])  # starts 6 us after its launch: not queued
+        # starts 6 us after its launch: not queued
+        kernel(1, 20, t["fwd"], kname=names.get("fwd", "k"))
         x("cpu_op", "aten::mm", 100, 20)
         x("cuda_runtime", "cudaLaunchKernel", 105, 5, correlation=c + 2)
         kernel(2, 1200, 300)  # no override
@@ -472,13 +493,13 @@ def _trace(path: Path, steps: list[dict], graph: bool = False) -> Path:
         x("user_annotation", "ko::swiglu:bwd", 301, 40, 2)
         x("cpu_op", "MulBackward0", 302, 38, 2)
         x("cuda_runtime", "cudaLaunchKernel", 305, 5, 2, correlation=c + 3)
-        kernel(3, 1700, t["bwd"])  # queued
+        kernel(3, 1700, t["bwd"], kname=names.get("bwd", "k"))  # queued
         x("cuda_runtime", "cudaLaunchKernel", 350, 5, 2, correlation=c + 4)
         kernel(4, 1800, t["acc"])
         x("cpu_op", "CheckpointFunctionBackward", 400, 100, 2)
         x("user_annotation", "ko::swiglu:rc", 410, 30, 2)
         x("cuda_runtime", "cudaLaunchKernel", 414, 5, 2, correlation=c + 5)
-        kernel(5, 1900, t["rc"])
+        kernel(5, 1900, t["rc"], kname=names.get("rc", "k"))
         x("cuda_runtime", "cudaLaunchKernel", 452, 5, 2, correlation=c + 6)
         kernel(6, 2000, 5)  # a forward op replayed outside the range: none
     with gzip.open(path, "wt") as f:
@@ -566,6 +587,90 @@ class TestAttribute(unittest.TestCase):
                 cmp["host_sync_pct"], 100 * statistics.fmean(0.07 / b for b in busy)
             )
 
+    def test_kernels_by_side_and_phase(self):
+        # native's kernels in the native runs, the kernel's in the all runs,
+        # by phase: the mean over the runs of their time and launches per
+        # step, adding up to the phase's figure; full names kept
+        mul = "void at::native::vectorized_elementwise_kernel<4, Mul<float> >(int)"
+        nat_names = dict(fwd=mul, bwd="mul_backward", rc=mul)
+        ker_names = dict(
+            fwd="_forward_kernel", bwd="_backward_kernel", rc="_forward_kernel"
+        )
+        nat = [
+            dict(fwd=100, bwd=40, acc=10, rc=20),
+            dict(fwd=120, bwd=40, acc=10, rc=20),
+        ]
+        ker = dict(fwd=30, bwd=15, acc=5, rc=10)
+        for graph in (False, True):
+            native = [
+                attribute.summarize(
+                    _trace(self.tmp / f"n{i}.json.gz", [t, t], graph, nat_names)
+                )
+                for i, t in enumerate(nat)
+            ]
+            kernels = [
+                attribute.summarize(
+                    _trace(self.tmp / f"k{i}.json.gz", [ker, ker], graph, ker_names)
+                )
+                for i in range(2)
+            ]
+            o = native[0]["overrides"]["swiglu"]
+            self.assertEqual(
+                o["kernels_fwd"], {mul: {"ms": [0.1, 0.1], "calls": [1, 1]}}, graph
+            )
+            r = attribute.compare(native, kernels, {"swiglu"})["overrides"]["swiglu"]
+            got = [
+                (k["side"], k["phase"], k["name"], k["ms"], k["calls"])
+                for k in r["kernels"]
+            ]
+            self.assertEqual(
+                got,
+                [
+                    ("native", "fwd", mul, 0.11, 1.0),
+                    ("native", "bwd", "mul_backward", 0.04, 1.0),
+                    ("native", "rc", mul, 0.02, 1.0),
+                    ("kernel", "fwd", "_forward_kernel", 0.03, 1.0),
+                    ("kernel", "bwd", "_backward_kernel", 0.015, 1.0),
+                    ("kernel", "rc", "_forward_kernel", 0.01, 1.0),
+                ],
+                graph,
+            )
+            for side, p, _, ms, _ in got:
+                self.assertAlmostEqual(ms, r[f"{side}_{p}_ms"], msg=(graph, side, p))
+
+    def test_kernels_past_the_top_merge(self):
+        # Past KERNELS_TOP, the rest as one row with its count; a kernel one
+        # run didn't run counts 0 there; a lone leftover keeps its own row.
+        top = attribute.KERNELS_TOP
+
+        def run(n, skip=None):
+            ks = {
+                f"k{i:02d}": {"ms": [float(i), float(i)], "calls": [2, 2]}
+                for i in range(n)
+                if i != skip
+            }
+            return {"overrides": {"x": {"kernels_fwd": ks}}}
+
+        with mock.patch.object(attribute, "KERNELS_TOP", 8):
+            rows = attribute._kernels([run(12), run(12, skip=11)], "x", "native", "fwd")
+        # k11 ran in one run of two: half its time and launches
+        self.assertEqual(
+            [(r["name"], r["ms"], r["calls"]) for r in rows],
+            [(f"k{i:02d}", float(i), 2.0) for i in (10, 9, 8, 7, 6)]
+            + [("k11", 5.5, 1.0), ("k05", 5.0, 2.0), ("k04", 4.0, 2.0)]
+            + [("other kernels (4)", 6.0, 8.0)],
+        )
+        self.assertEqual(
+            (rows[-1]["side"], rows[-1]["phase"], rows[-1]["other"]),
+            ("native", "fwd", 4),
+        )
+        self.assertAlmostEqual(sum(r["ms"] for r in rows), sum(range(11)) + 5.5)
+        rows = attribute._kernels([run(top + 1)], "x", "kernel", "bwd")
+        self.assertEqual(rows, [])  # no backward kernels
+        rows = attribute._kernels([run(top + 1)], "x", "kernel", "fwd")
+        self.assertEqual(len(rows), top + 1)
+        self.assertNotIn("other", rows[-1])
+
     def test_attribute_case_reads_the_timing_runs(self):
         case = self.tmp / "case"
         steps = {
@@ -590,6 +695,19 @@ class TestAttribute(unittest.TestCase):
         # the host-sync rule reads the first pair: 0.07 of 0.481 ms > 1%
         self.assertEqual(list(cmp["only_runs"]), ["swiglu"])
         self.assertEqual(json.loads((case / "attribution.json").read_text()), cmp)
+        # the kernels behind each side's phases, in attribution.json too
+        self.assertEqual(
+            [
+                (k["side"], k["phase"], k["ms"])
+                for k in cmp["overrides"]["swiglu"]["kernels"]
+            ],
+            [("native", "fwd", 0.11), ("native", "bwd", 0.04), ("native", "rc", 0.02)]
+            + [
+                ("kernel", "fwd", 0.03),
+                ("kernel", "bwd", 0.015),
+                ("kernel", "rc", 0.0),
+            ],
+        )
         # before the repeats: the first pair alone
         for run_name in ("native.rep2", "all.rep2"):
             (case / run_name / "trace.json.gz").unlink()

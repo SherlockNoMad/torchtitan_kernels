@@ -133,6 +133,19 @@ Without it the page is the kernels' alone, as before.
   give the attributed gain with its noise. Data without profiles shows as
   before.
 
+  Under an override's name, "▸ kernels" (where collect.py's rows carry
+  attribute.py's `kernels`) expands its row into the kernels behind its
+  figures, by phase: for fwd, bwd and recompute, native's kernels and the
+  kernel's, each with its device time and launches per step, the longest
+  first (the 8 longest per side and phase, the rest as "other kernels (k)"),
+  so the kernel's forward and backward kernels show apart. A name drops
+  `void `, its template arguments and its parameters, keeping a template's
+  first argument that names something (an elementwise kernel's functor, the
+  kernel inside cutlass's wrapper):
+  `at::native::vectorized_elementwise_kernel<…, BinaryFunctor, …>`; hover it
+  for the full name. It shows on a case's page and in the cases list's
+  expanded rows; data without the kernels shows no toggle.
+
 - **End-to-end (Pri)** (`#/e2e/priority`; when some case has a `priority`
   rank, from `PRIORITY_CASES` in [`e2e_cases.py`](../e2e/e2e_cases.py)). The
   End-to-end list for the priority configs alone, in rank order rather than
