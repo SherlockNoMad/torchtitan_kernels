@@ -141,6 +141,39 @@ class TestInkling2BlockMix(OpContract, unittest.TestCase):
                     got, forward_backward(native, primals, [grad], **kw)
                 )
 
+    def test_gradients_add_to_other_uses_as_native(self):
+        # In Inkling 2 earlier and later mixes read the same block snapshots,
+        # and a layer's residual reads its MLP mix's fp32 partial block:
+        # autograd adds this op's gradients to theirs. Native's reach autograd
+        # as two terms per block and per fp32 partial block (each is read
+        # twice); one summed gradient rounds differently where another use's
+        # gradient came first. The contract's checks give each input no other
+        # use.
+        for case in CASES:
+            primals, (tangent_TQD,) = self.make_inputs(case)
+            kw = self.scalars(case)
+            torch.manual_seed(1)
+            weights = [torch.randn_like(p) for p in primals for _ in range(2)]
+            tangents = [torch.randn_like(p) for p in primals for _ in range(2)]
+
+            def grads(fn, **backend):
+                leaves = [p.detach().requires_grad_() for p in primals]
+                # A use created before the op (its gradient arrives after the
+                # op's) and one created after (its gradient arrives first).
+                before = [w * p for w, p in zip(weights[::2], leaves)]
+                out_TQD = fn(*leaves, **kw, **backend)
+                after = [w * p for w, p in zip(weights[1::2], leaves)]
+                torch.autograd.backward(
+                    (out_TQD, *before, *after),
+                    (tangent_TQD, *tangents[::2], *tangents[1::2]),
+                )
+                return [p.grad for p in leaves]
+
+            want = grads(self.NATIVE)
+            for backend in self._accelerated_backends():
+                with self.subTest(backend=backend, case=case):
+                    self.assert_bitwise(grads(self.OP, backend=backend), want)
+
     def torchtitan_reference(self):
         from torchtitan.models.inkling2.model import _mix_blocks
 

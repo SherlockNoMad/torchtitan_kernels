@@ -28,7 +28,8 @@ native's:
     probability gradient (row sums over D, the same tile of blocks), the
     softmax backward, and the rstd's gradient (a row sum).
   - A 2D kernel over (tokens, columns) writes each block's gradient and the
-    partial block's.
+    partial block's: for each block, and for an fp32 partial block, as two
+    tensors (below).
   - The query's gradient: per state, a sum over T in the order of ATen's
     column sum (the shared `column_sum_order.py`). The M sums are then added
     in the order autograd accumulates them.
@@ -44,17 +45,32 @@ rounding):
 - The softmax is ATen's warp softmax: next_pow2(M) lanes with the padding
   masked, CUDA's `expf`, a halving-tree sum and IEEE division. Its backward
   is `tmp - probs * sum(tmp)` with nvcc's contraction, the sum from +0.
-- With Q = 3, a state's two gradient contributions are each summed over the
-  queries from +0 (ATen's reduction over a strided dim), then added.
+- With Q = 3, a state's two gradient contributions (the output's multiply's,
+  then the score's) are each summed over the queries from +0 (ATen's
+  reduction over a strided dim). The normed partial block's are then added.
 - The RMSNorm's backward follows autograd's formulas op by op: the rsqrt's
-  `(-0.5 * grad) * rstd^3`, the mean's multiply by fp32(1 / D), the square's
-  `grad * (2 p)`, and the two contributions to `p` added.
+  `(-0.5 * grad) * rstd^3`, the mean's multiply by fp32(1 / D), and the two
+  contributions to `p`, the multiply's `grad * rstd` and then the square's
+  `grad * (2 p)`. For a bf16 partial block they are added in fp32, then cast,
+  as native's cast adds them.
 - The query's gradient adds the states' column sums last state first: the
   order autograd runs their nodes in.
 - `rsqrt` is ATen's `rsqrtf` (`rsqrt.approx.f32`, denormals kept).
 
 The launch shapes (tokens per program, warps, columns per program) never
 change the bits.
+
+Native reads each block twice (its score's multiply, then the output's) and
+an fp32 partial block twice (the square, then the multiply), so autograd gets
+their gradients as two terms each, the later read's first, and adds each to
+what the input's other uses passed before. In Inkling 2 some of them come
+first: the later mixes read the same blocks, and a layer's residual reads its
+MLP mix's fp32 partial block. Native computes `fl(fl(B0 + A) + B)`, one summed
+gradient would give `fl(B0 + fl(A + B))`. So the backward writes the two terms
+as two tensors, and the op takes each block, and an fp32 partial block, a
+second time as a view (`__init__.py`): autograd adds the first term to the
+input's gradient and the second, through the view's node, right after it, as
+it adds native's.
 
 ## Inputs
 
@@ -69,7 +85,7 @@ the interface runs native on other inputs, which is bitwise with itself.
 | Property | Holds | Why |
 |---|---|---|
 | Deterministic | yes | fixed launch shapes, no atomics |
-| Bitwise with native | on the target below | every rounding and order of native's ATen kernels |
+| Bitwise with native | on the target below | every rounding and order of native's ATen kernels, and each block's and an fp32 partial block's gradient handed to autograd as native's two terms |
 | Batch invariant | no, as native | below 16 rows (tokens, or tokens x queries) ATen's row sums take more lanes per row; from 16 rows on each token is computed alone |
 
 Target: GB300 (sm_103, 152 SMs) with torch 2.17.0.dev20261215+cu132 and
@@ -93,10 +109,17 @@ gradient (query, partial block, each block), at D = 4608:
   T = 65536 above, T = 131072 at every call site (2 and 8 blocks for the
   MLP mix, 1 block for the full-attention mix, 2 blocks with extreme values
   for the final mix), and T = 262144 for the MLP mix at 2 blocks (the sum
-  over T in 4 pieces).
+  over T in 4 pieces);
+- through Inkling 2 Mini's layers 18 to 23 (the attention and MLP mixes of
+  a layer read the same blocks, later mixes read them again, the residual
+  reads the MLP mix's fp32 partial block), on inputs and output gradients
+  captured from training steps 1 and 2 (T = 8192, D = 2304): every block's
+  and every MLP partial block's gradient equals the one autograd accumulated
+  in the training run.
 
 `tests/test_inkling2_block_mix.py` checks each claim at the test cases and
-the model at 4096 tokens.
+the model at 4096 tokens, and the gradients where other uses of every input
+add to them.
 
 ## Performance
 
@@ -105,22 +128,33 @@ an fp32 partial block and 8 blocks), microseconds:
 
 | tokens | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|
-| 4k | 1422.0 / 2567.1 | 246.6 / 423.9 | 184.3 / 402.2 |
-| 16k | 5203.1 / 9054.9 | 840.3 / 1586.6 | 643.2 / 1469.3 |
-| 64k | 20228.5 / 35040.3 | 3208.8 / 6323.9 | 2480.9 / 5681.7 |
-| 256k | 80729.4 / 139522.4 | 12673.8 / 38061.5 | 9813.5 / 22611.6 |
+| 4k | 1422.7 / 2568.6 | 242.2 / 430.3 | 180.4 / 806.2 |
+| 16k | 5198.8 / 9051.8 | 839.2 / 1586.2 | 652.5 / 3015.1 |
+| 64k | 20214.7 / 35034.1 | 3211.2 / 6333.8 | 2491.1 / 11873.1 |
+| 256k | 80709.2 / 139450.9 | 12671.0 / 37982.1 | 9862.7 / 47363.8 |
 
 At 4k to 256k tokens:
-- forward: 7.7x to 8.2x native's speed (geomean 8.04x), and 0.75x to 0.77x
+- forward: 7.9x to 8.2x native's speed (geomean 8.04x), and 0.75x to 0.78x
   `torch.compile`'s time (geomean 0.77x);
-- backward: 6.2x to 6.4x native's speed (geomean 6.22x), and 0.59x to 0.95x
-  `torch.compile`'s time (geomean 0.83x).
+- backward: 2.9x to 3.2x native's speed (geomean 3.02x), and 1.25x to 1.90x
+  `torch.compile`'s time (geomean 1.70x).
+
+The backward writes each block's gradient, and an fp32 partial block's, as
+two terms, and autograd adds them: an fp32 `[T, D]` add per block and per
+fp32 partial block, outside the kernels. The kernels alone take 551 us at 4k
+tokens and 7472 us at 64k (the adds about 4.4 ms more). Native, in the
+model, materializes and adds the same two terms; `torch.compile` (one fused
+gradient per input) rounds as native only for inputs with no other use. With
+another use of every input whose gradient arrives first, as in Inkling 2,
+the whole backward at 8k tokens takes 2801 us against native's 6169 (the MLP
+mix) and 3585 against 16035 (the full-attention mix, Q = 3, a bf16 partial
+block).
 
 The other call sites, measured the same way at 4k to 64k tokens with 8
-blocks: the full-attention mix (Q = 3, a bf16 partial block) runs at 9.2x
-to 10.3x native's speed forward and 8.2x to 8.4x backward, the final mix
-(Q = 1, a bf16 partial block) at 8.0x to 8.4x and 6.3x to 6.4x. With one
-block the MLP mix runs at 5.5x to 5.6x and 4.6x to 4.8x.
+blocks: the full-attention mix (Q = 3, a bf16 partial block) runs at 9.5x
+to 10.5x native's speed forward and 6.0x to 6.1x backward, the final mix
+(Q = 1, a bf16 partial block) at 8.1x to 8.8x and 3.2x to 3.4x. With one
+block the MLP mix runs at 5.3x to 5.6x and 2.9x to 3.0x.
 
 Both passes still read the states twice. About half the bytes of the
 forward's second read, for the output, come from L2 (measured with Nsight

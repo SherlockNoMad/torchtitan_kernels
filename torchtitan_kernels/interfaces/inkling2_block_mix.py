@@ -28,7 +28,10 @@ Backends:
       that add, round and order every reduction as ATen's kernels do for
       native: its row sums over D, warp softmax, sums over the queries,
       the query gradient's sums over tokens and autograd's accumulation of
-      them. Bitwise with native on GB300 (sm_103) with
+      them, and hand autograd each block's and an fp32 partial block's
+      gradient as native's two terms, which it adds to the input's other
+      gradients (the later mixes read the same blocks) in native's order.
+      Bitwise with native on GB300 (sm_103) with
       torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs
       can change native's order. Nothing checks the target at run time.
       Inputs the kernels don't take run native.
