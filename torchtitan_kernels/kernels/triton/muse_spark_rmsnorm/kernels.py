@@ -73,6 +73,59 @@ _MAX_ROW_BYTES = 32 * 1024
 # the models' D: past it, registers spill or allow one program per SM); past
 # it, it prefetches the next row into L2 and reads the weight from cache.
 _MAX_ELEMENTS_IN_REGISTERS = 16
+# The forward's launch shape, by x's element size and whether there is a
+# weight (tuned on GB300 at the models' D inside a training step and alone):
+# - each thread's vectors of a lane;
+# - a register cap that fits more rows per SM, where the kernel shares the
+#   SMs with FSDP's copies: five 256-thread rows per SM at fp32 D = 8192
+#   (nine 128-thread rows at bf16 without a weight);
+# - whether the rows go last first: faster after the residual add that writes
+#   the fp32 stream, slower after the matmul that writes pre_expert_norm's
+#   input (which fits in L2);
+# - how each thread reads the weight: with x, before the sum of squares
+#   (_W_WITH_X: its latency hides behind x's, for registers that leave fewer
+#   rows per SM), or after the sum, so many vectors at a time, each group's
+#   loads in flight together before the group's outputs are stored. (A load
+#   can't be issued before an earlier store: read one vector at a time
+#   between the stores, each read waited for the one before, up to 3 us at
+#   1k rows.)
+_W_WITH_X = 0
+_FORWARD_SHAPES = {
+    (4, True): (8, 48, True, 2),
+    (4, False): (8, 48, True, _W_WITH_X),
+    (2, True): (4, None, False, 1),
+    (2, False): (8, None, True, _W_WITH_X),
+}
+# fp32 x with fewer rows than this per SM (decode, the RL generator's row
+# counts) takes eight of a lane's vectors per thread, no cap, the rows in
+# order and the weight read with x: there latency, not rows in flight, sets
+# the time, and the shape above is up to 2 us slower below it (measured
+# crossover on GB300: 1280 to 1520 rows).
+_MIN_FP32_ROWS_PER_SM = 10
+_FEW_FP32_ROWS_SHAPE = (8, None, False, _W_WITH_X)
+# bf16 x with a weight and fewer rows per SM than the first count: the
+# shape above with the weight read with x; than the second: capped at 40
+# registers, which fits six 256-thread rows per SM at D = 8192 (twelve
+# 128-thread rows at D = 4096), the weight read two vectors at a time.
+# Right after a run of GEMMs (the GPU at its power cap, as in a training
+# step) that is 3% to 9% faster than the shape above at 4k to 64k rows;
+# from the second count (D = 8192 from 24k rows on GB300) its sixth row
+# slows streaming back to back by up to 1.3%, so the many rows take the
+# shape above.
+_BF16_WEIGHTED_ROWS_PER_SM = (2, 128)
+_FEW_BF16_WEIGHTED_ROWS_SHAPES = (
+    (4, None, False, _W_WITH_X),
+    (4, 40, False, 2),
+)
+# bf16 x with a weight and more rows than one wave of its capped shape above
+# (the CTAs its cap fits per SM, on every SM) but no more than one wave
+# of this one: a whole lane's vectors per thread under a cap that fits seven
+# 128-thread rows per SM at D = 8192 (fourteen 64-thread rows at D = 4096),
+# the weight read four vectors at a time. A second wave of a few rows costs
+# more than the larger rows (on GB300: D = 8192 at 913 to 1064 rows, D =
+# 4096 at 1825 to 2128).
+_ONE_WAVE_BF16_WEIGHTED_SHAPE = (8, 72, False, 4)
+_REGISTERS_PER_SM = 65536
 
 
 @triton.jit
@@ -128,20 +181,34 @@ def _forward_kernel(
     W_EFF,
     gain_center,
     eps,
+    T,
     D: tl.constexpr,
     V: tl.constexpr,
     L: tl.constexpr,
     H: tl.constexpr,
     J: tl.constexpr,
     HAS_WEIGHT: tl.constexpr,
+    REVERSE: tl.constexpr,
+    W_APART: tl.constexpr,
+    W_GROUP: tl.constexpr,
 ):
-    # One row per program.
+    # One row per program; REVERSE: the last row first (the rows the kernel
+    # before wrote last are still in L2, and the rows written last here are
+    # the ones the next kernel reads first). W_GROUP: 0 reads the weight with
+    # x, before the sum; g > 0 after it, g vectors at a time, each group's
+    # loads before the group's stores (a load after a store can't be issued
+    # before it).
     row = tl.program_id(0)
+    if REVERSE:
+        row = T - 1 - row
     offs = row.to(tl.int64) * D
     xs = ()
+    ws = ()
     for j in tl.static_range(J):
         col = _split_cols(j, H, J, L, V)
         xs = xs + (tl.load(X + offs + col, mask=col < D, other=0.0).to(tl.float32),)
+        if HAS_WEIGHT and W_GROUP == 0:
+            ws = ws + (tl.load(W + col, mask=col < D, other=0.0),)
     s = _lane_chains(xs, xs, H, J, L, V)
     rstd = rsqrt_approx_ftz(
         tl.math.div_rn(row_sum(s, 1, L), tl.full([1], D, tl.float32)) + eps
@@ -151,13 +218,31 @@ def _forward_kernel(
         col = _split_cols(j, H, J, L, V)
         y = xs[j] * rstd
         if HAS_WEIGHT:
+            if W_GROUP > 0 and j % W_GROUP == 0:
+                for i in tl.static_range(W_GROUP):
+                    w_col = _split_cols(j + i, H, J, L, V)
+                    ws = ws + (tl.load(W + w_col, mask=w_col < D, other=0.0),)
             # (weight + gain_center) rounded to the weight's dtype (ATen's
             # add), then cast to x's
-            w = tl.load(W + col, mask=col < D, other=0.0).to(tl.float32) + gain_center
+            w = ws[j].to(tl.float32) + gain_center
             w = w.to(W.dtype.element_ty).to(X.dtype.element_ty)
             y = y * w.to(tl.float32)
-            tl.store(W_EFF + col, w, mask=(col < D) & (row == 0))
+            if not W_APART:
+                tl.store(W_EFF + col, w, mask=(col < D) & (row == 0))
         tl.store(OUT + offs + col, y.to(OUT.dtype.element_ty), mask=col < D)
+    if HAS_WEIGHT and W_APART:
+        if tl.program_id(0) == 0:
+            # w for the backward under a register cap: by the first program
+            # (not the last one to finish), apart from the loop above, which
+            # then doesn't spill
+            for j in tl.static_range(J):
+                col = _split_cols(j, H, J, L, V)
+                w = (
+                    tl.load(W + col, mask=col < D, other=0.0).to(tl.float32)
+                    + gain_center
+                )
+                w = w.to(W.dtype.element_ty).to(X.dtype.element_ty)
+                tl.store(W_EFF + col, w, mask=col < D)
 
 
 @triton.jit
@@ -290,11 +375,60 @@ def _backward_weighted_kernel(
 
 
 def _groups(num_vectors: int) -> int:
-    """Groups of warps per row in the one-row-per-program kernels (launch
+    """Groups of warps per row in the input gradient without a weight (launch
     shape only, tuned on GB300 at the models' D): four of a lane's vectors per
     thread where that splits evenly."""
     h = num_vectors // 4
     return h if num_vectors % 4 == 0 and h in (1, 2, 4) else 1
+
+
+def _rows_per_wave(
+    num_vectors: int, lanes: int, per_thread: int, maxnreg: int, sm_count: int
+) -> int:
+    """Rows (one per program) that run at once on ``sm_count`` SMs with
+    ``per_thread`` of a lane's vectors per thread, ``maxnreg`` registers per
+    thread (programs per SM: by registers, threads, and at most 32)."""
+    threads = num_vectors // per_thread * lanes
+    return sm_count * min(_REGISTERS_PER_SM // (threads * maxnreg), 2048 // threads, 32)
+
+
+def _forward_shape(
+    num_vectors: int,
+    lanes: int,
+    element_size: int,
+    has_weight: bool,
+    num_rows: int,
+    sm_count: int,
+):
+    """``(groups, maxnreg, reverse, w_group)`` of the forward (launch shape
+    only): ``_FORWARD_SHAPES``, or the few-rows or one-wave shape at those
+    row counts, where a lane's vectors split evenly, else one group, no
+    register cap and the weight read one vector at a time."""
+    per_thread, maxnreg, reverse, w_group = _FORWARD_SHAPES[element_size, has_weight]
+    rows_per_sm = num_rows / sm_count
+    if element_size == 4 and rows_per_sm < _MIN_FP32_ROWS_PER_SM:
+        per_thread, maxnreg, reverse, w_group = _FEW_FP32_ROWS_SHAPE
+    elif element_size == 2 and has_weight:
+        few, many = _BF16_WEIGHTED_ROWS_PER_SM
+        if rows_per_sm < few:
+            per_thread, maxnreg, reverse, w_group = _FEW_BF16_WEIGHTED_ROWS_SHAPES[0]
+        elif rows_per_sm < many:
+            per_thread, maxnreg, reverse, w_group = _FEW_BF16_WEIGHTED_ROWS_SHAPES[1]
+            one_wave = _ONE_WAVE_BF16_WEIGHTED_SHAPE
+            if (
+                num_vectors % per_thread == 0
+                and num_vectors % one_wave[0] == 0
+                and _rows_per_wave(num_vectors, lanes, per_thread, maxnreg, sm_count)
+                < num_rows
+                <= _rows_per_wave(num_vectors, lanes, *one_wave[:2], sm_count)
+            ):
+                per_thread, maxnreg, reverse, w_group = one_wave
+    h = num_vectors // per_thread
+    if num_vectors % per_thread == 0 and h in (1, 2, 4):
+        if w_group and (num_vectors // h) % w_group:
+            w_group = 1
+        return h, maxnreg, reverse, w_group
+    return 1, None, reverse, 1
 
 
 def covers(x_TD, weight_D) -> bool:
@@ -336,7 +470,10 @@ def forward(x_TD, weight_D, *, gain_center: float, eps: float):
     lanes = forward_lanes(d)
     vec = vector_width(x_TD.element_size())
     k = triton.cdiv(d, vec * lanes)
-    h = _groups(k)
+    sm_count = torch.cuda.get_device_properties(x_TD.device).multi_processor_count
+    h, maxnreg, reverse, w_group = _forward_shape(
+        k, lanes, x_TD.element_size(), weight_D is not None, t, sm_count
+    )
     _forward_kernel[(t,)](
         x_TD,
         x_TD if weight_D is None else weight_D,
@@ -345,13 +482,18 @@ def forward(x_TD, weight_D, *, gain_center: float, eps: float):
         w_eff,
         gain_center,
         eps,
+        t,
         D=d,
         V=vec,
         L=lanes,
         H=h,
         J=k // h,
         HAS_WEIGHT=weight_D is not None,
+        REVERSE=reverse,
+        W_APART=maxnreg is not None,
+        W_GROUP=w_group,
         num_warps=max(1, h * lanes // 32),
+        maxnreg=maxnreg,
         **_LAUNCH,
     )
     return (out, rstd) if w_eff is None else (out, rstd, w_eff)

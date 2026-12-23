@@ -18,7 +18,23 @@
     "bf16": {
       "file": "generated/bf16.py",
       "sha256": "f0f3bad72e88b3f152248f430d0723bf5d640765ed77f4a989cd4566d602b0d5"
+    },
+    "bf16_strided_r256": {
+      "file": "generated/bf16_strided_r256.py",
+      "sha256": "3e7c8218c6859710fb2b95634da4e3bf0604686f37be5793fe54f62fd12b2880",
+      "inductor_config": {
+        "triton.prefer_nd_tiling": false
+      }
+    },
+    "bf16_strided_r320": {
+      "file": "generated/bf16_strided_r320.py",
+      "sha256": "5c281ff87804677cf52f24ab3e30f25cd4ff984477b4c825df48c8c0959cdc4a"
+    },
+    "bf16_strided": {
+      "file": "generated/bf16_strided.py",
+      "sha256": "c55c9d58ae663282e4bfb6527534abc97df20546e3c9ff5f7021451ca87f39af",
+      "compile_case_sha256": "3c8805770b3a7099509fb0ceecde523b3376ace1348f9ee3a74f8b9bad374fc0"
     }
   },
-  "tune_cases_sha256": "a2fe662f2abc03baa57228e2d69f7eb1689f44ad2c90ade14caa993504b12942"
+  "tune_cases_sha256": "f72c21539cc5851011b91f068f7f14e4b6d96a736b1c44268cc14063b98cba8e"
 }

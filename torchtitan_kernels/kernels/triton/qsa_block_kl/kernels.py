@@ -84,6 +84,7 @@ from torchtitan_kernels.kernels.triton.full_sum_order import (
 )
 from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain, tree
 from torchtitan_kernels.kernels.triton.softmax_order import lane_offsets, lane_sum
+from torchtitan_kernels.kernels.triton.ticket_pool import TicketPool
 
 # B values native's kernels run in the orders above.
 NUM_BLOCKS = (256, 512, 1024)
@@ -398,24 +399,10 @@ def covers(scores_QB, teacher_QB) -> bool:
     )
 
 
-_SEMAPHORES: dict[tuple[torch.device, int], torch.Tensor] = {}
-
-
-def _semaphores(device: torch.device) -> torch.Tensor:
-    """The fused forward's counters, zero between launches (the kernel resets
-    them): one per sum CTA plus the last CTA's, for the most CTAs a fused
-    launch takes (``MAX_VALUES`` slots). One buffer per device and
-    stream, as launches on one stream don't overlap; a zeroed buffer per
-    launch would cost a memset, 2 us at 4k tokens. A CUDA graph captured
-    before its stream has one zeroes its own at each replay."""
-    key = (device, torch.cuda.current_stream(device).cuda_stream)
-    if key not in _SEMAPHORES:
-        size = config(MAX_VALUES, device).ctas + 1
-        counters = torch.zeros(size, device=device, dtype=torch.int32)
-        if torch.cuda.is_current_stream_capturing():
-            return counters
-        _SEMAPHORES[key] = counters
-    return _SEMAPHORES[key]
+# The fused forward's counters (the kernel resets them), with no memset per
+# call or graph replay: one per sum CTA plus the last CTA's, for the most
+# CTAs a fused launch takes (``MAX_VALUES`` slots).
+_semaphores = TicketPool(lambda device: config(MAX_VALUES, device).ctas + 1)
 
 
 def forward(scores_QB, teacher_QB):

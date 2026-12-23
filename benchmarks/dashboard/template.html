@@ -24,6 +24,7 @@
   --div-slower: #ec4647;
   --accent-text: #1757ac;
   --unmet: #c0262d;
+  --met: #12805c;
 }
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) .viz-root {
@@ -45,6 +46,7 @@
     --div-slower: #eb6263;
     --accent-text: #84b9f3;
     --unmet: #ff7b7b;
+    --met: #3ccf91;
   }
 }
 :root[data-theme="dark"] .viz-root {
@@ -66,6 +68,7 @@
   --div-slower: #eb6263;
   --accent-text: #84b9f3;
   --unmet: #ff7b7b;
+  --met: #3ccf91;
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
@@ -151,6 +154,8 @@ tr.group > td { padding-top: 18px; font-weight: 600; color: var(--text-secondary
 .heat .v { font-weight: 600; font-size: 15px; display: block; }
 .heat .r { font-size: 11px; opacity: 0.85; display: block; white-space: nowrap; }
 .heat.empty { color: var(--text-secondary); background: transparent; border: 1px dashed var(--grid); text-align: center; }
+.heat.pill { display: inline-block; margin: 0; padding: 2px 8px; min-height: 0; font-weight: 600; }
+.memup { display: inline-block; color: var(--unmet); font-weight: 600; background: color-mix(in oklab, var(--div-slower) 14%, transparent); border-radius: 4px; padding: 1px 4px; }
 th.selcol { color: var(--text-primary); box-shadow: inset 0 -2px 0 var(--text-primary); }
 .opname { font-weight: 600; }
 .props { display: inline-flex; gap: 4px; margin-left: 8px; vertical-align: 1px; }
@@ -160,7 +165,13 @@ th.selcol { color: var(--text-primary); box-shadow: inset 0 -2px 0 var(--text-pr
 td.unmet { color: var(--unmet); font-weight: 600; }
 tr.kernelrow td:first-child { padding-left: 20px; }
 .scale { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-secondary); }
-.scale .bar { width: 180px; height: 10px; border-radius: 5px; }
+.scale .bar { position: relative; width: 180px; height: 10px; border-radius: 5px; }
+.scale .bar .mark { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--text-primary); }
+/* roofline cells: a bar to 100%, the share filled, a tick at the plain-copy ceiling */
+.heat .rbar { display: block; position: relative; height: 3px; margin-top: 3px; border-radius: 2px; background: color-mix(in srgb, currentColor 25%, transparent); }
+.heat .rbar > span { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 2px; background: currentColor; }
+.heat .rbar > span.cap { top: -2px; bottom: -2px; width: 2px; margin-left: -1px; border-radius: 0; }
+.note-box { margin: 0 0 10px; padding: 8px 10px; border-left: 3px solid var(--axis); background: var(--page); font-size: 12px; color: var(--text-secondary); }
 .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); align-items: center; }
 .legend .sw { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
 .legend .ln { display: inline-block; width: 14px; height: 2px; margin-right: 5px; vertical-align: 3px; }
@@ -193,6 +204,56 @@ details > summary::marker { color: var(--text-secondary); }
 .tag { font-size: 11px; color: var(--text-secondary); border: 1px solid var(--grid); border-radius: 4px; padding: 0 4px; margin-left: 4px; }
 .empty-note { color: var(--text-secondary); padding: 12px 0; }
 .table-toggle { font-size: 12px; }
+/* page tabs (shown when the page has more than the kernels) */
+.tabs { display: flex; gap: 4px; margin-top: 12px; border-bottom: 1px solid var(--grid); }
+.tabs[hidden], .filters[hidden] { display: none; }
+.tabs a { padding: 6px 12px; margin-bottom: -1px; font-weight: 600; color: var(--text-secondary); border-bottom: 2px solid transparent; }
+.tabs a:hover { color: var(--text-primary); text-decoration: none; }
+.tabs a[aria-current="page"] { color: var(--text-primary); border-bottom-color: var(--text-primary); }
+/* end-to-end page */
+.prop.met { border-color: var(--met); color: var(--met); font-weight: 600; }
+.ok { color: var(--met); font-weight: 600; }
+.bad { color: var(--unmet); font-weight: 600; }
+.slower { color: var(--div-slower); }
+.gbar { display: inline-block; width: 80px; height: 8px; border-radius: 4px; background: var(--grid); vertical-align: middle; overflow: hidden; }
+.gbar > span { display: block; height: 100%; border-radius: 4px; }
+/* attribution from the profiles: a summary line, a thin bar of the gains by override (one hue, largest first), the table */
+.aline { font-size: 13px; line-height: 1.8; margin: 0 0 2px; }
+.abar-wrap { max-width: 760px; margin: 6px 0 12px; }
+.abar { position: relative; height: 8px; margin: 8px 0; }
+.abar .track { position: absolute; inset: 0; border-radius: 4px; overflow: hidden; background: var(--grid); }
+.abar .part { position: absolute; top: 0; bottom: 0; box-sizing: border-box; border-right: 2px solid var(--abar-gap, var(--surface-1)); background: var(--kernel); }
+.abar .part:hover, .abar .part:focus { filter: brightness(1.2); outline: none; }
+.legend .sw.part { background: var(--kernel); }
+.abar .part.other, .legend .sw.other { background: color-mix(in oklab, var(--kernel) 45%, var(--surface-1)); }
+.abar .part.noise, .legend .sw.noise { background: var(--axis); }
+.abar .gap, .legend .sw.gap { background: repeating-linear-gradient(45deg, var(--text-secondary) 0 1px, transparent 1px 4px); }
+.abar .gap { position: absolute; top: 0; bottom: 0; pointer-events: none; }
+.abar .mark { position: absolute; top: -5px; bottom: -5px; width: 10px; margin-left: -5px; background: linear-gradient(to right, transparent 4px, var(--text-primary) 4px 6px, transparent 6px); }
+.legend .sw.sq { border-radius: 2px; }
+.expand .abar { --abar-gap: var(--page); }
+.atable td.num { white-space: nowrap; }
+/* an override's kernels by phase, below its row of the attribution table */
+.kexpand > td { background: var(--page); padding: 4px 8px 10px 24px; }
+.expand .kexpand > td { background: var(--surface-1); }
+.ktable { width: auto; min-width: 60%; }
+.ktable th, .ktable td { font-size: 12px; padding: 2px 8px; border-bottom: 0; }
+.ktable tr.kphase > td { border-top: 1px solid var(--grid); padding-top: 6px; }
+.ktable tr.kside > td { padding-top: 6px; }
+.ktable td.kph { font-weight: 600; }
+.ktable td.kname { overflow-wrap: anywhere; }
+.kv { width: auto; }
+.kv th { font-weight: 400; font-size: 13px; color: var(--text-secondary); white-space: normal; vertical-align: top; min-width: 180px; }
+.kv td { vertical-align: top; }
+.chips { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.chip { font-size: 12px; border: 1px solid var(--grid); border-radius: 6px; padding: 1px 6px; white-space: nowrap; }
+.big { font-size: 26px; font-weight: 600; }
+.trow { display: grid; grid-template-columns: 130px minmax(0, 1fr) 90px; gap: 10px; align-items: center; margin: 6px 0; font-size: 13px; }
+.ttrack { height: 14px; border-radius: 4px; background: var(--grid); overflow: hidden; }
+.ttrack > span { display: block; height: 100%; border-radius: 4px; }
+.warm { color: var(--text-secondary); }
+tr.total > td { font-weight: 600; border-top: 1px solid var(--axis); }
+.reason { white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 1000px) {
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .charts2 { grid-template-columns: 1fr; }
@@ -209,6 +270,7 @@ details > summary::marker { color: var(--text-secondary); }
       <button id="theme" type="button" aria-label="Toggle light or dark theme">Theme</button>
     </div>
     <p class="sub" id="subtitle"></p>
+    <nav class="tabs" id="tabs" aria-label="Pages" hidden></nav>
   </header>
   <nav class="filters" id="filters" aria-label="Filters"></nav>
   <main id="view"></main>
@@ -229,7 +291,15 @@ const KERNELS = [TRITON, INDUCTOR];
 const SECTIONS = [INDUCTOR, TRITON];
 const SERIES_ORDER = [NATIVE, COMPILE, INDUCTOR, TRITON];
 const STD_TOKENS = [4096, 16384, 65536, 262144];
+// An RL generator's token counts (bench.py --regime rl): decode, where the
+// count is the sequences one generator DP rank decodes at once, and the
+// prefill chunk caps. Forward only; their records carry regime "rl".
+const RL_TOKENS = [16, 64, 256, 1024, 2048, 8192];
 const BASELINES = { compile: COMPILE, native: NATIVE };
+// The "Kernel vs" switch's third mode: no baseline, each backend's share of
+// the DRAM roofline.
+const ROOFLINE = "roofline";
+const MODES = [...Object.keys(BASELINES), ROOFLINE];
 
 function fmtTokens(t) {
   if (t == null) return "?";
@@ -252,6 +322,23 @@ function geomean(xs) {
   const v = xs.filter(x => x > 0 && isFinite(x));
   if (!v.length) return null;
   return Math.exp(v.reduce((s, x) => s + Math.log(x), 0) / v.length);
+}
+function median(xs) {
+  const v = xs.filter(x => x != null && isFinite(x)).sort((a, b) => a - b);
+  if (!v.length) return null;
+  const h = v.length >> 1;
+  return v.length % 2 ? v[h] : (v[h - 1] + v[h]) / 2;
+}
+// A share of the roofline: "2.5%", "73%".
+function fmtRoof(v) {
+  if (v == null || !isFinite(v)) return "";
+  return (v < 9.95 ? v.toFixed(1) : v.toFixed(0)) + "%";
+}
+function fmtBytes(b) {
+  if (b == null || !isFinite(b)) return "";
+  const [d, u] = b >= 1e9 ? [1e9, "GB"] : b >= 1e6 ? [1e6, "MB"] : b >= 1e3 ? [1e3, "KB"] : [1, "B"];
+  const v = b / d;
+  return (v >= 100 || d === 1 ? v.toFixed(0) : v.toFixed(1)) + " " + u;
 }
 function norm(s) { return String(s || "").toLowerCase().replace(/[-_\s]+/g, " "); }
 
@@ -341,6 +428,75 @@ function makeModel(D) {
     }
     return null;
   };
+
+  // -- % of the DRAM roofline ----------------------------------------------
+  // bench.py's pct_roofline = 100 * bytes / us / 1e3 / dram_roofline_gbps: the
+  // bytes a pass must move (forward: inputs and outputs; backward: tangents,
+  // inputs and gradients) over its GPU time.
+  M.env = src => (D.sources[src] || {}).environment || {};
+  // The run's measured plain-copy bandwidth as a share of the roofline: the
+  // practical ceiling. Null when the run doesn't record both.
+  M.ceiling = src => {
+    const e = M.env(src);
+    return e.elementwise_gbps > 0 && e.dram_roofline_gbps > 0 ? 100 * e.elementwise_gbps / e.dram_roofline_gbps : null;
+  };
+  M.roofIndex = op => {
+    if (M.byOp[op].roofs) return M.byOp[op].roofs;
+    const roofs = new Map();
+    for (const r of M.byOp[op].records) {
+      if (r.metric !== "pct_roofline" || r.value == null) continue;
+      roofs.set([r.src, r.case, r.tokens, r.series, r.pass].join("\u0001"), r.value);
+    }
+    M.byOp[op].roofs = roofs;
+    return roofs;
+  };
+  // The bytes bench.py counts for a pass, from its % roofline and GPU time;
+  // fwd+bwd sums the two passes'. (Without the run's peak, in units of it: a
+  // share of the roofline doesn't need it.)
+  M.bytes = (op, src, cs, tokens, series, pass) => {
+    if (pass === "fwd+bwd") {
+      const f = M.bytes(op, src, cs, tokens, series, "fwd"), b = M.bytes(op, src, cs, tokens, series, "bwd");
+      return f != null && b != null ? f + b : null;
+    }
+    const k = [src, cs, tokens, series, pass].join("\u0001");
+    const pct = M.roofIndex(op).get(k), us = M.cellIndex(op).get(k);
+    return pct != null && us != null ? pct / 100 * us * 1e3 * (M.env(src).dram_roofline_gbps || 1) : null;
+  };
+  // A case's % of the roofline. fwd+bwd weighs the passes by their bytes:
+  // both passes' bytes over both passes' time.
+  M.roof = (op, src, cs, tokens, series, pass) => {
+    if (pass !== "fwd+bwd") {
+      const v = M.roofIndex(op).get([src, cs, tokens, series, pass].join("\u0001"));
+      return v == null ? null : v;
+    }
+    const b = M.bytes(op, src, cs, tokens, series, pass), us = M.value(op, src, cs, tokens, series, pass);
+    return b != null && us > 0 ? 100 * b / us / 1e3 / (M.env(src).dram_roofline_gbps || 1) : null;
+  };
+  // `series`' geomean % of the roofline over some cases of one run, with the
+  // lowest and highest case (M.pick's shape, the share in place of speedup).
+  M.roofStats = (op, src, cases, tokens, series, pass) => {
+    const items = [];
+    for (const cs of cases) {
+      const pct = M.roof(op, src, cs, tokens, series, pass);
+      if (pct != null) items.push({ case: cs, pct, us: M.value(op, src, cs, tokens, series, pass), bytes: M.bytes(op, src, cs, tokens, series, pass) });
+    }
+    if (!items.length) return null;
+    const sorted = [...items].sort((a, b) => a.pct - b.pct), lo = sorted[0], hi = sorted[sorted.length - 1];
+    return { src, kernel: series, items, n: items.length, geo: geomean(items.map(x => x.pct)) || 0,
+      min: lo.pct, max: hi.pct, minCase: lo.case, maxCase: hi.case };
+  };
+  // `series`' % of the roofline at `tokens`, over the cases of the newest run
+  // that measured it there.
+  M.pickRoof = (op, tokens, pass, filt, series = M.kernel(op)) => {
+    if (filt && filt.keys && !filt.keys.size) return null;
+    const recs = M.byOp[op].records.filter(r => r.tokens === tokens && r.series === series && r.metric === "pct_roofline" && r.value != null);
+    for (const src of M.sourceOrder(recs.map(r => r.src))) {
+      const cases = [...new Set(recs.filter(r => r.src === src).map(r => r.case))].filter(cs => M.caseAllowed(op, cs, filt));
+      const res = M.roofStats(op, src, cases, tokens, series, pass);
+      if (res) return res;
+    }
+    return null;
+  };
   // Each op's inductor_triton kernels (specializations) and what each
   // declares, from the newest run that lists them (bench.py's
   // sources[].kernels).
@@ -374,7 +530,303 @@ function makeModel(D) {
   return M;
 }
 
-if (typeof module !== "undefined") { module.exports = { makeModel, fmtTokens, fmtX, fmtUs, geomean, STD_TOKENS }; }
+// -- end-to-end: benchmarks/e2e/collect.py's JSON (the page data's "e2e") ----
+// collect.py's WARMUP: the first steps (warm-up, accelerator-graph capture),
+// left out of the step time. The JSON's "warmup_steps" overrides it.
+const E2E_WARMUP = 3;
+const MINUS = "\u2212";
+function fmtMs(v) {
+  if (v == null || !isFinite(v)) return "";
+  const a = Math.abs(v), s = a >= 100 ? Math.round(a).toLocaleString("en-US") : a.toFixed(1);
+  return (v < 0 && Number(s.replace(/,/g, "")) !== 0 ? MINUS : "") + s;
+}
+function fmtGain(v) {
+  if (v == null || !isFinite(v)) return "";
+  const s = Math.abs(v).toFixed(1);
+  return (v < 0 && Number(s) !== 0 ? MINUS : "") + s + "%";
+}
+// Profiled gains run to hundredths of a point: "3.43%", and negative ones with a minus sign.
+function fmtPct2(v) {
+  if (v == null || !isFinite(v)) return "";
+  const s = Math.abs(v).toFixed(2);
+  return (v < 0 && Number(s) !== 0 ? MINUS : "") + s + "%";
+}
+// Device time to a tenth of a ms: "1,234.5"; a dash when unknown.
+function fmtMs1(v) {
+  if (v == null || !isFinite(v)) return "\u2013";
+  const s = Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  return (v < 0 && Number(s.replace(/,/g, "")) !== 0 ? MINUS : "") + s;
+}
+// A difference with its sign: "+1.31", "−0.14", "0.00".
+function fmtDelta(v, digits) {
+  if (v == null || !isFinite(v)) return "";
+  const s = Math.abs(v).toFixed(digits);
+  return (Number(s) === 0 ? "" : v > 0 ? "+" : MINUS) + s;
+}
+function fmtInt(v) { return v == null ? "" : Number(v).toLocaleString("en-US"); }
+// The bitwise check of a case's deterministic native and all-kernels runs:
+// "identical", "differs" (bad: the properties that do), or "unchecked"
+// (reason). A property the rank doesn't record (collect.py: null, or
+// "<prop>_available" false) isn't compared: "missing".
+const E2E_PROPS = ["loss", "grad_norm"];
+// Compared when both runs record it (deterministic runs hash each parameter's
+// gradient); a mismatch makes the pair differ, its absence doesn't make the
+// pair unchecked (default mode, older runs).
+const E2E_OPTIONAL_PROPS = ["grads"];
+// "diverged": one run stopped at a step (e.g. a non-finite loss) where the
+// other went on, after identical steps.
+function e2eBitwisePair(b) {
+  if (!b || !b.checked) return { kind: "unchecked", reason: (b && b.reason) || "no steps to compare" };
+  if (b.diverged) return { kind: "diverged", diverged: b.diverged, steps: b.steps };
+  // A bitwise claim covers both the loss and the grad norm: missing either, the pair is unchecked.
+  const missing = E2E_PROPS.filter(k => b[k] == null || b[k + "_available"] === false);
+  if (missing.length) return { kind: "unchecked", reason: `this rank records no ${missing.map(k => k.replace("_", " ")).join(" or ")}; a bitwise check needs both` };
+  const bad = [...E2E_PROPS, ...E2E_OPTIONAL_PROPS].filter(k => b[k] === false && !missing.includes(k));
+  const extra = E2E_OPTIONAL_PROPS.filter(k => b[k] != null && b[k + "_available"] !== false);
+  const pair = { kind: bad.length ? "differs" : "identical", bad, missing, steps: b.steps };
+  if (extra.length) pair.extra = extra;
+  return pair;
+}
+// The verdict: the deterministic pair's, or (mode "default") the timed
+// default-mode pair's when the deterministic pair couldn't decide (why:
+// detReason). def: the default-mode pair's own result, where only a match
+// means something (native eager isn't reproducible in default mode).
+function e2eBitwise(b) {
+  const s = e2eBitwisePair(b);
+  if (!b) return s;
+  s.mode = b.mode || "deterministic";
+  if (b.mode_reason) s.modeReason = b.mode_reason;
+  if (b.deterministic_reason) s.detReason = b.deterministic_reason;
+  if (b.default_mode) s.def = e2eBitwisePair(b.default_mode);
+  return s;
+}
+// A case's attribution: a row per override it calls, largest gain first (as
+// collect.py orders them); "missing" for an override with no one-override run
+// (collect.py's error "not run", or no row).
+function e2eAttribution(E, c) {
+  const called = c.overrides_called || {};
+  const rows = (c.attribution || []).map(r => Object.assign({}, r, {
+    op: r.op || (E.kernels || {})[r.name] || null, calls: called[r.name] != null ? called[r.name] : null,
+    missing: r.error === "not run", fallback: e2eFallback(c, r.name) }));
+  const seen = new Set(rows.map(r => r.name));
+  for (const [name, calls] of Object.entries(called))
+    if (!seen.has(name)) rows.push({ name, op: (E.kernels || {})[name] || null, calls, missing: true, fallback: e2eFallback(c, name) });
+  return rows;
+}
+// An override's calls in the kernel-overrides run whose bound kernel ran
+// native's code instead (collect.py's fallbacks: the forward, for inputs the
+// kernel doesn't take, or the backward's ops), or null: none, or not counted.
+function e2eFallback(c, name) {
+  const f = (c.fallbacks || {})[name];
+  return f && (f.native || f.backward) ? f : null;
+}
+// The overrides of a case that fell back to native, by name.
+function e2eFallbackNames(c) {
+  return Object.keys(c.fallbacks || {}).filter(n => e2eFallback(c, n)).sort();
+}
+// "fell back to native in 8 of 40 calls" (calls counted in the steps that run
+// Python); a backward that ran native's ops says so too.
+function e2eFallbackText(f) {
+  const of = n => (f.calls != null ? `${fmtInt(n)} of ${fmtInt(f.calls)} calls` : plural(n, "call"));
+  return [f.native ? `fell back to native in ${of(f.native)}` : null,
+    f.backward ? `backward ran native's ops in ${of(f.backward)}` : null].filter(Boolean).join("; ");
+}
+// One input signature of a fallback (collect.py): what ran, how often, its
+// arguments.
+function e2eSignatureText(g) {
+  const what = g.kind === "backward" ? "backward" : "forward";
+  const args = Object.entries(g.args || {}).map(([k, v]) => `${k}=${v}`).join(", ");
+  return `${what}, ${plural(g.calls, "call")}${g.first_step != null ? `, from step ${g.first_step}` : ""}: ${args}`;
+}
+// Every override, and declared point without a kernel, the cases call: its
+// op and each case's use (calls per step, attribution row or null).
+// The models in collection order (each model's first case), with their cases.
+function e2eModels(cases) {
+  const out = new Map();
+  for (const c of cases) { if (!out.has(c.model)) out.set(c.model, []); out.get(c.model).push(c); }
+  return out;
+}
+function e2eOverrides(E) {
+  const out = new Map(), noKernel = new Set(E.no_kernel || []);
+  const entry = name => {
+    if (!out.has(name)) out.set(name, { name, op: (E.kernels || {})[name] || null, noKernel: noKernel.has(name), uses: [] });
+    return out.get(name);
+  };
+  for (const c of E.cases || []) {
+    // (a row not run yet keeps its profiled figures, if any)
+    for (const r of e2eAttribution(E, c))
+      entry(r.name).uses.push({ case: c, calls: r.calls, row: r.missing && r.attributed_pct == null ? null : r, fallback: r.fallback });
+    // (declared_without_kernel_called is null when unknown)
+    for (const name of c.declared_without_kernel_called || []) entry(name).uses.push({ case: c, calls: null, row: null });
+  }
+  return out;
+}
+// The training settings that size a step (sequence length, batch, tokens);
+// -1 is "derived", left out.
+function e2eSizeFields(training) {
+  return Object.entries(training || {}).filter(([k, v]) => /seq|batch|token/i.test(k) && typeof v === "number" && v !== -1);
+}
+// The timed steps of a run, as collect.py takes them.
+function e2eTimed(run, warmup = E2E_WARMUP) {
+  const all = (run && run.step_ms_all) || [];
+  return all.length > warmup ? all.slice(warmup) : all;
+}
+// A run's timed-step count and fastest and slowest timed step: collect.py's
+// timed_steps, step_ms_min and step_ms_max, else from its steps.
+function e2eSpread(run, warmup = E2E_WARMUP) {
+  const t = e2eTimed(run, warmup);
+  return {
+    n: run.timed_steps != null ? run.timed_steps : t.length,
+    min: run.step_ms_min != null ? run.step_ms_min : t.length ? Math.min(...t) : null,
+    max: run.step_ms_max != null ? run.step_ms_max : t.length ? Math.max(...t) : null,
+  };
+}
+// collect.py counts the override calls in the kernel-overrides run's first
+// step: unknown (null) when that run ran no step.
+function e2eCallsKnown(c) {
+  const k = c.kernels || {};
+  return c.overrides_called != null && (k.steps || (k.step_ms_all || []).length) > 0;
+}
+// No kernel_override point is hit: the kernel-overrides run executes native's
+// code, so the two step times differ by noise only. collect.py's
+// "no_override_called" (else: no override in the calls), and only when the
+// calls were counted: a kernel run that failed before its first step says
+// nothing.
+// A case's noise (collect.py): its noise floor, the larger relative spread of
+// its native pair and its all pair on one GPU (percent; null for older data or
+// a single run each), whether it drifted (floor above 1%), how native and all
+// paired ("same_gpu", "cross_gpu", "unpaired").
+function e2eNoise(c) {
+  const floor = c.noise_floor_pct != null && isFinite(c.noise_floor_pct) ? c.noise_floor_pct : null;
+  return { floor, drift: !!c.drift, pairing: c.pairing || null, text: floor != null ? fmtNoise(floor) : null };
+}
+// "±0.35%", "±1.2%".
+function fmtNoise(v) { return "\u00b1" + v.toFixed(v < 1 ? 2 : 1) + "%"; }
+// Where an attribution row's gain comes from (collect.py's source), as hover
+// text; null for older data, where every row is a one-override run.
+function e2eGainSource(r) {
+  if (!r || !r.source) return null;
+  if (r.source === "profile")
+    return "From the profiled step of the timing runs: the device time this override's tagged kernels save per step "
+      + "(forward, backward and recompute; the mean over the two native and the two kernel-overrides runs), and its share of the native step"
+      + (r.attribution_noise_pct != null ? `; noise ${r.attribution_noise_pct.toFixed(2)} points (the larger spread between the two runs of a side)` : "")
+      + (r.queued_pct != null ? `; ${Math.round(r.queued_pct)}% of its native device time queued behind other work` : "")
+      + ". An upper bound for the step: with memory-bound kernels gone, the power-capped GPU lowers its clock and the other kernels slow down (most large gains read high, by up to 40%).";
+  return "Measured: the native step time minus the step time with only this override"
+    + (r.untrusted ? ` (the profiles can't attribute it: ${r.untrusted})` : "") + ".";
+}
+// An attribution row (or a case, for its overall gain) within its case's
+// noise: collect.py's within_noise (gain_within_noise), |gain| < 2 noise floors.
+function e2eWithinNoise(r) { return !!r && (r.within_noise === true || r.gain_within_noise === true); }
+function e2eNoiseTip(c) {
+  const n = e2eNoise(c);
+  return `within this case's noise (${n.text || "unknown"}): the gain is less than twice the spread of its repeats on one GPU`;
+}
+// How a comparison paired its runs, when not on one GPU: a note, or null.
+const PAIRING_TEXT = { cross_gpu: "across GPUs", unpaired: "unpaired" };
+const PAIRING_WHY = {
+  cross_gpu: "No native run on the same GPU: compared across GPUs, so the difference includes the GPUs' (1-3% on a power-capped host)",
+  unpaired: "Older runs that don't record their GPU: the fastest repeat of each, maybe on different GPUs",
+};
+// A timing whose GPU ran another job's process in most timed steps (collect.py:
+// shared_gpu); steps that shared it are otherwise left out of the median.
+function sharedTag(t) {
+  if (!t || !t.shared_gpu) return null;
+  return el("span", { class: "bad", title: `Another job's process was on this GPU in ${t.shared_steps} of the timed steps: this time may be skewed` }, " \u26a0");
+}
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+// A case's name: the model, and what sets the config apart from its others.
+function caseLabel(c) { return c.model + (c.note ? " \u00b7 " + c.note : ""); }
+function e2eNoOverride(c) {
+  if (!e2eCallsKnown(c)) return false;
+  return c.no_override_called != null ? !!c.no_override_called : !Object.keys(c.overrides_called || {}).length;
+}
+// collect.py's NOISE_MULT: a gain within this many times its noise is noise.
+const E2E_NOISE_MULT = 2;
+// A row's profiled gain (attributed_pct) within its noise, the larger spread
+// of its device time between the two runs of a side. (A one-override row's
+// within_noise is its run's, against the case's floor.)
+function e2eAttributedWithinNoise(r) {
+  return r.attributed_pct != null && r.attribution_noise_pct != null
+    && Math.abs(r.attributed_pct) < E2E_NOISE_MULT * r.attribution_noise_pct;
+}
+// A row whose profiled gain counts: it has one and the profiles can attribute
+// it (collect.py's untrusted: why they can't, e.g. a host sync).
+const e2eAttributed = r => r.attributed_pct != null && !r.untrusted;
+// The attribution bar shows this many overrides, then the rest as one.
+const E2E_BAR_SEGMENTS = 5;
+// A case's attribution from its timing runs' profiles, or null for a case
+// without one (older data): its rows (e2eAttribution), the largest profiled
+// saving first; the attributed sum over the rows that count (ms, % of the
+// native step); the measured gain, every override together (A/B/A; null
+// without both step times); the gap, measured minus attributed (points); how
+// the device time no override's tags cover changed (ms, all minus native)
+// and its largest changes by kernel; the bar's segments (the largest
+// positive attributed gains, then "other overrides"); whether the rows split
+// the kernel's time by phase, and whether they list their kernels.
+function e2eAttributionSummary(E, c) {
+  const p = c.profile;
+  if (!p) return null;
+  const saved = r => (r.attributed_ms != null ? r.attributed_ms : -Infinity);
+  const rows = e2eAttribution(E, c).sort((a, b) => saved(b) - saved(a));
+  const counted = rows.filter(e2eAttributed);
+  const sum = k => counted.reduce((a, r) => a + r[k], 0);
+  const measured = c.speedup != null && !e2eNoOverride(c) && c.gain_pct != null;
+  const pos = counted.filter(r => r.attributed_pct > 0);
+  const seg = rs => ({ names: rs.map(r => r.name), rows: rs, pct: rs.reduce((a, r) => a + r.attributed_pct, 0),
+    ms: rs.reduce((a, r) => a + r.attributed_ms, 0), muted: rs.every(e2eAttributedWithinNoise), other: rs.length > 1 });
+  // A lone leftover keeps its own segment.
+  const head = pos.length > E2E_BAR_SEGMENTS + 1 ? pos.slice(0, E2E_BAR_SEGMENTS) : pos;
+  const segments = head.map(r => seg([r]));
+  if (head.length < pos.length) segments.push(seg(pos.slice(head.length)));
+  const out = {
+    rows, counted: counted.length, untrusted: rows.filter(r => r.attributed_pct != null && r.untrusted).length,
+    sumMs: counted.length ? sum("attributed_ms") : null, sumPct: counted.length ? sum("attributed_pct") : null,
+    measuredPct: measured ? c.gain_pct : null,
+    measuredMs: measured && c.native.step_ms != null && c.kernels.step_ms != null ? c.native.step_ms - c.kernels.step_ms : null,
+    change: p.unattributed_change_ms != null ? p.unattributed_change_ms : null,
+    top: Object.entries(p.unattributed_delta_ms || {}),
+    hostSyncPct: p.host_sync_pct != null ? p.host_sync_pct : null,
+    segments, phases: rows.some(r => r.kernel_fwd_ms != null), kernels: rows.some(r => r.kernels && r.kernels.length),
+  };
+  out.gapPct = out.measuredPct != null && out.sumPct != null ? out.measuredPct - out.sumPct : null;
+  return out;
+}
+// A kernel's name for display (attribute.py stores it in full): without
+// "void ", "(anonymous namespace)::", template arguments and the parameter
+// list. A template keeps its first argument that names something, as an
+// identifier (the functor of an elementwise kernel, the kernel inside
+// cutlass's wrapper), so native's elementwise kernels tell apart:
+// "at::native::vectorized_elementwise_kernel<…, BinaryFunctor, …>".
+function shortKernelName(name) {
+  const s = String(name).replace(/^void /, "").replace(/\(anonymous namespace\)::/g, "");
+  let base = "", depth = 0, parens = 0, cur = "", prev = "";
+  const args = [];
+  for (const ch of s) {
+    if (!depth && ch === "(" && /[\w>\]]/.test(prev)) break;  // the parameter list
+    prev = ch;
+    if (depth) parens += ch === "(" ? 1 : ch === ")" ? -1 : 0;
+    if (ch === "<") { if (depth++) cur += ch; continue; }
+    if (ch === ">" && depth) { if (--depth) cur += ch; else { args.push(cur.trim()); cur = ""; } continue; }
+    if (ch === "," && depth === 1 && !parens) { args.push(cur.trim()); cur = ""; continue; }
+    if (depth) cur += ch; else base += ch;
+  }
+  base = base.trim();
+  // a number, a bool or a scalar type names nothing
+  const plain = a => /^-?[\d.]+[a-z]*$|^(true|false)$/i.test(a)
+    || /^(const )?((un)?signed )?(char|short|int|long( long)?|float|double|bool|void|half|__half|__nv_bfloat16|c10::\w+|at::\w+)\s*\**$/.test(a);
+  const i = args.findIndex(a => a && !plain(a));
+  if (i < 0) return base;
+  const id = shortKernelName(args[i]).replace(/<.*$/, "").split("::").pop();
+  return id ? `${base}<${i ? "\u2026, " : ""}${id}${i < args.length - 1 ? ", \u2026" : ""}>` : base;
+}
+
+if (typeof module !== "undefined") {
+  module.exports = { makeModel, fmtTokens, fmtX, fmtUs, geomean, median, fmtRoof, fmtBytes, STD_TOKENS, RL_TOKENS, MODES,
+    fmtMs, fmtGain, fmtDelta, e2eBitwise, e2eBitwisePair, e2eAttribution, e2eOverrides, e2eSizeFields, e2eTimed, e2eSpread, e2eCallsKnown, e2eNoOverride, e2eModels,
+    e2eFallback, e2eFallbackNames, e2eFallbackText, e2eSignatureText, e2eNoise, e2eWithinNoise, e2eNoiseTip, fmtNoise, e2eGainSource,
+    e2eAttributedWithinNoise, e2eAttributionSummary, fmtPct2, fmtMs1, shortKernelName };
+}
 
 // ===========================================================================
 // UI
@@ -386,8 +838,23 @@ const root = document.getElementById("root");
 const view = document.getElementById("view");
 const tip = document.getElementById("tooltip");
 const GH = "https://github.com/" + D.repo;
+// The end-to-end page's data (render.py --e2e), or null: no e2e page.
+const E = D.e2e || null;
+if (E) for (const c of E.cases) { c.native = c.native || {}; c.kernels = c.kernels || {}; }
+const WARMUP = E && E.warmup_steps != null ? E.warmup_steps : E2E_WARMUP;
+// The priority cases (collect.py records each one's rank), in rank order: the
+// "End-to-end (Pri)" tab's, which the page shows only when there are some.
+const E2E_PRIORITY = E ? E.cases.filter(c => c.priority != null).sort((a, b) => a.priority - b.priority) : [];
 
-const state = { pass: "fwd", base: "compile", tokens: 16384, q: "", family: "", model: "" };
+// base: a key of BASELINES, or ROOFLINE. sort: "headroom" orders the roofline
+// view's rows by the selected token count, lowest share first.
+// shapes: "train" (forward and backward, STD_TOKENS) or "rl" (the RL
+// generator's forward, RL_TOKENS).
+const state = { pass: "fwd", base: "compile", tokens: 16384, q: "", family: "", model: "", e2eModel: "", sort: "", shapes: "train" };
+const shownTokens = () => (state.shapes === "rl" ? RL_TOKENS : STD_TOKENS);
+// Whether a run measured the RL generator's shapes, so the Shapes switch shows.
+const hasRlShapes = () => M.opNames.some(op => M.byOp[op].records.some(r => r.regime === "rl"));
+const isRoof = () => state.base === ROOFLINE;
 const sel = () => ({ family: state.family, model: state.model });
 const filtFor = op => ({ q: state.q, keys: M.selKeys(op, sel()) });
 const selLabel = () => state.model || state.family;
@@ -481,16 +948,40 @@ function inkOn(h) {
 // Where a speedup sits on the scale: log2, clamped at the cap (the scale's
 // end); the cap is wider against native, whose speedups run to 10-20x.
 function capFor(base) { return base === NATIVE ? 16 : 1.5; }
-function heatColor(speedup, base) {
-  const t = Math.max(-1, Math.min(1, Math.log2(speedup) / Math.log2(capFor(base))));
+function heatColor(speedup, cap) {
+  const t = Math.max(-1, Math.min(1, Math.log2(speedup) / Math.log2(cap)));
   const mid = css("--div-mid");
   return t >= 0 ? mix(mid, css("--div-faster"), t) : mix(mid, css("--div-slower"), -t);
 }
+// The roofline view's scale: 0% of the roofline full red, 50% neutral, 100%
+// full blue (the speedup views' diverging colors), flat above 100%.
+function roofColor(pct) {
+  const t = Math.max(0, Math.min(1, pct / 100)), mid = css("--div-mid");
+  return t >= 0.5 ? mix(mid, css("--div-faster"), 2 * t - 1) : mix(mid, css("--div-slower"), 1 - 2 * t);
+}
+// The plain-copy ceiling of a run, else of the newest run that records one.
+function ceilingOf(src) {
+  const c = src != null ? M.ceiling(src) : null;
+  if (c != null) return c;
+  for (const s of M.sourceOrder(Object.keys(D.sources))) { const x = M.ceiling(s); if (x != null) return x; }
+  return null;
+}
 
 // -- sources ---------------------------------------------------------------
+// torch.backends.cudnn.version() as "9.29.0" (92900).
+function fmtCudnn(v) { return `${Math.floor(v / 10000)}.${Math.floor(v % 10000 / 100)}.${v % 100}`; }
+// The cuDNN versions of the cases: "cuDNN 9.29.0", or each version with its
+// case count when they differ ("not recorded" for older runs).
+function e2eCudnnText(cases) {
+  const n = new Map();
+  for (const c of cases) { const k = c.cudnn != null ? fmtCudnn(c.cudnn) : "not recorded"; n.set(k, (n.get(k) || 0) + 1); }
+  if (!n.size) return null;
+  if (n.size === 1) return "cuDNN " + [...n.keys()][0];
+  return "cuDNN " + [...n].map(([k, m]) => `${k} (${m} case${m === 1 ? "" : "s"})`).join(", ");
+}
 function envText(env) {
   if (!env) return "";
-  return [env.gpu, env.torch && "torch " + env.torch, env.triton && "Triton " + env.triton,
+  return [env.gpu, env.torch && "torch " + env.torch, env.cudnn != null && "cuDNN " + fmtCudnn(env.cudnn), env.triton && "Triton " + env.triton,
           env.commit && "commit " + env.commit].filter(Boolean).join(", ");
 }
 function srcLabel(src) {
@@ -510,14 +1001,27 @@ function parseHash() {
   const h = location.hash.replace(/^#\/?/, "");
   const [path, query] = h.split("?");
   const qs = new URLSearchParams(query || "");
-  if (qs.has("pass")) state.pass = qs.get("pass");
-  if (qs.has("base")) state.base = qs.get("base");
+  // fwd or bwd (an older link's fwd+bwd, or anything else, shows fwd).
+  if (qs.has("pass")) state.pass = qs.get("pass") === "bwd" ? "bwd" : "fwd";
+  state.shapes = qs.get("shapes") === "rl" ? "rl" : "train";
+  if (state.shapes === "rl") state.pass = "fwd";  // the generator runs no backward
+  if (qs.has("base")) state.base = MODES.includes(qs.get("base")) ? qs.get("base") : "compile";
+  state.sort = qs.get("sort") === "headroom" ? "headroom" : "";
   if (qs.has("tokens")) state.tokens = Number(qs.get("tokens"));
   state.q = qs.get("q") || "";
   state.family = qs.get("family") || "";
   state.model = qs.get("model") || "";
   if (state.family && !M.families[state.family]) { state.family = ""; state.model = ""; }
+  state.e2eModel = qs.get("e2e_model") || "";
+  if (state.e2eModel && !(D.e2e && D.e2e.cases.some(c => c.model === state.e2eModel))) state.e2eModel = "";
   const parts = (path || "").split("/").map(decodeURIComponent);
+  // #/e2e, #/e2e/priority, #/e2e/case/<case>, #/e2e/override/<name>: only on a page with e2e data.
+  if (parts[0] === "e2e" && D.e2e) {
+    const cs = parts[1] === "case" ? parts.slice(2).join("/") : null;
+    return { page: "e2e", case: cs && D.e2e.cases.some(c => c.case === cs) ? cs : null,
+      override: parts[1] === "override" && parts[2] ? parts.slice(2).join("/") : null,
+      priority: parts[1] === "priority" && E2E_PRIORITY.length > 0 };
+  }
   return parts[0] === "op" && D.ops[parts[1]]
     ? { page: "op", op: parts[1], kernel: qs.get("kernel") || null, open: parts[2] === "case" ? parts.slice(3).join("/") : null }
     : { page: "overview" };
@@ -525,13 +1029,19 @@ function parseHash() {
 function hashFor(route) {
   const qs = new URLSearchParams();
   if (state.pass !== "fwd") qs.set("pass", state.pass);
+  if (state.shapes !== "train") qs.set("shapes", state.shapes);
   if (state.base !== "compile") qs.set("base", state.base);
+  if (state.sort && isRoof()) qs.set("sort", state.sort);
   if (state.tokens !== 16384) qs.set("tokens", state.tokens);
   if (state.q) qs.set("q", state.q);
   if (state.family) qs.set("family", state.family);
   if (state.model) qs.set("model", state.model);
   if (route.page === "op" && route.kernel) qs.set("kernel", route.kernel);
-  const path = route.page === "op" ? "/op/" + encodeURIComponent(route.op) : "/";
+  if (route.page === "e2e" && state.e2eModel) qs.set("e2e_model", state.e2eModel);
+  const path = route.page === "op" ? "/op/" + encodeURIComponent(route.op)
+    : route.page === "e2e" ? "/e2e" + (route.case ? "/case/" + encodeURIComponent(route.case)
+      : route.override ? "/override/" + encodeURIComponent(route.override) : route.priority ? "/priority" : "")
+    : "/";
   const q = qs.toString();
   return "#" + path + (q ? "?" + q : "");
 }
@@ -544,7 +1054,12 @@ function setHash(h, push) {
   catch (e) { location.hash = h; }
 }
 function go(r) { route = r; setHash(hashFor(r), true); render(); }
-function setState(k, v) { state[k] = v; setHash(hashFor(route), false); render(); }
+function setState(k, v) {
+  state[k] = v;
+  if (state.shapes === "rl") state.pass = "fwd";  // the generator runs no backward
+  if (k === "shapes" && !shownTokens().includes(state.tokens)) state.tokens = v === "rl" ? 256 : 16384;
+  setHash(hashFor(route), false); render();
+}
 window.addEventListener("popstate", () => { route = parseHash(); render(); });
 window.addEventListener("hashchange", () => { route = parseHash(); render(); });
 
@@ -558,15 +1073,28 @@ function seg(label, key, options) {
 let searchTimer = null;
 function renderFilters() {
   const f = document.getElementById("filters");
+  // The end-to-end list has its own filter (the model); its case and override
+  // pages have none.
+  if (route.page === "e2e") {
+    f.hidden = !!(route.case || route.override);
+    f.replaceChildren(...(f.hidden ? [] : [e2eModelFilter(route)]));
+    return null;
+  }
+  f.hidden = false;
   const search = el("input", { type: "search", placeholder: "Search op or case label", value: state.q,
     "aria-label": "Search op or case label" });
   search.addEventListener("input", () => {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => { state.q = search.value.trim(); setHash(hashFor(route), false); render(true); }, 200);
   });
-  const toks = route.page === "op" ? M.tokensFor(route.op) : STD_TOKENS;
-  if (route.page === "op" && toks.length && !toks.includes(state.tokens)) {
-    state.tokens = toks.includes(16384) ? 16384 : toks[Math.floor((toks.length - 1) / 2)];
+  // An op page offers the token counts measured in the selected shapes; the
+  // overview, the selected shapes' standard ones.
+  const toks = route.page === "op"
+    ? M.tokensFor(route.op).filter(t => (state.shapes === "rl") === RL_TOKENS.includes(t))
+    : shownTokens();
+  if (toks.length && !toks.includes(state.tokens)) {
+    const pref = state.shapes === "rl" ? 256 : 16384;
+    state.tokens = toks.includes(pref) ? pref : toks[Math.floor((toks.length - 1) / 2)];
   }
   const modelSel = el("select", { "aria-label": "Model", class: "modelsel" },
     el("option", { value: "" }, "All models"),
@@ -583,8 +1111,9 @@ function renderFilters() {
   });
   f.replaceChildren(...[
     el("div", { class: "filter" }, el("span", {}, "Model"), modelSel),
-    seg("Pass", "pass", [["fwd", "fwd"], ["bwd", "bwd"], ["fwd+bwd", "fwd + bwd"]]),
-    seg("Kernel vs", "base", [["compile", "torch.compile"], ["native", "native (eager)"]]),
+    hasRlShapes() ? seg("Shapes", "shapes", [["train", "training"], ["rl", "RL generator"]]) : null,
+    seg("Pass", "pass", state.shapes === "rl" ? [["fwd", "fwd"]] : [["fwd", "fwd"], ["bwd", "bwd"]]),
+    seg("Kernel vs", "base", [["compile", "torch.compile"], ["native", "native (eager)"], [ROOFLINE, "roofline"]]),
     seg("Tokens", "tokens", toks.map(t => [t, fmtTokens(t)])),
     el("div", { class: "filter" }, search)].filter(Boolean));
   // keep focus in the search box across re-renders
@@ -599,7 +1128,11 @@ function heatCell(res, tokens, op, extraTip) {
     td.appendChild(el("span", { class: "heat empty" }, el("span", { class: "r" }, "no data")));
     return td;
   }
-  const bg = heatColor(res.geo, base), ink = inkOn(bg);
+  if (isRoof()) {
+    td.appendChild(roofSpan(res, tokens, op, extraTip));
+    return td;
+  }
+  const bg = heatColor(res.geo, capFor(base)), ink = inkOn(bg);
   const sub = res.n > 1 ? `${fmtX(res.min)}–${fmtX(res.max)} · ${res.n}` : "1 case";
   const span = el("span", { class: "heat", style: `background:${bg};color:${ink}` },
     el("span", { class: "v" }, fmtX(res.geo)), el("span", { class: "r" }, sub));
@@ -619,15 +1152,81 @@ function cellTip(op, tokens, res, extra) {
   out.push(el("div", { class: "muted" }, "Source: " + srcLabel(res.src)));
   return out;
 }
-function scaleLegend(base) {
-  const cap = capFor(base);
+function scaleLegend(cap) {
   const stops = [];
-  for (let i = 0; i <= 10; i++) { const t = -1 + i / 5; stops.push(heatColor(Math.pow(cap, t), base)); }
+  for (let i = 0; i <= 10; i++) { const t = -1 + i / 5; stops.push(heatColor(Math.pow(cap, t), cap)); }
   return el("div", { class: "scale" },
     el("span", {}, `≤${fmtX(1 / cap)} slower`),
     el("span", { class: "bar", style: `background:linear-gradient(90deg,${stops.join(",")})` }),
     el("span", {}, `faster ≥${fmtX(cap)}`),
     el("span", { class: "muted" }, " · 1× is parity"));
+}
+// -- roofline view ---------------------------------------------------------------
+// A cell of the roofline view: the geomean share, the lowest–highest case and
+// the case count, and a bar to 100% whose empty part is the headroom, with a
+// tick at the plain-copy ceiling.
+function roofSpan(res, tokens, op, extraTip) {
+  const c = ceilingOf(res.src), bg = roofColor(res.geo), ink = inkOn(bg);
+  const sub = res.n > 1 ? `${fmtRoof(res.min)}–${fmtRoof(res.max)} · ${res.n}` : "1 case";
+  const span = el("span", { class: "heat", style: `background:${bg};color:${ink}` },
+    el("span", { class: "v" }, fmtRoof(res.geo)), el("span", { class: "r" }, sub),
+    el("span", { class: "rbar", "aria-hidden": "true" },
+      el("span", { style: `width:${Math.min(100, res.geo).toFixed(1)}%` }),
+      c ? el("span", { class: "cap", style: `left:${c.toFixed(1)}%` }) : null));
+  tipFocus(span, () => roofTip(op, tokens, res, extraTip));
+  return span;
+}
+// "12 MB in 6.1 µs": what a case moves, when the run records its peak.
+function movedText(src, item) {
+  return M.env(src).dram_roofline_gbps && item && item.bytes != null ? `${fmtBytes(item.bytes)} in ${fmtUs(item.us)} µs` : "";
+}
+function roofTip(op, tokens, res, extra) {
+  const c = ceilingOf(res.src);
+  const item = cs => res.items.find(i => i.case === cs);
+  const moved = cs => { const t = movedText(res.src, item(cs)); return t ? ": " + t : ""; };
+  const out = [el("div", { class: "tv" }, `${fmtRoof(res.geo)} of the DRAM roofline${res.n > 1 ? " (geomean)" : ""}`),
+    el("div", {}, `${op} · ${fmtTokens(tokens)} tokens · ${state.pass} · ${res.kernel}`)];
+  if (extra) out.push(el("div", {}, extra));
+  else if (selLabel()) out.push(el("div", {}, `Only cases on ${selLabel()}'s shapes`));
+  out.push(el("div", { class: "muted" }, res.n > 1
+    ? `${res.n} model cases; lowest ${fmtRoof(res.min)} (${res.minCase}${moved(res.minCase)}), highest ${fmtRoof(res.max)} (${res.maxCase}${moved(res.maxCase)})`
+    : `1 model case: ${res.items[0].case}${moved(res.items[0].case)}`));
+  if (c) out.push(el("div", {}, res.geo < c ? `Up to ${fmtX(c / res.geo)} faster at the plain-copy ceiling (${fmtRoof(c)}), if memory-bound` : `At or above the plain-copy ceiling (${fmtRoof(c)})`));
+  if (D.ops[op].gemm) out.push(el("div", { class: "muted" }, "Its reference multiplies matrices: compute may bound it, not memory."));
+  out.push(el("div", { class: "muted" }, "Source: " + srcLabel(res.src)));
+  return out;
+}
+function roofLegend(ceiling) {
+  const stops = [];
+  for (let i = 0; i <= 10; i++) stops.push(roofColor(i * 10));
+  return el("div", { class: "scale" },
+    el("span", {}, "0% · headroom"),
+    el("span", { class: "bar", style: `background:linear-gradient(90deg,${stops.join(",")})` },
+      ceiling ? el("span", { class: "mark", title: `plain copy: ${fmtRoof(ceiling)} of the roofline`, style: `left:${ceiling.toFixed(1)}%` }) : null),
+    el("span", {}, "100% of DRAM roofline"),
+    ceiling ? el("span", { class: "muted" }, ` · mark: plain copy, ${fmtRoof(ceiling)}`) : null);
+}
+// The DRAM bandwidth the roofline is, as the newest run records it.
+function peakText() {
+  for (const s of M.sourceOrder(Object.keys(D.sources))) {
+    const e = M.env(s);
+    if (e.dram_roofline_gbps) return `${fmtInt(Math.round(e.dram_roofline_gbps))} GB/s${e.gpu ? " on " + e.gpu : ""}`;
+  }
+  return null;
+}
+// What the share means, and when a low one isn't headroom.
+function roofCaveat(op) {
+  const c = ceilingOf(null), peak = peakText();
+  return el("div", { class: "note-box" },
+    el("strong", {}, "Memory roofline only. "),
+    `The share is the bytes bench.py counts (forward: inputs and outputs; backward: tangents, inputs and gradients) over GPU time, against the DRAM bandwidth${peak ? " (" + peak + ")" : ""}. `
+    + (c ? `A plain copy reaches ${fmtRoof(c)}: the practical ceiling. ` : "")
+    + "A low share is headroom only for a memory-bound op: one with a matrix multiply inside (tagged “GEMM inside”), much math per byte, or a few µs of work (launch latency) sits low without memory headroom. "
+    + "Over 100%: the count includes bytes the kernel doesn't move (an input it reads in part, a backward that doesn't read every input).",
+    op && D.ops[op].gemm ? el("div", { style: "margin-top:4px" }, `${op}'s reference multiplies matrices, so its time includes compute the memory roofline doesn't count.`) : null);
+}
+function gemmTag(op) {
+  return D.ops[op].gemm ? el("span", { class: "tag", title: "Its reference multiplies matrices (an einsum or GEMM): compute may bound it, not memory" }, "GEMM inside") : null;
 }
 // The op's shapes in the selected model, as "F=9216" (one per distinct dims).
 function shapesText(op, keys) {
@@ -635,7 +1234,27 @@ function shapesText(op, keys) {
   const dims = [...new Set([...keys].map(k => Object.entries(md[k] || {}).map(([d, v]) => `${d}=${v}`).join(" ")))];
   return `${keys.size} shape${keys.size > 1 ? "s" : ""}: ${truncate(dims.join(" · "), 60)}`;
 }
+// The roofline view's tiles: the median op, the ops below half the roofline,
+// and the highest and lowest op, at the selected pass and token count.
+function roofKpis(rows, kernel) {
+  const at = rows.map(({ op }) => ({ op, r: M.pickRoof(op, state.tokens, state.pass, filtFor(op), kernel) })).filter(x => x.r)
+    .sort((a, b) => a.r.geo - b.r.geo);
+  const med = median(at.map(x => x.r.geo)), c = ceilingOf(null);
+  const where = `${state.pass} at ${fmtTokens(state.tokens)} tokens`;
+  const tile = (label, value, ...note) => el("div", { class: "kpi" }, el("div", { class: "label" }, label),
+    el("div", { class: "value" }, value), el("div", { class: "note" }, ...note));
+  const opNote = x => x ? [routeLink({ page: "op", op: x.op, kernel }, x.op, "mono"), D.ops[x.op].gemm ? " · GEMM inside" : ""] : [where];
+  const lo = at[0], hi = at[at.length - 1];
+  return el("div", { class: "kpis" },
+    tile("Median % of DRAM roofline", med != null ? fmtRoof(med) : "–",
+      `${where}, over ${at.length} ops' geomeans` + (c ? ` · plain copy ${fmtRoof(c)}` : "")),
+    tile("Ops below 50% of roofline", at.length ? `${at.filter(x => x.r.geo < 50).length} of ${at.length}` : "–",
+      `${where} · headroom, unless compute- or latency-bound`),
+    tile("Highest % of roofline", hi ? fmtRoof(hi.r.geo) : "–", ...opNote(hi)),
+    tile("Lowest % of roofline", lo ? fmtRoof(lo.r.geo) : "–", ...opNote(lo)));
+}
 function kpis(rows, kernel) {
+  if (isRoof()) return roofKpis(rows, kernel);
   const base = BASELINES[state.base];
   const caseSet = new Set();
   for (const { op } of rows) for (const r of M.byOp[op].records)
@@ -656,18 +1275,26 @@ const KERNEL_ABOUT = {
   [TRITON]: "Hand-written Triton kernels (kernels/triton).",
   [INDUCTOR]: "Kernels generated by Inductor from the op's recipe (kernels/inductor_triton).",
 };
-const tokenHeads = () => STD_TOKENS.map(t => el("th", { class: "num" + (t === state.tokens ? " selcol" : "") }, fmtTokens(t) + " tokens"));
-// One section per kernel backend: its ops' speedups over the baseline.
+const tokenHeads = () => shownTokens().map(t => el("th", { class: "num" + (t === state.tokens ? " selcol" : "") }, fmtTokens(t) + " tokens"));
+// One section per kernel backend: its ops' speedups over the baseline, or in
+// the roofline view their share of the DRAM roofline.
 function kernelSection(kernel, used, qMatchOp) {
-  const base = BASELINES[state.base];
+  const base = BASELINES[state.base], roof = isRoof();
   const rows = [];
   for (const op of M.opNames) {
     if (!used(op) || !M.kernelsOf(op).includes(kernel)) continue;
-    const res = STD_TOKENS.map(t => M.pick(op, t, state.pass, base, filtFor(op), kernel));
+    const res = shownTokens().map(t => roof ? M.pickRoof(op, t, state.pass, filtFor(op), kernel) : M.pick(op, t, state.pass, base, filtFor(op), kernel));
     if (!qMatchOp(op) && res.every(r => !r)) continue;
     rows.push({ op, res });
   }
   if (!rows.length) return null;
+  // Most headroom first: the lowest share at the selected token count (ops
+  // without one last, in interface order).
+  const col = shownTokens().indexOf(state.tokens);
+  if (roof && state.sort === "headroom" && col >= 0) {
+    const v = x => (x.res[col] ? x.res[col].geo : Infinity);
+    rows.sort((a, b) => (v(a) - v(b)) || 0);  // (Infinity - Infinity is NaN: a tie)
+  }
   const tbody = el("tbody");
   for (const { op, res } of rows) {
     const info = D.ops[op];
@@ -677,8 +1304,9 @@ function kernelSection(kernel, used, qMatchOp) {
     tbody.appendChild(el("tr", { class: "clickable", onclick: () => go(r) },
       el("td", {}, el("a", { class: "opname", href: hashFor(r), onclick: e => { e.preventDefault(); } }, op),
         numericsTags(op, kernel), other.length ? el("span", { class: "tag", title: `${op} also has a ${other.join(", ")} kernel, in its section` }, `also ${other.join(", ")}`) : null,
+        roof ? gemmTag(op) : null,
         el("div", { class: "small muted", title: info.models }, keys ? shapesText(op, keys) : info.region + " · " + truncate(info.models, 70))),
-      ...res.map((r, i) => heatCell(r, STD_TOKENS[i], op))));
+      ...res.map((r, i) => heatCell(r, shownTokens()[i], op))));
   }
   const who = selLabel();
   const table = el("table", { class: "grid-table" },
@@ -688,14 +1316,27 @@ function kernelSection(kernel, used, qMatchOp) {
     el("h2", { class: "section-title" }, el("span", { class: "key", style: `background:${seriesColor(kernel)}` }), `${kernel} kernels`,
       el("span", { class: "muted small" }, ` · ${rows.length} op${rows.length > 1 ? "s" : ""} · ${KERNEL_ABOUT[kernel]}`)),
     kpis(rows, kernel),
-    el("section", { class: "card" },
+    roof ? roofCard(kernel, table, who) : el("section", { class: "card" },
       el("div", { class: "card-head" },
-        el("h2", {}, `Speedup of ${kernel} over ${base}, by sequence length` + (who ? ` · ${who}` : "")),
-        el("span", { class: "spacer" }), scaleLegend(base)),
+        el("h2", {}, `Speedup of ${kernel} over ${base}, by ${state.shapes === "rl" ? "RL generator token count (forward)" : "sequence length"}` + (who ? ` · ${who}` : "")),
+        el("span", { class: "spacer" }), scaleLegend(capFor(base))),
       el("p", { class: "muted small", style: "margin:0 0 8px" },
         (who ? `Interfaces ${who} runs, and only the cases on its shapes. ` : "")
-        + `Geomean over the model cases (each model's real dims, rank-local) the newest run measured at that token count; below it the slowest–fastest case and the case count. ${state.pass === "fwd+bwd" ? "fwd + bwd sums each case's two times. " : ""}Click a row for every shape, case and run.`),
+        + `Geomean over the model cases (each model's real dims, rank-local) the newest run measured at that token count; below it the slowest–fastest case and the case count. Click a row for every shape, case and run.`),
       table));
+}
+function roofCard(kernel, table, who) {
+  return el("section", { class: "card" },
+    el("div", { class: "card-head" },
+      el("h2", {}, `% of the DRAM roofline ${kernel} reaches, by ${state.shapes === "rl" ? "RL generator token count (forward)" : "sequence length"}` + (who ? ` · ${who}` : "")),
+      el("span", { class: "spacer" }), roofLegend(ceilingOf(null))),
+    el("div", { class: "card-head" },
+      el("p", { class: "muted small", style: "margin:0;flex:1" },
+        (who ? `Interfaces ${who} runs, and only the cases on its shapes. ` : "")
+        + `Geomean over the model cases the newest run measured at that token count of each case's share of the DRAM roofline; below it the lowest–highest case and the case count. Click a row for every backend's share.`),
+      seg("Order", "sort", [["", "interface"], ["headroom", `most headroom first (${fmtTokens(state.tokens)})`]])),
+    roofCaveat(null),
+    table);
 }
 function renderOverview() {
   const used = op => { const k = M.selKeys(op, sel()); return k == null || k.size > 0; };
@@ -716,9 +1357,10 @@ function renderOverview() {
   } else if (unmeasured.length) {
     gaps = el("div", { class: "src" }, `No kernel numbers for ${unmeasured.length} interfaces: ${unmeasured.join(", ")}.`);
   }
-  view.replaceChildren(...sections,
+  // (filter: replaceChildren would show a null as the text "null")
+  view.replaceChildren(...[...sections,
     sections.length ? null : el("section", { class: "card" }, el("div", { class: "empty-note" }, "No op or model case matches the filter.")),
-    gaps);
+    gaps].filter(Boolean));
 }
 // Declared numerics (interfaces/numerics.py) as labeled tags: a check mark
 // when the backend (or kernel) claims the property, a cross when it doesn't.
@@ -884,6 +1526,72 @@ function speedupChart(op, base, title) {
   wrap.appendChild(tableToggle(tbl));
   return wrap;
 }
+// Each backend's share of the DRAM roofline vs tokens: a line per backend,
+// its geomean over the kernel's cases in the run the kernel's numbers come
+// from, so every line covers the same cases.
+function roofChart(op) {
+  const toks = M.tokensFor(op), K = opKernel(op), pass = state.pass;
+  const pts = toks.map(t => ({ t, k: M.pickRoof(op, t, pass, filtFor(op), K) })).filter(p => p.k);
+  const wrap = el("div", {});
+  if (!pts.length) { wrap.appendChild(el("div", { class: "empty-note" }, "No numbers for this pass.")); return wrap; }
+  for (const p of pts) {
+    p.s = {};
+    for (const s of SERIES_ORDER) p.s[s] = s === K ? p.k : M.roofStats(op, p.k.src, p.k.items.map(i => i.case), p.t, s, pass);
+  }
+  const series = SERIES_ORDER.filter(s => pts.some(p => p.s[s]));
+  const geo = (p, s) => (p.s[s] ? p.s[s].geo : null);
+  const c = ceilingOf(pts[pts.length - 1].k.src);
+  const W = 560, H = 230, m = { l: 48, r: 130, t: 14, b: 30 };
+  const top = Math.max(100, ...pts.flatMap(p => series.map(s => geo(p, s))).filter(v => v != null)) * 1.05;
+  const x = i => m.l + (pts.length === 1 ? (W - m.l - m.r) / 2 : i * (W - m.l - m.r) / (pts.length - 1));
+  const y = v => m.t + (top - v) / top * (H - m.t - m.b);
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, width: "100%", role: "img",
+    "aria-label": `${pass} % of the DRAM roofline by token count: ${series.join(", ")}` });
+  for (let v = 0; v <= top; v += top > 200 ? 50 : 25) {
+    svg.appendChild(sv("line", { class: v ? "grid" : "axis", x1: m.l, x2: W - m.r, y1: y(v), y2: y(v) }));
+    svg.appendChild(sv("text", { x: m.l - 6, y: y(v) + 4, "text-anchor": "end", text: v + "%" }));
+  }
+  if (c) {
+    svg.appendChild(sv("line", { class: "ref", x1: m.l, x2: W - m.r, y1: y(c), y2: y(c) }));
+    svg.appendChild(sv("text", { x: m.l + 4, y: y(c) - 5, text: `plain copy ${fmtRoof(c)}` }));
+  }
+  pts.forEach((p, i) => svg.appendChild(sv("text", { x: x(i), y: H - 10, "text-anchor": "middle", text: fmtTokens(p.t) })));
+  const surface = css("--surface-1"), ends = [];
+  for (const s of series) {
+    const line = pts.map((p, i) => [i, geo(p, s)]).filter(q => q[1] != null);
+    if (line.length >= 2) svg.appendChild(sv("path", { d: line.map(([i, v], k) => `${k ? "L" : "M"}${x(i)},${y(v)}`).join(""),
+      fill: "none", stroke: seriesColor(s), "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }));
+    for (const [i, v] of line) svg.appendChild(sv("circle", { cx: x(i), cy: y(v), r: KERNELS.includes(s) ? 5 : 4.5, fill: seriesColor(s), stroke: surface, "stroke-width": 2 }));
+    const [li, lv] = line[line.length - 1];
+    ends.push({ s, x: x(li), y: y(lv), v: lv });
+  }
+  ends.sort((a, b) => a.y - b.y);
+  if (ends.every((e, i) => i === 0 || e.y - ends[i - 1].y >= 13))
+    for (const e of ends) svg.appendChild(sv("text", { class: "lbl", x: e.x + 8, y: e.y + 4, text: `${e.s} ${fmtRoof(e.v)}` }));
+  const cross = sv("line", { class: "cross", y1: m.t, y2: H - m.b, x1: -10, x2: -10 });
+  svg.appendChild(cross);
+  const hit = sv("rect", { x: m.l - 20, y: 0, width: W - m.l - m.r + 40, height: H, fill: "transparent" });
+  hit.addEventListener("pointermove", e => {
+    const b = svg.getBoundingClientRect(), px = (e.clientX - b.left) * W / b.width;
+    let best = 0; pts.forEach((p, i) => { if (Math.abs(x(i) - px) < Math.abs(x(best) - px)) best = i; });
+    cross.setAttribute("x1", x(best)); cross.setAttribute("x2", x(best));
+    const p = pts[best];
+    showTip(e, () => [el("div", {}, `${fmtTokens(p.t)} tokens · ${pass} · ${plural(p.k.n, "case")}`),
+      ...series.map(s => el("div", { class: "row" }, el("span", { class: "key", style: `background:${seriesColor(s)}` }),
+        el("span", { class: "tv" }, geo(p, s) == null ? "–" : fmtRoof(geo(p, s))), el("span", { class: "muted" }, s))),
+      c ? el("div", { class: "muted" }, `plain copy ${fmtRoof(c)}`) : null].filter(Boolean));
+  });
+  hit.addEventListener("pointerleave", () => { cross.setAttribute("x1", -10); cross.setAttribute("x2", -10); hideTip(); });
+  svg.appendChild(hit);
+  wrap.appendChild(seriesLegend(series));
+  wrap.appendChild(svg);
+  const tbl = el("table", { class: "small" }, el("thead", {}, el("tr", {}, el("th", {}, "Tokens"),
+    ...series.map(s => el("th", { class: "num" }, s)), el("th", { class: "num" }, "Cases"), el("th", {}, "From"))),
+    el("tbody", {}, pts.map(p => el("tr", {}, el("td", {}, fmtTokens(p.t)), ...series.map(s => el("td", { class: "num" }, fmtRoof(geo(p, s)))),
+      el("td", { class: "num" }, String(p.k.n)), el("td", {}, srcLabel(p.k.src))))));
+  wrap.appendChild(tableToggle(tbl));
+  return wrap;
+}
 function tableToggle(tbl) {
   const d = el("details", { class: "table-toggle" }, el("summary", { class: "muted" }, "Table view"), tbl);
   return d;
@@ -904,6 +1612,21 @@ function dotPlot(values, lo, hi, label) {
     const c = sv("circle", { cx: x(values[s]), cy: H / 2, r: KERNELS.includes(s) ? 5 : 4.5, fill: seriesColor(s), stroke: surface, "stroke-width": 2 });
     svg.appendChild(c);
   }
+  return svg;
+}
+// The roofline view's per-case strip: each backend's share on a linear axis
+// from 0 to `top` (100%, or the table's highest share), a dashed tick at the
+// plain-copy ceiling and a solid one at 100%.
+function roofDots(p, top, ceiling, label) {
+  const W = 260, H = 26, m = { l: 6, r: 6 };
+  const x = v => m.l + Math.max(0, Math.min(v, top)) / top * (W - m.l - m.r);
+  const svg = sv("svg", { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: "img", "aria-label": label });
+  svg.appendChild(sv("line", { class: "grid", x1: x(0), x2: x(top), y1: H / 2, y2: H / 2 }));
+  svg.appendChild(sv("line", { class: "axis", x1: x(100), x2: x(100), y1: 5, y2: H - 5 }));
+  if (ceiling) svg.appendChild(sv("line", { class: "ref", x1: x(ceiling), x2: x(ceiling), y1: 3, y2: H - 3, "stroke-dasharray": "3 2" }));
+  const surface = css("--surface-1");
+  for (const s of SERIES_ORDER.filter(s => p[s] != null))
+    svg.appendChild(sv("circle", { cx: x(p[s]), cy: H / 2, r: KERNELS.includes(s) ? 5 : 4.5, fill: seriesColor(s), stroke: surface, "stroke-width": 2 }));
   return svg;
 }
 function seriesLegend(series) {
@@ -979,7 +1702,12 @@ function renderOp(op) {
       upstreamTag(op) ? el("span", { class: "props" }, upstreamTag(op)) : null),
     pickKernel,
     numericsTable(op));
-  const charts = el("section", { class: "card" },
+  const charts = isRoof() ? el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, "% of the DRAM roofline across sequence lengths" + (selLabel() ? ` · ${selLabel()}` : "")),
+      el("span", { class: "muted small" }, `${state.pass} · geomean over ${K}'s model cases; every backend on the same cases and run`)),
+    roofCaveat(op),
+    el("div", { style: "max-width:720px" }, roofChart(op)))
+    : el("section", { class: "card" },
     el("div", { class: "card-head" }, el("h2", {}, "Speedup across sequence lengths" + (selLabel() ? ` · ${selLabel()}` : "")),
       el("span", { class: "muted small" }, `${state.pass} · geomean over model cases, with the slowest–fastest band`)),
     el("div", { class: "charts2" }, speedupChart(op, COMPILE, `${K} vs torch.compile`), speedupChart(op, NATIVE, `${K} vs native`)));
@@ -996,17 +1724,18 @@ function byShapeCard(op) {
   const card = el("section", { class: "card" });
   card.appendChild(el("div", { class: "card-head" },
     el("h2", {}, "By model shape" + (selLabel() ? ` · ${selLabel()}` : "")),
-    el("span", { class: "muted small" }, `each shape a model runs ${op} at (MODEL_DIMS, rank-local), and ${opKernel(op)}'s ${state.pass} speedup over ${base} on the measured case that covers it`)));
+    el("span", { class: "muted small" }, `each shape a model runs ${op} at (MODEL_DIMS, rank-local), and ${opKernel(op)}'s ${state.pass} ${isRoof() ? "% of the DRAM roofline" : "speedup over " + base} on the measured case that covers it`)));
   if (!keys.length) { card.appendChild(el("div", { class: "empty-note" }, "This model doesn't run this op.")); return card; }
   let lastFam = null;
   const tbody = el("tbody");
   let measured = 0;
   for (const k of keys) {
     const [fam] = M.keyModel(op, k);
-    if (fam !== lastFam && !selected) { tbody.appendChild(el("tr", { class: "group" }, el("td", { colspan: 2 + STD_TOKENS.length }, fam || "other"))); lastFam = fam; }
+    if (fam !== lastFam && !selected) { tbody.appendChild(el("tr", { class: "group" }, el("td", { colspan: 2 + shownTokens().length }, fam || "other"))); lastFam = fam; }
     const dims = Object.entries(md[k] || {}).map(([d, v]) => `${d}=${v}`).join(" ");
-    const cells = STD_TOKENS.map(t => {
-      const res = M.pick(op, t, state.pass, base, { q: "", keys: new Set([k]) }, opKernel(op));
+    const cells = shownTokens().map(t => {
+      const f = { q: "", keys: new Set([k]) };
+      const res = isRoof() ? M.pickRoof(op, t, state.pass, f, opKernel(op)) : M.pick(op, t, state.pass, base, f, opKernel(op));
       return heatCell(res, t, op, res ? `Shape ${k} (${dims}), measured as “${res.items.map(i => i.case).join("”, “")}”` : null);
     });
     if (cells.some(c => !c.querySelector(".empty"))) measured++;
@@ -1014,37 +1743,43 @@ function byShapeCard(op) {
   }
   card.appendChild(el("table", { class: "grid-table" },
     el("thead", {}, el("tr", {}, el("th", {}, "Shape"), el("th", {}, "Dims"),
-      ...STD_TOKENS.map(t => el("th", { class: "num" + (t === state.tokens ? " selcol" : "") }, fmtTokens(t) + " tokens")))), tbody));
+      ...shownTokens().map(t => el("th", { class: "num" + (t === state.tokens ? " selcol" : "") }, fmtTokens(t) + " tokens")))), tbody));
   card.appendChild(el("div", { class: "src" }, `${measured} of ${keys.length} shapes have a measured case at one of these token counts. Shapes bench.py runs as one case (its “(+N)”) share that case's numbers.`));
   return card;
 }
 
 function casesCard(op) {
-  const tokens = state.tokens, pass = state.pass, base = BASELINES[state.base];
+  const tokens = state.tokens, pass = state.pass, base = BASELINES[state.base], roofMode = isRoof();
   const K = opKernel(op);
-  const res = M.pick(op, tokens, pass, base, filtFor(op), K);
+  const res = roofMode ? M.pickRoof(op, tokens, pass, filtFor(op), K) : M.pick(op, tokens, pass, base, filtFor(op), K);
   const card = el("section", { class: "card" });
   card.appendChild(el("div", { class: "card-head" }, el("h2", {}, `Model cases at ${fmtTokens(tokens)} tokens`),
-    el("span", { class: "muted small" }, `${pass} GPU time per call (µs): CUDA-graph replays, L2 flushed`)));
+    el("span", { class: "muted small" }, roofMode ? `${pass} % of the DRAM roofline per backend: the bytes bench.py counts over GPU time`
+      : `${pass} GPU time per call (µs): CUDA-graph replays, L2 flushed`)));
   if (!res) { card.appendChild(el("div", { class: "empty-note" }, `No ${pass} numbers at ${fmtTokens(tokens)} tokens. Pick another token count above, or see every run's numbers below.`)); return card; }
   const src = res.src;
   const cases = [...new Set(M.byOp[op].records.filter(r => r.src === src && r.tokens === tokens).map(r => r.case))]
     .filter(cs => M.caseAllowed(op, cs, filtFor(op)));
-  const roof = cs => (pass === "fwd+bwd" ? null : M.metric(op, src, cs, tokens, K, pass, "pct_roofline"));
-  const hasRoof = cases.some(cs => roof(cs) != null);
+  // The roofline view has a column per backend instead.
+  const roof = cs => M.roof(op, src, cs, tokens, K, pass);
+  const hasRoof = !roofMode && cases.some(cs => roof(cs) != null);
   const hostSeries = SERIES_ORDER.filter(s => cases.some(cs => M.metric(op, src, cs, tokens, s, "fwd", "host_us") != null));
   const rows = cases.map(cs => {
     const v = {}; for (const s of SERIES_ORDER) v[s] = M.value(op, src, cs, tokens, s, pass);
+    const p = {}; if (roofMode) for (const s of SERIES_ORDER) p[s] = M.roof(op, src, cs, tokens, s, pass);
     const h = {}; for (const s of hostSeries) h[s] = M.metric(op, src, cs, tokens, s, "fwd", "host_us");
     const err = M.byOp[op].records.filter(r => r.src === src && r.case === cs && r.tokens === tokens && r.error);
-    return { cs, v, h, roof: roof(cs), vsC: v[COMPILE] && v[K] ? v[COMPILE] / v[K] : null, vsN: v[NATIVE] && v[K] ? v[NATIVE] / v[K] : null, err };
+    return { cs, v, p, h, roof: hasRoof ? roof(cs) : null, vsC: v[COMPILE] && v[K] ? v[COMPILE] / v[K] : null, vsN: v[NATIVE] && v[K] ? v[NATIVE] / v[K] : null, err };
   });
   const all = rows.flatMap(r => SERIES_ORDER.map(s => r.v[s])).filter(x => x > 0);
   const lo = Math.min(...all) / 1.2, hi = Math.max(...all) * 1.2;
+  // The roofline view's strip: 0 to 100% (or the highest share).
+  const top = Math.max(100, ...rows.flatMap(r => SERIES_ORDER.map(s => r.p[s])).filter(x => x != null));
+  const cell = (r, s) => (roofMode ? r.p[s] : r.v[s]);
   // Every backend measured here: an op with both kernels shows both.
-  const shown = SERIES_ORDER.filter(s => rows.some(r => r.v[s] != null));
+  const shown = SERIES_ORDER.filter(s => rows.some(r => cell(r, s) != null));
   const cols = [
-    ["Model case", r => r.cs], ...shown.map(s => [s, r => r.v[s]]),
+    ["Model case", r => r.cs], ...shown.map(s => [s, r => cell(r, s)]),
     [`${K} vs torch.compile`, r => r.vsC], [`${K} vs native`, r => r.vsN]];
   const ncols = cols.length + 1 + (hasRoof ? 1 : 0) + (hostSeries.length ? 1 : 0);
   let sortState = { i: -1, dir: 1 };
@@ -1057,13 +1792,16 @@ function casesCard(op) {
       const tr = el("tr", { class: "clickable" },
         el("td", {}, r.cs, r.err.length ? el("span", { class: "tag" }, r.err.map(e => `${e.series}: ${e.error}`).join(", ")) : null,
           coversNote(op, r.cs), kernelNote(op, src, r.cs, tokens)),
-        ...shown.map(s => el("td", { class: "num" }, fmtUs(r.v[s]))),
+        ...shown.map(s => el("td", { class: "num" }, roofMode ? fmtRoof(r.p[s]) : fmtUs(r.v[s]))),
         el("td", { class: "num" }, fmtX(r.vsC)), el("td", { class: "num" }, fmtX(r.vsN)),
         hasRoof ? el("td", { class: "num" }, fmtPct(r.roof)) : null,
         hostSeries.length ? el("td", { class: "num small muted" }, hostSeries.map(s => fmtUs(r.h[s]) || "–").join(" / ")) : null,
-        el("td", { class: "dotcell" }, dotPlot(r.v, lo, hi, `${r.cs}: ${SERIES_ORDER.map(s => `${s} ${fmtUs(r.v[s])} µs`).join(", ")}`)));
+        el("td", { class: "dotcell" }, roofMode
+          ? roofDots(r.p, top, ceilingOf(src), `${r.cs}: ${SERIES_ORDER.filter(s => r.p[s] != null).map(s => `${s} ${fmtRoof(r.p[s])}`).join(", ")} of the DRAM roofline`)
+          : dotPlot(r.v, lo, hi, `${r.cs}: ${SERIES_ORDER.map(s => `${s} ${fmtUs(r.v[s])} µs`).join(", ")}`)));
       tipFocus(tr.lastChild, () => [el("div", {}, r.cs), ...SERIES_ORDER.filter(s => r.v[s] != null).map(s =>
-        el("div", { class: "row" }, el("span", { class: "key", style: `background:${seriesColor(s)}` }), el("span", { class: "tv" }, fmtUs(r.v[s]) + " µs"), el("span", { class: "muted" }, s)))]);
+        el("div", { class: "row" }, el("span", { class: "key", style: `background:${seriesColor(s)}` }),
+          el("span", { class: "tv" }, fmtUs(r.v[s]) + " µs"), roofMode && r.p[s] != null ? el("span", {}, fmtRoof(r.p[s])) : null, el("span", { class: "muted" }, s)))]);
       tr.addEventListener("click", () => {
         const next = tr.nextSibling;
         if (next && next.classList && next.classList.contains("expand")) { next.remove(); return; }
@@ -1073,13 +1811,22 @@ function casesCard(op) {
     }
   };
   const thead = el("thead", {}, el("tr", {},
-    ...cols.map(([h], i) => el("th", { class: "sortable" + (i ? " num" : ""), title: "Sort", onclick: () => { sortState = { i, dir: sortState.i === i ? -sortState.dir : (i ? -1 : 1) }; drawRows(); } }, h)),
+    ...cols.map(([h], i) => el("th", { class: "sortable" + (i ? " num" : ""), title: roofMode && i && i <= shown.length ? `${h}'s % of the DRAM roofline · sort` : "Sort",
+      onclick: () => { sortState = { i, dir: sortState.i === i ? -sortState.dir : (i ? -1 : 1) }; drawRows(); } }, h)),
     hasRoof ? el("th", { class: "num", title: `${K}'s minimum bytes moved over its GPU time, as a share of the DRAM roofline` }, "kernel % roofline") : null,
     hostSeries.length ? el("th", { class: "num", title: "Host time per forward call, µs: " + hostSeries.join(" / ") }, "host fwd µs") : null,
     el("th", {}, seriesLegend(shown))));
   drawRows();
   card.appendChild(el("table", {}, thead, tbody));
-  card.appendChild(el("div", { class: "src" }, `Speedups are ${K}'s. Geomean ${fmtX(res.geo)} vs ${base} over ${res.n} case${res.n > 1 ? "s" : ""}. Click a row for that case across token counts and runs.`));
+  if (roofMode) {
+    const geo = s => { const st = M.roofStats(op, src, res.items.map(i => i.case), tokens, s, pass); return st ? `${s} ${fmtRoof(st.geo)}` : null; };
+    const others = shown.filter(s => s !== K).map(geo).filter(Boolean), c = ceilingOf(src);
+    card.appendChild(el("div", { class: "src" }, `${K}: geomean ${fmtRoof(res.geo)} of the DRAM roofline over ${res.n} case${res.n > 1 ? "s" : ""}`
+      + (others.length ? ` (on the same cases: ${others.join(", ")})` : "") + "."
+      + (c ? ` A plain copy reaches ${fmtRoof(c)} (the strip's dashed tick).` : "") + " Click a row for that case across token counts and runs."));
+  } else {
+    card.appendChild(el("div", { class: "src" }, `Speedups are ${K}'s. Geomean ${fmtX(res.geo)} vs ${base} over ${res.n} case${res.n > 1 ? "s" : ""}. Click a row for that case across token counts and runs.`));
+  }
   card.appendChild(sourceLine(src));
   return card;
 }
@@ -1128,10 +1875,10 @@ function measurementsCard(op) {
   }
   return card;
 }
-const METRIC_NAME = { gpu_us: "GPU µs", host_us: "host µs", pct_roofline: "% roofline" };
-const METRIC_SUFFIX = { host_us: " host µs", pct_roofline: " % roofline" };
+const METRIC_NAME = { gpu_us: "GPU µs", host_us: "host µs", pct_roofline: "% roofline", kernel_us: "kernel µs", kernel_pct_roofline: "kernel % roofline" };
+const METRIC_SUFFIX = { host_us: " host µs", pct_roofline: " % roofline", kernel_us: " kernel µs", kernel_pct_roofline: " kernel % roofline" };
 function fmtPct(v) { return v == null ? "" : v.toFixed(0) + "%"; }
-function fmtMetric(r) { return r.metric === "pct_roofline" ? fmtPct(r.value) : fmtUs(r.value); }
+function fmtMetric(r) { return r.metric.endsWith("pct_roofline") ? fmtPct(r.value) : fmtUs(r.value); }
 function pivot(items, colOf, valOf) {
   const cols = [...new Set(items.map(colOf))];
   const rows = new Map();
@@ -1146,6 +1893,916 @@ function pivot(items, colOf, valOf) {
       cols.map(c => el("td", { class: "num" }, r.v[c] || ""))))));
 }
 
+// -- end-to-end page -------------------------------------------------------------
+// benchmarks/e2e: per case, torchtitan's native eager step vs the step with
+// every kernel override, the config, memory, a bitwise check of loss and grad
+// norm, and each override's gain alone.
+const E2E_TITLE = "End-to-end: native eager vs kernel overrides";
+const TORCHTITAN_GH = "https://github.com/SherlockNoMad/torchtitan";
+const PROP_NAME = { loss: "loss", grad_norm: "grad norm", grads: "parameter gradients" };
+const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+function routeLink(r, text, cls) {
+  return el("a", { class: cls, href: hashFor(r),
+    onclick: e => { e.preventDefault(); e.stopPropagation(); go(r); window.scrollTo(0, 0); } }, text);
+}
+const caseRoute = c => ({ page: "e2e", case: c.case });
+const overrideRoute = name => ({ page: "e2e", override: name });
+// An op links to its page when this page has its kernel numbers.
+function opLink(op) {
+  if (!op) return el("span", { class: "muted" }, "–");
+  return M.opNames.includes(op) ? routeLink({ page: "op", op }, op, "mono")
+    : el("span", { class: "mono", title: "No kernel numbers for this op on this page" }, op);
+}
+function joined(parts, sep) {
+  const out = [];
+  for (const p of parts) { if (p == null || p === false || p === "") continue; if (out.length) out.push(sep); out.push(p); }
+  return out;
+}
+function gainBar(pct, maxPct, noisy) {
+  const w = pct != null && maxPct > 0 ? Math.min(100, Math.abs(pct) / maxPct * 100) : 0;
+  return el("span", { class: "gbar", "aria-hidden": "true" },
+    el("span", { style: `width:${w.toFixed(1)}%;background:var(${noisy ? "--axis" : pct < 0 ? "--div-slower" : "--kernel"})` }));
+}
+// A case's noise floor (the cases table, the step card); the floor in red
+// with a drift flag above 1%; a comparison not on one GPU says so.
+function noiseCell(c) {
+  const n = e2eNoise(c);
+  if (n.floor == null) {
+    const why = PAIRING_WHY[n.pairing] || "No repeats on one GPU to estimate the noise from";
+    return [el("span", { class: n.pairing === "cross_gpu" ? "bad" : "muted", title: why }, PAIRING_TEXT[n.pairing] || "–")];
+  }
+  return [el("span", { class: n.drift ? "bad" : null, title: noiseWhy(c) }, n.text),
+    n.drift ? el("div", { class: "small bad", title: driftWhy(c) }, "\u26a0 drift") : null];
+}
+function noiseWhy(c) {
+  const pct = v => (v != null && isFinite(v) ? fmtNoise(v).slice(1) : null);
+  const parts = [["native", pct(c.native_spread_pct)], ["kernel-override", pct(c.kernels_spread_pct)]]
+    .filter(([, v]) => v).map(([who, v]) => `the ${who} runs differ by ${v}`);
+  return `Noise floor (repeats on one GPU, native first and last): ${parts.join(", ")}; a gain within twice the larger is noise`;
+}
+function driftWhy(c) {
+  return `The repeats on this GPU differ by more than 1% (${e2eNoise(c).text}): the GPU's speed drifted during the case, or a process ran slow. Gains below twice this are noise.`;
+}
+// A gain (time saved), red when the override made the step slower; gray, with
+// the case's noise on hover, when within it (row: an attribution row or case);
+// an attribution row's source on hover.
+const gainText = (text, v, c, row) => e2eWithinNoise(row)
+  ? el("span", { class: "muted", title: [e2eNoiseTip(c), e2eGainSource(row)].filter(Boolean).join(". ") }, text)
+  : el("span", { class: v < 0 ? "slower" : null, title: e2eGainSource(row) }, text);
+// A one-override row's cells after its calls (older data, without the
+// profiles): the gain (ms, % of the native step) and its bar.
+function attributionCells(r, c, maxPct) {
+  if (r.error || r.step_ms == null)
+    return [el("td", { class: "bad reason", colspan: 3, title: e2eGainSource(r) }, r.error || "no step time")];
+  return [el("td", { class: "num" }, gainText(fmtMs(r.gain_ms), r.gain_ms, c, r)),
+    el("td", { class: "num" }, gainText(fmtGain(r.gain_pct), r.gain_pct, c, r)), el("td", {}, gainBar(r.gain_pct, maxPct, e2eWithinNoise(r)))];
+}
+// "diverged at step N (kernels run: <error>)", the error's first line.
+function divergedText(d, n) {
+  const err = String(d.error || "").split("\n")[0];
+  return `diverged at step ${d.step} (${d.run === "native" ? "native" : "kernels"} run: ${n ? truncate(err, n) : err})`;
+}
+// Which runs gave the verdict and why (collect.py's mode and mode_reason), for
+// a hover; "" for older JSON.
+function bitwiseSource(s) {
+  if (!s.modeReason) return "";
+  return `. Verdict from the ${s.mode === "default" ? "default-mode timing" : "deterministic"} runs: ${truncate(s.modeReason, 200)}`;
+}
+// The verdict as a tag; below it "default mode ✓" when the timed
+// default-mode runs matched too.
+function bitwiseTag(b) {
+  const s = e2eBitwise(b), byDefault = s.mode === "default", src = bitwiseSource(s);
+  let tag;
+  if (s.kind === "identical") {
+    tag = el("span", { class: "prop met",
+      title: `Loss${(s.extra || []).includes("grads") ? ", grad norm and every parameter gradient" : " and grad norm"} bitwise identical to native eager at each of ${s.steps} ${byDefault ? "default-mode" : "deterministic"} steps`
+        + (src || (byDefault ? `; the deterministic runs couldn't decide${s.detReason ? " (" + truncate(s.detReason, 160) + ")" : ""}` : "")) },
+      "\u2713 bitwise" + (byDefault ? " (default mode)" : ""));
+  } else if (s.kind === "diverged") {
+    tag = el("span", { class: "prop no", title: divergedText(s.diverged) + src }, `\u2717 diverged at step ${s.diverged.step}`);
+  } else if (s.kind === "differs") {
+    const what = s.bad.map(k => PROP_NAME[k]).join(" and ");
+    tag = el("span", { class: "prop no", title: `${cap(what)} not bitwise identical to native eager` + src },
+      `\u2717 ${what} differ${s.bad.length > 1 || s.bad.includes("grads") ? "" : "s"}`);
+  } else {
+    tag = el("span", { class: "prop pending", title: "Not checked: " + s.reason + src }, "not checked");
+  }
+  const note = !byDefault && s.def && s.def.kind === "identical"
+    ? el("div", { class: "small ok", style: "font-weight:400", title: `The timed default-mode runs give identical loss and grad norm too, at each of ${s.def.steps} steps` }, "default mode \u2713")
+    : null;
+  return note ? el("span", { style: "display:inline-block" }, tag, note) : tag;
+}
+function graphsText(run) {
+  if (!run || run.graphs == null) return "–";
+  return run.graphs ? "on" + (run.max_docs ? ` (≤ ${run.max_docs} documents)` : "") : "off";
+}
+function graphsSummary(c) {
+  const n = graphsText(c.native), k = graphsText(c.kernels);
+  return n === k ? n : `native ${n}, overrides ${k}`;
+}
+// The attempts with accelerator graphs that failed before the run that
+// counts (run.py's graphs_fallback): it then ran with a documents bound, or
+// without graphs.
+function graphsFallback(c) {
+  return [...(c.native.graphs_fallback || []).map(x => "native: " + x),
+    ...(c.kernels.graphs_fallback || []).map(x => "kernel overrides: " + x)];
+}
+// The recipe's own choice (run.py's recipe_graphs), when the runs say.
+function recipeGraphs(c) {
+  const v = [c.native.recipe_graphs, c.kernels.recipe_graphs].filter(x => x != null);
+  return v.length ? (v[0] ? "on" : "off") : null;
+}
+const fellBack = c => [c.native, c.kernels].some(r => (r.graphs_fallback || []).length && r.graphs === false);
+function graphsTag(c) {
+  const fb = graphsFallback(c);
+  return fb.length ? el("span", { class: "tag", title: fb.join("\n") }, fellBack(c) ? "fell back" : "retried") : null;
+}
+// A run's error in red; a run not made yet ("not run") in gray.
+function runErrors(c) {
+  const runs = [["native", c.native], ["kernel overrides", c.kernels]].filter(([, r]) => r.error);
+  return runs.length ? el("div", { class: "small" }, ...joined(runs.map(([n, r]) => el("span", {
+    class: r.error === "not run" ? "muted" : "bad", title: `${n}: ${r.error}` }, truncate(`${n}: ${r.error === "not run" ? "not run yet" : r.error}`, 120))), "; ")) : null;
+}
+// A memory increase (at the delta's 0.01 GiB precision) is highlighted.
+function memCell(a, b) {
+  if (a == null && b == null) return "–";
+  const text = `${a != null ? a.toFixed(1) : "–"} → ${b != null ? b.toFixed(1) : "–"}`;
+  if (a == null || b == null) return text;
+  const delta = fmtDelta(b - a, 2) + " GiB";
+  return b - a >= 0.005
+    ? el("span", { class: "memup", title: `The kernel overrides use ${delta} more than native` }, text, el("div", { class: "small" }, delta))
+    : [text, el("div", { class: "small muted" }, delta)];
+}
+// End-to-end speedups run to about 2x, so the torch.compile scale's 1.5x cap.
+const E2E_HEAT_CAP = 1.5;
+function speedupPill(v) {
+  if (v == null || !isFinite(v)) return "–";
+  const bg = heatColor(v, E2E_HEAT_CAP);
+  return el("span", { class: "heat pill", style: `background:${bg};color:${inkOn(bg)}` }, fmtX(v));
+}
+const tokensOf = c => c.kernels.tokens_per_step || c.native.tokens_per_step || null;
+// An override whose bound kernel ran native's code: a red note, its input
+// signatures on hover.
+function fallbackNote(f) {
+  if (!f) return null;
+  return el("div", { class: "small bad", title: "The bound kernel ran native's code for these inputs (the step times native there):\n"
+    + (f.signatures || []).map(e2eSignatureText).join("\n") }, e2eFallbackText(f));
+}
+const NO_OVERRIDE = "— (no override called)";
+const NO_OVERRIDE_WHY = "No kernel_override point is hit by this model: the kernel-overrides run executes native's code, so the two step times differ by run-to-run noise only.";
+
+function renderE2E(r) {
+  if (r.case) view.replaceChildren(...e2eCasePage(E.cases.find(c => c.case === r.case)));
+  else if (r.override) view.replaceChildren(...e2eOverridePage(r.override));
+  else { const V = e2eView(r); view.replaceChildren(e2eHeader(), e2eKpis(V, r.priority), e2eCasesCard(V, r.priority), e2eOverridesCard(V)); }
+}
+// A config's name within its model: its layout and world size. The model's
+// reference config (tier 1: the one per variant the headline geomean counts)
+// says so on hover.
+function configName(c) {
+  const ref = (c.tier || 1) === 1;
+  return el("span", { title: ref ? "The model's reference config: the one production config per model variant that the headline geomean counts" : null },
+    `${c.layout} · world ${c.world}`);
+}
+// The cases a list shows: every case, or the priority ones (route.priority).
+const e2eListCases = r => (r.priority ? E2E_PRIORITY : E.cases);
+// The e2e data the list shows: its cases, or one model's (state.e2eModel).
+function e2eView(r) {
+  const cases = e2eListCases(r);
+  return Object.assign({}, E, { cases: state.e2eModel ? cases.filter(c => c.model === state.e2eModel) : cases });
+}
+function e2eModelFilter(r) {
+  const models = [...e2eModels(e2eListCases(r))].sort(([a], [b]) => a.localeCompare(b));
+  const sel = el("select", { "aria-label": "Model", class: "modelsel" },
+    el("option", { value: "" }, `All models (${models.length})`),
+    models.map(([m, cs]) => el("option", { value: m }, `${m} (${cs.length} config${cs.length > 1 ? "s" : ""})`)));
+  sel.value = state.e2eModel;
+  sel.addEventListener("change", () => setState("e2eModel", sel.value));
+  return el("div", { class: "filter" }, el("span", {}, "Model"), sel);
+}
+const e2eBack = () => el("div", { class: "small", style: "margin-bottom:8px" }, routeLink({ page: "e2e" }, "← All end-to-end cases"));
+
+function e2eHeader() {
+  const commit = (label, sha, base) => sha ? [label + " ", el("a", { class: "mono", href: `${base}/commit/${sha}`, target: "_blank", rel: "noopener" }, sha)] : null;
+  const nk = Object.keys(E.kernels || {}).length, nn = (E.no_kernel || []).length;
+  return el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, E2E_TITLE)),
+    E.description ? el("p", { style: "margin:0 0 6px" }, cap(E.description) + ".") : null,
+    el("p", { style: "margin:0 0 6px" },
+      "Each case trains a few steps of one rank of a production config's full world on one GPU, under torchtitan's fake process group: "
+      + "the rank's real shapes, but collectives do nothing. A step is the rank's compute and host time, so the gains here are upper bounds "
+      + "for a real run, where communication also takes time."),
+    el("details", { class: "small" }, el("summary", { class: "muted" }, "How it is measured"),
+      el("ul", { style: "margin:4px 0 8px;padding-left:20px" },
+        el("li", {}, "Native: torchtitan's eager code with no local_compile region (the recipe's regions are listed per case). "
+          + "Kernel overrides: every torchtitan @kernel_override point this repo has a bitwise kernel for, each on the backend shown with its op "
+          + "(triton, else inductor_triton, whichever the interface declares bitwise with native)."),
+        el("li", {}, `Step time: the median over the timed steps, after the first ${WARMUP} (warm-up and accelerator-graph capture). Speedup is native over kernel overrides; gain is the share of the native step saved. `
+          + "A model that hits no kernel_override point runs native's code in both, so its two step times differ by noise only: no speedup is shown for it."),
+        el("li", {}, "One GPU per case: the GPUs here are power-capped, so the same work runs 1-3% faster on some than on others. Every run of a case runs on one GPU, "
+          + "in the order native, kernel overrides, ..., kernel overrides again, native again; native's step time is the mean of its two runs, the kernel overrides' of theirs. "
+          + "The noise floor is the larger relative difference within the two pairs; above 1% the case is flagged (drift). A gain smaller than twice the floor is grayed out: it is within the case's noise."),
+        el("li", {}, "Memory: peak allocated and reserved device memory over all steps."),
+        el("li", {}, "Dist-MoE: under the fake process group every expert-parallel peer routes its tokens the way this rank does, so this rank's experts "
+          + "can get several times the rows of a balanced real run (up to about 25x in the largest expert-parallel configs). Expert GEMMs then take a larger "
+          + "share of the step than in a real run, and the kernels' gains read smaller."),
+        el("li", {}, "Bitwise: deterministic runs of native and of every override (4 steps each) give the same loss and grad norm, bit for bit, at every step."),
+        el("li", {}, "Attribution: each timing run profiles one step after its timed ones (a replay of the CUDA graph where the case uses graphs), apart from the step times; every override call is tagged, "
+          + "and an override's gain is the device time its tagged kernels save per step (forward, backward, recompute; the mean over the two native and the two kernel-overrides runs, with their spread as its noise), over the native step: an upper bound, as the power-capped GPU lowers its clock once memory-bound kernels are gone. "
+          + "Where the profiles can't attribute a gain (CUDA graphs off and a host sync, or kernels the host bounds), one override runs at a time instead: "
+          + "the native step time minus the step time with only it, over the native step. Hover a gain for its source. Standalone gains need not add up to the total."),
+        el("li", {}, "Accelerator (CUDA) graphs: the native run tries them first, whatever the recipe sets; if it fails, it retries with a documents bound "
+          + "(varlen attention needs one), then without graphs, and the case's other runs use the mode it ended with. A case lists the attempts that failed."))),
+    el("div", { class: "small muted" }, ...joined([commit("torchtitan", E.torchtitan_commit, TORCHTITAN_GH),
+      commit("torchtitan_kernels", E.torchtitan_kernels_commit, GH), envText({ gpu: E.gpu, torch: E.torch, triton: E.triton }) || null,
+      e2eCudnnText(E.cases || []),
+      E.generated ? "collected " + E.generated.slice(0, 10) : null,
+      `${nk} kernel override${nk === 1 ? "" : "s"}, ${nn} declared point${nn === 1 ? "" : "s"} without a kernel`], " · ")));
+}
+
+function e2eKpis(V, priority) {
+  const cases = V.cases, timed = cases.filter(c => c.speedup != null);
+  const noOv = timed.filter(e2eNoOverride).length;
+  // The geomean weighs each model variant once: its reference config (tier 1 in
+  // collect.py, one per variant); the other configs get their own figure in the note.
+  // The priority list's weighs each of its configs once.
+  const spOf = cs => cs.filter(c => !e2eNoOverride(c)).map(c => c.speedup).sort((a, b) => a - b);
+  const sp = spOf(priority ? timed : timed.filter(c => (c.tier || 1) === 1)), spAll = spOf(timed);
+  const bw = cases.map(c => e2eBitwise(c.bitwise).kind);
+  const same = bw.filter(k => k === "identical").length, diff = bw.filter(k => k === "differs" || k === "diverged").length;
+  const used = new Set(cases.flatMap(c => Object.keys(c.overrides_called || {})));
+  const missing = new Set(cases.flatMap(c => c.declared_without_kernel_called || []));
+  const tile = (label, value, note, cls) => el("div", { class: "kpi" }, el("div", { class: "label" }, label),
+    el("div", { class: "value" + (cls ? " " + cls : "") }, value), el("div", { class: "note" }, note));
+  return el("div", { class: "kpis" },
+    tile("Cases", String(cases.length), `${plural(e2eModels(cases).size, "model")} · ${timed.length} with both step times`),
+    tile(priority ? "Geomean end-to-end speedup, priority configs" : "Geomean end-to-end speedup", sp.length ? fmtX(geomean(sp)) : "–",
+      joined([!sp.length ? "no case calls an override and has both step times"
+        : `kernel overrides vs native eager, ${sp.length} ${priority ? "priority config" : "case"}${sp.length > 1 ? "s" : ""}`
+          + (priority ? ", one per config" : spAll.length > sp.length ? ", one reference config per model" : "")
+          + (sp.length > 1 ? ` · ${fmtX(sp[0])}–${fmtX(sp[sp.length - 1])}` : ""),
+      spAll.length > sp.length ? `all ${spAll.length} configs: ${fmtX(geomean(spAll))}` : null,
+      noOv ? `${noOv} calling no override left out` : null], " · ").join("")),
+    tile("Bitwise with eager", `${same} of ${cases.length}`,
+      joined([diff ? `${diff} differ${diff > 1 ? "" : "s"}` : null, `${cases.length - same - diff} not checked`], " · ").join(""), diff ? "bad" : null),
+    tile("Overrides the models call", `${used.size} of ${Object.keys(E.kernels || {}).length}`,
+      `${missing.size} declared point${missing.size === 1 ? "" : "s"} they call ha${missing.size === 1 ? "s" : "ve"} no bitwise kernel yet`));
+}
+
+// priority: the priority list, in rank order rather than grouped by model.
+function e2eCasesCard(V, priority) {
+  const cases = V.cases;
+  const card = el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, "Cases"),
+      el("span", { class: "muted small" }, `${plural(new Set(cases.map(c => c.model)).size, "model variant")}, ${plural(cases.length, "production config")}`
+        + (cases.some(c => (c.tier || 1) > 1) ? ` (a reference config per variant, ${plural(cases.filter(c => (c.tier || 1) > 1).length, "other config")})` : "")
+        + (priority ? " · in priority order" : " · grouped by model") + " (click a column to sort instead)"
+        + " · click a case for its config, every step, the bitwise check and the attribution"),
+      el("span", { class: "spacer" }), scaleLegend(E2E_HEAT_CAP)));
+  if (!cases.length) { card.appendChild(el("div", { class: "empty-note" }, "No cases.")); return card; }
+  const speedupOf = c => (e2eNoOverride(c) ? null : c.speedup);
+  const kindOrder = { identical: 0, differs: 1, diverged: 1, unchecked: 2 };
+  const nOver = c => Object.keys(c.overrides_called || {}).length;
+  // [header, sort key, cell, class, title]
+  const cols = [
+    // Grouped by model, a row names its config (the model heads the group).
+    ["Model · layout", c => caseLabel(c), c => [grouped()
+      ? routeLink(caseRoute(c), configName(c), "opname")
+      : [routeLink(caseRoute(c), c.model, "opname"), el("div", { class: "small muted" }, configName(c))],
+      c.note ? el("div", { class: "small" }, c.note) : null, excludedNote(c), runErrors(c)].flat()],
+    ["Tokens / step", tokensOf, c => [fmtInt(tokensOf(c)),
+      c.seq_len != null ? el("div", { class: "small muted" }, `seq ${fmtInt(c.seq_len)}`) : null], "num", "Tokens this rank trains per step; below, the sequence length"],
+    ["CUDA graph", graphsSummary, c => [el("span", { title: recipeGraphs(c) ? `the recipe's setting: ${recipeGraphs(c)}` : null }, graphsSummary(c)), graphsTag(c)], "",
+      "CUDA graphs (torchtitan's accelerator graphs); \"retried\": on after failing without a documents bound, \"fell back\": off after failing with them"],
+    ["Native ms", c => c.native.step_ms, c => [fmtMs(c.native.step_ms), sharedTag(c.native)], "num", "Median step time, native eager"],
+    ["Overrides ms", c => c.kernels.step_ms, c => [fmtMs(c.kernels.step_ms), sharedTag(c.kernels)], "num", "Median step time, every kernel override"],
+    ["Speedup", speedupOf, c => [speedupPill(c.speedup), e2eWithinNoise(c)
+      ? el("div", { class: "small muted", title: e2eNoiseTip(c) }, "within noise") : null], "num", "Native step time over the kernel overrides'"],
+    ["Noise", c => e2eNoise(c).floor, noiseCell, "num",
+      "The case's noise floor: how much its repeated runs on one GPU differ (red, with a drift flag, above 1%); below, the GPU"],
+    ["Peak allocated GiB", c => c.native.max_allocated_gib, c => memCell(c.native.max_allocated_gib, c.kernels.max_allocated_gib), "num", "Native → kernel overrides"],
+    ["Peak reserved GiB", c => c.native.max_reserved_gib, c => memCell(c.native.max_reserved_gib, c.kernels.max_reserved_gib), "num", "Native → kernel overrides"],
+    ["Bitwise", c => kindOrder[e2eBitwise(c.bitwise).kind], c => bitwiseTag(c.bitwise), "", "Loss and grad norm bitwise identical to native eager, every step"],
+    ["Overrides called", c => (e2eCallsKnown(c) ? nOver(c) : null), c => {
+      const miss = c.declared_without_kernel_called || [];
+      if (!e2eCallsKnown(c)) return el("span", { class: "muted", title: "The kernel-overrides run ran no step, and the calls are counted there" }, "–");
+      const fell = e2eFallbackNames(c);
+      return [el("span", { title: Object.keys(c.overrides_called || {}).join(", ") }, String(nOver(c))),
+        fell.length ? el("div", { class: "small bad", title: fell.map(n => `${n}: ${e2eFallbackText(e2eFallback(c, n))}`).join("\n") },
+          `${fell.length} fell back to native`) : null,
+        miss.length ? el("div", { class: "small muted", title: miss.join(", ") }, `+${miss.length} without kernel`) : null,
+        c.profile && nOver(c) ? el("div", {}, el("button", { class: "link small", "aria-expanded": String(open.has(c.case)),
+          title: "Where the gain comes from: each override's saved time, from the profiled step of the timing runs",
+          onclick: e => { e.stopPropagation(); if (!open.delete(c.case)) open.add(c.case); draw(); } },
+          (open.has(c.case) ? "\u25be" : "\u25b8") + " by override")) : null];
+    }, "num", "Kernel overrides the model calls; below, those whose kernel fell back to native's code for some calls, and declared points it calls that have no bitwise kernel yet"
+      + (cases.some(c => c.profile) ? "; \u25b8 by override: where the gain comes from" : "")],
+  ];
+  const open = new Set();  // the cases whose attribution shows below their row
+  let sortState = { i: -1, dir: 1 };
+  const grouped = () => !priority && sortState.i < 0;
+  const tbody = el("tbody");
+  const draw = () => {
+    let rows = cases.slice();
+    if (sortState.i >= 0) {
+      const f = cols[sortState.i][1];
+      rows.sort((a, b) => { const x = f(a), y = f(b); return (x == null) - (y == null) || (x < y ? -1 : x > y ? 1 : 0) * sortState.dir; });
+    } else if (!priority) {
+      // By model (alphabetical), the reference config first.
+      rows = [...e2eModels(rows)].sort(([a], [b]) => a.localeCompare(b))
+        .flatMap(([, cs]) => cs.slice().sort((a, b) => (a.tier || 1) - (b.tier || 1)));
+    }
+    const groups = e2eModels(rows);
+    const modelRow = m => {
+      const cs = groups.get(m), sp = cs.filter(c => c.speedup != null && !e2eNoOverride(c)).map(c => c.speedup);
+      return el("tr", { class: "group" }, el("td", { colspan: cols.length, style: "padding-top:16px" },
+        el("span", { style: "font-size:1.25em;font-weight:600" }, m),
+        el("span", { class: "small muted" }, ` · ${cs.length} config${cs.length > 1 ? "s" : ""}`
+          + (sp.length ? ` · speedup ${sp.length > 1 ? fmtX(Math.min(...sp)) + "–" + fmtX(Math.max(...sp)) : fmtX(sp[0])}` : "")),
+        state.e2eModel ? null : el("span", { class: "small" }, " · ",
+          el("a", { href: "#", onclick: e => { e.preventDefault(); setState("e2eModel", m); } }, "only this model"))));
+    };
+    tbody.replaceChildren(...rows.flatMap((c, i) => [
+      grouped() && (i === 0 || rows[i - 1].model !== c.model) ? modelRow(c.model) : null,
+      el("tr", { class: "clickable", onclick: () => { go(caseRoute(c)); window.scrollTo(0, 0); } },
+      cols.flatMap(([h, , cell, cls]) => {
+        // No override called: the step times differ by noise; no speedup.
+        if (e2eNoOverride(c) && h === "Speedup") return [el("td", { class: "num muted small", style: "white-space:nowrap", title: NO_OVERRIDE_WHY }, "no override called")];
+        return [el("td", { class: cls || null }, cell(c))];
+      })),
+      open.has(c.case) ? el("tr", { class: "expand" }, el("td", { colspan: cols.length }, ...e2eAttributionDetail(c))) : null]).filter(Boolean));
+  };
+  const thead = el("thead", {}, el("tr", {}, cols.map(([h, , , cls, title], i) => el("th", {
+    class: "sortable" + (cls ? " " + cls : ""), title: (title ? title + " · " : "") + "sort",
+    onclick: () => {
+      const d0 = i ? -1 : 1;  // a third click on a column goes back to the default order
+      sortState = sortState.i === i && sortState.dir === -d0 ? { i: -1, dir: 1 } : { i, dir: sortState.i === i ? -sortState.dir : d0 };
+      draw();
+    } }, h))));
+  draw();
+  card.appendChild(el("table", {}, thead, tbody));
+  card.appendChild(el("div", { class: "src" }, priority ? "In priority order; click a column to sort, again to reverse, a third time to go back."
+    : "Grouped by model; click a column to sort across models, again to reverse, a third time to regroup."));
+  return card;
+}
+
+// One override's use in a case: its standalone gain there.
+function useChip(u) {
+  const r = u.row, label = caseLabel(u.case);
+  const fell = u.fallback ? el("span", { class: "bad", title: e2eFallbackText(u.fallback) }, " · fell back to native") : null;
+  if (!r || r.missing) return el("span", { class: "chip muted", title: `${label}: no one-override run` }, label, " · not measured", fell);
+  const calls = u.calls != null ? `; ${u.calls} calls per step` : "";
+  if (e2eAttributed(r))  // the profiled gain (its noise on hover)
+    return el("span", { class: "chip", title: `${label} (${u.case.layout}): ${attributedTip(r)}${calls}` }, label, " ",
+      el("strong", { class: e2eAttributedWithinNoise(r) ? "muted" : r.attributed_pct < 0 ? "slower" : null }, `${fmtMs(r.attributed_ms)} ms · ${fmtPct2(r.attributed_pct)}`),
+      fell);
+  if (r.error || r.gain_ms == null) return el("span", { class: "chip bad", title: r.error || "no step time" }, label, " · ", truncate(r.error || "no step time", 40), fell);
+  const how = `native ${fmtMs(r.native_step_ms != null ? r.native_step_ms : u.case.native.step_ms)} ms, with only this override ${fmtMs(r.step_ms)} ms`;
+  return el("span", { class: "chip", title: `${label} (${u.case.layout}): ${how}${calls}` },
+    label, " ", el("strong", {}, gainText(`${fmtMs(r.gain_ms)} ms · ${fmtGain(r.gain_pct)}`, r.gain_ms, u.case, r)), fell);
+}
+function e2eOverridesCard(V) {
+  const all = [...e2eOverrides(V).values()];
+  const shown = r => (!r || r.missing ? null : e2eAttributed(r) ? r.attributed_pct : r.gain_pct);  // as useChip shows it
+  const best = o => Math.max(-Infinity, ...o.uses.map(u => (shown(u.row) != null ? shown(u.row) : -Infinity)));
+  const kern = all.filter(o => !o.noKernel).sort((a, b) => best(b) - best(a) || b.uses.length - a.uses.length || a.name.localeCompare(b.name));
+  const nok = all.filter(o => o.noKernel).sort((a, b) => b.uses.length - a.uses.length || a.name.localeCompare(b.name));
+  const unused = Object.keys(V.kernels || {}).filter(n => !all.some(o => o.name === n)).sort();
+  const card = el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, "By override"),
+      el("span", { class: "muted small" }, V.cases.some(c => c.profile)
+        ? "each kernel override the models call, its op, and its gain in each case (ms and share of the native step saved): profiled, with its noise, or from a one-override run; hover a gain for its source"
+        : "each kernel override the models call, its op, and its gain alone in each case (ms and share of the native step saved)")));
+  if (kern.length) card.appendChild(el("table", {},
+    el("thead", {}, el("tr", {}, el("th", {}, "Override"), el("th", {}, "Op"), el("th", { class: "num" }, "Cases"), el("th", {}, "Gain alone, per case"))),
+    el("tbody", {}, kern.map(o => el("tr", { class: "clickable", onclick: () => { go(overrideRoute(o.name)); window.scrollTo(0, 0); } },
+      el("td", {}, routeLink(overrideRoute(o.name), o.name, "mono")), el("td", {}, e2eOpCell(o.name, o.op)),
+      el("td", { class: "num" }, String(o.uses.length)), el("td", {}, el("div", { class: "chips" }, o.uses.map(useChip))))))));
+  else card.appendChild(el("div", { class: "empty-note" }, "No case calls a kernel override."));
+  if (nok.length) card.appendChild(el("div", { style: "margin-top:16px" },
+    el("h3", {}, `Declared points the models call with no bitwise kernel yet (${nok.length})`),
+    el("table", {}, el("tbody", {}, nok.map(o => el("tr", {},
+      el("td", { class: "mono", style: "width:340px" }, o.name),
+      el("td", {}, el("div", { class: "chips" }, o.uses.map(u => routeLink(caseRoute(u.case), caseLabel(u.case), "chip"))))))))));
+  if (unused.length) card.appendChild(el("div", { class: "src" }, `Overrides no case here calls (${unused.length}): ${unused.join(", ")}.`));
+  return card;
+}
+
+// -- one case
+// The world the case simulates, and the rank it runs.
+function rankText(c) {
+  const pp = (c.parallelism || {}).pipeline_parallel_degree;
+  return `${fmtInt(c.world)} ranks; one of them runs, on one GPU`
+    + (c.fake_pp_rank != null ? `, on pipeline stage ${c.fake_pp_rank + 1}${pp ? " of " + pp : ""}`
+      + (c.last_stage === false ? " (not the last: it computes no loss, so the bitwise check is the grad norm)" : " (the last, which computes the loss)") : "");
+}
+function e2eCasePage(c) {
+  const header = el("section", { class: "card" }, e2eBack(),
+    el("div", { class: "card-head" }, el("h2", {}, caseLabel(c)), el("span", { class: "mono small muted" }, c.case),
+      el("span", { class: "spacer" }), fallbackTag(c), bitwiseTag(c.bitwise)),
+    el("div", {}, `${c.layout} · ${rankText(c)}`),
+    runErrors(c));
+  return [header, e2eConfigCard(c), el("div", { class: "charts2" }, e2eStepCard(c), e2eMemoryCard(c)),
+    e2eBitwiseCard(c), e2eAttributionCard(c)];
+}
+// "✗ 2 kernels fell back to native", when the kernel-overrides run's bound
+// kernels ran native's code for some calls.
+function fallbackTag(c) {
+  const fell = e2eFallbackNames(c);
+  if (!fell.length) return null;
+  return el("span", { class: "prop no", style: "margin-right:6px",
+    title: fell.map(n => `${n}: ${e2eFallbackText(e2eFallback(c, n))}`).join("\n") },
+    `\u2717 ${plural(fell.length, "kernel")} fell back to native`);
+}
+function kvTable(rows) {
+  return el("table", { class: "kv" }, el("tbody", {}, rows.filter(Boolean).map(([k, ...v]) => el("tr", {}, el("th", {}, k), el("td", {}, ...v)))));
+}
+function e2eConfigCard(c) {
+  const t = c.training || {}, n = c.native, k = c.kernels;
+  const tok = n.tokens_per_step != null && k.tokens_per_step != null && n.tokens_per_step !== k.tokens_per_step
+    ? `native ${fmtInt(n.tokens_per_step)}, kernel overrides ${fmtInt(k.tokens_per_step)}` : fmtInt(tokensOf(c)) || "–";
+  const fallback = graphsFallback(c);
+  const timedN = Math.max(e2eSpread(n, WARMUP).n || 0, e2eSpread(k, WARMUP).n || 0);
+  const steps = t.steps != null ? t.steps : n.steps || k.steps || null;
+  const regions = c.recipe_local_compile_regions || [];
+  const commits = [["torchtitan", c.torchtitan_commit, E.torchtitan_commit], ["torchtitan_kernels", c.torchtitan_kernels_commit, E.torchtitan_kernels_commit]]
+    .filter(([, mine, page]) => mine && mine !== page).map(([name, mine]) => `${name} ${mine}`);
+  const scalars = obj => kvTable(Object.entries(obj || {}).map(([key, v]) => [el("span", { class: "mono" }, key), el("span", { class: "mono" }, v === null ? "null" : String(v))]));
+  return el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, "Config")),
+    kvTable([
+      ["Model", c.model, c.model_config ? el("span", { class: "muted mono small" }, " " + c.model_config) : null],
+      ["Layout", c.layout],
+      ["World size", rankText(c)],
+      ["Tokens per step", tok],
+      c.seq_len != null ? ["Sequence length", fmtInt(c.seq_len)] : null,
+      ...e2eSizeFields(t).map(([key, v]) => [el("span", { class: "mono" }, "training." + key), fmtInt(v)]),
+      steps != null ? ["Steps per run", `${steps}` + (timedN ? ` (the step time is the median of the last ${timedN}`
+        + ((n.step_ms_runs || []).length > 1 ? "; with repeats, the mean of the runs' medians)" : ")") : "")] : null,
+      ["cuDNN", c.cudnn != null ? fmtCudnn(c.cudnn) : el("span", { class: "muted" }, "not recorded (an older run)")],
+      ["Trainer", el("span", { class: "mono" }, c.trainer || "–")],
+      ["Accelerator graphs", graphsSummary(c),
+        recipeGraphs(c) ? el("span", { class: "muted" }, ` · the recipe's setting: ${recipeGraphs(c)}`) : null,
+        fallback.length ? el("div", { class: "small muted reason" },
+          (fellBack(c) ? "Off after these attempts with graphs failed:\n" : "On after these attempts failed:\n") + fallback.join("\n")) : null],
+      regions.length ? ["Recipe's local_compile regions", el("span", { class: "mono small" }, regions.join(", ")),
+        el("div", { class: "small muted" }, "the recipe compiles these; both runs here run them eagerly")] : null,
+      commits.length ? ["Commits", el("span", { class: "mono small" }, commits.join(" · "))] : null,
+    ]),
+    c.parallelism ? el("details", { class: "small" }, el("summary", { class: "muted" }, "All parallelism settings"), scalars(c.parallelism)) : null,
+    Object.keys(t).length ? el("details", { class: "small" }, el("summary", { class: "muted" }, "All training settings"), scalars(t)) : null);
+}
+// The step card's line on noise: the floor, a drift flag.
+function noiseLine(c) {
+  const n = e2eNoise(c);
+  if (n.floor == null && !n.pairing) return null;
+  const parts = joined([
+    n.floor != null ? el("span", { class: n.drift ? "bad" : null, title: noiseWhy(c) }, `noise floor ${n.text}`) : null,
+    n.drift ? el("span", { class: "bad", title: driftWhy(c) }, "\u26a0 drift") : null,
+    n.pairing && n.pairing !== "same_gpu" ? el("span", { class: n.pairing === "cross_gpu" ? "bad" : "muted", title: PAIRING_WHY[n.pairing] }, PAIRING_TEXT[n.pairing]) : null], " · ");
+  return el("div", { class: "small muted", style: "margin:2px 0 6px" }, ...parts);
+}
+function e2eStepCard(c) {
+  const n = c.native, k = c.kernels, max = Math.max(n.step_ms || 0, k.step_ms || 0);
+  const bar = (label, run, color) => el("div", { class: "trow" }, el("span", {}, label),
+    el("span", { class: "ttrack" }, el("span", { style: `width:${max ? (run.step_ms || 0) / max * 100 : 0}%;background:var(${color})` })),
+    el("span", { class: "num" + (run.error && run.error !== "not run" ? " bad" : "") },
+      run.step_ms != null ? fmtMs(run.step_ms) + " ms" : run.error === "not run" ? "not run" : run.error ? "failed" : "–"));
+  const spread = run => {
+    const sp = e2eSpread(run, WARMUP), lo = fmtMs(sp.min), hi = fmtMs(sp.max);
+    return !sp.n || sp.min == null ? "" : lo === hi ? lo : `${lo}–${hi}`;
+  };
+  const runs = [["Native", n], ["Kernel overrides", k]];
+  const nSteps = Math.max((n.step_ms_all || []).length, (k.step_ms_all || []).length);
+  const warm = i => nSteps > WARMUP && i < WARMUP;
+  return el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, "Step time")),
+    e2eNoOverride(c)
+      ? [el("div", { class: "big muted" }, NO_OVERRIDE), el("div", { class: "small muted" }, NO_OVERRIDE_WHY)]
+      : c.speedup != null
+      ? el("div", { class: "big" + (e2eWithinNoise(c) ? " muted" : ""), title: e2eWithinNoise(c) ? e2eNoiseTip(c) : null }, fmtX(c.speedup),
+        el("span", { class: "small muted", style: "font-weight:400;margin-left:10px" }, `kernel overrides save ${fmtGain(c.gain_pct)} of the native step`
+          + (e2eWithinNoise(c) ? ", within the case's noise" : "")))
+      : el("div", { class: "empty-note" }, "No speedup: a run has no step time."),
+    noiseLine(c),
+    bar("Native", n, "--native"), bar("Kernel overrides", k, "--kernel"),
+    el("table", { class: "small", style: "margin-top:8px" },
+      el("thead", {}, el("tr", {}, el("th", {}, "Run"), el("th", { class: "num", title: "The median of the timed steps; with repeats on one GPU, the mean of their medians" }, "Median ms"),
+        el("th", { class: "num", title: "Each run's median, in the order they ran" }, "Runs, ms"), el("th", { class: "num" }, "Timed steps"),
+        el("th", { class: "num" }, "Fastest–slowest ms"), el("th", {}, "Error"))),
+      el("tbody", {}, runs.map(([name, run]) => el("tr", {}, el("td", {}, name), el("td", { class: "num" }, fmtMs(run.step_ms)),
+        el("td", { class: "num muted" }, (run.step_ms_runs || []).length > 1 ? run.step_ms_runs.map(fmtMs).join(", ") : ""),
+        el("td", { class: "num" }, String(e2eSpread(run, WARMUP).n || 0)), el("td", { class: "num" }, spread(run)),
+        el("td", { class: !run.error ? "" : run.error === "not run" ? "muted" : "bad reason" }, run.error || ""))))),
+    nSteps ? el("details", { class: "table-toggle" }, el("summary", { class: "muted" }, "Every step (ms)"),
+      el("table", { class: "small" },
+        el("thead", {}, el("tr", {}, el("th", {}, "Step"), Array.from({ length: nSteps }, (_, i) =>
+          el("th", { class: "num" + (warm(i) ? " warm" : ""), title: warm(i) ? "warm-up: not in the step time" : null }, String(i + 1))))),
+        el("tbody", {}, runs.map(([name, run]) => el("tr", {}, el("td", {}, name), Array.from({ length: nSteps }, (_, i) => {
+          const v = (run.step_ms_all || [])[i];
+          return el("td", { class: "num" + (warm(i) ? " warm" : "") }, v != null ? fmtMs(v) : "");
+        })))))) : null);
+}
+function e2eMemoryCard(c) {
+  const rows = [["Peak allocated", "max_allocated_gib"], ["Peak reserved", "max_reserved_gib"]];
+  const f = v => (v != null ? v.toFixed(2) : "–");
+  return el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, "Memory"), el("span", { class: "muted small" }, "GiB, peak over all steps on this rank")),
+    el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}), el("th", { class: "num" }, "Native"), el("th", { class: "num" }, "Kernel overrides"), el("th", { class: "num" }, "Δ"))),
+      el("tbody", {}, rows.map(([label, key]) => {
+        const a = c.native[key], b = c.kernels[key];
+        return el("tr", {}, el("td", {}, label), el("td", { class: "num" }, f(a)), el("td", { class: "num" }, f(b)),
+          el("td", { class: "num" }, a != null && b != null ? fmtDelta(b - a, 2) : ""));
+      }))),
+    el("div", { class: "src" }, "torch.cuda.max_memory_allocated and max_memory_reserved; Δ is kernel overrides minus native."));
+}
+function e2eBitwiseCard(c) {
+  const b = c.bitwise || {}, s = e2eBitwise(b), byDefault = s.mode === "default";
+  // default mode decided because the timing runs reproduced (no deterministic runs)
+  const reproduced = byDefault && !!s.modeReason && !s.detReason;
+  const line = (ok, text) => el("div", { class: ok ? "ok" : "bad", style: "margin:4px 0" }, (ok ? "\u2713 " : "\u2717 ") + text);
+  const gray = text => el("div", { class: "muted", style: "margin:4px 0" }, text);
+  const detail = text => el("div", { class: "small muted reason mono", style: "margin:0 0 6px 18px" }, text);
+  const diverged = (d, prefix) => [line(false, prefix + divergedText(d, 240) + "; the steps before it are identical"), detail(d.error || "")];
+  // One pair, the deterministic one: a line per property.
+  const pairLines = (r, raw) => {
+    if (r.kind === "unchecked") return [gray("Not checked."), detail(r.reason)];
+    if (r.kind === "diverged") return diverged(r.diverged, "");
+    return [...E2E_PROPS, ...(r.extra || [])].map(key => {
+      if (r.missing.includes(key)) return gray(`– ${cap(PROP_NAME[key])}: this rank records none, so it isn't compared.`);
+      if (raw[key] !== false) return line(true, `${cap(PROP_NAME[key])} bitwise identical to native eager at each of ${r.steps} steps`);
+      const m = raw[key + "_first_mismatch"];
+      if (key === "grads") return line(false, `${cap(PROP_NAME[key])} not bitwise identical` + (m ? `: first at step ${m.step}, ${m.count} of ${m.of} differ (${m.params.join(", ")}${m.count > m.params.length ? ", ..." : ""})` : ""));
+      return line(false, `${cap(PROP_NAME[key])} not bitwise identical` + (m ? `: first at step ${m.step}, native ${m.native} vs kernel overrides ${m.kernels}` : ""));
+    });
+  };
+  // The default-mode pair: only a match means something.
+  const defaultLines = (r, raw) => {
+    if (r.kind === "identical") {
+      const only = E2E_PROPS.filter(k => !r.missing.includes(k)).map(k => PROP_NAME[k]);
+      return [line(true, `Default mode: ${only.join(" and ")} identical for ${r.steps} steps`
+        + (reproduced ? "; this decides" : byDefault ? "; this decides, as the deterministic runs couldn't" : ""))];
+    }
+    if (r.kind === "diverged") return diverged(r.diverged, "Default mode: ");
+    if (r.kind === "differs") {
+      const first = Math.min(...r.bad.map(k => (raw[k + "_first_mismatch"] || {}).step).filter(x => x != null));
+      return [gray(`Default mode: ${r.bad.map(k => PROP_NAME[k]).join(" and ")} differ${r.bad.length > 1 || r.bad.includes("grads") ? "" : "s"}`
+        + (isFinite(first) ? ` from step ${first}` : "") + " (not meaningful: native eager isn't reproducible in default mode)")];
+    }
+    return [gray("Default mode: not checked."), detail(r.reason)];
+  };
+  return el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, "Bitwise with eager"),
+      el("span", { class: "muted small" }, "native vs every kernel override: loss and grad norm compared as exact floats, and each parameter's gradient by hash, at every step")),
+    el("h3", { style: "margin-top:4px" }, "Deterministic mode", el("span", { class: "muted small", style: "font-weight:400" },
+      reproduced ? " · not needed" : byDefault ? " · couldn't decide" : " · decides")),
+    reproduced ? [gray("Not run: native and all each reproduced bit for bit across their repeats in default mode, so the timed runs decide.")]
+      : byDefault ? [gray("The deterministic runs couldn't decide."), s.detReason ? detail(s.detReason) : null]
+      : [...pairLines(s, b), s.modeReason ? detail("Decides because " + s.modeReason) : null],
+    s.def ? [el("h3", { style: "margin-top:12px" }, "Default mode", el("span", { class: "muted small", style: "font-weight:400" },
+      " · the timed runs" + (byDefault ? " · decides" : ""))), ...defaultLines(s.def, b.default_mode)] : null);
+}
+// An attribution row compared across GPUs (or unpaired): a note.
+function pairingNote(r) {
+  if (!r || !PAIRING_TEXT[r.pairing]) return null;
+  return el("div", { class: "small " + (r.pairing === "cross_gpu" ? "bad" : "muted"), title: PAIRING_WHY[r.pairing] }, "compared " + PAIRING_TEXT[r.pairing]);
+}
+// -- attribution from the timing runs' profiles (a case's "profile")
+const PHASES = ["fwd", "bwd", "rc"];
+const fmtNoisePts = v => "\u00b1" + v.toFixed(2);
+// A row's profiled gain, for a hover: the figures, then where they come from.
+function attributedTip(r) {
+  return [`${r.name}: saves ${fmtMs1(r.attributed_ms)} ms per step, ${fmtPct2(r.attributed_pct)} of the native step`
+    + (r.attribution_noise_pct != null ? ` ${fmtNoisePts(r.attribution_noise_pct)}` : ""),
+    e2eAttributedWithinNoise(r) ? "within its noise (smaller than twice it)" : null,
+    r.untrusted ? `not used: the profiles can't attribute it here (${r.untrusted}), so its one-override run gives its gain` : null,
+    r.source !== "profile" && r.gain_pct != null ? `one-override run: ${fmtDelta(r.gain_pct, 2)}%` : null].filter(Boolean).join("; ")
+    + ".\n" + e2eGainSource(Object.assign({}, r, { source: "profile" }));
+}
+// One side's device time by phase, "fwd / bwd / recompute"; the kernel's
+// total alone where the data has no phases (older JSON).
+function phasesText(r, side) {
+  const v = PHASES.map(p => r[`${side}_${p}_ms`]);
+  if (v.every(x => x != null)) return v.map(fmtMs1).join(" / ");
+  return side === "kernel" ? fmtMs1(r.kernel_ms) : "\u2013";
+}
+// A row's one-override run, where its gain comes from it (the profiles can't
+// attribute the override, or it isn't in them): its gain (gray within the
+// case's noise), red where it hasn't run or failed; null where none is needed.
+function oneOverrideNote(r, c) {
+  if (r.source === "profile" || ((r.missing || r.error === "not run") && !r.untrusted)) return null;
+  if (r.missing || r.error === "not run")
+    return el("div", { class: "small bad", title: `Needed: the profiles can't attribute it (${r.untrusted}); not run yet` }, "one-override run: not run");
+  if (r.error || r.gain_pct == null) return el("div", { class: "small bad", title: r.error || "no step time" }, "one-override run: failed");
+  return el("div", { class: "small", title: "The native step time minus the step time with only this override" },
+    "one-override run: ", gainText(fmtDelta(r.gain_pct, 2) + "%", r.gain_pct, c, r), pairingNote(r));
+}
+// A row's profiled cells (native's and the kernel's device time by phase, the
+// saved time, its share of the native step; gray within its noise or where
+// the profiles can't attribute it, its one-override run below then).
+function attributedCells(r, c) {
+  if (r.attributed_pct == null)
+    return [el("td", { class: "muted", colspan: 4, title: r.untrusted || null }, "not in the profiles", oneOverrideNote(r, c))];
+  const gray = e2eAttributedWithinNoise(r) || !!r.untrusted;
+  return [el("td", { class: "num" }, phasesText(r, "native")), el("td", { class: "num" }, phasesText(r, "kernel")),
+    el("td", { class: "num" + (gray ? " muted" : "") }, fmtMs1(r.attributed_ms)),
+    el("td", { class: "num" }, el("span", { class: gray ? "muted" : r.attributed_pct < 0 ? "slower" : null, title: attributedTip(r) }, fmtPct2(r.attributed_pct)),
+      r.untrusted ? el("div", { class: "small muted", title: `The profiles can't attribute it here: ${r.untrusted}` }, "not used: " + r.untrusted.split(":")[0]) : null,
+      r.untrusted ? oneOverrideNote(r, c) : null)];
+}
+// -- the kernels behind an override's figures (attribute.py's per-kernel list)
+const PHASE_LABEL = { fwd: "fwd", bwd: "bwd", rc: "recompute" };
+// The overrides whose kernels show below their row ("<case>\u0000<name>"),
+// kept when the cases list redraws.
+const kernelsOpen = new Set();
+// ms per step: a kernel under 1 ms to the hundredth ("0.07").
+const fmtKernelMs = v => (v != null && isFinite(v) && Math.abs(v) < 1 ? v.toFixed(2) : fmtMs1(v));
+// An override's kernels by phase (fwd, bwd, recompute), native's then the
+// kernel's in each: name (shortened; in full on hover), ms and calls per
+// step, the longest first, the tail as "other kernels (k)".
+function kernelBreakdown(r) {
+  const ks = r.kernels || [], backend = (E.kernel_backends || {})[r.name];
+  const sides = [["native", "Native's code for this point, in the native runs"],
+    ["kernel", `The kernel override${backend ? ` (${backend})` : ""}, in the kernel-overrides runs`]];
+  const rows = [];
+  for (const p of PHASES) {
+    const lists = sides.map(([side]) => ks.filter(k => k.side === side && k.phase === p));
+    if (!lists.some(l => l.length)) continue;
+    sides.forEach(([side, why], si) => (lists[si].length ? lists[si] : [null]).forEach((k, i) => {
+      const head = !si && !i;
+      rows.push(el("tr", { class: head ? "kphase" : !i ? "kside" : null },
+        el("td", { class: "kph" }, head ? PHASE_LABEL[p] : null),
+        el("td", { class: "muted", title: !i ? why : null }, !i ? side : null),
+        ...(!k ? [el("td", { class: "muted", colspan: 3 }, "no kernels")]
+          : [k.other ? el("td", { class: "muted", title: `The ${plural(k.other, "other kernel")} of this phase, summed` }, k.name)
+            : el("td", { class: "kname" }, el("span", { class: "mono", title: k.name }, truncate(shortKernelName(k.name), 90))),
+          el("td", { class: "num" }, fmtKernelMs(k.ms)), el("td", { class: "num" }, fmtInt(k.calls))])));
+    }));
+  }
+  return el("table", { class: "ktable" },
+    el("thead", {}, el("tr", {}, el("th", {}, "Phase"), el("th", {}, "Side"), el("th", {}, "Kernel"),
+      el("th", { class: "num", title: "Device time per step, the mean over the profiled step of the side's two runs" }, "ms / step"),
+      el("th", { class: "num", title: "Launches per step (a replayed graph's kernel counts once per replay)" }, "calls / step"))),
+    el("tbody", {}, rows));
+}
+// An override's row of the attribution table; with its kernels, a toggle
+// below its name that shows them in a row under it.
+function attributionRow(c, r, ncols) {
+  const has = !!(r.kernels && r.kernels.length), key = c.case + "\u0000" + r.name;
+  const detail = () => el("tr", { class: "kexpand" }, el("td", { colspan: ncols }, kernelBreakdown(r)));
+  let open = has && kernelsOpen.has(key) ? detail() : null;
+  const label = () => (open ? "\u25be" : "\u25b8") + " kernels";
+  const toggle = has ? el("button", { class: "link small", "aria-expanded": String(!!open),
+    title: "The kernels behind its figures: native's and the kernel's, forward, backward and recompute",
+    onclick: e => {
+      e.stopPropagation();
+      if (open) { open.remove(); open = null; kernelsOpen.delete(key); }
+      else { open = detail(); row.after(open); kernelsOpen.add(key); }
+      toggle.setAttribute("aria-expanded", String(!!open));
+      toggle.textContent = label();
+    } }, label()) : null;
+  const row = el("tr", {},
+    el("td", {}, el("span", { title: joined([r.op, (E.kernel_backends || {})[r.name], r.calls != null ? `${fmtInt(r.calls)} calls per step` : null], " \u00b7 ").join("") || null },
+      routeLink(overrideRoute(r.name), r.name, "mono")), fallbackNote(r.fallback), toggle ? el("div", {}, toggle) : null),
+    ...attributedCells(r, c));
+  return [row, open];
+}
+const ATTRIBUTED_HEADS = phases => [
+  ["Native fwd / bwd / recompute (ms)", "Device time per step of native's code for this point: forward, backward, and recompute under activation remat"],
+  [phases ? "Kernel fwd / bwd / recompute (ms)" : "Kernel (ms)", "The same for the kernel override"],
+  ["Saved (ms)", "Native's device time minus the kernel's, per step"],
+  ["Attributed (% of step)", "The saved time over the native step time; gray within twice its noise (the larger spread between the two runs of a side; on hover)"],
+].map(([h, title]) => el("th", { class: "num", title }, h));
+// The line above the table: the measured gain and the case's noise floor, the
+// attributed sum, the gap (the kernels that changed, on hover), the host
+// sync, the bitwise verdict.
+function attributionSummaryLine(c, S) {
+  const n = e2eNoise(c), b = e2eBitwise(c.bitwise), p = c.profile;
+  const untrusted = S.rows.find(r => r.untrusted && r.attributed_pct != null);
+  const gapTip = () => [`The step gained ${Math.abs(S.gapPct).toFixed(2)} points ${S.gapPct < 0 ? "less" : "more"} than the overrides' own kernels save`
+    + (S.change != null ? `. The device time no override's tags cover changed by ${fmtDelta(S.change, 1)} ms per step, kernel overrides minus native: `
+      + (S.change >= 0 ? "the other kernels slowed (the power-capped GPU lowers its clock once memory-bound kernels are gone)" : "the other kernels sped up") : ""),
+    ...(S.top.length ? ["Largest changes (ms per step):", ...S.top.map(([k, v]) => `${fmtDelta(v, 1).padStart(7)}  ${truncate(k, 90)}`)] : [])].join("\n");
+  const parts = joined([
+    S.measuredPct != null ? el("span", { title: "Every override together: the native step time minus the kernel overrides' (A/B/A on one GPU), and the case's noise floor" },
+      "measured ", el("strong", { class: e2eWithinNoise(c) ? "muted" : null }, fmtPct2(S.measuredPct)), n.text ? el("span", { class: "muted" }, " " + n.text) : null)
+      : el("span", { class: "muted" }, "measured: \u2013"),
+    S.sumPct != null ? el("span", { title: "The sum of the profiled gains that count, over the native step" }, "attributed ", el("strong", {}, fmtPct2(S.sumPct)),
+      el("span", { class: "muted" }, ` (${plural(S.counted, "override")}${S.untrusted ? `; ${S.untrusted} more the profiles can't attribute` : ""})`))
+      : el("span", { class: "muted", title: untrusted ? untrusted.untrusted : null }, untrusted
+        ? `attributed: not used (${untrusted.untrusted.split(":")[0]}: the profiles can't attribute these gains; the one-override runs give them)` : "attributed: \u2013"),
+    S.gapPct != null ? el("span", { class: Math.abs(S.gapPct) < E2E_NOISE_MULT * (n.floor || 0) ? "muted" : null, title: gapTip() },
+      `unattributed ${fmtDelta(S.gapPct, 2)} points`, S.change != null
+        ? el("span", { class: "muted" }, S.change >= 0 ? ": the other kernels slowed (clock under the power cap)" : ": the other kernels sped up") : null) : null,
+    S.hostSyncPct != null ? el("span", { class: S.hostSyncPct > 1 && p.graphs === false ? "bad" : "muted",
+      title: "Host time per step blocked on the device (synchronize calls, copies to or from pageable memory), of native's device-busy step; above 1% with CUDA graphs off the host bounds the step, and the profiles can't attribute gains" },
+      `host sync ${S.hostSyncPct.toFixed(S.hostSyncPct < 1 ? 2 : 1)}%`) : null,
+    // an unchecked verdict says why: its root cause's first line (collect.py's
+    // "<root> (raised as: ...)"), and why the deterministic runs decide
+    el("span", {}, bitwiseTag(c.bitwise), b.kind === "unchecked"
+      ? el("span", { class: "small muted", title: b.reason }, " " + truncate(b.reason.split("\n")[0].replace(/ \(raised as:.*$/, "").replace(/\.$/, ""), 120)
+        + (b.modeReason ? "; " + truncate(b.modeReason, 120) : "")) : null),
+  ], " \u00b7 ");
+  return el("div", { class: "aline" }, ...parts);
+}
+// The attributed gains as one thin bar, largest first (the tail as "other
+// overrides"; gray within their noise), a mark at the measured gain, and
+// the gap between them striped.
+function attributionBar(S) {
+  const pos = S.segments.reduce((a, s) => a + s.pct, 0);
+  const top = Math.max(pos, S.measuredPct || 0, S.sumPct || 0);
+  if (!S.segments.length || !(top > 0)) return null;
+  const x = v => (100 * Math.max(0, v) / top).toFixed(2) + "%";
+  let at = 0;
+  const tip = s => s.other
+    ? `${s.rows.length} other overrides: ${fmtMs1(s.ms)} ms, ${fmtPct2(s.pct)} of the native step\n` + s.rows.map(r => `${r.name} ${fmtPct2(r.attributed_pct)}`).join("\n")
+    : attributedTip(s.rows[0]);
+  const parts = S.segments.map(s => {
+    const left = at;
+    at += s.pct;
+    return el("span", { class: "part" + (s.muted ? " noise" : s.other ? " other" : ""), style: `left:${x(left)};width:${x(s.pct)}`, title: tip(s), tabindex: "0" });
+  });
+  const lo = Math.max(0, Math.min(S.sumPct, S.measuredPct)), hi = Math.max(S.sumPct, S.measuredPct);
+  const gap = S.gapPct && hi > lo ? el("span", { class: "gap", "aria-hidden": "true", style: `left:${x(lo)};width:${x(hi - lo)}` }) : null;
+  const mark = S.measuredPct != null ? el("span", { class: "mark", style: `left:${x(S.measuredPct)}`, tabindex: "0",
+    title: `Measured: every override together saves ${fmtPct2(S.measuredPct)} of the native step (A/B/A on one GPU)` }) : null;
+  const sw = (cls, text) => el("span", {}, el("span", { class: "sw sq " + cls }), text);
+  return el("div", { class: "abar-wrap" },
+    el("div", { class: "abar", role: "img", "aria-label": `Attributed gains by override, largest first: ${S.segments.map(s => (s.other ? `${s.rows.length} others` : s.names[0]) + " " + fmtPct2(s.pct)).join(", ")}`
+      + (S.measuredPct != null ? `; measured gain ${fmtPct2(S.measuredPct)}` : "") },
+      el("span", { class: "track" }, ...parts, gap), mark),
+    el("div", { class: "legend" }, sw("part", "saved per override, largest first (hover one)"),
+      S.segments.some(s => s.other && !s.muted) ? sw("part other", "other overrides") : null,
+      S.segments.some(s => s.muted) ? sw("part noise", "within its noise") : null,
+      gap ? sw("gap", "unattributed gap") : null,
+      mark ? el("span", {}, el("span", { class: "ln", style: "background:var(--text-primary);width:2px;height:12px;vertical-align:-2px" }), "measured gain") : null));
+}
+// The table: a row per override the case calls, by saved time, then the sum
+// of the gains that count and the measured gain.
+function attributionTable(c, S) {
+  const counted = S.rows.filter(e2eAttributed);
+  const sum = (rs, k) => rs.reduce((a, r) => a + (r[k] || 0), 0);
+  const sumPhases = side => {
+    if (!counted.length) return "\u2013";
+    if (side === "kernel" && !S.phases) return fmtMs1(sum(counted, "kernel_ms"));
+    return PHASES.map(p => fmtMs1(sum(counted, `${side}_${p}_ms`))).join(" / ");
+  };
+  const n = e2eNoise(c);
+  return el("table", { class: "atable" },
+    el("thead", {}, el("tr", {}, el("th", {}, "Override"), ...ATTRIBUTED_HEADS(S.phases))),
+    el("tbody", {}, S.rows.flatMap(r => attributionRow(c, r, 5)),
+    el("tr", { class: "total" }, el("td", {}, counted.length ? `Sum of ${plural(counted.length, "attributed override")}` : "Sum",
+      S.untrusted ? el("div", { class: "small muted" }, `${S.untrusted} not used: the profiles can't attribute ${S.untrusted === 1 ? "it" : "them"}`) : null),
+      el("td", { class: "num" }, sumPhases("native")), el("td", { class: "num" }, sumPhases("kernel")),
+      el("td", { class: "num" }, counted.length ? fmtMs1(S.sumMs) : "\u2013"), el("td", { class: "num" }, counted.length ? fmtPct2(S.sumPct) : "\u2013")),
+    S.measuredPct != null ? el("tr", { class: "total" }, el("td", {}, "Measured: every override together",
+      el("div", { class: "small muted", style: "font-weight:400" }, "the step times, A/B/A on one GPU")), el("td", { class: "num muted" }, "\u2013"), el("td", { class: "num muted" }, "\u2013"),
+      el("td", { class: "num" }, gainText(fmtMs1(S.measuredMs), S.measuredPct, c, c)),
+      el("td", { class: "num" }, gainText(fmtPct2(S.measuredPct), S.measuredPct, c, c), n.text ? el("span", { class: "small muted", style: "font-weight:400" }, " " + n.text) : null)) : null));
+}
+// A case's attribution from its profiles: the summary line, the bar, the
+// table (the case page; a case's expanded row in the list).
+function e2eAttributionDetail(c) {
+  const S = e2eAttributionSummary(E, c);
+  if (!S.rows.length) return [el("div", { class: "empty-note" }, "This model calls no kernel override.")];
+  return [attributionSummaryLine(c, S), attributionBar(S), attributionTable(c, S),
+    el("div", { class: "src" }, "Attributed: the device time each override's tagged kernels save per step (forward, backward and recompute; the mean over the profiled step of the two native and the two kernel-overrides runs"
+      + (c.profile.graphs != null ? (c.profile.graphs ? ", a replay of the CUDA graph" : ", CUDA graphs off") : "")
+      + "), over the timed native step. An upper bound: with memory-bound kernels gone, the power-capped GPU lowers its clock and the other kernels slow down. "
+      + "Where the profiles can't attribute an override, its one-override run gives its gain (noted under it): the native step time minus the step time with only that override."
+      + (S.kernels ? " \u25b8 kernels: the kernels behind an override's figures, native's and the kernel's, by phase (the longest per side and phase, the rest summed; hover a name for it in full)." : ""))];
+}
+function e2eAttributionCard(c) {
+  if (c.profile) return e2eProfiledAttributionCard(c);
+  // Older data: one-override runs alone.
+  const rows = e2eAttribution(E, c), ns = c.native.step_ms;
+  const maxPct = Math.max(0, ...rows.map(r => Math.abs(r.gain_pct || 0)), Math.abs(c.gain_pct || 0));
+  const card = el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, "Attribution: one override at a time"),
+      el("span", { class: "muted small" }, "the native step time minus the step time with only that override, and its share of the native step"
+        + (e2eNoise(c).floor != null ? `; one-override gains within twice the case's noise floor (${e2eNoise(c).text}) in gray` : ""))));
+  if (!rows.length) card.appendChild(el("div", { class: "empty-note" }, e2eCallsKnown(c) ? "This model calls no kernel override."
+    : "Unknown: the kernel-overrides run, where the calls are counted, ran no step."));
+  else {
+    const done = rows.filter(r => r.gain_ms != null && !r.error);
+    const sum = done.reduce((a, r) => a + r.gain_ms, 0);
+    const total = c.speedup != null && !e2eNoOverride(c) ? el("tr", { class: "total" }, el("td", {}, "Every override together"), el("td"), el("td"),
+      el("td", { class: "num" }, gainText(fmtMs(ns - c.kernels.step_ms), c.gain_pct, c, c)),
+      el("td", { class: "num" }, gainText(fmtGain(c.gain_pct), c.gain_pct, c, c)), el("td", {}, gainBar(c.gain_pct, maxPct, e2eWithinNoise(c)))) : null;
+    card.appendChild(el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Override"), el("th", {}, "Op"), el("th", { class: "num" }, "Calls / step"),
+        el("th", { class: "num" }, "Gain, ms"), el("th", { class: "num" }, "% of native step"), el("th", {}))),
+      el("tbody", {}, rows.map(r => el("tr", {},
+        el("td", {}, routeLink(overrideRoute(r.name), r.name, "mono"), fallbackNote(r.fallback), pairingNote(r)), el("td", {}, e2eOpCell(r.name, r.op)),
+        el("td", { class: "num" }, fmtInt(r.calls)),
+        ...(r.missing ? [el("td", { class: "muted", colspan: 3, title: r.untrusted ? `the profiles can't attribute it: ${r.untrusted}` : null }, "not measured: no one-override run")]
+          : attributionCells(r, c, maxPct)))), total)));
+    if (done.length > 1 && ns) card.appendChild(el("div", { class: "src" },
+      `The ${done.length} standalone gains sum to ${fmtMs(sum)} ms (${fmtGain(100 * sum / ns)})`
+      + (c.speedup != null && !e2eNoOverride(c) ? `; every override together saves ${fmtMs(ns - c.kernels.step_ms)} ms (${fmtGain(c.gain_pct)}).` : ".")));
+  }
+  attributionNotes(c, card);
+  return card;
+}
+// The attribution card's notes: the kernels that fell back to native, those
+// left out, the declared points without a kernel.
+function attributionNotes(c, card) {
+  const miss = c.declared_without_kernel_called || [];
+  const fell = e2eFallbackNames(c);
+  if (fell.length) card.appendChild(el("div", { style: "margin-top:14px" },
+    el("h3", { class: "bad" }, `Kernels that fell back to native (${fell.length})`),
+    el("div", { class: "muted small" }, "The bound backend ran native's code for some calls (inputs its kernel doesn't take, or a backward that runs native's ops): "
+      + "those calls time native, and the bitwise check can't tell. Each distinct input signature, with its calls:"),
+    ...fell.map(n => {
+      const f = e2eFallback(c, n);
+      return el("div", { style: "margin-top:6px" }, el("span", { class: "mono" }, n), " ", el("span", { class: "bad small" }, e2eFallbackText(f)),
+        el("div", { class: "small mono reason", style: "margin-left:18px" }, (f.signatures || []).map(e2eSignatureText).join("\n")));
+    })));
+  const ex = Object.entries(c.excluded_kernels || {});
+  if (ex.length) card.appendChild(el("div", { style: "margin-top:14px" }, el("h3", {}, "Kernels left out on this config"),
+    el("div", { class: "muted small" }, "They crash on this config's inputs, so the kernel overrides run (and its bitwise pair) runs every other kernel."),
+    el("div", { class: "chips" }, ex.map(([n, issue]) => el("span", { class: "chip" }, el("span", { class: "mono" }, n), " · ", issueLink(issue))))));
+  card.appendChild(el("div", { style: "margin-top:14px" }, el("h3", {}, "Declared points it calls with no bitwise kernel yet"),
+    miss.length ? el("div", { class: "chips" }, miss.map(n => el("span", { class: "chip mono" }, n)))
+      : el("div", { class: "muted small" }, e2eCallsKnown(c) ? "None." : "Unknown (see above).")));
+}
+// With the timing runs' profiles: each override's profiled gain.
+function e2eProfiledAttributionCard(c) {
+  const card = el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, "Attribution"),
+      el("span", { class: "muted small" }, "where the gain comes from: each override's saved device time per step, from the profiled step of the timing runs"
+        + (c.profile.graphs != null ? (c.profile.graphs ? " (CUDA graphs on)" : " (CUDA graphs off)") : "")
+        + ", as a share of the native step; hover a figure for its source")),
+    ...(e2eCallsKnown(c) || c.attribution.length ? e2eAttributionDetail(c)
+      : [el("div", { class: "empty-note" }, "Unknown: the kernel-overrides run, where the calls are counted, ran no step.")]));
+  attributionNotes(c, card);
+  return card;
+}
+
+// "torchtitan_kernels#363" -> a link to that issue.
+function issueLink(ref) {
+  const m = /#(\d+)$/.exec(ref || "");
+  return m ? el("a", { href: `${GH}/issues/${m[1]}`, target: "_blank", rel: "noopener" }, ref) : el("span", {}, ref || "");
+}
+// A table note for a case whose kernel overrides run leaves out crashing kernels.
+function excludedNote(c) {
+  const n = Object.keys(c.excluded_kernels || {}).length;
+  if (!n) return null;
+  const issues = [...new Set(Object.values(c.excluded_kernels))];
+  return el("div", { class: "small bad", title: Object.keys(c.excluded_kernels).join(", ") },
+    `without ${n} crashing kernel${n === 1 ? "" : "s"} (`, ...joined(issues.map(issueLink), ", "), ")");
+}
+
+// An override's op and the backend the e2e runs bind it to.
+function e2eOpCell(name, op) {
+  const b = (E.kernel_backends || {})[name];
+  return el("span", {}, opLink(op), b ? el("span", { class: "muted small", title: "the backend the kernel runs (bitwise with native)" }, " · " + b) : null);
+}
+
+// -- one override
+function e2eOverridePage(name) {
+  const o = e2eOverrides(E).get(name)
+    || { name, op: (E.kernels || {})[name] || null, noKernel: (E.no_kernel || []).includes(name), uses: [] };
+  const info = o.op ? D.ops[o.op] : null;
+  const header = el("section", { class: "card" }, e2eBack(),
+    el("div", { class: "card-head" }, el("h2", { class: "mono", style: "font-size:18px" }, name)),
+    o.noKernel ? el("div", {}, "A torchtitan @kernel_override point with no bitwise kernel in this repo yet.")
+      : o.op ? el("div", {}, "Kernel override with op ", e2eOpCell(name, o.op), info && info.doc ? el("span", { class: "muted" }, " · " + info.doc) : null)
+      : el("div", { class: "muted" }, "Not in this run's override list."));
+  const card = el("section", { class: "card" }, el("div", { class: "card-head" }, el("h2", {}, `Cases that call it (${o.uses.length})`),
+    o.noKernel ? null : el("span", { class: "muted small" }, "its gain alone: the device time its kernels save per step (profiled), or the native step time minus the step time with only this override; hover a gain for its source")));
+  if (!o.uses.length) card.appendChild(el("div", { class: "empty-note" }, "No case calls it."));
+  else if (o.noKernel) card.appendChild(el("div", { class: "chips" }, o.uses.map(u => routeLink(caseRoute(u.case), caseLabel(u.case), "chip"))));
+  else if (o.uses.some(u => u.row && u.row.attributed_pct != null)) {
+    // the profiled gains, as on a case's page
+    const phases = o.uses.some(u => u.row && u.row.kernel_fwd_ms != null);
+    card.appendChild(el("table", { class: "atable" },
+      el("thead", {}, el("tr", {}, el("th", {}, "Model · layout"), el("th", { class: "num" }, "Calls / step"), el("th", { class: "num" }, "Native step, ms"),
+        ...ATTRIBUTED_HEADS(phases))),
+      el("tbody", {}, o.uses.map(u => {
+        const r = u.row;
+        return el("tr", { class: "clickable", onclick: () => { go(caseRoute(u.case)); window.scrollTo(0, 0); } },
+          el("td", {}, routeLink(caseRoute(u.case), caseLabel(u.case), "opname"), el("div", { class: "small muted" }, u.case.layout), fallbackNote(u.fallback)),
+          el("td", { class: "num" }, fmtInt(u.calls)), el("td", { class: "num" }, fmtMs(u.case.native.step_ms)),
+          ...(!r ? [el("td", { class: "muted", colspan: 4 }, "not measured")] : attributedCells(r, u.case)));
+      }))));
+  } else {
+    const maxPct = Math.max(0, ...o.uses.map(u => Math.abs((u.row && u.row.gain_pct) || 0)));
+    card.appendChild(el("table", {},
+      el("thead", {}, el("tr", {}, el("th", {}, "Model · layout"), el("th", { class: "num" }, "Calls / step"), el("th", { class: "num" }, "Native step, ms"),
+        el("th", { class: "num" }, "Gain, ms"), el("th", { class: "num" }, "% of native step"), el("th", {}))),
+      el("tbody", {}, o.uses.map(u => {
+        const r = u.row;
+        return el("tr", { class: "clickable", onclick: () => { go(caseRoute(u.case)); window.scrollTo(0, 0); } },
+          el("td", {}, routeLink(caseRoute(u.case), caseLabel(u.case), "opname"), el("div", { class: "small muted" }, u.case.layout), fallbackNote(u.fallback), pairingNote(r)),
+          el("td", { class: "num" }, fmtInt(u.calls)), el("td", { class: "num" }, fmtMs(r && r.native_step_ms != null ? r.native_step_ms : u.case.native.step_ms)),
+          ...(!r ? [el("td", { class: "muted", colspan: 3 }, "not measured: no one-override run")] : attributionCells(r, u.case, maxPct)));
+      }))));
+  }
+  return [header, card];
+}
+
 // -- header & render -----------------------------------------------------------
 function renderHeader() {
   document.getElementById("subtitle").textContent =
@@ -1153,10 +2810,25 @@ function renderHeader() {
 }
 function render(keepFocus) {
   const active = document.activeElement && document.activeElement.type === "search";
+  renderTabs();
   const search = renderFilters();
-  if (route.page === "op") renderOp(route.op); else renderOverview();
-  if (keepFocus || active) { search.focus(); search.setSelectionRange(search.value.length, search.value.length); }
+  if (route.page === "op") renderOp(route.op);
+  else if (route.page === "e2e") renderE2E(route);
+  else renderOverview();
+  if (search && (keepFocus || active)) { search.focus(); search.setSelectionRange(search.value.length, search.value.length); }
   hideTip();
+}
+// Kernels | End-to-end, on a page with e2e data, then End-to-end (Pri) when it
+// has priority cases; otherwise no tabs.
+function renderTabs() {
+  if (!E) return;
+  const tabs = document.getElementById("tabs");
+  tabs.hidden = false;
+  const tab = (r, text, on) => el("a", { href: hashFor(r), "aria-current": on ? "page" : null,
+    onclick: e => { e.preventDefault(); go(r); } }, text);
+  tabs.replaceChildren(tab({ page: "overview" }, "Kernels", route.page !== "e2e"),
+    tab({ page: "e2e" }, "End-to-end", route.page === "e2e" && !route.priority),
+    ...(E2E_PRIORITY.length ? [tab({ page: "e2e", priority: true }, "End-to-end (Pri)", route.priority)] : []));
 }
 document.getElementById("theme").addEventListener("click", () => {
   const cur = document.documentElement.getAttribute("data-theme") ||

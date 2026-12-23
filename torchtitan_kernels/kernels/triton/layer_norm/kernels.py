@@ -26,7 +26,15 @@ These kernels:
 
 - forward: ``R`` rows per program; the statistics on tiles in ATen's thread
   order (``_tile``), the output in a coalesced layout; writes each row's
-  mean and rstd, which the custom op saves with the inputs.
+  mean and rstd, which the custom op saves with the inputs. Few rows
+  (``_forward_regs_launch``: up to 2048 of 512 < D <= 2048 with a weight,
+  256 of 2048 < D <= 4096 without), ``_forward_regs_kernel``: x, the
+  weight and the bias load together on the statistics' tiles and the output
+  comes from those registers, one or two rows per program. At D = 128 (16-
+  byte aligned rows, weight and bias), ``_forward_d128_kernel``: 8 rows of
+  4 lanes (or, up to 8192 rows, 4 of 8 lanes) per one-warp program, each
+  lane's part one asm block from its loads to its stores, launched as the
+  compiled kernel after the first call.
 - input gradient: ``R`` rows per program, or rows one at a time with each
   row in registers (``ONE_ROW``); in the partials case, program b is CTA b,
   takes its rows one at a time in order and also adds its partials.
@@ -50,7 +58,9 @@ Validated environment: torch 2.17.0.dev20261215+cu132, NVIDIA GB300 (sm_103,
 import torch
 import triton
 import triton.language as tl
+from triton import knobs
 from triton.language.extra.cuda import gdc_launch_dependents, gdc_wait, libdevice
+from triton.runtime import driver
 
 from torchtitan_kernels.kernels.triton import layernorm_order
 from torchtitan_kernels.kernels.triton.column_sum_order import (
@@ -180,6 +190,335 @@ def _forward_kernel(
             b = tl.load(B + c, mask=cm, other=0.0).to(tl.float32)
             y = tl.fma(w, y, b)
         tl.store(op + c, y.to(OUT.dtype.element_ty), mask=rmask[:, None] & cm)
+
+
+@triton.jit
+def _forward_regs_kernel(
+    X,
+    W,
+    B,
+    OUT,
+    MEAN,
+    RSTD,
+    rows,
+    S1: tl.constexpr,
+    sx0,
+    sx1,
+    eps,
+    D: tl.constexpr,
+    T: tl.constexpr,
+    R: tl.constexpr,
+    LJ: tl.constexpr,
+    AFFINE: tl.constexpr,
+):
+    # _forward_kernel's statistics for D > 512 (T = 128 threads), with every
+    # load issued first (x, and the weight and bias on the same tiles) and
+    # the output computed from those registers and stored on the tiles: a
+    # launch of few rows waits on one round of loads, not on a second one
+    # after the statistics. A partial last chunk is a whole chunk's tile,
+    # masked (welford_chunk keeps the states of the threads past the row),
+    # so no step moves the states between lanes or warps.
+    row, rmask, x_off = _rows(tl.program_id(0).to(tl.int64) * R, rows, S1, sx0, sx1, R)
+    m = rmask[None, :, None, None]
+    xp = X + x_off[None, :, None, None]
+    K: tl.constexpr = (D + CHUNK - 1) // CHUNK
+    xs = ()
+    ws = ()
+    bs = ()
+    for k in tl.static_range(K):
+        c, cm = _tile(k, D, T, T, LJ)
+        xs = xs + (tl.load(xp + c, mask=m & cm, other=0.0),)
+        if AFFINE:
+            ws = ws + (tl.load(W + c, mask=cm, other=0.0),)
+            bs = bs + (tl.load(B + c, mask=cm, other=0.0),)
+    mean = tl.zeros([R, T], tl.float32)
+    m2 = tl.zeros([R, T], tl.float32)
+    for k in tl.static_range(K):
+        x = _by_thread(xs[k].to(tl.float32), R)
+        mean, m2 = welford_chunk(x, mean, m2, R, k, D)
+    mean, m2 = welford_row(mean, m2, R, D)
+    rstd = libdevice.rsqrt(tl.math.div_rn(m2, D * 1.0) + eps)
+    tl.store(MEAN + row, mean, mask=rmask)
+    tl.store(RSTD + row, rstd, mask=rmask)
+    mean = mean[None, :, None, None]
+    rstd = rstd[None, :, None, None]
+    op = OUT + row[None, :, None, None] * D
+    for k in tl.static_range(K):
+        c, cm = _tile(k, D, T, T, LJ)
+        y = rstd * (xs[k].to(tl.float32) - mean)
+        if AFFINE:
+            y = tl.fma(ws[k].to(tl.float32), y, bs[k].to(tl.float32))
+        tl.store(op + c, y.to(OUT.dtype.element_ty), mask=m & cm)
+
+
+# D = 128 (the Kimi K3.1 indexer's key norm): a program of one warp takes 8
+# rows of 4 lanes (or 4 rows of 8 lanes), and each lane's part is one asm
+# block, from its loads to its stores. Lane j of a row loads the row's 16-byte
+# vectors j + 4 i (i < 4; or j + 8 i, i < 2): ATen's threads t = 8 i + 2 j +
+# e (or 16 i + 2 j + e), e < 2, with their 4 values each. ATen's order step
+# by step:
+#
+# - each thread's Welford update over its 4 values, the two threads e = 0
+#   and 1 of a vector as one packed f32x2 op (bitwise two scalar ops);
+# - the combine tree's levels by thread distance: i's (16 and 8, or 16) in
+#   registers, j's (4 and 2, or 8, 4 and 2) by butterfly shuffles, both
+#   lanes of a pair combining in the same order (the lower one's state is
+#   the tree's own, the upper one's its other; m2_other + m2_own commutes),
+#   and level 1 (e = 0 with e = 1) in registers: every lane of the row ends
+#   with the row's mean and m2;
+# - ``div.rn(m2, 128)`` as the multiply by 2^-7, which rounds the same
+#   exact value; libdevice's rsqrt without flushing denormals
+#   (``rsqrt.approx.f32``);
+# - the output from the loaded values in registers, x - mean as
+#   ``sub.f32.bf16`` (the conversion is exact), packed f32x2 products and
+#   fmas, rounded once per value.
+#
+# The weight and bias load with x, so a launch after an L2 flush waits on
+# one round of loads, not two. Packed f32x2 arithmetic needs sm_100 or newer.
+# Up to this many rows, 8 lanes per row (4 rows per program): a lane's chain
+# is half as long, which a launch of at most 2048 programs waits on; above,
+# 4 lanes (8 rows per program) take fewer instructions per row, which bound
+# the larger launches (ncu, GB300: 3.2 vs 3.6 us at 4096 rows, 5.2 vs 4.6 us
+# at 16384).
+_D128_FEW_ROWS = 8192
+
+
+def _d128_ptx(affine: bool, lanes: int) -> str:
+    # $0: a dummy output; $1: the lane's first vector of x, $2: of the output
+    # (l); $3, $4: the row's mean and rstd (l); $5: the row is in range, $6:
+    # this lane stores the statistics (r); $7: eps (f); with affine, $8, $9:
+    # the lane's first vectors of the weight and bias (l). Lane j of the row's
+    # ``lanes`` holds its vectors j + lanes i, i < V.
+    V = 16 // lanes
+    s = [
+        ".reg .pred p, ps, pu;",
+        ".reg .b16 hl, hh;",
+        ".reg .b32 x<%d>, w<%d>, b<%d>, o<4>, ln, u, cf;" % (4 * V, 4 * V, 4 * V),
+        ".reg .f32 f0, f1, f2, f3, mo, mt, so, st, sd, sq, mean, m2, var, rstd;",
+        ".reg .f32 pm0, pm1, ps0, ps1, mm0, mm1, ms0, ms1, dl, dh, yl, yh;",
+        ".reg .f32 wl, wh, bl, bh;",
+        ".reg .b64 V, D, T, Q, A, M<%d>, S<%d>, MO, MT, SP, Y, W2, B2, RSTD;" % (V, V),
+        ".reg .b64 Z, ONE, HALF, THIRD, QUARTER, C4, C8, C16, C32;",
+        "setp.ne.u32 p, $5, 0;",
+        "setp.ne.u32 ps, $6, 0;",
+    ]
+
+    def vec(r, i):
+        return "{%s%d, %s%d, %s%d, %s%d}" % (
+            r,
+            4 * i,
+            r,
+            4 * i + 1,
+            r,
+            4 * i + 2,
+            r,
+            4 * i + 3,
+        )
+
+    for i in range(V):
+        s.append("@p ld.global.v4.b32 %s, [$1+%d];" % (vec("x", i), 16 * lanes * i))
+    if affine:
+        for i in range(V):
+            for r, ptr in (("w", "$8"), ("b", "$9")):
+                s.append(
+                    "ld.global.v4.b32 %s, [%s+%d];" % (vec(r, i), ptr, 16 * lanes * i)
+                )
+    for name, hex_ in (
+        ("Z", "00000000"),
+        ("ONE", "3F800000"),
+        ("HALF", "3F000000"),
+        ("THIRD", "3EAAAAAB"),  # fl(1 / 3)
+        ("QUARTER", "3E800000"),
+        ("C4", "40800000"),
+        ("C8", "41000000"),
+        ("C16", "41800000"),
+        ("C32", "42000000"),
+    ):
+        s += ["mov.b32 cf, 0f%s;" % hex_, "mov.b64 %s, {cf, cf};" % name]
+    # Welford: value k of thread (i, e) is half k % 2 of word 4 i + 2 e + k // 2.
+    for i in range(V):
+        for k in range(4):
+            lo, hi = "x%d" % (4 * i + k // 2), "x%d" % (4 * i + 2 + k // 2)
+            if k % 2 == 0:
+                s += [
+                    "shl.b32 u, %s, 16;" % lo,
+                    "mov.b32 f0, u;",
+                    "shl.b32 u, %s, 16;" % hi,
+                    "mov.b32 f1, u;",
+                ]
+            else:
+                s += [
+                    "and.b32 u, %s, 0xffff0000;" % lo,
+                    "mov.b32 f0, u;",
+                    "and.b32 u, %s, 0xffff0000;" % hi,
+                    "mov.b32 f1, u;",
+                ]
+            s.append("mov.b64 V, {f0, f1};")
+            m, q = "M%d" % i, "S%d" % i
+            prev_m, prev_q = ("Z", "Z") if k == 0 else (m, q)
+            rcp = ("ONE", "HALF", "THIRD", "QUARTER")[k]
+            s += [
+                "sub.rn.f32x2 D, V, %s;" % prev_m,
+                "fma.rn.f32x2 %s, D, %s, %s;" % (m, rcp, prev_m),
+                "sub.rn.f32x2 T, V, %s;" % m,
+                "fma.rn.f32x2 %s, D, T, %s;" % (q, prev_q),
+            ]
+
+    def combine(m_own, m_other, s_sum, c, m_out, s_out):
+        # cuWelfordCombine of two states of c values each: n_b = c / 2c
+        return [
+            "sub.rn.f32x2 D, %s, %s;" % (m_own, m_other),
+            "fma.rn.f32x2 %s, D, HALF, %s;" % (m_out, m_other),
+            "mul.rn.f32x2 Q, D, D;",
+            "mul.rn.f32x2 Q, %s, Q;" % c,
+            s_sum,
+            "fma.rn.f32x2 %s, HALF, Q, A;" % s_out,
+        ]
+
+    # The tree's levels by thread distance 16, 8, 4, 2 (t = 2 lanes i + 2 j
+    # + e): i's bits in registers, then j's by shuffles, each side holding
+    # c = 4, 8, 16, 32 values.
+    counts = iter(("C4", "C8", "C16", "C32"))
+    half = V // 2
+    while half:
+        c = next(counts)
+        for i in range(half):
+            sum_ = "add.rn.f32x2 A, S%d, S%d;" % (i + half, i)
+            s += combine("M%d" % i, "M%d" % (i + half), sum_, c, "M%d" % i, "S%d" % i)
+        half //= 2
+    s.append("mov.u32 ln, %laneid;")
+    bit = lanes // 2
+    while bit:
+        c = next(counts)
+        s += [
+            "and.b32 u, ln, %d;" % bit,
+            "setp.ne.u32 pu, u, 0;",
+            "mov.b64 {mm0, mm1}, M0;",
+            "mov.b64 {ms0, ms1}, S0;",
+        ]
+        for dst, src in (
+            ("pm0", "mm0"),
+            ("pm1", "mm1"),
+            ("ps0", "ms0"),
+            ("ps1", "ms1"),
+        ):
+            s.append(
+                "shfl.sync.bfly.b32 %s, %s, %d, 0x1f, 0xffffffff;" % (dst, src, bit)
+            )
+        s += [
+            "selp.f32 f0, pm0, mm0, pu;",
+            "selp.f32 f1, pm1, mm1, pu;",
+            "mov.b64 MO, {f0, f1};",
+            "selp.f32 f2, mm0, pm0, pu;",
+            "selp.f32 f3, mm1, pm1, pu;",
+            "mov.b64 MT, {f2, f3};",
+            "mov.b64 SP, {ps0, ps1};",
+        ]
+        s += combine("MO", "MT", "add.rn.f32x2 A, SP, S0;", c, "M0", "S0")
+        bit //= 2
+    # level 1: thread e = 0 (own) with e = 1, 64 values each
+    s += [
+        "mov.b64 {mo, mt}, M0;",
+        "mov.b64 {so, st}, S0;",
+        "sub.rn.f32 sd, mo, mt;",
+        "fma.rn.f32 mean, sd, 0f3F000000, mt;",
+        "mul.rn.f32 sq, sd, sd;",
+        "mul.rn.f32 sq, 0f42800000, sq;",
+        "add.rn.f32 m2, st, so;",
+        "fma.rn.f32 m2, 0f3F000000, sq, m2;",
+        "mul.rn.f32 var, m2, 0f3C000000;",
+        "add.rn.f32 var, var, $7;",
+        "rsqrt.approx.f32 rstd, var;",
+        "@ps st.global.f32 [$3], mean;",
+        "@ps st.global.f32 [$4], rstd;",
+        "mov.b64 RSTD, {rstd, rstd};",
+    ]
+    for i in range(V):
+        for q in range(4):
+            k = 4 * i + q
+            s += [
+                "mov.b32 {hl, hh}, x%d;" % k,
+                "sub.rn.f32.bf16 dl, hl, mean;",
+                "sub.rn.f32.bf16 dh, hh, mean;",
+                "mov.b64 D, {dl, dh};",
+                "mul.rn.f32x2 Y, RSTD, D;",
+            ]
+            if affine:
+                s += [
+                    "shl.b32 u, w%d, 16;" % k,
+                    "mov.b32 wl, u;",
+                    "and.b32 u, w%d, 0xffff0000;" % k,
+                    "mov.b32 wh, u;",
+                    "shl.b32 u, b%d, 16;" % k,
+                    "mov.b32 bl, u;",
+                    "and.b32 u, b%d, 0xffff0000;" % k,
+                    "mov.b32 bh, u;",
+                    "mov.b64 W2, {wl, wh};",
+                    "mov.b64 B2, {bl, bh};",
+                    "fma.rn.f32x2 Y, W2, Y, B2;",
+                ]
+            s += ["mov.b64 {yl, yh}, Y;", "cvt.rn.bf16x2.f32 o%d, yh, yl;" % q]
+        s.append("@p st.global.v4.b32 [$2+%d], {o0, o1, o2, o3};" % (16 * lanes * i))
+    s.append("mov.b32 $0, 0;")
+    return "{\n" + "\n".join(s) + "\n}"
+
+
+# One constexpr global (Triton compares each global a kernel reads on every
+# launch): the asm with and without a weight, at 4 and 8 lanes per row.
+_D128_ASM = tl.constexpr(
+    (_d128_ptx(True, 4), _d128_ptx(False, 4), _d128_ptx(True, 8), _d128_ptx(False, 8))
+)
+
+
+@triton.jit(do_not_specialize=["rows", "sx0", "sx1"])
+def _forward_d128_kernel(
+    X,
+    W,
+    B,
+    OUT,
+    MEAN,
+    RSTD,
+    rows,
+    S1: tl.constexpr,
+    sx0,
+    sx1,
+    eps,
+    AFFINE: tl.constexpr,
+    LANES: tl.constexpr,
+):
+    lane = tl.arange(0, 32)
+    row = tl.program_id(0).to(tl.int64) * (32 // LANES) + lane // LANES
+    j = lane % LANES
+    lead = row // S1
+    x = X + (lead * sx0 + (row - lead * S1) * sx1) + 8 * j
+    valid = row < rows
+    args = [
+        x,
+        OUT + row * 128 + 8 * j,
+        MEAN + row,
+        RSTD + row,
+        valid.to(tl.int32),
+        (valid & (j == 0)).to(tl.int32),
+        tl.zeros([32], tl.float32) + eps,
+    ]
+    if AFFINE:
+        tl.inline_asm_elementwise(
+            _D128_ASM[0 if LANES == 4 else 2],
+            "=r,l,l,l,l,r,r,f,l,l",
+            args + [W + 8 * j + row * 0, B + 8 * j + row * 0],
+            dtype=tl.int32,
+            is_pure=False,
+            pack=1,
+        )
+    else:
+        tl.inline_asm_elementwise(
+            _D128_ASM[1 if LANES == 4 else 3],
+            "=r,l,l,l,l,r,r,f",
+            args,
+            dtype=tl.int32,
+            is_pure=False,
+            pack=1,
+        )
 
 
 @triton.jit
@@ -354,6 +693,49 @@ def _piece_sums(dy_w, xm, s1, s2, rstd, N: tl.constexpr):
 
 
 @triton.jit
+def _last_piece(
+    NF: tl.constexpr, RL: tl.constexpr, WARPS: tl.constexpr, D: tl.constexpr
+):
+    # A row's partial last chunk NF as [RL, WARPS, 32, 4], ATen's thread 32
+    # WARPS r + 32 w + l (repeat, warp, lane) at [r, w, l]: only the first RL
+    # of the T / (32 WARPS) repeats, those with its values, take its
+    # instructions. Also its mask.
+    t = (
+        tl.arange(0, RL)[:, None, None, None] * (32 * WARPS)
+        + tl.arange(0, WARPS)[None, :, None, None] * 32
+        + tl.arange(0, 32)[None, None, :, None]
+    )
+    col = NF * CHUNK + t * 4 + tl.arange(0, 4)[None, None, None, :]
+    return col, col < D
+
+
+@triton.jit
+def _last_sums(dy_w, xm, s1, s2, rstd, RL: tl.constexpr, WARPS: tl.constexpr):
+    # The partial last chunk's values (_last_piece) continue the [1, T]
+    # sums of their threads, the first RL repeats of [T / (32 WARPS),
+    # WARPS, 32]; the others' are unchanged (selects, and sums with -0.0).
+    T: tl.constexpr = s1.shape[1]
+    Q: tl.constexpr = T // (32 * WARPS * RL)
+    s1q = tl.reshape(s1, [Q, RL, WARPS, 32])
+    s2q = tl.reshape(s2, [Q, RL, WARPS, 32])
+    first = tl.arange(0, Q)[:, None, None, None] == 0
+    h1 = tl.reshape(tl.sum(tl.where(first, s1q, -0.0), axis=0), [RL * WARPS, 32])
+    h2 = tl.reshape(tl.sum(tl.where(first, s2q, -0.0), axis=0), [RL * WARPS, 32])
+    h1, h2 = grad_chunk(
+        tl.reshape(dy_w, [RL * WARPS, 32, 4]),
+        tl.reshape(xm, [RL * WARPS, 32, 4]),
+        0.0,
+        rstd,
+        h1,
+        h2,
+        RL * WARPS,
+    )
+    s1q = tl.where(first, tl.reshape(h1, [1, RL, WARPS, 32]), s1q)
+    s2q = tl.where(first, tl.reshape(h2, [1, RL, WARPS, 32]), s2q)
+    return tl.reshape(s1q, [1, T]), tl.reshape(s2q, [1, T])
+
+
+@triton.jit
 def _input_grad_one_row(
     G,
     X,
@@ -375,15 +757,25 @@ def _input_grad_one_row(
     AFFINE: tl.constexpr,
     PARTIALS: tl.constexpr,
     STAGES: tl.constexpr,
+    LAST: tl.constexpr,
+    WARPS: tl.constexpr,
 ):
     # Like _input_grad_rows, one row at a time (U per step, unrolled, the
     # steps' loads pipelined over STAGES), with T covering the lanes and
     # warps. A row is two pieces of NA and NB chunks (powers of 2, the
     # chunks in registers): the weights are loaded once, and each row's dy
     # and x - mean stay in registers from its sums to dx (and the partials).
-    NK: tl.constexpr = (D + CHUNK - 1) // CHUNK
+    # With LAST, the pieces are the full chunks, and a partial last chunk is
+    # a third piece on only the threads with its values (_last_piece).
+    tl.static_assert(not LAST or D >= CHUNK)
+    NK: tl.constexpr = D // CHUNK if LAST else (D + CHUNK - 1) // CHUNK
     NA: tl.constexpr = 1 << (NK.bit_length() - 1) if NK > 0 else 1
     NB: tl.constexpr = triton.next_power_of_2(NK - NA) if NK > NA else 0
+    TL: tl.constexpr = (D - NK * CHUNK) // 4 if LAST else 0
+    RL: tl.constexpr = (
+        triton.next_power_of_2((TL + 32 * WARPS - 1) // (32 * WARPS)) if TL > 0 else 0
+    )
+    tl.static_assert(RL == 0 or T % (32 * WARPS * RL) == 0)
     ca, ma = _piece(0, NA, T, D)
     if AFFINE:
         wa = tl.load(W + ca, mask=ma, other=0.0).to(tl.float32)
@@ -399,6 +791,14 @@ def _input_grad_one_row(
             wb = tl.full(cb.shape, 1.0, tl.float32)
         acc_b = tl.zeros(cb.shape, tl.float32)
         sum_b = tl.zeros(cb.shape, tl.float32)
+    if RL > 0:
+        cl, ml = _last_piece(NK, RL, WARPS, D)
+        if AFFINE:
+            wl = tl.load(W + cl, mask=ml, other=0.0).to(tl.float32)
+        else:
+            wl = tl.full(cl.shape, 1.0, tl.float32)
+        acc_l = tl.zeros(cl.shape, tl.float32)
+        sum_l = tl.zeros(cl.shape, tl.float32)
     if PARTIALS:
         steps = (32 // U) * tl.cdiv(rows - 32 * p, 32 * P)
     else:
@@ -423,6 +823,10 @@ def _input_grad_one_row(
             gb = tl.load(G + r * D + cb, mask=mb & ok, other=0.0).to(tl.float32)
             xb = tl.load(xr + cb, mask=mb & ok, other=0.0).to(tl.float32) - mean
             s1, s2 = _piece_sums(gb * wb if AFFINE else gb, xb, s1, s2, rstd, NB)
+        if RL > 0:
+            gl = tl.load(G + r * D + cl, mask=ml & ok, other=0.0).to(tl.float32)
+            xl = tl.load(xr + cl, mask=ml & ok, other=0.0).to(tl.float32) - mean
+            s1, s2 = _last_sums(gl * wl if AFFINE else gl, xl, s1, s2, rstd, RL, WARPS)
         s1 = tl.sum(block_sum(s1, 1))
         s2 = tl.sum(block_sum(s2, 1))
         # dx, with x - mean given and mean 0
@@ -437,12 +841,21 @@ def _input_grad_one_row(
             if PARTIALS:
                 acc_b = tl.fma(gb * xb, rstd, acc_b)
                 sum_b = sum_b + gb
+        if RL > 0:
+            dx = input_grad(gl, D * wl, xl, 0.0, rstd, s1, s2, 1.0 / D)
+            tl.store(DX + r * D + cl, dx.to(DX.dtype.element_ty), mask=ml & ok)
+            if PARTIALS:
+                acc_l = tl.fma(gl * xl, rstd, acc_l)
+                sum_l = sum_l + gl
     if PARTIALS:
         tl.store(SW + p.to(tl.int64) * D + ca, acc_a, mask=ma)
         tl.store(SB + p.to(tl.int64) * D + ca, sum_a, mask=ma)
         if NB > 0:
             tl.store(SW + p.to(tl.int64) * D + cb, acc_b, mask=mb)
             tl.store(SB + p.to(tl.int64) * D + cb, sum_b, mask=mb)
+        if RL > 0:
+            tl.store(SW + p.to(tl.int64) * D + cl, acc_l, mask=ml)
+            tl.store(SB + p.to(tl.int64) * D + cl, sum_l, mask=ml)
 
 
 @triton.jit
@@ -649,6 +1062,8 @@ def _backward_kernel(
     MS: tl.constexpr,
     ONE_ROW: tl.constexpr,
     CHAIN: tl.constexpr,
+    LAST: tl.constexpr,
+    WARPS: tl.constexpr,
 ):
     # With WEIGHT, the first NCB * BY programs are ATen's one-CTA weight and
     # bias gradient threads (_weight_rows; column block fastest), the rest
@@ -698,6 +1113,8 @@ def _backward_kernel(
                 AFFINE,
                 PARTIALS,
                 STAGES,
+                LAST,
+                WARPS,
             )
         else:
             _input_grad_rows(
@@ -745,6 +1162,8 @@ def _backward_kernel(
             AFFINE,
             PARTIALS,
             STAGES,
+            LAST,
+            WARPS,
         )
     else:
         _input_grad_rows(
@@ -942,6 +1361,82 @@ def _forward_launch(D: int, *, affine: bool) -> dict:
     return dict(R=1, LJ=32, num_warps=2)
 
 
+def _forward_regs_launch(D: int, *, affine: bool, rows: int) -> dict | None:
+    # _forward_regs_kernel's launch where it beats _forward_launch's on GB300
+    # (CUPTI kernel time after an L2 flush and after GEMMs, and 100 calls in
+    # one CUDA graph), else None. With a weight, 512 < D <= 2048: a row per
+    # program of 2 warps up to 1024 rows (2048 for D > 1280), then for D <=
+    # 1024 2 rows per one-warp program up to 2048 rows. Without, 2048 < D <=
+    # 4096: a row per program of 4 warps up to 256 rows. They don't change
+    # the bits.
+    if affine and CHUNK.value < D <= 2048:
+        if rows <= 1024 or (D > 1280 and rows <= 2048):
+            return dict(R=1, LJ=32, num_warps=2, regs=True)
+        if D <= 1024 and rows <= 2048:
+            return dict(R=2, LJ=16, num_warps=1, regs=True)
+    if not affine and 2048 < D <= 4096 and rows <= 256:
+        return dict(R=1, LJ=32, num_warps=4, regs=True)
+    return None
+
+
+# _forward_d128_kernel compiled for 16-byte aligned x, weight and bias, by
+# device, S1, whether there's a weight and which of rows, sx0 and sx1 need 64
+# bits: everything else Triton specializes it on is fixed (the dtypes, the
+# alignment of the fresh outputs).
+_D128_COMPILED: dict[tuple, triton.compiler.CompiledKernel] = {}
+
+
+def _forward_d128(x, weight, bias, out, mean, rstd, rows: int, eps: float) -> bool:
+    """Launch ``_forward_d128_kernel`` if its 16-byte loads take ``x``,
+    ``weight`` and ``bias`` (each row 16-byte aligned); return whether it
+    ran.
+
+    A ``JITFunction`` launch specializes its arguments on every call: about
+    10 us more host time than launching the compiled kernel, longer than the
+    kernel takes on the GPU up to 64k rows. So the launch after the first
+    is the compiled kernel's, as ``JITFunction.run`` does after its lookup.
+    """
+    S1, sx0, sx1 = _row_layout(x)
+    if x.data_ptr() % 16 or sx0 % 8 or sx1 % 8:
+        return False
+    affine = weight is not None
+    if affine and (weight.data_ptr() % 16 or bias.data_ptr() % 16):
+        return False
+    big = 2**31 - 1
+    lanes = 8 if rows <= _D128_FEW_ROWS else 4
+    args = (x, weight, bias, out, mean, rstd, rows, S1, sx0, sx1, eps, affine, lanes)
+    device = torch.cuda.current_device()
+    key = (device, S1, affine, lanes, rows > big, sx0 > big, sx1 > big)
+    compiled = _D128_COMPILED.get(key)
+    grid = triton.cdiv(rows, 32 // lanes)
+    # With a launch hook (a profiler's), JITFunction.run's path, which builds
+    # the launch metadata the hook reads.
+    hooked = (
+        knobs.runtime.launch_enter_hook.calls or knobs.runtime.launch_exit_hook.calls
+    )
+    if compiled is None or hooked:
+        _D128_COMPILED[key] = _forward_d128_kernel[(grid,)](
+            *args, num_warps=1, **_OPTIONS
+        )
+        return True
+    # TODO: CompiledKernel's launcher signature and HookChain.calls are
+    # Triton-internal; a public low-overhead launch API in Triton would
+    # replace them.
+    compiled.run(
+        grid,
+        1,
+        1,
+        driver.active.get_current_stream(device),
+        compiled.function,
+        compiled.packed_metadata,
+        None,  # no launch metadata or hooks
+        None,
+        None,
+        *args,
+    )
+    return True
+
+
 def forward(x, weight, bias, *, eps: float, launch: dict | None = None):
     """``(out, mean, rstd)``: the output, and each row's fp32 mean and
     rstd."""
@@ -950,8 +1445,33 @@ def forward(x, weight, bias, *, eps: float, launch: dict | None = None):
     out = torch.empty(x.shape, device=x.device, dtype=x.dtype)
     mean = torch.empty(rows, device=x.device, dtype=torch.float32)
     rstd = torch.empty_like(mean)
+    if D == 128 and launch is None:
+        if _forward_d128(x, weight, bias, out, mean, rstd, rows, eps):
+            return out, mean, rstd
+    if launch is None:
+        launch = _forward_regs_launch(D, affine=weight is not None, rows=rows)
     launch = launch or _forward_launch(D, affine=weight is not None)
     tiles = _row_tiles(D, launch["LJ"])
+    if launch.get("regs"):
+        _forward_regs_kernel[(triton.cdiv(rows, launch["R"]),)](
+            x,
+            weight,
+            bias,
+            out,
+            mean,
+            rstd,
+            rows,
+            *_row_layout(x),
+            eps,
+            D=D,
+            T=tiles["T"],
+            LJ=tiles["LJ"],
+            R=launch["R"],
+            AFFINE=weight is not None,
+            num_warps=launch["num_warps"],
+            **_OPTIONS,
+        )
+        return out, mean, rstd
     _forward_kernel[(triton.cdiv(rows, launch["R"]),)](
         x,
         weight,
@@ -975,21 +1495,29 @@ def forward(x, weight, bias, *, eps: float, launch: dict | None = None):
 def _backward_launch(D: int, *, rows: int, weight: bool, huge: bool) -> dict:
     # The input gradient's rows per program (or, ONE_ROW, unrolled per
     # step), warps and pipeline stages, and the columns per weight-gradient
-    # program (CB), its stages (WSTAGES) and steps per stage (MS); tuned on
-    # GB300 at 4k to 256k rows. They don't change the bits.
+    # program (CB), its stages (WSTAGES) and steps per stage (MS), and
+    # whether ONE_ROW's partial last chunk is a piece of its own (LAST);
+    # tuned on GB300 at 4k to 256k rows (the partials case at 65537 to 1M
+    # rows). They don't change the bits.
     if huge:
-        if D <= 64:
-            return dict(R=2, num_warps=1, ONE_ROW=True, STAGES=3)
+        # ATen's CTAs are few (910 at D = 1152): their rows' loads pipelined
+        # over STAGES keep enough of them in flight, and with 2 warps a
+        # partial last chunk of up to 64 threads' values takes a repeat of
+        # the threads, not 2 (LAST).
         if D <= 128:
-            return dict(R=1, num_warps=1, STAGES=4)
+            return dict(R=2, num_warps=1, ONE_ROW=True, STAGES=3)
         if D <= 256:
             return dict(R=4, num_warps=1, ONE_ROW=True)
-        if D <= 768:
+        if D <= 512:
             return dict(R=1, num_warps=2, ONE_ROW=True, STAGES=5)
+        if D <= 768:
+            return dict(R=1, num_warps=2, ONE_ROW=True, STAGES=4, LAST=True)
         if D <= 1024:
             return dict(R=1, num_warps=1, ONE_ROW=True, STAGES=4)
         if D <= 1280:
-            return dict(R=2, num_warps=2, ONE_ROW=True)
+            return dict(R=1, num_warps=2, ONE_ROW=True, STAGES=4, LAST=True)
+        if D <= 1536 or D > 2048:
+            return dict(R=1, num_warps=4, ONE_ROW=True, STAGES=4)
         return dict(R=4, num_warps=4, ONE_ROW=True)
     if not weight:
         if D <= 512:
@@ -1079,6 +1607,8 @@ def backward(grad, x, weight, mean, rstd, *, launch: dict | None = None):
         MS=launch.get("MS", 1),
         ONE_ROW=launch.get("ONE_ROW", False),
         CHAIN=chain,
+        LAST=launch.get("LAST", False),
+        WARPS=launch["num_warps"],
         num_warps=launch["num_warps"],
         **_OPTIONS,
     )

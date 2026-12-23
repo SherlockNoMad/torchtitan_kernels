@@ -42,6 +42,14 @@ from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain, lane_tre
 # don't change the bits.
 _FORWARD_BLOCK_D = 512
 _FORWARD_WARPS = 2
+# The one-warp forward layout: at K >= _NARROW_MIN_K, and at K >=
+# _NARROW_FEW_ROUTES_MIN_K up to _NARROW_ROUTES routes (RL decode and prefill
+# chunks); 256 columns a program, 128 below _NARROW_PROGRAMS programs.
+_NARROW_MIN_K = 16
+_NARROW_FEW_ROUTES_MIN_K = 8
+_NARROW_ROUTES = 8192
+_NARROW_BLOCK_D = 256
+_NARROW_PROGRAMS = 2048
 # (routes per program, warps) by ATen's lanes per row.
 _BACKWARD_LAYOUT = {32: (4, 1), 512: (1, 4)}
 # No fma contraction: native multiplies and adds in separate kernels.
@@ -182,6 +190,22 @@ def covers(routed_output_ND, topk_scores_TK, row_of_route_N, output_dtype) -> bo
 
 
 def _forward_layout(n: int, d: int, k: int) -> dict:
+    t = n // k
+    if k >= _NARROW_MIN_K or (k >= _NARROW_FEW_ROUTES_MIN_K and n <= _NARROW_ROUTES):
+        # One warp per program and narrower column blocks: twice the programs
+        # or more, each with its K rows' loads in flight (16 bytes a lane
+        # from 256 columns); 128 columns when that leaves under
+        # _NARROW_PROGRAMS programs (few tokens).
+        block_d = _NARROW_BLOCK_D
+        if t * triton.cdiv(d, block_d) < _NARROW_PROGRAMS:
+            block_d //= 2
+        return {
+            "BLOCK_T": 1,
+            "BLOCK_D": block_d,
+            "MASKED": d % block_d != 0,
+            "ROWS_EVICT": "evict_first",
+            "num_warps": 1,
+        }
     # 2 tokens per program at K <= 4 (more loads in flight), else 1. The
     # gathered rows stream with evict_first, except at K = 5 and 6 from 2^30
     # routed elements (about 44k tokens at D = 4096), where the default
@@ -202,7 +226,7 @@ def forward(routed_output_ND, topk_scores_TK, row_of_route_N):
     d = routed_output_ND.shape[1]
     out = routed_output_ND.new_empty(t, d)
     layout = _forward_layout(t * k, d, k)
-    grid = (triton.cdiv(t, layout["BLOCK_T"]) * triton.cdiv(d, _FORWARD_BLOCK_D),)
+    grid = (triton.cdiv(t, layout["BLOCK_T"]) * triton.cdiv(d, layout["BLOCK_D"]),)
     _forward_kernel[grid](
         routed_output_ND,
         topk_scores_TK,

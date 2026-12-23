@@ -34,6 +34,12 @@ These kernels reproduce every rounding:
   ``kernels/triton/column_sum_order.py``). The fp32 weight takes the sums as
   they are.
 
+The backward is one launch with two kinds of programs, then a small kernel
+that adds the CTAs' sums: column programs, one per ATen CTA and channel
+strip, run its threads' dependent chains (one pass per accumulator, added as
+ATen's thread adds its four); the rest write x's gradient on the SM slots the
+long column programs leave free.
+
 Validated environment: torch 2.17.0.dev20261215+cu132, NVIDIA GB300 (sm_103,
 152 SMs), Triton 3.9.0. The column sum's order is a property of ATen's
 reduction and the GPU's SM count; other torch builds or GPUs can change it.
@@ -129,13 +135,15 @@ def _forward_kernel(
 
 
 @triton.jit
-def _grad_x_kernel(
+def _grad_x_part(
     DY,
     W,
     POS,
     GX,
     T,
     inv,
+    rb,
+    cb,
     D: tl.constexpr,
     K: tl.constexpr,
     BC: tl.constexpr,
@@ -144,92 +152,211 @@ def _grad_x_kernel(
     # Rows [s0, s0 + RP) of a strip of BC channels. Row s's taps are read by
     # rows s .. s + K - 1 (lag 0 .. K - 1), added in that order from +0; every
     # dy row they need, from s0, is loaded once, up front, before the stores.
-    cols = tl.program_id(1) * BC + tl.arange(0, BC)
+    # Rows whose taps all read their rows (most) skip the masks.
+    EVEN: tl.constexpr = D % BC == 0
+    cols = cb * BC + tl.arange(0, BC)
     cmask = cols < D
-    s0 = tl.program_id(0).to(tl.int64) * RP
+    s0 = rb * RP
     ws = _weights(W, cols, cmask, K)
-    gs = ()  # gs[k]: g of row s0 + k
+    p = DY + s0.to(tl.int64) * D + cols
+    gs = ()  # gs[e]: g of row s0 + e
     ps = ()
-    for k in tl.static_range(RP + K - 1):
-        gs = gs + (_row(DY, s0 + k, cols, cmask, T, D) * inv,)
-        ps = ps + (tl.load(POS + s0 + k, mask=s0 + k < T, other=0),)
+    for e in tl.static_range(RP + K - 1):
+        mask = s0 + e < T
+        if not EVEN:
+            mask = mask & cmask
+        gs = gs + (tl.load(p + e * D, mask=mask, other=0.0).to(tl.float32) * inv,)
+        ps = ps + (tl.load(POS + s0 + e, mask=s0 + e < T, other=-1),)
     for u in tl.static_range(RP):
         s = s0 + u
-        tap = tl.zeros([BC], tl.float32)
-        for lag in tl.static_range(K):
-            keep = (s + lag < T) & (ps[u + lag] >= lag)
-            tap = tap + tl.where(keep, gs[u + lag] * ws[lag], 0.0)
+        if (ps[u] >= 0) & (ps[u + 1] >= 1) & (ps[u + 2] >= 2) & (ps[u + 3] >= 3):
+            tap = ((0.0 + gs[u] * ws[0]) + gs[u + 1] * ws[1]) + gs[u + 2] * ws[2]
+            tap = tap + gs[u + 3] * ws[3]
+        else:
+            tap = tl.zeros([BC], tl.float32)
+            for lag in tl.static_range(K):
+                tap = tap + tl.where(ps[u + lag] >= lag, gs[u + lag] * ws[lag], 0.0)
         grad = tap.to(tl.bfloat16).to(tl.float32) + gs[u].to(tl.bfloat16).to(tl.float32)
-        tl.store(GX + s * D + cols, grad.to(tl.bfloat16), mask=cmask & (s < T))
+        q = GX + s.to(tl.int64) * D + cols
+        if EVEN:
+            if s0 + RP <= T:
+                tl.store(q, grad.to(tl.bfloat16))
+            else:
+                tl.store(q, grad.to(tl.bfloat16), mask=s < T)
+        else:
+            tl.store(q, grad.to(tl.bfloat16), mask=cmask & (s < T))
 
 
 @triton.jit
-def _column_kernel(
+def _halves(v, PAIRS: tl.constexpr):
+    # A loaded tile as fp32: with PAIRS, int32s holding bf16 channels 2c and
+    # 2c + 1 split into the even and odd channels.
+    if PAIRS:
+        return (
+            (v << 16).to(tl.float32, bitcast=True),
+            (v & -65536).to(tl.float32, bitcast=True),
+        )
+    else:
+        return (v.to(tl.float32),)
+
+
+@triton.jit
+def _column_part(
     DY,
     X,
     POS,
     PART,
-    row0,
+    T,
+    first,
     n,
     stride,
     part_strides,
     inv,
+    cb,
+    z,
+    piece,
     D: tl.constexpr,
     K: tl.constexpr,
     BH: tl.constexpr,
-    CB: tl.constexpr,
+    BC: tl.constexpr,
+    PAIRS: tl.constexpr,
+    NS: tl.constexpr,
 ):
-    # CTA z of ATen's column sum over the n rows from row0 of the fp32
-    # products g * win_k (column_sum_order's order, for each of the K taps'
-    # columns): warp y sums rows y + z * BH + (4 j + i) * stride into
-    # accumulator i.
-    cols = tl.program_id(0) * CB + tl.arange(0, CB)
-    z = tl.program_id(1)
-    cmask = cols < D
-    start = tl.arange(0, BH) + z * BH
-    # acc[k * 4 + i]: tap k's accumulator i
-    acc = ()
-    for _ in tl.static_range(4 * K):
-        acc = acc + (tl.zeros([BH, CB], tl.float32),)
-    for j in range(0, tl.cdiv(n, 4 * stride)):
-        # products[i * K + k]
-        products = ()
-        for i in tl.static_range(4):
-            r = start + (4 * j + i) * stride
-            rows = (row0 + r).to(tl.int64)
-            row_mask = r < n
-            mask = row_mask[:, None] & cmask[None, :]
-            g = tl.load(DY + rows[:, None] * D + cols[None, :], mask=mask, other=0.0)
-            g = g.to(tl.float32) * inv
-            pos = tl.load(POS + rows, mask=row_mask, other=0)
+    # CTA z of ATen's column sum over the n rows of row piece `piece`
+    # (column_sum_order's order) for a strip of BC channels; tile row y is
+    # ATen's warp y. Pass i sums rows y + z * BH + (4 j + i) * stride over j
+    # into accumulator i (one per tap), and s adds the passes,
+    # ((a0 + a1) + a2) + a3, as ATen's thread adds its accumulators: only one
+    # accumulator per tap is live at a time. Rows load clamped into [0, T)
+    # (no masked loads to pipeline); the masks select +0, masked_fill's for a
+    # tap and the product's for a row past the piece. With PAIRS, bf16
+    # channels 2c and 2c + 1 load as one int32 and their sums stay apart.
+    H: tl.constexpr = 2 if PAIRS else 1
+    DW: tl.constexpr = D // H  # loaded elements per row
+    HB: tl.constexpr = BC // H
+    lanes = cb * HB + tl.arange(0, HB)
+    if DW % HB == 0:
+        lanes = tl.max_contiguous(tl.multiple_of(lanes, HB), HB)
+    else:
+        lanes = tl.minimum(lanes, DW - 1)
+    if PAIRS:
+        DY = DY.to(tl.pointer_type(tl.int32))
+        X = X.to(tl.pointer_type(tl.int32))
+    row0 = first + piece * n
+    PART += piece.to(tl.int64) * K * part_strides[0]
+    y = tl.arange(0, BH)
+    s = ()  # s[k * H + h]: tap k, half h
+    for _ in tl.static_range(K * H):
+        s = s + (tl.zeros([BH, HB], tl.float32),)
+    for i in tl.static_range(4):
+        a = ()
+        for _ in tl.static_range(K * H):
+            a = a + (tl.zeros([BH, HB], tl.float32),)
+        for j in tl.range(0, tl.cdiv(n, 4 * stride), num_stages=NS):
+            r = z * BH + (4 * j + i) * stride + y
+            valid = r < n
+            rows = row0 + r
+            rc = tl.minimum(rows, T - 1)
+            pos = tl.load(POS + rc)
+            dy = tl.load(DY + rc.to(tl.int64)[:, None] * DW + lanes[None, :])
+            xs = ()
+            for k in tl.static_range(K):
+                src = tl.maximum(rc - (K - 1 - k), 0).to(tl.int64)
+                xs = xs + (tl.load(X + src[:, None] * DW + lanes[None, :]),)
+            g = _halves(tl.where(valid[:, None], dy, 0), PAIRS)
+            new_a = ()
             for k in tl.static_range(K):
                 lag = K - 1 - k
-                src = rows - lag
-                ok = (src >= 0) & (pos >= lag)
-                win = tl.load(
-                    X + src[:, None] * D + cols[None, :],
-                    mask=mask & ok[:, None],
-                    other=0.0,
-                ).to(tl.float32)
-                products = products + (g * win,)
-        new_acc = ()
-        for k in tl.static_range(K):
-            for i in tl.static_range(4):
-                new_acc = new_acc + (acc[k * 4 + i] + products[i * K + k],)
-        acc = new_acc
+                ok = valid & (rows >= lag) & (pos >= lag)
+                win = _halves(tl.where(ok[:, None], xs[k], 0), PAIRS)
+                for h in tl.static_range(H):
+                    new_a = new_a + (a[k * H + h] + (g[h] * inv) * win[h],)
+            a = new_a
+        new_s = ()
+        for q in tl.static_range(K * H):
+            new_s = new_s + (s[q] + a[q],)
+        s = new_s
+    cols = cb * BC + tl.arange(0, BC)
+    cmask = cols < D
+    zero = tl.zeros([BH, BC], tl.float32)
     for k in tl.static_range(K):
+        if PAIRS:
+            sk = tl.reshape(tl.join(s[2 * k], s[2 * k + 1]), [BH, BC])
+        else:
+            sk = s[k]
         store_partials(
             PART + k * part_strides[0],
-            acc[k * 4],
-            acc[k * 4 + 1],
-            acc[k * 4 + 2],
-            acc[k * 4 + 3],
+            sk,
+            zero,
+            zero,
+            zero,
             z,
             cols,
             cmask,
             part_strides,
             BH,
-            CB,
+            BC,
+        )
+
+
+@triton.jit
+def _backward_kernel(
+    DY,
+    X,
+    W,
+    POS,
+    GX,
+    PART,
+    T,
+    first,
+    n,
+    stride,
+    part_strides,
+    inv,
+    column_programs,
+    strips,
+    ctas,
+    grad_x_strips,
+    D: tl.constexpr,
+    K: tl.constexpr,
+    BH: tl.constexpr,
+    BC: tl.constexpr,
+    PAIRS: tl.constexpr,
+    NS: tl.constexpr,
+    GBC: tl.constexpr,
+    RP: tl.constexpr,
+):
+    # Programs [0, column_programs) sum the weight's columns, one per (strip,
+    # CTA z, row piece); the rest write x's gradient, RP rows of GBC channels
+    # each. The column programs, launched first, run long dependent chains
+    # at low occupancy; x's gradient fills the SMs' slots they leave.
+    pid = tl.program_id(0)
+    if pid < column_programs:
+        _column_part(
+            DY,
+            X,
+            POS,
+            PART,
+            T,
+            first,
+            n,
+            stride,
+            part_strides,
+            inv,
+            pid % strips,
+            (pid // strips) % ctas,
+            pid // (strips * ctas),
+            D,
+            K,
+            BH,
+            BC,
+            PAIRS,
+            NS,
+        )
+    else:
+        q = pid - column_programs
+        _grad_x_part(
+            DY, W, POS, GX, T, inv, q // grad_x_strips, q % grad_x_strips, D, K, GBC, RP
         )
 
 
@@ -238,6 +365,7 @@ def _weight_grad_kernel(
     PART,
     GRAD_W,
     ctas,
+    pieces,
     part_strides,
     D: tl.constexpr,
     K: tl.constexpr,
@@ -246,8 +374,10 @@ def _weight_grad_kernel(
     UNROLL: tl.constexpr,
     ACCUMULATE: tl.constexpr,
 ):
-    # Each tap's column sum from its CTAs' results, into the [D, 1, K]
-    # gradient, added onto it for a later row piece.
+    # Each tap's column sum from its CTAs' results (combine_partials), row
+    # piece by row piece in order, into the [D, 1, K] gradient. A later
+    # launch's pieces are added onto it one at a time, as ATen adds each
+    # piece's sum into its output: ((g + s0) + s1) + ..., not g + (s0 + s1).
     cols = tl.program_id(0) * CB + tl.arange(0, CB)
     cmask = cols < D
     for k in tl.static_range(K):
@@ -256,6 +386,17 @@ def _weight_grad_kernel(
         )
         if ACCUMULATE:
             s = tl.load(GRAD_W + cols * K + k, mask=cmask, other=0.0) + s
+        for p in range(1, pieces):
+            s = s + combine_partials(
+                PART + (p * K + k).to(tl.int64) * part_strides[0],
+                ctas,
+                cols,
+                cmask,
+                part_strides,
+                BH,
+                CB,
+                UNROLL,
+            )
         tl.store(GRAD_W + cols * K + k, s, mask=cmask)
 
 
@@ -292,8 +433,9 @@ def _inverse_scale(kernel_size: int) -> float:
 # Launch shapes (the best of a sweep at 16k tokens); the arithmetic order
 # doesn't depend on them.
 _FORWARD = dict(BC=512, RP=8, num_warps=2)
-_GRAD_X = dict(BC=256, RP=4, num_warps=2)
-_COLUMNS = dict(CB=64, num_warps=2)
+# The backward's column programs take BC channels and pipeline NS row blocks
+# through shared memory; its x's-gradient programs take RP rows of GBC.
+_BACKWARD = {"BC": 256, "NS": 5, "GBC": 512, "RP": 16, "num_warps": 4}
 _FINAL_UNROLL = 4
 
 
@@ -322,6 +464,23 @@ def forward(
     return out
 
 
+def _piece_runs(
+    num_tokens: int, channels: int, device: torch.device
+) -> list[tuple[int, int, int, tuple[int, int, int]]]:
+    """ATen's row pieces of the ``[T, D * K]`` products as runs of
+    consecutive pieces with the same rows and column-sum configuration:
+    ``(first row, rows per piece, pieces, (height, ctas, stride))``."""
+    runs: list[tuple[int, int, int, tuple[int, int, int]]] = []
+    for row0, n in row_pieces(num_tokens, channels * TAPS, element_size=4):
+        config = column_sum_config(n, channels * TAPS, device)
+        if runs and runs[-1][1] == n and runs[-1][3] == config:
+            first, rows, pieces, _ = runs[-1]
+            runs[-1] = (first, rows, pieces + 1, config)
+        else:
+            runs.append((row0, n, 1, config))
+    return runs
+
+
 def backward(
     grad_TD: torch.Tensor,
     x_TD: torch.Tensor,
@@ -333,45 +492,62 @@ def backward(
     device = x_TD.device
     inv = _inverse_scale(TAPS)
     common = dict(D=channels, K=TAPS, enable_fp_fusion=False, enable_reflect_ftz=False)
+    width = triton.next_power_of_2(channels)
+    bc = min(_BACKWARD["BC"], max(2, width))
+    gbc = min(_BACKWARD["GBC"], width)
+    rp = _BACKWARD["RP"]
+    # bf16 channel pairs load as int32 when every row starts 4-byte aligned.
+    pairs = (
+        channels % 2 == 0 and grad_TD.data_ptr() % 4 == 0 and x_TD.data_ptr() % 4 == 0
+    )
     grad_x = torch.empty_like(x_TD)
-    grid = (
-        triton.cdiv(num_tokens, _GRAD_X["RP"]),
-        triton.cdiv(channels, _GRAD_X["BC"]),
-    )
-    _grad_x_kernel[grid](
-        grad_TD, weight_DCK, positions_T, grad_x, num_tokens, inv, **common, **_GRAD_X
-    )
     grad_weight = torch.empty_like(weight_DCK)
-    cb = _COLUMNS["CB"]
-    # ATen sums the products as a [T, D * K] fp32 tensor.
-    pieces = row_pieces(num_tokens, channels * TAPS, element_size=4)
-    for p, (row0, n) in enumerate(pieces):
-        height, ctas, stride = column_sum_config(n, channels * TAPS, device)
-        part = partials(TAPS, channels, height, ctas, device)
-        _column_kernel[(triton.cdiv(channels, cb), ctas)](
+    strips = triton.cdiv(channels, bc)
+    grad_x_strips = triton.cdiv(channels, gbc)
+    for r, (first, n, pieces, (height, ctas, stride)) in enumerate(
+        _piece_runs(num_tokens, channels, device)
+    ):
+        part = partials(TAPS * pieces, channels, height, ctas, device)
+        column_programs = strips * ctas * pieces
+        # x's gradient rides along with the first run's column programs.
+        grad_x_programs = triton.cdiv(num_tokens, rp) * grad_x_strips if r == 0 else 0
+        _backward_kernel[(column_programs + grad_x_programs,)](
             grad_TD,
             x_TD,
+            weight_DCK,
             positions_T,
+            grad_x,
             part,
-            row0,
+            num_tokens,
+            first,
             n,
             stride,
             part.stride(),
             inv,
+            column_programs,
+            strips,
+            ctas,
+            grad_x_strips,
             BH=height,
+            BC=bc,
+            PAIRS=pairs,
+            NS=_BACKWARD["NS"],
+            GBC=gbc,
+            RP=rp,
+            num_warps=_BACKWARD["num_warps"],
             **common,
-            **_COLUMNS,
         )
         final_cb = min(triton.next_power_of_2(channels), max(1, 32 // height), 128)
         _weight_grad_kernel[(triton.cdiv(channels, final_cb),)](
             part,
             grad_weight,
             ctas,
+            pieces,
             part.stride(),
             BH=height,
             CB=final_cb,
             UNROLL=_FINAL_UNROLL,
-            ACCUMULATE=p > 0,
+            ACCUMULATE=r > 0,
             num_warps=max(1, min(16, height * final_cb // 32)),
             **common,
         )

@@ -11,7 +11,9 @@ repo says about each op (summary, region, models and their shapes), and
 inlines it all into ``template.html``::
 
     python benchmarks/dashboard/render.py run.json [older_run.json ...] [-o dashboard.html]
+        [--e2e e2e.json]
 
+``--e2e`` adds the end-to-end page from ``benchmarks/e2e/collect.py``'s JSON.
 Open the output in a browser; it needs no server.
 """
 
@@ -27,6 +29,17 @@ sys.path.insert(0, str(HERE))
 import meta  # noqa: E402
 
 SCHEMA = 1
+E2E_SCHEMA = "e2e/1"
+# Fields of an e2e case the page doesn't show and a public page shouldn't
+# carry (the machine and the GPU the case ran on), at any depth of the case.
+_E2E_DROP = ("host", "gpu_uuid", "gpu_index")
+
+
+def is_debug_model(key: str) -> bool:
+    """A ``MODEL_DIMS`` key of a debug model (torchtitan's debugmodel flavors,
+    flux-debug, the debug vision towers): not a perf target, so the page
+    leaves its shapes, cases and model out (bench.py doesn't measure them)."""
+    return "debug" in key.lower()
 
 
 def _git(*args: str) -> str:
@@ -42,10 +55,29 @@ def _repo_name() -> str:
     return name or "SherlockNoMad/torchtitan_kernels"
 
 
-def build(runs: list[dict], ops: dict | None = None) -> tuple[dict, list[str]]:
+def _drop(x):
+    if isinstance(x, dict):
+        return {k: _drop(v) for k, v in x.items() if k not in _E2E_DROP}
+    if isinstance(x, list):
+        return [_drop(v) for v in x]
+    return x
+
+
+def e2e_data(e2e: dict) -> dict:
+    """collect.py's e2e JSON as the page carries it: the same, less the fields
+    in ``_E2E_DROP``."""
+    if e2e.get("schema") != E2E_SCHEMA:
+        raise ValueError(f"unknown e2e data schema {e2e.get('schema')!r}")
+    return dict(e2e, cases=[_drop(c) for c in e2e["cases"]])
+
+
+def build(
+    runs: list[dict], ops: dict | None = None, e2e: dict | None = None
+) -> tuple[dict, list[str]]:
     """The page's data: the runs' sources and records, each op's interface
     metadata and model families, and the ``MODEL_DIMS`` keys each measured
-    case covers. Also returns warnings."""
+    case covers; with ``e2e`` (collect.py's JSON) the end-to-end page's.
+    Also returns warnings."""
     ops = meta.interface_ops() if ops is None else ops
     warnings = []
     sources, records = {}, []
@@ -61,12 +93,19 @@ def build(runs: list[dict], ops: dict | None = None) -> tuple[dict, list[str]]:
             if rec["op"] not in ops:
                 warnings.append(f"{rec['src']}: no interface {rec['op']!r}; left out")
                 continue
+            models = rec.get("models") or []
+            if models and all(is_debug_model(m) for m in models):
+                continue  # a debug model's case (older runs measured them)
             records.append(rec)
 
     families: dict[str, set[str]] = {}
     for name, info in ops.items():
         info["key_models"] = {}
-        for key in info["model_dims"]:
+        if info.get("model_dims"):
+            info["model_dims"] = {
+                k: v for k, v in info["model_dims"].items() if not is_debug_model(k)
+            }
+        for key in info["model_dims"] or {}:
             fm = meta.model_of_key(key)
             if fm is None:
                 warnings.append(f"{name}: no model family for MODEL_DIMS key {key!r}")
@@ -106,6 +145,13 @@ def build(runs: list[dict], ops: dict | None = None) -> tuple[dict, list[str]]:
         sources=sources,
         records=records,
     )
+    if e2e is not None:
+        data["e2e"] = e2e_data(e2e)
+        unknown = sorted(
+            {op for op in e2e.get("kernels", {}).values() if op not in ops}
+        )
+        if unknown:
+            warnings.append(f"e2e: no interface for kernel ops {', '.join(unknown)}")
     return data, warnings
 
 
@@ -121,14 +167,19 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("runs", type=Path, nargs="+", help="bench.py --json outputs")
     parser.add_argument("-o", "--output", type=Path, default=HERE / "dashboard.html")
+    parser.add_argument(
+        "--e2e", type=Path, help="benchmarks/e2e/collect.py output: the end-to-end page"
+    )
     args = parser.parse_args()
-    data, warnings = build([json.loads(p.read_text()) for p in args.runs])
+    e2e = json.loads(args.e2e.read_text()) if args.e2e else None
+    data, warnings = build([json.loads(p.read_text()) for p in args.runs], e2e=e2e)
     for w in warnings:
         print("warning:", w)
     html = render(data)
     args.output.write_text(html)
+    e2e_note = f", {len(data['e2e']['cases'])} e2e cases" if "e2e" in data else ""
     print(
-        f"{len(data['records'])} numbers from {len(data['sources'])} runs -> "
+        f"{len(data['records'])} numbers from {len(data['sources'])} runs{e2e_note} -> "
         f"{args.output} ({len(html) / 1024:.0f} KiB)"
     )
 

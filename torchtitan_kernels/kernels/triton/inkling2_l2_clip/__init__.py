@@ -51,6 +51,50 @@ def _backward_scaled(
     )
 
 
+def _forward_cast(
+    primals: list[torch.Tensor], threshold: float, save_norm: bool
+) -> list[torch.Tensor]:
+    """``_forward`` for a bf16 scale cast outside the op: primals ``(x,
+    scale.float(), scale)``, the loads from the bf16 scale (same values)."""
+    x, _, scale = primals
+    return list(kernels.forward(x, scale, threshold=threshold, save_norm=save_norm))
+
+
+def _forward_cast_fake(
+    primals: list[torch.Tensor], threshold: float, save_norm: bool
+) -> list[torch.Tensor]:
+    return _forward_fake(primals[:1], threshold, save_norm)
+
+
+def _backward_cast(
+    primals: list[torch.Tensor],
+    results: list[torch.Tensor],
+    tangents: list[torch.Tensor],
+    threshold: float,
+    save_norm: bool,
+) -> list[torch.Tensor]:
+    """The gradients of ``x`` and of the fp32 cast of the scale (saved
+    primals: ``x`` and the bf16 scale)."""
+    x, scale = primals
+    grad = tangents[0].contiguous()
+    return list(
+        kernels.backward_scaled(
+            grad, x, scale, results[0], threshold=threshold, grad_dtype=torch.float32
+        )
+    )
+
+
+def _backward_cast_fake(
+    primals: list[torch.Tensor],
+    results: list[torch.Tensor],
+    tangents: list[torch.Tensor],
+    threshold: float,
+    save_norm: bool,
+) -> list[torch.Tensor]:
+    x, scale = primals
+    return [torch.empty_like(x), torch.empty_like(scale, dtype=torch.float32)]
+
+
 def _backward_fake(
     primals: list[torch.Tensor],
     results: list[torch.Tensor],
@@ -87,6 +131,19 @@ _SCALED = TritonOp(
     # x, the scale and the norms, not the output.
     saved_results=(1,),
 )
+# Primals: x, a bf16 scale's fp32 cast (taking the gradient) and the bf16
+# scale itself, detached (the loads).
+_SCALED_CAST = TritonOp(
+    "inkling2_l2_clip_cast_scale",
+    forward=_forward_cast,
+    forward_fake=_forward_cast_fake,
+    backward=_backward_cast,
+    backward_fake=_backward_cast_fake,
+    num_outputs=1,
+    grads=(0, 1, None),
+    saved_primals=(0, 2),
+    saved_results=(1,),
+)
 _UNSCALED = TritonOp(
     "inkling2_l2_clip_unscaled",
     forward=_forward,
@@ -108,8 +165,24 @@ def inkling2_l2_clip(
     # The norms only feed the backward: a call autograd won't record (by
     # TritonOp's own test) doesn't write them. The backwards take save_norm
     # with the other scalars; it's True whenever one runs.
-    primals = (x,) if scale is None else (x, scale)
-    save_norm = torch.is_grad_enabled() and any(p.requires_grad for p in primals)
-    op = _UNSCALED if scale is None else _SCALED
+    save_norm = torch.is_grad_enabled() and (
+        x.requires_grad or (scale is not None and scale.requires_grad)
+    )
+    if save_norm and scale is not None and scale.dtype != torch.float32:
+        # A bf16 scale (FSDP's unsharded parameter) reaches autograd through
+        # an fp32 cast, as native's scale.float(): the op takes the cast for
+        # its gradient (fp32, which the cast's backward rounds to the bf16
+        # the kernels stored before) and reads the bf16 scale, detached, for
+        # its loads. Native's graph then decides how the gradients of a scale
+        # used by several calls (Inkling 2 Mini's recurrent layers) add up
+        # and reach FSDP's reduce-scatter; with the op taking the parameter
+        # directly they added up in another order and precision. A call
+        # autograd won't record (inference) skips the cast, a kernel launch
+        # of its own: the forward reads the bf16 scale either way.
+        primals = (x, scale.float(), scale.detach())
+        op = _SCALED_CAST
+    else:
+        primals = (x,) if scale is None else (x, scale)
+        op = _UNSCALED if scale is None else _SCALED
     (out,) = op(*primals, threshold=threshold, save_norm=save_norm)
     return out

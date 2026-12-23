@@ -30,9 +30,13 @@ and beyond:
 | `bf16_contiguous_h64` | as above | Kimi K2.7 Kimi-K2.5 | any size |
 | `bf16_contiguous_h128` | as above | DeepSeek-V3 236B and 671B | any size |
 | `bf16_kv_lora_slice_h96` | the last 64 columns of wkv_a's `[T, 576]` output | Kimi K3 | any size |
+| `bf16_ulysses_slice_h24`, `_h12`, `_h6`, `_h3` | contiguous `[T, 64]` | Kimi K3 under Ulysses CP 4, 8, 16, 32 (96 / CP heads per rank) | any size |
 
-`kv_THP` is contiguous bf16. Other dtypes, layouts, head counts or head dims,
-and a symbolic size below 2, raise `ValueError`.
+`kv_THP` is contiguous bf16, except under Ulysses CP (`ulysses_slice`). There
+q and kv are the two column slices of the packed `[T, H, 192 + 256]`
+all-to-all output, so `kv_THP` has row stride 448 and offset 192. Other
+dtypes, layouts, head counts or head dims, and a symbolic size below 2, raise
+`ValueError`.
 
 ## Numerics
 

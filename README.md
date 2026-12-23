@@ -32,6 +32,7 @@ asked for.
 | Op | Replaces (`@kernel_override` name) | Backends (default first) |
 |---|---|---|
 | [`attn_output_gate`](torchtitan_kernels/interfaces/attn_output_gate.py) | `qwen3_5_attn_output_gate` (`Qwen35Attention._apply_output_gate`) | `inductor_triton`, `native` |
+| [`flux_qkv_split_qk_norm`](torchtitan_kernels/interfaces/flux_qkv_split_qk_norm.py) | `flux_qkv_split_qk_norm` (Flux's `_split_qkv_and_qk_norm`, SherlockNoMad/torchtitan#30) | `triton`, `native` |
 | [`mxfp8_linear_quantize_1x32`](torchtitan_kernels/interfaces/mxfp8_linear_quantize_1x32.py) | `mxfp8_linear_quantize_1x32` (`mxfp8.linear._quantize_mxfp8_1x32`) | `triton`, `native` |
 | [`flux_cat_attn_gelu`](torchtitan_kernels/interfaces/flux_cat_attn_gelu.py) | `flux_cat_attn_gelu` (Flux's `_cat_attn_and_gelu`, SherlockNoMad/torchtitan#26) | `inductor_triton`, `native` |
 | [`moe_router_topk`](torchtitan_kernels/interfaces/moe_router_topk.py) | `moe_router_topk` (`_topk_experts`) | `triton`, `native` |
@@ -82,6 +83,13 @@ asked for.
 | [`inkling2_short_convolution`](torchtitan_kernels/interfaces/inkling2_short_convolution.py) | `inkling2_short_convolution` (`inkling2.attention._local_short_convolution`, SherlockNoMad/torchtitan#9) | `native` |
 | [`deepseek_v4_q_rms_rescale`](torchtitan_kernels/interfaces/deepseek_v4_q_rms_rescale.py) | `deepseek_v4_q_rms_rescale` (`deepseek_v4.attention._q_rms_rescale`) | `native` |
 | [`complex_vision_rope`](torchtitan_kernels/interfaces/complex_vision_rope.py) | `complex_vision_rope` (`ComplexVisionRoPE.apply_rotary_emb`, SherlockNoMad/torchtitan#39) | `triton`, `inductor_triton`, `native` |
+| [`deepseek_v4_hc_pre_mixes`](torchtitan_kernels/interfaces/deepseek_v4_hc_pre_mixes.py) | `deepseek_v4_hc_pre_mixes` (`deepseek_v4.mhc._hc_pre_mixes`, SherlockNoMad/torchtitan#10) | `triton`, `native` |
+| [`sparse_indexer_topk_scores`](torchtitan_kernels/interfaces/sparse_indexer_topk_scores.py) | `sparse_indexer_topk_scores` (`deepseek_v4.compressor._sparse_indexer_topk_scores`, SherlockNoMad/torchtitan#35) | `native` |
+| [`sparse_indexer_topk_scores`](torchtitan_kernels/interfaces/sparse_indexer_topk_scores.py) | `sparse_indexer_topk_scores` (`deepseek_v4.compressor._sparse_indexer_topk_scores`, SherlockNoMad/torchtitan#35) | `triton`, `native` |
+| [`inkling2_rms_norm`](torchtitan_kernels/interfaces/inkling2_rms_norm.py) | `inkling2_rms_norm` (`inkling2.model._rms_norm`, SherlockNoMad/torchtitan#12) | `native` |
+| [`inkling2_rms_norm`](torchtitan_kernels/interfaces/inkling2_rms_norm.py) | `inkling2_rms_norm` (`inkling2.model._rms_norm`, SherlockNoMad/torchtitan#12) | `triton`, `native` |
+| [`cos_sin_vision_rope`](torchtitan_kernels/interfaces/cos_sin_vision_rope.py) | `cos_sin_vision_rope` (`CosSinVisionRoPE.apply_rotary_emb`, SherlockNoMad/torchtitan#21) | `native` |
+| [`cos_sin_vision_rope`](torchtitan_kernels/interfaces/cos_sin_vision_rope.py) | `cos_sin_vision_rope` (`CosSinVisionRoPE.apply_rotary_emb`, SherlockNoMad/torchtitan#21) | `triton`, `native` |
 
 ## Use
 

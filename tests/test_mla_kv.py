@@ -52,12 +52,24 @@ class TestMLAKV(OpContract, unittest.TestCase):
         torch.manual_seed(seed)
         kw = dict(device="cuda", dtype=torch.bfloat16)
         num_heads, nope_dim, rope_dim, value_dim = (dims[d] for d in "HNRV")
+        layout = op.model_layout(name)
         # Only the query's width is read: it takes no gradient here.
-        q_THK = torch.randn(num_tokens, num_heads, nope_dim + rope_dim, **kw)
-        kv_THP = torch.randn(
-            num_tokens, num_heads, nope_dim + value_dim, **kw
-        ).requires_grad_(True)
-        if name.startswith("Kimi K3"):
+        if layout == "ulysses_slice":
+            # Ulysses CP: q and kv are the column slices of one packed tensor.
+            q_THK, kv_THP = torch.split(
+                torch.randn(
+                    num_tokens, num_heads, 2 * nope_dim + rope_dim + value_dim, **kw
+                ),
+                [nope_dim + rope_dim, nope_dim + value_dim],
+                dim=-1,
+            )
+            kv_THP = kv_THP.detach().requires_grad_(True)
+        else:
+            q_THK = torch.randn(num_tokens, num_heads, nope_dim + rope_dim, **kw)
+            kv_THP = torch.randn(
+                num_tokens, num_heads, nope_dim + value_dim, **kw
+            ).requires_grad_(True)
+        if layout == "kv_lora_slice":
             k_shared_TR = torch.randn(num_tokens, _KV_LORA_RANK + rope_dim, **kw)[
                 :, _KV_LORA_RANK:
             ]
@@ -74,7 +86,11 @@ class TestMLAKV(OpContract, unittest.TestCase):
     # the op's arguments (the interface reads q's width). The checks the
     # contract runs on it are here.
     def test_region_opcheck(self):
-        for case in (self.CASES[0], self.CASES[-3]):  # both k_shared layouts
+        # One case per layout: contiguous, kv_lora_slice, ulysses_slice.
+        firsts = {}
+        for case in self.CASES:
+            firsts.setdefault(op.model_layout(case[1]), case)
+        for case in firsts.values():
             with self.subTest(case=case):
                 (q_THK, kv_THP, k_shared_TR), tangents = self.make_inputs(case)
                 nope_head_dim = q_THK.shape[-1] - k_shared_TR.shape[-1]
@@ -113,8 +129,14 @@ class TestMLAKV(OpContract, unittest.TestCase):
             (2**20, 16, "contiguous"),
             (2**12, 96, "kv_lora_slice"),
             (2**17, 96, "kv_lora_slice"),
+            (2**14, 24, "ulysses_slice"),
+            (2**20, 3, "ulysses_slice"),
+            (2**22, 12, "ulysses_slice"),
         ]:
-            kv_THP = torch.empty(num_tokens, num_heads, 256, **kw)
+            if layout == "ulysses_slice":
+                kv_THP = torch.empty(num_tokens, num_heads, 448, **kw)[..., 192:]
+            else:
+                kv_THP = torch.empty(num_tokens, num_heads, 256, **kw)
             if layout == "kv_lora_slice":
                 k_shared_TR = torch.empty(num_tokens, 576, **kw)[:, 512:]
             else:

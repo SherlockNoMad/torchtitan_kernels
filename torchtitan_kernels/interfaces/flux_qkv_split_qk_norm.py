@@ -43,7 +43,17 @@ contiguous, 7 * H * K in the single blocks). The Flux recipes train on
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
-      Default.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/flux_qkv_split_qk_norm``), one launch forward and one
+      pass backward (plus the weight gradients' final sums), that add in the
+      order of native's fused RMSNorm, its weight gradient's blocking
+      included. The value is native's view of ``qkv``, not a copy. Bitwise
+      with native on GB300 (sm_103, 152 SMs) with torch
+      2.17.0.dev20261215+cu132, nvidia-cutlass-dsl 4.8.1 and Triton 3.9.0;
+      other builds or GPUs can change native's order.
+      Nothing checks the target at run time. Inputs the kernels don't take
+      raise ``ValueError``. Default: a kernel override calls the op without
+      ``backend``.
 """
 
 import enum
@@ -51,6 +61,9 @@ import enum
 import torch
 
 from torchtitan_kernels.interfaces.numerics import Numerics
+from torchtitan_kernels.kernels.triton.flux_qkv_split_qk_norm import (
+    flux_qkv_split_qk_norm as _triton_flux_qkv_split_qk_norm,
+)
 
 # Its @kernel_override point is declared by SherlockNoMad/torchtitan#30,
 # not yet in upstream torchtitan (see README.md).
@@ -131,12 +144,17 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 
 class Backend(enum.Enum):
     NATIVE = "native"
+    TRITON = "triton"
 
 
-_DEFAULT_BACKEND: str = Backend.NATIVE.value
+_DEFAULT_BACKEND: str = Backend.TRITON.value
 
 _NUMERICS: dict[str, Numerics] = {
     Backend.NATIVE.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    # Bitwise on the target above.
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -190,12 +208,12 @@ def flux_qkv_split_qk_norm(
         num_heads: H.
         query_eps: The query norm's epsilon (None: fp32's machine epsilon).
         key_eps: The key norm's epsilon (None: fp32's machine epsilon).
-        backend: ``"native"``.
+        backend: ``"triton"`` (default) or ``"native"``.
 
     Returns:
         ``q_BLHK`` and ``k_BLHK``, ``[B, L, H, K]`` contiguous, and
-        ``v_BLHV``, ``[B, L, H, K]`` (a view of ``qkv`` on native), all in
-        ``qkv``'s dtype, forward and backward, with the numerics
+        ``v_BLHV``, ``[B, L, H, K]``, a view of ``qkv``, all in ``qkv``'s
+        dtype, forward and backward, with the numerics
         ``get_numerics(backend)`` declares.
 
     Raises:
@@ -204,7 +222,12 @@ def flux_qkv_split_qk_norm(
     """
     if backend not in _NUMERICS:
         raise ValueError(f"Unknown backend {backend!r}; available: {sorted(_NUMERICS)}")
-    return native_flux_qkv_split_qk_norm(
+    if backend == Backend.NATIVE.value:
+        implementation = native_flux_qkv_split_qk_norm
+    else:
+        _NUMERICS[backend].check()
+        implementation = _triton_flux_qkv_split_qk_norm
+    return implementation(
         qkv,
         query_weight_K,
         key_weight_K,

@@ -157,9 +157,10 @@ def _ratio(y, norm, r1, lo):
     # [N, W] vector_norm's backward ratio, div.rn(y, norm) (+0 where norm =
     # 0), for each row's norm [N, 1], r1 = _rcp_fast(norm) and lo =
     # _ratio_lo(norm), bit for bit
+    # Outputs are early-clobber (=&): the asm writes outputs before it has read all inputs.
     return tl.inline_asm_elementwise(
         _RATIO_ASM,
-        "=f,=f,=f,=f," + ",".join(["f"] * 16),
+        "=&f,=&f,=&f,=&f," + ",".join(["f"] * 16),
         [y, -norm, r1, lo],
         dtype=tl.float32,
         is_pure=True,
@@ -407,6 +408,11 @@ def _fp32(v: float) -> float:
 # they don't change the bits.
 # Forward and unscaled backward: (rows per program, warps).
 _FORWARD = {True: (32, 4), False: (128, 4)}
+# The forward on few rows (an RL generator's decode and small prefill
+# batches): half the rows per program, so twice the programs share the
+# latency of a launch that doesn't fill the GPU. (rows per program, warps, up
+# to this many rows)
+_FORWARD_FEW = {True: (16, 4, 6144), False: (64, 4, 49152)}
 _BACKWARD_ROWS = {True: (8, 2), False: (64, 2)}
 # Scaled backward: (columns per program, at most C; warps; pipeline stages,
 # which keep several steps' loads in flight)
@@ -422,7 +428,9 @@ def forward(
     num_rows = num_tokens * num_heads
     out = torch.empty_like(x)
     norm = x.new_empty(num_rows if save_norm else 0, dtype=torch.float32)
-    rows, warps = _FORWARD[width == 128]
+    rows, warps, few = _FORWARD_FEW[width == 128]
+    if num_rows > few:
+        rows, warps = _FORWARD[width == 128]
     _forward_kernel[(triton.cdiv(num_rows, rows),)](
         x,
         x if scale is None else scale,
@@ -474,21 +482,24 @@ def backward_scaled(
     norm: torch.Tensor,
     *,
     threshold: float,
+    grad_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """``(grad_x, grad_scale)`` from a contiguous output gradient and
-    ``forward``'s norms."""
+    ``forward``'s norms; ``grad_scale`` in ``grad_dtype`` (default: scale's
+    dtype; fp32 for a bf16 scale cast to fp32 outside the op)."""
+    grad_dtype = scale.dtype if grad_dtype is None else grad_dtype
     num_tokens, num_heads, width = x.shape
     channels = num_heads * width
     device = x.device
     grad_x = torch.empty_like(x)
     pieces = row_pieces(num_tokens, channels, element_size=4)
-    # One piece: the last step stores in scale's dtype (rounding as .to()
+    # One piece: the last step stores in grad_dtype (rounding as .to()
     # does); more add their sums in fp32 first, as ATen does.
     sums = torch.empty(
         1,
         channels,
         device=device,
-        dtype=scale.dtype if len(pieces) == 1 else torch.float32,
+        dtype=grad_dtype if len(pieces) == 1 else torch.float32,
     )
     block, warps, stages = _COLUMNS[width == 128]
     block = min(block, triton.next_power_of_2(channels))
@@ -518,4 +529,4 @@ def backward_scaled(
             **_OPTIONS,
         )
         combine(part, sums, ctas, accumulate=p > 0)
-    return grad_x, sums.view(num_heads, width).to(scale.dtype)
+    return grad_x, sums.view(num_heads, width).to(grad_dtype)

@@ -73,13 +73,36 @@ native.
 
 | Model | H, K | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| DeepSeek-V4 deepseek_v4_flash | 64, 512 | 1687.8 / 3048.8 | 336.5 / 340.4 | 180.3 / 312.1 |
-| DeepSeek-V4 deepseek_v4_pro | 64, 1024 | 3348.4 / 5929.1 | 672.2 / 766.1 | 346.8 / 617.0 |
-| Kimi K3.1 Kimi-K3.1-Pro | 32, 2048 | 3314.3 / 5850.5 | 434.7 / 737.7 | 354.4 / 628.0 |
+| DeepSeek-V4 deepseek_v4_flash | 64, 512 | 1688.5 / 3048.0 | 351.7 / 342.7 | 176.0 / 312.1 |
+| DeepSeek-V4 deepseek_v4_pro | 64, 1024 | 3348.2 / 5929.5 | 693.1 / 766.4 | 337.4 / 617.2 |
+| Kimi K3.1 Kimi-K3.1-Pro | 32, 2048 | 3314.5 / 5851.7 | 487.2 / 740.5 | 330.5 / 627.8 |
 
-Over every model at 4k to 256k tokens:
-- forward: 7.87x to 10.27x native's speed (geomean 9.45x), and 1.67x
-  `torch.compile`'s speed (geomean; 1.11x to 2.11x);
-- backward: 9.02x to 10.33x native's speed (geomean 9.63x), and 1.16x
-  `torch.compile`'s speed (geomean; 1.07x to 1.27x, slowest at
+Over every model at 4k to 64k tokens:
+- forward: 7.66x to 10.59x native's speed (geomean 9.51x), and 1.77x
+  `torch.compile`'s speed (geomean; 1.30x to 2.20x);
+- backward: 9.01x to 10.29x native's speed (geomean 9.51x), and 1.16x
+  `torch.compile`'s speed (geomean; 1.08x to 1.27x, slowest at
   deepseek_v4_flash).
+
+The RL generator's forward (`--regime rl`: inference mode, few tokens),
+kernel time (bench's `fwd_kernel_us`, CUPTI), microseconds, Kimi K3.1:
+
+| tokens | native | torch.compile | triton |
+|---|---|---|---|
+| 16 | 17.0 | 3.3 | 2.7 |
+| 32 | 19.4 | 3.7 | 3.5 |
+| 64 | 24.6 | 4.5 | 4.5 |
+| 128 | 34.7 | 13.4 | 6.6 |
+| 256 | 54.2 | 11.4 | 9.1 |
+| 1k | 232.0 | 34.8 | 29.7 |
+
+At H = 32 the forward takes 64 slots per program up to 32 tokens and 128
+up to 128 tokens (256 above), for more programs in flight. Every forward
+loads the mask before the heads' loop (after it, its load waits for the
+loop), and at H = 32 a token's blocks run in consecutive programs. Against
+256 slots at every token count with neither: 0.55x / 0.69x / 0.79x / 0.95x
+the kernel time at 16 / 32 / 64 / 128 Kimi K3.1 tokens, 0.92x to 0.99x on
+DeepSeek-V4 at RL token counts, and 0.93x to 1.00x the time at 4k to 64k
+tokens (geomean 0.96x; Kimi K3.1 0.93x to 0.96x). At H = 64 consecutive
+blocks are slower (deepseek_v4_flash at 64k: 709 us against 642 with the
+2D grid), so H = 64 keeps the 2D grid.

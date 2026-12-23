@@ -250,6 +250,10 @@ def gather(src_RD: torch.Tensor, perm_P: torch.Tensor) -> torch.Tensor:
     n = p * dim
     if n == 0:
         return out_PD
+    # The kernel steps rows by stride(0) and columns by 1; moe_unpermute_and_
+    # unpad's backward passes the output gradient in any layout.
+    if dim > 1 and src_RD.stride(1) != 1:
+        src_RD = src_RD.contiguous()
     _gather_kernel[(triton.cdiv(n, _XBLOCK),)](
         src_RD,
         out_PD,

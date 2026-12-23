@@ -19,8 +19,8 @@ plain reductions), so ties go to the smaller index, as ``topk(sorted=False)``'s
 do on CUDA.
 
 Picks over slots (from 256 experts, and at 128 with K > 4 on many tokens):
-each lane first takes its own two (or three) largest scores per group of its
-scores, first index on ties, and the row's largest score left out, a few
+each lane first takes its own two, three or four largest scores per group of
+its scores, first index on ties, and the row's largest score left out, a few
 passes over its registers. The K rounds then pick among those slots only (a
 lane whose slot is picked moves the next one up), not over the whole row.
 That is exact unless a score left out could be picked: if the largest one
@@ -53,6 +53,19 @@ MAX_TOP_K = 64
 
 # Scores per lane load: 16 bytes.
 _VEC = 4
+# Few tokens (tuned on GB300 at the models' dims): below 256 experts, rows
+# across up to 32 lanes up to _WIDE_TOKENS tokens; from 256, up to
+# _ROW_TOKENS tokens, from _ROW_MIN_TOKENS or at E * K >= _ROW_PICKS: slots
+# four deep at _DEEP_MIN_K <= K <= _DEEP_MAX_K, else rounds over the whole
+# rows; and slots four deep up to _DEEP_PICKS_TOKENS tokens at E * K >=
+# _ROW_PICKS and such K.
+_WIDE_TOKENS = 2048
+_ROW_TOKENS = 1024
+_ROW_MIN_TOKENS = 192
+_ROW_PICKS = 4096
+_DEEP_MIN_K = 8
+_DEEP_MAX_K = 16
+_DEEP_PICKS_TOKENS = 8192
 
 
 def covers(
@@ -185,10 +198,14 @@ def _kernel(
         m2 = _lane_max(rest)
         i2 = _lane_min(tl.where(rest == m2[:, None, :, :, None], index, NONE))
         rest = tl.where(index == i2[:, None, :, :, None], LOWEST, rest)
-        if DEPTH == 3:
+        if DEPTH >= 3:
             m3 = _lane_max(rest)
             i3 = _lane_min(tl.where(rest == m3[:, None, :, :, None], index, NONE))
             rest = tl.where(index == i3[:, None, :, :, None], LOWEST, rest)
+        if DEPTH == 4:
+            m4 = _lane_max(rest)
+            i4 = _lane_min(tl.where(rest == m4[:, None, :, :, None], index, NONE))
+            rest = tl.where(index == i4[:, None, :, :, None], LOWEST, rest)
         m_next = _row_max(_lane_max(rest))
         for r in tl.static_range(K):
             # A slot's m1 is its largest; a tie with its m2 has the smaller
@@ -198,7 +215,13 @@ def _kernel(
             picked = i1 == best[None, :, None]
             m1 = tl.where(picked, m2, m1)
             i1 = tl.where(picked, i2, i1)
-            if DEPTH == 3:
+            if DEPTH == 4:
+                m2 = tl.where(picked, m3, m2)
+                i2 = tl.where(picked, i3, i2)
+                m3 = tl.where(picked, m4, m3)
+                i3 = tl.where(picked, i4, i3)
+                m4 = tl.where(picked, LOWEST, m4)
+            elif DEPTH == 3:
                 m2 = tl.where(picked, m3, m2)
                 i2 = tl.where(picked, i3, i2)
                 m3 = tl.where(picked, LOWEST, m3)
@@ -240,6 +263,26 @@ def _config(num_experts: int, top_k: int, num_tokens: int) -> tuple[int, int, in
     """(lanes per row, groups per lane, rows per lane, slot depth or 0 for
     picks over the whole rows), tuned on GB300 at the models' dims."""
     ep = max(_VEC, triton.next_power_of_2(num_experts))
+    if ep < 256 and num_tokens <= _WIDE_TOKENS:
+        # Few rows: a row across E / 4 lanes (up to 32, one row a warp), so
+        # each round goes over 4 scores a lane; packing more rows into a warp
+        # (fewer lanes each) only pays with many rows.
+        return min(32, ep // _VEC), 1, 1, 0
+    picks = num_experts * top_k
+    # Each lane's top four of its scores per row: a program waits for its
+    # slowest row, and with two slots K = 10 of 512 sends a row to its
+    # whole-row rounds one time in ten (with four, about one in 4000: a lane
+    # holding 5 of the 10 picks). Below K = 8 the four passes that fill the
+    # slots cost about what they save; well above 16, most rows redo.
+    deep = _DEEP_MIN_K <= top_k <= _DEEP_MAX_K
+    if (
+        ep >= 256
+        and num_tokens <= _ROW_TOKENS
+        and (picks >= _ROW_PICKS or num_tokens >= _ROW_MIN_TOKENS)
+    ):
+        return 32, 1, 1, 4 if deep else 0
+    if ep >= 256 and deep and picks >= _ROW_PICKS and num_tokens <= _DEEP_PICKS_TOKENS:
+        return 32, 1, 1, 4
     if ep >= 256:
         # Slots: each lane's top two of its 8 scores per row, two rows a lane
         # at 256 from 32k tokens.

@@ -16,22 +16,34 @@ gradients:
   sum over tokens, `masked_fill`'s and `unfold`'s backwards, and the bf16
   casts and add of x's two gradient parts.
 
-These kernels do it in one pass forward and three kernels backward:
+These kernels do it in one pass forward and two kernels backward:
 - Forward: each program takes 8 rows of a strip of 512 channels and loads
   every row of x they read (3 more above) once, up front, then sums each
   row's taps in native's order, adds the residual, scales and rounds once.
 - Backward:
-  1. x's gradient: each program takes 4 rows of a strip of 256 channels and
-     loads the rows of dy they need (3 more below) once, then adds each
-     row's tap terms in `unfold_backward`'s order and the residual's part,
-     each rounded to bf16 as native does.
-  2. The weight's gradient: the exact fp32 products `g * win` summed over T
-     in the order of ATen's reduction over dim 0 of a contiguous fp32
-     `[T, D * K]`, with the shared `kernels/triton/column_sum_order.py`: a
-     kernel recomputes the products from dy and x and sums each CTA's rows,
-     one accumulator set per tap.
-  3. A small kernel adds the CTAs (`combine_partials`) into the `[D, 1, K]`
-     gradient, onto the earlier row pieces' sums when ATen splits the rows.
+  1. One launch with two kinds of programs:
+     - The weight's gradient: the exact fp32 products `g * win` summed over
+       T in the order of ATen's reduction over dim 0 of a contiguous fp32
+       `[T, D * K]`, with the shared `kernels/triton/column_sum_order.py`.
+       A program is one of ATen's CTAs for a strip of 256 channels, its 4
+       warps ATen's warps along T. It recomputes the products from dy and x
+       and runs the CTA's dependent chains one accumulator at a time: 4
+       passes over its rows, added in ATen's order, so one accumulator per
+       tap is live. Rows stream through shared memory 5 deep, loaded
+       unmasked from clamped rows, and bf16 channel pairs load as one int32
+       (when D is even and the rows 4-byte aligned).
+     - x's gradient: a program takes 16 rows of a strip of 512 channels and
+       loads the rows of dy they need (3 more below) once, then adds each
+       row's tap terms in `unfold_backward`'s order and the residual's
+       part, each rounded to bf16 as native does. Rows whose taps all read
+       their rows skip the masks.
+
+     ATen's split of the rows leaves about two of its CTAs per SM, each a
+     long chain of dependent steps at low occupancy. The column programs
+     come first in the grid; x's gradient runs on the slots they leave
+     free, so the two overlap.
+  2. A small kernel adds the CTAs (`combine_partials`) into the `[D, 1, K]`
+     gradient, row piece by row piece when ATen splits the rows.
 
 `kernels.py`'s docstring spells out each rounding. Two were found by
 measurement: ATen's sum over the 4 taps adds `(p0 + p2) + (p1 + p3)` into
@@ -77,9 +89,12 @@ from the previous microbatch) and of 1-3 tokens:
   row pieces for D >= 2304), and T = 16384 with large, denormal and
   tie-heavy values.
 
-All were bitwise. Inkling 2's debug-small and debug-mini models, run with the
-override on (bf16 parameters, the fp32 ones kept), give the same logits and
-parameter gradients, bit for bit, as without it.
+All were bitwise. The backward also matches the previous one (separate
+x's-gradient and column kernels) bit for bit for D in {77, 72, 16, 8, 3, 1}
+(odd D loads bf16, not channel pairs) and for an x not 4-byte aligned.
+Inkling 2's debug-small and debug-mini models, run with the override on
+(bf16 parameters, the fp32 ones kept), gave the same logits and parameter
+gradients, bit for bit, as without it (run with the previous backward).
 
 `tests/test_inkling2_short_convolution.py` checks each claim at the test
 cases and every model at 4096 tokens, the row-piece split at 29200 tokens,
@@ -88,22 +103,27 @@ point) that `override_kernels` runs the kernel.
 
 ## Performance
 
-`python benchmarks/bench.py inkling2_short_convolution` on GB300 (no other
-user's process on the GPU), microseconds at 16k tokens:
+`python benchmarks/bench.py inkling2_short_convolution --tokens 4096 16384
+65536` on GB300 (no other user's process on the GPU), microseconds at 16k
+tokens:
 
 | Model | Dims | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| Inkling 2 2-small residual stream | D=4608 K=4 | 4277.3 / 4404.8 | 287.2 / 923.6 | 63.2 / 249.4 |
-| Inkling 2 2-small, 2-mini keys and values | D=1024 K=4 | 966.8 / 928.3 | 70.1 / 168.4 | 21.0 / 72.0 |
-| Inkling 2 2-mini residual stream | D=2304 K=4 | 2161.4 / 2030.8 | 146.9 / 356.8 | 39.4 / 133.6 |
+| Inkling 2 2-small residual stream | D=4608 K=4 | 4273.4 / 4403.8 | 287.4 / 922.6 | 63.8 / 135.9 |
+| Inkling 2 2-small, 2-mini keys and values | D=1024 K=4 | 965.4 / 931.8 | 70.3 / 167.6 | 21.2 / 45.8 |
+| Inkling 2 2-mini residual stream | D=2304 K=4 | 2160.7 / 2032.9 | 147.6 / 356.9 | 39.6 / 88.8 |
 
-Over every case at 4k to 256k tokens:
-- forward: 21.9x to 83.7x native's speed (geomean 56.4x), and 0.25x
-  `torch.compile`'s time (geomean; 0.19x to 0.47x);
-- backward: 8.5x to 19.2x native's speed (geomean 15.3x), and 0.36x
-  `torch.compile`'s time (geomean; 0.26x to 0.60x);
-- together: 11.9x to 30.8x native (geomean 24.0x).
+Over every case at 4k to 64k tokens:
+- forward: 20.4x to 79.9x native's speed (geomean 49.4x), and 0.28x
+  `torch.compile`'s time (geomean; 0.19x to 0.49x);
+- backward: 10.6x to 34.5x native's speed (geomean 22.9x), and 0.24x
+  `torch.compile`'s time (geomean; 0.14x to 0.50x);
+- together: 13.7x to 47.9x native (geomean 31.2x).
 
-The backward's largest kernel at 16k tokens and D = 4608 is the weight's
-column sums (about 157 us, latency-bound by ATen's fixed split of the rows),
-then x's gradient (about 97 us).
+The backward reaches 42% of the DRAM roofline at 16k tokens and D = 4608
+(44% at 64k; 40% bytes-weighted over the 16k and 64k cases). Its column
+programs are the long pole: ATen's split leaves each a chain of dependent
+row steps (240 at 16k tokens and D = 4608) at about two CTAs per SM; once
+x's gradient fills the rest of the SMs, instruction issue (74% of issue
+slots busy) limits the launch. The previous backward, a kernel for x's gradient and one
+for the column sums run one after the other, took 250 us there.

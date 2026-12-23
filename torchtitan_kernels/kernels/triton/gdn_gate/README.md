@@ -24,9 +24,15 @@ passes:
   CTAs times column blocks): a pointwise pass writes `grad_a`, `grad_b` and
   both products, then a kernel sums them per CTA.
 - Either way, a last kernel adds the CTAs' sums in ATen's order and applies
-  the per-head tail (`-sum * exp(A_log)` for `A_log`, the sum for `dt_bias`,
-  each cast to the parameter's dtype). With a single CTA, the two-pass sum
-  kernel applies the tail itself.
+  the per-head tail (`-sum * exp(A_log)` for `A_log`, cast to its dtype; the
+  fp32 sum itself for `dt_bias`). With a single CTA, the two-pass sum kernel
+  applies the tail itself.
+- `dt_bias`'s gradient leaves the op in fp32 whatever `dt_bias`'s dtype, as
+  the backward of native's fp32 add `a.float() + dt_bias` hands it on, and
+  autograd casts it to the parameter's grad dtype, exactly as for native: a
+  plain bf16 leaf gets it rounded to bf16, but FSDP's unsharded parameter
+  (`grad_dtype` set to the fp32 reduce dtype) gets the unrounded sum.
+  `A_log`'s leaves in its own dtype, as `A_log.float()`'s backward casts it.
 
 The elementwise math is ATen's: fp32 opmath, CUDA's accurate `exp` and
 `log1p` (libdevice, compiled without flushing denormals: `exp(a + dt_bias)`

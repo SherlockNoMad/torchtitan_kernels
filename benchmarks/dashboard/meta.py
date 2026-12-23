@@ -71,12 +71,46 @@ def _module_bool(tree: ast.Module, name: str) -> bool | None:
     return None
 
 
+# Calls that multiply matrices. An op whose reference makes one does real
+# compute, so the memory roofline can sit far above what bounds it.
+_GEMM_CALLS = {
+    "einsum",
+    "matmul",
+    "mm",
+    "bmm",
+    "baddbmm",
+    "addmm",
+    "addbmm",
+    "linear",
+    "tensordot",
+    "conv1d",
+    "conv2d",
+    "conv3d",
+    "scaled_dot_product_attention",
+}
+
+
+def _calls_gemm(tree: ast.Module) -> bool:
+    """Whether the interface module multiplies matrices (``torch.einsum``,
+    ``matmul``, ``@``, ...)."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.MatMult):
+            return True
+        if isinstance(node, ast.Call):
+            f = node.func
+            name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", None)
+            if name in _GEMM_CALLS:
+                return True
+    return False
+
+
 def interface_ops() -> dict[str, dict]:
     """Each interface in ``interfaces/README.md``'s table: its torchtitan
     region, models, one-line summary, ``MODEL_DIMS`` and each backend's
     declared numerics, whether its torchtitan function is in upstream
     torchtitan (``IN_UPSTREAM_TORCHTITAN``; None for an interface that doesn't
-    say), and whether its kernels are in this checkout."""
+    say), whether its reference multiplies matrices (``gemm``), and whether
+    its kernels are in this checkout."""
     ops = {}
     readme = (PACKAGE / "interfaces" / "README.md").read_text()
     for m in re.finditer(
@@ -110,6 +144,7 @@ def interface_ops() -> dict[str, dict]:
             model_dims=model_dims or {},
             numerics=_numerics(tree),
             in_upstream=_module_bool(tree, "IN_UPSTREAM_TORCHTITAN"),
+            gemm=_calls_gemm(tree),
             merged=bool(kernel_dirs),
             kernel_dirs=kernel_dirs,
         )

@@ -47,8 +47,10 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`attn_output_gate`](attn_output_gate.py) | `qwen3_5_attn_output_gate` (kernel override) | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`attn_output_gate_flat`](attn_output_gate_flat.py) | `attn_output_gate` | Kimi K3, Kimi K3.1 | yes | yes |
 | [`complex_vision_rope`](complex_vision_rope.py) | `complex_vision_rope` (kernel override) | Kimi K2.7, Kimi K3, Kimi K3.1, Muse Glimmer, Muse Glimmer 1.5, Muse Spark | yes | yes |
+| [`cos_sin_vision_rope`](cos_sin_vision_rope.py) | `cos_sin_vision_rope` (kernel override) | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next | yes | yes |
 | [`deepseek_v4_compressor_pool`](deepseek_v4_compressor_pool.py) | `deepseek_v4_compressor_pool` (kernel override) | DeepSeek V4 | yes | yes |
 | [`deepseek_v4_hc_split_sinkhorn`](deepseek_v4_hc_split_sinkhorn.py) | `deepseek_v4_hc_split_sinkhorn` (kernel override) | DeepSeek V4 | yes | yes |
+| [`deepseek_v4_hc_pre_mixes`](deepseek_v4_hc_pre_mixes.py) | `deepseek_v4_hc_pre_mixes` (kernel override) | DeepSeek V4 | yes | no: eager's fp32 GEMMs pick their kernel by the token count |
 | [`deepseek_v4_hc_pre_reduce`](deepseek_v4_hc_pre_reduce.py) | `deepseek_v4_hc_pre_reduce` (kernel override) | DeepSeek V4 | yes | no: eager's fp32 sum over D (`pre`'s gradient) changes order with the token count |
 | [`deepseek_v4_hc_post`](deepseek_v4_hc_post.py) | `deepseek_v4_hc_post` (kernel override) | DeepSeek V4 | yes | no: eager's fp32 sums over D (`post`'s and `comb`'s gradients) change order with the token count |
 | [`deepseek_v4_q_rms_rescale`](deepseek_v4_q_rms_rescale.py) | `deepseek_v4_q_rms_rescale` (kernel override) | DeepSeek V4 | yes | yes |
@@ -87,6 +89,7 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`inkling2_message_gate_input`](inkling2_message_gate_input.py) | `inkling2_message_gate_input` (kernel override) | Inkling 2 | yes | no: eager's fp32 sums over D change order with the token count |
 | [`inkling2_dynamic_convolution`](inkling2_dynamic_convolution.py) | `inkling2_dynamic_convolution` (kernel override) | Inkling 2 | yes | yes |
 | [`inkling2_short_convolution`](inkling2_short_convolution.py) | `inkling2_short_convolution` (kernel override) | Inkling 2 | yes | yes |
+| [`inkling2_rms_norm`](inkling2_rms_norm.py) | `inkling2_rms_norm` (kernel override) | Inkling 2 | yes | no: eager's fp32 sums over D change order with the token count |
 | [`cross_entropy_and_logsumexp`](cross_entropy_and_logsumexp.py) | `loss` | every language model, with z-loss on | yes | no: the loss sums over tokens |
 | [`cross_entropy_loss`](cross_entropy_loss.py) | `loss` | every language model | yes | no: sums over tokens |
 | [`mse_loss`](mse_loss.py) | `loss` | Flux | yes | no: sums over images |
@@ -120,6 +123,7 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`scatter_vision_embeds`](scatter_vision_embeds.py) | `scatter_vision_embeds` (kernel override) | Kimi K2.7, Kimi K3, Qwen3.5, Qwen3.6, Qwen3.8-Flash-Next | yes | no: the vision gradient keeps a -0.0 only with one image in the batch |
 | [`shared_expert_gate`](shared_expert_gate.py) | `shared_expert_gate` | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`sparse_indexer_scores`](sparse_indexer_scores.py) | `sparse_indexer_scores` | DeepSeek V4, Kimi K3.1 | yes | yes |
+| [`sparse_indexer_topk_scores`](sparse_indexer_topk_scores.py) | `sparse_indexer_topk_scores` (kernel override) | DeepSeek V4, Kimi K3.1 | no: `F.embedding`'s backward adds with float32 atomics for a pool under 4 rows per SM with over 30 slots per row | no: cuBLAS's batched GEMMs don't promise a batch's bits across batch counts |
 
 The language-model loss interfaces cover the full-vocabulary training paths
 at TP1. TorchTitan's vocab-parallel loss uses reductions across the TP group.
