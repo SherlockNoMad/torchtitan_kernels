@@ -27,6 +27,11 @@ gates share one `x_TD`). These kernels:
   two tensors. The op takes each input twice, the second time as a view
   (`__init__.py`), so autograd adds them as it adds native's; one summed
   gradient would round as native only for an input with no other use.
+  Autograd's adds run right after the kernel and read the terms from the
+  first row up (`x_TD`'s square term last), so up to 16384 rows the kernel
+  writes its row blocks from the last to the first and leaves the first
+  4096 rows' terms in L2 for them, all but `x_TD`'s square term; the rest
+  streams past.
 
 The row sums follow `kernels/triton/row_sum_order.py`: L lanes per row, lane
 l adds the 16-byte vectors l, l + L, ... into 4 accumulators from +0, then
@@ -90,23 +95,28 @@ sites' layout: contiguous `x_TD`, a `message_TD` slice, bf16 output):
 
 | tokens | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|
-| 4096 | 143.9 / 274.2 | 41.5 / 41.5 | 24.1 / 82.4 |
-| 16384 | 559.5 / 1046.1 | 123.4 / 121.2 | 71.2 / 294.8 |
-| 65536 | 2124.8 / 3995.6 | 441.7 / 439.2 | 259.2 / 1122.3 |
-| 262144 | 8401.6 / 16676.4 | 1721.1 / 1708.7 | 1006.4 / 4436.1 |
+| 4096 | 144.0 / 274.2 | 41.7 / 41.6 | 25.0 / 80.4 |
+| 16384 | 559.4 / 1045.4 | 123.6 / 121.5 | 71.5 / 287.7 |
+| 65536 | 2123.9 / 3997.1 | 441.9 / 439.0 | 259.5 / 1118.1 |
+| 262144 | 8384.3 / 16672.6 | 1721.3 / 1709.4 | 1007.0 / 4429.2 |
 
-- Forward: 6.0x to 8.4x native's speed (geomean 7.53x), 0.582x
-  `torch.compile`'s time (geomean; 0.58x to 0.59x). From 16384 tokens it
+- Forward: 5.8x to 8.3x native's speed (geomean 7.44x), 0.587x
+  `torch.compile`'s time (geomean; 0.58x to 0.60x). From 16384 tokens it
   reaches 80% to 91% of the DRAM roofline; `torch.compile` runs two
   reductions and a pointwise kernel.
-- Backward: 3.3x to 3.8x native's speed (geomean 3.55x), 2.38x
-  `torch.compile`'s time (geomean; 1.99x to 2.60x). It writes each input's
+- Backward: 3.4x to 3.8x native's speed (geomean 3.59x), 2.34x
+  `torch.compile`'s time (geomean; 1.93x to 2.59x). It writes each input's
   gradient as two terms, and autograd adds them (an elementwise add of two
-  fp32 `[T, D]` tensors per input, outside the kernel); the kernel alone
-  takes 86.9 us at 8192 tokens and 614.9 us at 65536 (87% of the DRAM
-  roofline, reading `g` and `x` once and writing both terms).
-  Native, in the model, materializes and adds the same two terms;
-  `torch.compile` (one fused gradient per input) rounds as native only for an
-  input with no other use. In the message gate's pattern (another use of both
-  inputs, created after the op), the whole backward takes 266.4 us against
-  native's 649.5 us at 8192 tokens (2.4x), 1963.2 against 4837.8 at 65536.
+  fp32 `[T, D]` tensors per input, outside the kernel), so a call moves at
+  least 52 T D bytes: the kernel reads `g` (bf16) and both inputs and writes
+  four fp32 terms (28 T D), and the adds read the terms and write both
+  gradients (24 T D). `torch.compile` writes one fused gradient per input,
+  20 T D bytes, which rounds as native only for an input with no other use.
+  At 65536 tokens the backward moves the 52 T D bytes at 89% of the DRAM
+  roofline; the kernel alone takes 81.7 us at 8192 tokens and 610.6 us at
+  65536 (87%). Up to 16384 tokens, leaving the first rows' terms in L2 for
+  the adds takes 3% off at 4096 tokens and 2% at 16384.
+  Native, in the model, materializes and adds the same two terms. In the
+  message gate's pattern (another use of both inputs, created after the op),
+  the whole backward takes 264.5 us against native's 648.6 us at 8192 tokens
+  (2.5x), 1965.2 against 4837.3 at 65536.

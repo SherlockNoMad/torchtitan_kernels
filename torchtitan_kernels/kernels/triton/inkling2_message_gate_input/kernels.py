@@ -38,8 +38,18 @@ as two tensors: the op takes each input twice, the second time as a view
 (``__init__.py``), so autograd adds them as it adds native's. One summed
 gradient, ``fl(fl(g * rstd) + fl(c * fl(2 * x)))``, rounds as native only for
 an input with no other use. The first read keeps the rows in L2
-(``evict_last``), the second evicts them, and the outputs stream past
-(``.cs``).
+(``evict_last``), the second evicts them, and the forward's output streams
+past (``.cs``).
+
+Autograd adds the backward's terms right after it, in ATen elementwise adds
+that read them from the first row up: ``x_TD``'s product term and then
+``message_TD``'s onto the inputs' other gradients, then ``message_TD``'s
+square term and last ``x_TD``'s (with no other use: ``message_TD``'s two
+terms, then ``x_TD``'s). So up to 16384 rows the backward writes its row
+blocks from the last to the first and leaves the first 4096 rows' terms in
+L2 for the adds, all but ``x_TD``'s square term, which streams past as the
+other rows' terms do. With more rows it runs in row order and streams every
+term past.
 
 No op contracts into an fma (``enable_fp_fusion=False``); rsqrt is
 libdevice's, as ATen's, compiled without flushing denormals
@@ -67,6 +77,13 @@ _MAX_THREADS = 512  # ATen's reduction block, at most
 _FORWARD_LAUNCH = {32: (1, 4, 2, 512)}
 _BACKWARD_LAUNCH = {32: (2, 4, 2, 1024)}
 _WIDE_LAUNCH = (1, 4, 1, 512)  # fewer than 16 rows: one row of 64 to 512 lanes
+# Up to _L2_MAX_ROWS rows, the backward leaves its terms of the first
+# _L2_ROWS rows in L2 for autograd's adds (about 110 MB at D = 2304). With
+# more rows that saves under 1%, and right after GEMMs it ran 1% to 2%
+# slower at 65536 rows, so there the backward keeps the row order and
+# streams every term past.
+_L2_ROWS = 4096
+_L2_MAX_ROWS = 16384
 _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 
 
@@ -188,15 +205,19 @@ def _backward_kernel(
     stride_x,
     stride_m,
     inv_d,
+    l2_rows,
     D: tl.constexpr,
     L: tl.constexpr,
     BM: tl.constexpr,
     U: tl.constexpr,
     OB: tl.constexpr,
+    L2: tl.constexpr,
 ):
     # fl(g * x) of the program's rows (see _half) added in ATen's row order,
     # the coefficient c, then the input gradient's two terms from a second
-    # read.
+    # read. With L2 the row blocks go from the last to the first: autograd's
+    # adds after the kernel read the terms from the first row up, and find
+    # the rows written last (below l2_rows) in L2.
     P, stride, col0 = _half(X, M, stride_x, stride_m, D)
     if tl.program_id(0) % 2 == 0:
         G_MUL = GX_MUL
@@ -204,7 +225,11 @@ def _backward_kernel(
     else:
         G_MUL = GM_MUL
         G_SQUARE = GM_SQUARE
-    rows = tl.program_id(0) // 2 * BM + tl.arange(0, BM)
+    if L2:
+        row0 = (tl.cdiv(T, BM) - 1 - tl.program_id(0) // 2) * BM
+    else:
+        row0 = tl.program_id(0) // 2 * BM
+    rows = row0 + tl.arange(0, BM)
     rmask = rows < T
     r64 = rows.to(tl.int64)
     p_row = (r64 * stride)[:, None]
@@ -238,18 +263,27 @@ def _backward_kernel(
         x = tl.load(
             P + p_row + cols, mask=mask, other=0.0, eviction_policy="evict_first"
         )
-        tl.store(
-            G_MUL + grad_row + cols,
-            g.to(tl.float32) * rstd,
-            mask=mask,
-            cache_modifier=".cs",
-        )
-        tl.store(
-            G_SQUARE + grad_row + cols,
-            c * (x * 2.0),
-            mask=mask,
-            cache_modifier=".cs",
-        )
+        # Below l2_rows every term but x_TD's square term, which autograd
+        # reads last (see the module docstring), stays in L2; the rest
+        # streams past.
+        if L2 and row0 < l2_rows:
+            tl.store(G_MUL + grad_row + cols, g.to(tl.float32) * rstd, mask=mask)
+        else:
+            tl.store(
+                G_MUL + grad_row + cols,
+                g.to(tl.float32) * rstd,
+                mask=mask,
+                cache_modifier=".cs",
+            )
+        if L2 and row0 < l2_rows and tl.program_id(0) % 2 == 1:
+            tl.store(G_SQUARE + grad_row + cols, c * (x * 2.0), mask=mask)
+        else:
+            tl.store(
+                G_SQUARE + grad_row + cols,
+                c * (x * 2.0),
+                mask=mask,
+                cache_modifier=".cs",
+            )
 
 
 def covers(x_TD, message_TD, *, eps: float, dtype: torch.dtype) -> bool:
@@ -323,6 +357,8 @@ def backward(grad_TG, x_TD, message_TD, rstd_2T):
         x_TD.stride(0),
         message_TD.stride(0),
         float(np.float32(1) / np.float32(d)),
+        _L2_ROWS,
+        L2=t <= _L2_MAX_ROWS,
         **config,
     )
     return grads
