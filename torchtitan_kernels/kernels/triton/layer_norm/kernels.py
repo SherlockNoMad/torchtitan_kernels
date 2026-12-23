@@ -26,7 +26,11 @@ These kernels:
 
 - forward: ``R`` rows per program; the statistics on tiles in ATen's thread
   order (``_tile``), the output in a coalesced layout; writes each row's
-  mean and rstd, which the custom op saves with the inputs. At D = 128 (16-
+  mean and rstd, which the custom op saves with the inputs. Few rows
+  (``_forward_regs_launch``: up to 2048 of 512 < D <= 2048 with a weight,
+  256 of 2048 < D <= 4096 without), ``_forward_regs_kernel``: x, the
+  weight and the bias load together on the statistics' tiles and the output
+  comes from those registers, one or two rows per program. At D = 128 (16-
   byte aligned rows, weight and bias), ``_forward_d128_kernel``: 8 rows of
   4 lanes (or, up to 8192 rows, 4 of 8 lanes) per one-warp program, each
   lane's part one asm block from its loads to its stores, launched as the
@@ -186,6 +190,65 @@ def _forward_kernel(
             b = tl.load(B + c, mask=cm, other=0.0).to(tl.float32)
             y = tl.fma(w, y, b)
         tl.store(op + c, y.to(OUT.dtype.element_ty), mask=rmask[:, None] & cm)
+
+
+@triton.jit
+def _forward_regs_kernel(
+    X,
+    W,
+    B,
+    OUT,
+    MEAN,
+    RSTD,
+    rows,
+    S1: tl.constexpr,
+    sx0,
+    sx1,
+    eps,
+    D: tl.constexpr,
+    T: tl.constexpr,
+    R: tl.constexpr,
+    LJ: tl.constexpr,
+    AFFINE: tl.constexpr,
+):
+    # _forward_kernel's statistics for D > 512 (T = 128 threads), with every
+    # load issued first (x, and the weight and bias on the same tiles) and
+    # the output computed from those registers and stored on the tiles: a
+    # launch of few rows waits on one round of loads, not on a second one
+    # after the statistics. A partial last chunk is a whole chunk's tile,
+    # masked (welford_chunk keeps the states of the threads past the row),
+    # so no step moves the states between lanes or warps.
+    row, rmask, x_off = _rows(tl.program_id(0).to(tl.int64) * R, rows, S1, sx0, sx1, R)
+    m = rmask[None, :, None, None]
+    xp = X + x_off[None, :, None, None]
+    K: tl.constexpr = (D + CHUNK - 1) // CHUNK
+    xs = ()
+    ws = ()
+    bs = ()
+    for k in tl.static_range(K):
+        c, cm = _tile(k, D, T, T, LJ)
+        xs = xs + (tl.load(xp + c, mask=m & cm, other=0.0),)
+        if AFFINE:
+            ws = ws + (tl.load(W + c, mask=cm, other=0.0),)
+            bs = bs + (tl.load(B + c, mask=cm, other=0.0),)
+    mean = tl.zeros([R, T], tl.float32)
+    m2 = tl.zeros([R, T], tl.float32)
+    for k in tl.static_range(K):
+        x = _by_thread(xs[k].to(tl.float32), R)
+        mean, m2 = welford_chunk(x, mean, m2, R, k, D)
+    mean, m2 = welford_row(mean, m2, R, D)
+    rstd = libdevice.rsqrt(tl.math.div_rn(m2, D * 1.0) + eps)
+    tl.store(MEAN + row, mean, mask=rmask)
+    tl.store(RSTD + row, rstd, mask=rmask)
+    mean = mean[None, :, None, None]
+    rstd = rstd[None, :, None, None]
+    op = OUT + row[None, :, None, None] * D
+    for k in tl.static_range(K):
+        c, cm = _tile(k, D, T, T, LJ)
+        y = rstd * (xs[k].to(tl.float32) - mean)
+        if AFFINE:
+            y = tl.fma(ws[k].to(tl.float32), y, bs[k].to(tl.float32))
+        tl.store(op + c, y.to(OUT.dtype.element_ty), mask=m & cm)
 
 
 # D = 128 (the Kimi K3.1 indexer's key norm): a program of one warp takes 8
@@ -1298,6 +1361,24 @@ def _forward_launch(D: int, *, affine: bool) -> dict:
     return dict(R=1, LJ=32, num_warps=2)
 
 
+def _forward_regs_launch(D: int, *, affine: bool, rows: int) -> dict | None:
+    # _forward_regs_kernel's launch where it beats _forward_launch's on GB300
+    # (CUPTI kernel time after an L2 flush and after GEMMs, and 100 calls in
+    # one CUDA graph), else None. With a weight, 512 < D <= 2048: a row per
+    # program of 2 warps up to 1024 rows (2048 for D > 1280), then for D <=
+    # 1024 2 rows per one-warp program up to 2048 rows. Without, 2048 < D <=
+    # 4096: a row per program of 4 warps up to 256 rows. They don't change
+    # the bits.
+    if affine and CHUNK.value < D <= 2048:
+        if rows <= 1024 or (D > 1280 and rows <= 2048):
+            return dict(R=1, LJ=32, num_warps=2, regs=True)
+        if D <= 1024 and rows <= 2048:
+            return dict(R=2, LJ=16, num_warps=1, regs=True)
+    if not affine and 2048 < D <= 4096 and rows <= 256:
+        return dict(R=1, LJ=32, num_warps=4, regs=True)
+    return None
+
+
 # _forward_d128_kernel compiled for 16-byte aligned x, weight and bias, by
 # device, S1, whether there's a weight and which of rows, sx0 and sx1 need 64
 # bits: everything else Triton specializes it on is fixed (the dtypes, the
@@ -1367,8 +1448,30 @@ def forward(x, weight, bias, *, eps: float, launch: dict | None = None):
     if D == 128 and launch is None:
         if _forward_d128(x, weight, bias, out, mean, rstd, rows, eps):
             return out, mean, rstd
+    if launch is None:
+        launch = _forward_regs_launch(D, affine=weight is not None, rows=rows)
     launch = launch or _forward_launch(D, affine=weight is not None)
     tiles = _row_tiles(D, launch["LJ"])
+    if launch.get("regs"):
+        _forward_regs_kernel[(triton.cdiv(rows, launch["R"]),)](
+            x,
+            weight,
+            bias,
+            out,
+            mean,
+            rstd,
+            rows,
+            *_row_layout(x),
+            eps,
+            D=D,
+            T=tiles["T"],
+            LJ=tiles["LJ"],
+            R=launch["R"],
+            AFFINE=weight is not None,
+            num_warps=launch["num_warps"],
+            **_OPTIONS,
+        )
+        return out, mean, rstd
     _forward_kernel[(triton.cdiv(rows, launch["R"]),)](
         x,
         weight,
