@@ -20,20 +20,21 @@ def _forward(
     primals: list[torch.Tensor], eps: float, save_rstd: bool
 ) -> list[torch.Tensor]:
     """``out_TD``, then ``rstd_R`` (fp32, one per row) for the backward if
-    ``save_rstd`` (else an empty tensor)."""
+    ``save_rstd`` (else ``out_TD`` alone)."""
     x_TD, weight_D = primals
-    return list(kernels.forward(x_TD, weight_D, eps=eps, save_rstd=save_rstd))
+    out_TD, rstd_R = kernels.forward(x_TD, weight_D, eps=eps, save_rstd=save_rstd)
+    return [out_TD, rstd_R] if save_rstd else [out_TD]
 
 
 def _forward_fake(
     primals: list[torch.Tensor], eps: float, save_rstd: bool
 ) -> list[torch.Tensor]:
     x_TD = primals[0]
-    num_rows = x_TD.numel() // x_TD.shape[-1] if save_rstd else 0
-    return [
-        torch.empty(x_TD.shape, dtype=x_TD.dtype, device=x_TD.device),
-        x_TD.new_empty(num_rows, dtype=torch.float32),
-    ]
+    results = [torch.empty(x_TD.shape, dtype=x_TD.dtype, device=x_TD.device)]
+    if save_rstd:
+        num_rows = x_TD.numel() // x_TD.shape[-1]
+        results.append(x_TD.new_empty(num_rows, dtype=torch.float32))
+    return results
 
 
 def _backward(
@@ -88,8 +89,9 @@ def offset_rmsnorm(
             "weight [D]"
         )
     # rstd only feeds the backward: a call autograd won't record (an RL
-    # generator's, under inference mode) doesn't write it. The backward takes
-    # save_rstd with the other scalars; it's True whenever one runs.
+    # generator's, under inference mode) doesn't write or return it. The
+    # backward takes save_rstd with the other scalars; it's True whenever one
+    # runs.
     save_rstd = torch.is_grad_enabled() and (
         x_TD.requires_grad or weight_D.requires_grad
     )

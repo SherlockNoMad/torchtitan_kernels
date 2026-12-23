@@ -60,6 +60,16 @@ rows of `grad * x_hat` for the weight. These kernels:
   and 256 the last step follows the fused pass. The products are never
   stored; each chain's (or CTA warp's) sum is.
 
+On the host the forward works out its launch once per shape and strides of
+`x` (the kernel, its launch shape and layouts, the mean factor) and keeps
+it. After the first call for a shape it launches the kernel as Triton
+compiled it, not through `JITFunction`, which specializes every argument
+again on each call; it still does with a launch hook set (a profiler's) or
+an `x` or weight that isn't 16-byte aligned. Without autograd it allocates
+no rstd for the block kernels and returns none. At an RL generator's token
+counts (`bench.py --regime rl`) a call takes 22 to 38 us of host time
+(`host_fwd_us`), 0.34x to 0.64x of the `JITFunction` launch's (46 to 74 us).
+
 Every op rounds as native's does: no fma contraction, libdevice's `rsqrt` (as
 ATen's, compiled without flushing denormals: with `eps = 0` a row below about
 1e-19 has a denormal mean, whose rsqrt native keeps finite), the mean as a multiply by ATen's fp32 mean factor and the mean's

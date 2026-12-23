@@ -80,13 +80,18 @@ reduction (and the weight's to the GPU's SM count); other torch builds or
 GPUs can change them.
 """
 
+import functools
+from typing import NamedTuple
+
 import torch
 import triton
 import triton.language as tl
 from torch._prims_common import is_non_overlapping_and_dense_or_false
+from triton import knobs
 from triton.experimental import gluon
 from triton.experimental.gluon import language as gl
 from triton.language.extra.cuda import libdevice
+from triton.runtime import driver
 
 from torchtitan_kernels.kernels.triton import row_sum_order
 from torchtitan_kernels.kernels.triton.column_sum_order import (
@@ -1245,11 +1250,16 @@ def _layout(x):
     rows are ``(t, h)``, at ``t * stride_t + h * stride_h``. ``H`` is 0 when
     the rows are evenly spaced (``stride_t = H * stride_h``; the kernels then
     don't divide), and a compile-time constant otherwise."""
-    if x.dim() == 2:
-        return x.shape[0], 0, x.stride(0), x.stride(0)
-    if x.stride(0) == x.shape[1] * x.stride(1) or x.shape[0] == 1:
-        return x.shape[0] * x.shape[1], 0, x.stride(0), x.stride(1)
-    return x.shape[0] * x.shape[1], x.shape[1], x.stride(0), x.stride(1)
+    return _shape_layout(x.shape, x.stride())
+
+
+def _shape_layout(shape, strides):
+    """``_layout`` of an ``x`` of this shape and these strides."""
+    if len(shape) == 2:
+        return shape[0], 0, strides[0], strides[0]
+    if strides[0] == shape[1] * strides[1] or shape[0] == 1:
+        return shape[0] * shape[1], 0, strides[0], strides[1]
+    return shape[0] * shape[1], shape[1], strides[0], strides[1]
 
 
 def covers(x_TD, weight_D) -> bool:
@@ -1275,95 +1285,105 @@ def covers(x_TD, weight_D) -> bool:
 
 def forward(x_TD, weight_D, *, eps: float, save_rstd: bool = True):
     """``(out_TD, rstd_R)``: the output (contiguous, ``x_TD``'s dtype) and each
-    row's fp32 rstd, for the backward (empty unless ``save_rstd``; the block
-    kernels then don't write it, the others do, as their codegen without the
-    store runs slower)."""
-    d = x_TD.shape[-1]
-    num_rows, num_heads, stride_t, stride_h = _layout(x_TD)
+    row's fp32 rstd, for the backward; None for rstd unless ``save_rstd``
+    (the block kernels then don't write one, the others write a scratch one,
+    as their codegen without the store runs slower)."""
+    plan = _forward_plan(x_TD.shape, x_TD.stride(), save_rstd)
+    # (empty_like takes the least host time of the allocations)
+    out = torch.empty_like(x_TD, memory_format=torch.contiguous_format)
+    # A block kernel that doesn't save rstd takes the output as its (unused)
+    # rstd pointer.
+    rstd = out
+    if plan.rstd_rows:
+        rstd = torch.empty(plan.rstd_rows, dtype=torch.float32, device=x_TD.device)
+    _launch(plan, x_TD, weight_D, out, rstd, float(eps))
+    return out, rstd if save_rstd else None
+
+
+class _Plan(NamedTuple):
+    """One shape's forward launch (``_forward_plan``): ``kernel`` on
+    ``programs`` programs, its arguments ``(X, W, Y, RSTD, *head, eps,
+    *tail)``, its launch options, the rows of rstd it writes (0: none), and
+    the kernel as compiled for it, by device and the weight's dtype
+    (``_launch``)."""
+
+    kernel: object
+    programs: int
+    head: tuple
+    tail: tuple
+    options: dict
+    rstd_rows: int
+    compiled: dict
+
+
+@functools.cache
+def _forward_plan(shape: tuple, strides: tuple, save_rstd: bool) -> _Plan:
+    """forward's launch for an ``x_TD`` of this shape and these strides,
+    computed once per shape and kept: the kernel, its launch shape and
+    layouts, and the mean factor."""
+    d = shape[-1]
+    num_rows, num_heads, stride_t, stride_h = _shape_layout(shape, strides)
     lanes = row_sum_order.config(num_rows, d, element_size=4).lanes
-    out = torch.empty(x_TD.shape, dtype=x_TD.dtype, device=x_TD.device)
     factor = row_sum_order.mean_factor(num_rows, d)
+    # The scalars before eps: with the row count (R) or without.
+    with_rows = (num_rows, num_heads, stride_t, stride_h, factor)
+    per_row = (num_heads, stride_t, stride_h, factor)
+
+    def plan(kernel, programs, head, tail, warps, maxnreg=None, rstd_rows=num_rows):
+        options = dict(num_warps=warps, **_OPTIONS)
+        if maxnreg is not None:
+            options["maxnreg"] = maxnreg
+        return _Plan(kernel, programs, head, tail, options, rstd_rows, {})
+
     block = _block_launch(d, lanes, num_rows)
-    rstd = torch.empty(
-        num_rows if save_rstd or block is None else 0,
-        dtype=torch.float32,
-        device=x_TD.device,
-    )
-    out_rstd = rstd if save_rstd else rstd.new_empty(0)
     if block is not None:
         rows, warps, maxnreg = block
-        args = (x_TD, weight_D, out, rstd, num_rows, num_heads, stride_t, stride_h)
         lanes2d = gl.BlockedLayout([1, 8], [2, 16], [warps, 1], [1, 0])
-        launch = dict(num_warps=warps, maxnreg=maxnreg, **_OPTIONS)
-        grid = (triton.cdiv(num_rows, rows),)
+        even = num_rows % rows == 0
         if d in (128, 256):
-            _forward_block_kernel[grid](
-                *args,
-                factor,
-                eps,
-                D=d,
-                BM=rows,
-                XL=lanes2d,
-                EVEN=num_rows % rows == 0,
-                SAVE=save_rstd,
-                **launch,
-            )
+            kernel = _forward_block_kernel
+            tail = (d, rows, lanes2d, even, save_rstd)
         else:
             nc = d // 128
-            _forward_wide_kernel[grid](
-                *args,
-                factor,
-                eps,
-                D=d,
-                BM=rows,
-                XL=gl.BlockedLayout([1, nc, 8], [2, 1, 16], [warps, 1, 1], [2, 1, 0]),
-                AL=lanes2d,
-                EVEN=num_rows % rows == 0,
-                SAVE=save_rstd,
-                **launch,
-            )
-        return out, rstd
-    if d in (128, 256) and lanes == 32:
-        _forward_small_kernel[(triton.cdiv(num_rows, 16),)](
-            x_TD,
-            weight_D,
-            out,
-            rstd,
-            num_rows,
-            num_heads,
-            stride_t,
-            stride_h,
-            factor,
-            eps,
-            D=d,
-            L=lanes,
-            BM=16,
-            NC=d // 128,
-            num_warps=SMALL_FORWARD_WARPS,
-            **_OPTIONS,
+            xl = gl.BlockedLayout([1, nc, 8], [2, 1, 16], [warps, 1, 1], [2, 1, 0])
+            kernel = _forward_wide_kernel
+            tail = (d, rows, xl, lanes2d, even, save_rstd)
+        return plan(
+            kernel,
+            triton.cdiv(num_rows, rows),
+            with_rows,
+            tail,
+            warps,
+            maxnreg,
+            rstd_rows=num_rows if save_rstd else 0,
         )
-        return out, out_rstd
+    if d in (128, 256) and lanes == 32:
+        return plan(
+            _forward_small_kernel,
+            triton.cdiv(num_rows, 16),
+            with_rows,
+            (d, lanes, 16, d // 128),
+            SMALL_FORWARD_WARPS,
+        )
     chunk = 4 * lanes
     na, nb = _pieces(triton.cdiv(d, chunk))
-    args = (x_TD, weight_D, out, rstd, num_heads, stride_t, stride_h, factor, eps)
     even = d == (na + nb) * chunk
     if d >= SHARED_FROM and lanes == 32 and num_rows <= ROW_FORWARD_ROWS:
         warps = 8 if d >= 4096 and num_rows <= 128 else 4
-        _forward_row_kernel[(num_rows,)](
-            *args,
-            D=d,
-            NA=na,
-            NB=nb,
-            DLA=_row_layout(na, warps),
-            DLB=_row_layout(max(nb, 1), warps),
-            CLA=_chain_layout(na, warps),
-            CLB=_chain_layout(max(nb, 1), warps),
-            QL=gl.BlockedLayout([1, 4], [32, 1], [warps, 1], [1, 0]),
-            EVEN=even,
-            num_warps=warps,
-            **_OPTIONS,
+        layouts = (
+            _row_layout(na, warps),
+            _row_layout(max(nb, 1), warps),
+            _chain_layout(na, warps),
+            _chain_layout(max(nb, 1), warps),
+            gl.BlockedLayout([1, 4], [32, 1], [warps, 1], [1, 0]),
         )
-        return out, out_rstd
+        return plan(
+            _forward_row_kernel,
+            num_rows,
+            per_row,
+            (d, na, nb, *layouts, even),
+            warps,
+        )
     lane_rows = LANE_FORWARD_ROWS[lanes]
     if lanes == 32:
         lane_rows = LANE_FORWARD_ROWS_BY_D.get(d, lane_rows)
@@ -1373,43 +1393,74 @@ def forward(x_TD, weight_D, *, eps: float, save_rstd: bool = True):
         and (lanes > 32 or d <= LANE_FORWARD_MAX_D)
     ):
         warps = lanes // 32
-        _forward_lane_kernel[(num_rows,)](
-            *args,
-            D=d,
-            LANES=lanes,
-            NA=na,
-            NB=nb,
-            DLA=_lane_layout(na, warps),
-            DLB=_lane_layout(max(nb, 1), warps),
-            EVEN=even,
-            num_warps=warps,
-            **_OPTIONS,
+        layouts = (_lane_layout(na, warps), _lane_layout(max(nb, 1), warps))
+        return plan(
+            _forward_lane_kernel,
+            num_rows,
+            per_row,
+            (d, lanes, na, nb, *layouts, even),
+            warps,
         )
-        return out, out_rstd
     rows, warps, unroll = _row_launch(
         FORWARD_LAUNCH, lanes, d, FORWARD_LAUNCH_BY_D, num_rows
     )
-    _forward_kernel[(triton.cdiv(num_rows, rows),)](
-        x_TD,
-        weight_D,
-        out,
-        rstd,
-        num_rows,
-        num_heads,
-        stride_t,
-        stride_h,
-        factor,
-        eps,
-        D=d,
-        L=lanes,
-        BM=rows,
-        U=unroll,
-        OB=_out_block(d, rows, warps),
-        HINTS=d >= _CACHE_HINTS_FROM,
-        num_warps=warps,
-        **_OPTIONS,
+    return plan(
+        _forward_kernel,
+        triton.cdiv(num_rows, rows),
+        with_rows,
+        (d, lanes, rows, unroll, _out_block(d, rows, warps), d >= _CACHE_HINTS_FROM),
+        warps,
     )
-    return out, out_rstd
+
+
+def _launch(plan: _Plan, x_TD, weight_D, out, rstd, eps: float) -> None:
+    """Launch ``plan``'s kernel on the current stream.
+
+    A ``JITFunction`` launch specializes its arguments and builds its cache
+    key (the Gluon layouts among them) on every call: about 30 us of host
+    time here, ten times the forward's kernel time at RL decode sizes. The
+    launch after the first for a shape is the compiled kernel's, as
+    ``JITFunction.run`` does after its lookup, with the tensors' addresses
+    as integers (which Triton's launcher takes as they are). The shape fixes
+    everything else Triton specializes on (the integers' values; the
+    tensors are bf16 but the weight; the output and rstd are fresh), so a
+    16-byte aligned ``x_TD`` and weight take it.
+    """
+    device = torch.cuda.current_device()
+    addresses = (x_TD.data_ptr(), weight_D.data_ptr(), out.data_ptr(), rstd.data_ptr())
+    aligned = (addresses[0] | addresses[1] | addresses[2] | addresses[3]) % 16 == 0
+    key = (device, weight_D.dtype)
+    compiled = plan.compiled.get(key) if aligned else None
+    # With a launch hook (a profiler's), JITFunction.run's path, which builds
+    # the launch metadata the hook reads.
+    hooked = (
+        knobs.runtime.launch_enter_hook.calls or knobs.runtime.launch_exit_hook.calls
+    )
+    if compiled is None or hooked:
+        launched = plan.kernel[(plan.programs,)](
+            x_TD, weight_D, out, rstd, *plan.head, eps, *plan.tail, **plan.options
+        )
+        if aligned:
+            plan.compiled[key] = launched
+        return
+    # TODO: CompiledKernel's launcher signature and HookChain.calls are
+    # private to Triton; a public low-overhead launch API in Triton would
+    # replace them.
+    compiled.run(
+        plan.programs,
+        1,
+        1,
+        driver.active.get_current_stream(device),
+        compiled.function,
+        compiled.packed_metadata,
+        None,  # no launch metadata or hooks
+        None,
+        None,
+        *addresses,
+        *plan.head,
+        eps,
+        *plan.tail,
+    )
 
 
 def _block_launch(d: int, lanes: int, rows: int):
