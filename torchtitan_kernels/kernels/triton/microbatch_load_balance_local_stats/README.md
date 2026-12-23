@@ -13,10 +13,19 @@ division's, the mask's, `clamp_min`'s and the norm's gradients, with a sum
 over the experts per token, each a kernel of its own. These kernels do it in
 one pass over the tokens each way, plus a small final sum forward:
 
-- Forward: each program is one CTA of ATen's sum over tokens. It reads its
-  tokens' scores and routing map once, computes each token's norm (stored
-  for the backward) and normalized scores, and accumulates both sums. A
-  second kernel adds the programs' results.
+- Forward: ATen's sum over tokens is a set of accumulator chains: each
+  thread of each CTA adds its rows into 4 accumulators in turn. The kernels
+  read each token's scores and routing map once, compute its norm (stored
+  for the backward) and normalized scores, and add both terms onto their
+  chain in order. Up to 16k tokens at E = 64 and 2k at E = 160 and 256 this
+  is one launch, `_forward_chains_kernel`. Where ATen runs one CTA (below 2k
+  tokens at E = 64, 1k at 160 and 256), each program takes one of its
+  chains (all four of a thread, below 128 tokens at E = 64 and 17 at 160
+  and 256), and loads up to 32 of a chain's steps at once instead of one per
+  step. Past one CTA, a program per CTA loads its 4 steps at once. The last
+  program to finish (an atomic ticket; no program waits) adds the chains
+  and the CTAs in ATen's order. At more tokens each program is one CTA, and
+  a second kernel adds the programs' results.
 - Backward: a persistent grid, each program taking a few tokens at a time
   and issuing the next tokens' loads before this block's math. It recomputes
   each score's quotient by the stored norm and writes the gradient. At E =
@@ -94,17 +103,30 @@ microseconds at 16k tokens, with padding:
 
 | Models | E | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| DeepSeek-V3 16B | 64 | 59.4 / 42.4 | 19.2 / 8.9 | 16.2 / 12.3 |
-| DeepSeek-V3 236B | 160 | 131.5 / 71.7 | 19.3 / 13.1 | 18.9 / 15.0 |
-| DeepSeek-V3 671B | 256 | 113.6 / 96.2 | 23.3 / 13.0 | 19.2 / 15.0 |
+| DeepSeek-V3 16B | 64 | 59.2 / 46.4 | 21.0 / 8.7 | 14.8 / 8.7 |
+| DeepSeek-V3 236B | 160 | 124.7 / 72.2 | 25.1 / 12.8 | 16.9 / 10.9 |
+| DeepSeek-V3 671B | 256 | 110.5 / 97.2 | 30.4 / 12.8 | 18.9 / 12.8 |
 
-At 4k to 256k tokens:
-- forward: 3.0x to 11.8x native's speed (geomean 6.25x), and 0.85x
-  `torch.compile`'s time (geomean, up to 0.98x);
-- backward: 3.3x to 15.8x native's speed (geomean 6.96x), and 1.12x
-  `torch.compile`'s time (geomean, up to 1.38x). About 2 us of each
+At 4k to 64k tokens:
+- forward: 3.9x to 11.4x native's speed (geomean 5.79x), and 0.71x
+  `torch.compile`'s time (geomean, up to 0.92x);
+- backward: 4.1x to 12.5x native's speed (geomean 6.67x), and 0.98x
+  `torch.compile`'s time (geomean, up to 1.08x). About 2 us of each
   backward is autograd zero-filling the counts' tangent before the kernel
   (a memset), which `torch.compile`'s graph doesn't do.
+
+The RL generator's forward (`--regime rl`: forward only, under inference
+mode), the device time of each call's kernels (CUPTI), microseconds with
+padding, triton / `torch.compile`:
+
+| Tokens | E = 64 | E = 160 | E = 256 |
+|---|---|---|---|
+| 16 | 2.3 / 4.8 | 2.9 / 4.9 | 3.0 / 5.0 |
+| 64 | 2.9 / 5.4 | 4.6 / 5.7 | 4.5 / 5.8 |
+| 256 | 4.4 / 10.0 | 5.1 / 12.6 | 5.3 / 12.3 |
+| 1024 | 5.0 / 14.4 | 8.7 / 12.9 | 8.7 / 14.6 |
+| 2048 | 6.9 / 11.1 | 9.5 / 14.3 | 9.6 / 10.7 |
+| 8192 | 7.9 / 14.5 | 9.9 / 18.5 | 10.6 / 13.7 |
 
 `torch.compile` doesn't match native's bits: it adds each token's norm and
 the sums over tokens in its own order.

@@ -28,6 +28,17 @@ CASES = [
     (t, model, padded)
     for model in op.MODEL_DIMS
     for t, padded in ((256, True), (256, False), (129, True), (2, True))
+] + [
+    # The forward's other launch shapes (kernels._chains_config): one
+    # program over 4 chains taking 32 steps per load, a program per chain
+    # with 16 or 32, a program per ATen CTA, and the two kernels past
+    # _CHAINS_MAX_CTAS.
+    (100, "DeepSeek-V3 16B", True),
+    (40, "DeepSeek-V3 236B", True),
+    (1000, "DeepSeek-V3 671B", True),
+    *((1024, model, False) for model in op.MODEL_DIMS),
+    (2048, "DeepSeek-V3 16B", True),
+    (32768, "DeepSeek-V3 16B", False),
 ]
 
 

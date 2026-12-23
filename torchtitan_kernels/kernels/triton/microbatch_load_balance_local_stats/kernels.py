@@ -14,8 +14,10 @@ tokens, and the routing map's cast to fp32 and its sum over tokens. In
 backward, the division's and the mask product's gradients, the norm's
 gradient (``sgn(x) * grad``) after ``clamp_min``'s, and the sum over the
 experts of the division's gradient with respect to the norm. These kernels
-do the forward in one pass over the tokens plus a small final sum, and the
-backward in one pass, with every rounding native makes:
+do the forward in one pass over the tokens plus a small final sum (in the
+same launch, by the last program to finish, up to 16k tokens at E = 64 and
+2k at E = 160 and 256), and the backward in one pass, with every rounding
+native makes:
 
 - Each token's sum over its E experts (the norm in forward, the norm's
   gradient in backward) adds in the order of ATen's reduction over the last
@@ -64,6 +66,7 @@ from torchtitan_kernels.kernels.triton.column_sum_order import (
     partials,
     row_pieces,
     store_partials,
+    warp_tree,
 )
 from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain, tree
 
@@ -72,6 +75,7 @@ EPS = 1e-12  # normalize's eps, which native's clamp_min takes as fp32
 _MAX_THREADS = 512  # ATen's reduction block size limit
 _FINAL_UNROLL = 16
 _LAUNCH = dict(enable_fp_fusion=False)
+_CHAINS_LAUNCH = {**_LAUNCH, "enable_reflect_ftz": False}
 
 
 # Every division here divides by a token's clamped norm d, so div.rn's fast
@@ -344,6 +348,65 @@ def _split4(acc, R: tl.constexpr, BH: tl.constexpr, C: tl.constexpr):
 
 
 @triton.jit
+def _chain_terms(
+    X,
+    RMAP,
+    MASK,
+    NORM,
+    rows,
+    num_rows,
+    col,
+    cmask,
+    eps,
+    E: tl.constexpr,
+    R: tl.constexpr,
+    C: tl.constexpr,
+    BM: tl.constexpr,
+    VEC: tl.constexpr,
+    W: tl.constexpr,
+    HAS_MASK: tl.constexpr,
+):
+    """One step of the forward's sums over tokens, for the ``BM`` tokens
+    ``rows``: each one's norm (stored), and the ``[R, BM, C]`` terms of both
+    sums, the masked normalized scores and the routing map's 0s and 1s."""
+    rmask = rows < num_rows
+    offs = rows.to(tl.int64)[None, :, None] * E + col
+    m3 = rmask[None, :, None] & cmask
+    # Padding reads 1, not 0: a zero numerator takes the division's slow
+    # path.
+    x = tl.load(X + offs, mask=m3, other=1.0)
+    r = tl.load(RMAP + offs, mask=m3, other=0).to(tl.float32)
+    if HAS_MASK:
+        pad = tl.load(MASK + rows, mask=rmask, other=1)
+    if E == R * C:
+        # Rows past the end (x = 1) leave their norms unstored.
+        norm = _row_sum(tl.abs(x), R, BM, C, VEC, W)
+    else:
+        norm = _row_sum(tl.where(m3, tl.abs(x), 0.0), R, BM, C, VEC, W)
+    tl.store(NORM + rows, norm, mask=rmask)
+    d = _clamp(norm, eps)
+    p = _x_quotient(
+        x,
+        d[None, :, None],
+        _rcp_fast(d)[None, :, None],
+        _x_lo(d, _FAST_N_MIN)[None, :, None],
+        False,
+    )
+    if E == R * C:
+        # The mask's product, and 0 * p (a finite p's ±0, which adds as +0
+        # does) past the end.
+        keep = rmask
+        if HAS_MASK:
+            keep = keep & (pad == 0)
+        p = p * tl.where(keep, 1.0, 0.0)[None, :, None]
+    else:
+        if HAS_MASK:
+            p = p * tl.where(pad != 0, 0.0, 1.0)[None, :, None]
+        p = tl.where(m3, p, 0.0)
+    return p, r
+
+
+@triton.jit
 def _forward_kernel(
     X,
     RMAP,
@@ -375,41 +438,25 @@ def _forward_kernel(
     acc_p = tl.zeros([R, 4 * BH, C], tl.float32)
     acc_c = tl.zeros([R, 4 * BH, C], tl.float32)
     for j in range(0, tl.cdiv(num_rows - BH * z, 4 * stride)):
-        rows = first + j * 4 * stride
-        rmask = rows < num_rows
-        offs = rows.to(tl.int64)[None, :, None] * E + col
-        m3 = rmask[None, :, None] & cmask
-        # Padding reads 1, not 0: a zero numerator takes the division's slow
-        # path.
-        x = tl.load(X + offs, mask=m3, other=1.0)
-        r = tl.load(RMAP + offs, mask=m3, other=0).to(tl.float32)
-        if HAS_MASK:
-            pad = tl.load(MASK + rows, mask=rmask, other=1)
-        if E == R * C:
-            # Rows past the end (x = 1) leave their norms unstored.
-            norm = _row_sum(tl.abs(x), R, 4 * BH, C, VEC, W)
-        else:
-            norm = _row_sum(tl.where(m3, tl.abs(x), 0.0), R, 4 * BH, C, VEC, W)
-        tl.store(NORM + rows, norm, mask=rmask)
-        d = _clamp(norm, eps)
-        p = _x_quotient(
-            x,
-            d[None, :, None],
-            _rcp_fast(d)[None, :, None],
-            _x_lo(d, _FAST_N_MIN)[None, :, None],
-            False,
+        p, r = _chain_terms(
+            X,
+            RMAP,
+            MASK,
+            NORM,
+            first + j * 4 * stride,
+            num_rows,
+            col,
+            cmask,
+            eps,
+            E,
+            R,
+            C,
+            4 * BH,
+            VEC,
+            W,
+            HAS_MASK,
         )
-        if E == R * C:
-            # The mask's product, and 0 * p (a finite p's ±0, which adds as
-            # +0 does) past the end.
-            keep = rmask
-            if HAS_MASK:
-                keep = keep & (pad == 0)
-            acc_p += p * tl.where(keep, 1.0, 0.0)[None, :, None]
-        else:
-            if HAS_MASK:
-                p = p * tl.where(pad != 0, 0.0, 1.0)[None, :, None]
-            acc_p += tl.where(m3, p, 0.0)
+        acc_p += p
         acc_c += r
     cols = tl.arange(0, R * C)
     cmask2 = cols < E
@@ -429,6 +476,214 @@ def _forward_kernel(
         BH,
         R * C,
     )
+
+
+@triton.jit
+def _chain_add(
+    acc, t, R: tl.constexpr, U: tl.constexpr, CH: tl.constexpr, C: tl.constexpr
+):
+    """``[R, CH, C]`` accumulators plus ``[R, U * CH, C]`` terms, row ``u * CH
+    + c`` onto accumulator c, for u = 0, 1, .. in order."""
+    if U == 1:
+        acc = acc + t
+    else:
+        q = tl.permute(tl.reshape(t, [R, U, CH, C]), (0, 2, 3, 1))
+        if U == 2:
+            t0, t1 = tl.split(q)
+            acc = (acc + t0) + t1
+        elif U == 4:
+            even, odd = tl.split(tl.reshape(q, [R, CH, C, 2, 2]))
+            t0, t2 = tl.split(even)
+            t1, t3 = tl.split(odd)
+            acc = (((acc + t0) + t1) + t2) + t3
+        else:
+            tl.static_assert(U == 8)
+            c0, c1 = tl.split(tl.reshape(q, [R, CH, C, 2, 2, 2]))
+            b00, b01 = tl.split(c0)
+            b10, b11 = tl.split(c1)
+            t0, t4 = tl.split(b00)
+            t2, t6 = tl.split(b01)
+            t1, t5 = tl.split(b10)
+            t3, t7 = tl.split(b11)
+            acc = (((acc + t0) + t1) + t2) + t3
+            acc = (((acc + t4) + t5) + t6) + t7
+    return acc
+
+
+@triton.jit
+def _halves(t, R: tl.constexpr, N: tl.constexpr, C: tl.constexpr):
+    # [R, 2 N, C] -> rows [0, N) and [N, 2 N), [R, N, C] each
+    return tl.split(tl.permute(tl.reshape(t, [R, 2, N, C]), (0, 2, 3, 1)))
+
+
+@triton.jit
+def _chain_add_wide(
+    acc, t, R: tl.constexpr, U: tl.constexpr, CH: tl.constexpr, C: tl.constexpr
+):
+    """``_chain_add`` for U up to 32: in steps of at most 8."""
+    if U <= 8:
+        acc = _chain_add(acc, t, R, U, CH, C)
+    elif U == 16:
+        lo, hi = _halves(t, R, 8 * CH, C)
+        acc = _chain_add(_chain_add(acc, lo, R, 8, CH, C), hi, R, 8, CH, C)
+    else:
+        tl.static_assert(U == 32)
+        lo, hi = _halves(t, R, 16 * CH, C)
+        q0, q1 = _halves(lo, R, 8 * CH, C)
+        q2, q3 = _halves(hi, R, 8 * CH, C)
+        acc = _chain_add(_chain_add(acc, q0, R, 8, CH, C), q1, R, 8, CH, C)
+        acc = _chain_add(_chain_add(acc, q2, R, 8, CH, C), q3, R, 8, CH, C)
+    return acc
+
+
+@triton.jit
+def _forward_chains_kernel(
+    X,
+    RMAP,
+    MASK,
+    NORM,
+    SCRATCH,
+    TICKETS,
+    COUNTS,
+    PROB_SUMS,
+    num_rows,
+    stride,
+    ctas,
+    eps,
+    E: tl.constexpr,
+    R: tl.constexpr,
+    C: tl.constexpr,
+    BH: tl.constexpr,
+    CH: tl.constexpr,
+    U: tl.constexpr,
+    VEC: tl.constexpr,
+    W: tl.constexpr,
+    MULTI: tl.constexpr,
+    HAS_MASK: tl.constexpr,
+):
+    """The whole forward, ATen's sum over tokens as accumulator chains: CTA
+    z's chain k = i BH + y (warp y's accumulator i) adds rows ``i stride + y
+    + BH z + 4 stride j``, j = 0, 1, .., in order. Each program takes CH
+    chains, U steps of them per load, and the last program to finish adds
+    the chains' sums as ATen does (``store_partials``, then
+    ``combine_partials`` over the CTAs); with one program, it writes the
+    outputs itself. One CTA (not MULTI): its 4 BH chains over ``4 BH / CH``
+    programs. MULTI: a program per CTA z (CH = 4 BH). Grid: the programs."""
+    EP: tl.constexpr = R * C
+    g = tl.program_id(0)
+    col = tl.arange(0, R)[:, None, None] * C + tl.arange(0, C)[None, None, :]
+    cmask = col < E
+    # Tile row u * CH + c: chain k = k0 + c's step u (of U per load).
+    if MULTI:
+        tl.static_assert(CH == 4 * BH)
+        k0 = 0
+        z = g
+    else:
+        k0 = g * CH
+        z = 0
+    t = tl.arange(0, U * CH)
+    k = k0 + t % CH
+    first = (k // BH) * stride + k % BH + BH * z + 4 * stride * (t // CH)
+    start = (k0 // BH) * stride + k0 % BH + BH * z
+    acc_p = tl.zeros([R, CH, C], tl.float32)
+    acc_c = tl.zeros([R, CH, C], tl.float32)
+    for j in range(0, tl.cdiv(num_rows - start, 4 * stride * U)):
+        p, r = _chain_terms(
+            X,
+            RMAP,
+            MASK,
+            NORM,
+            first + j * (4 * stride * U),
+            num_rows,
+            col,
+            cmask,
+            eps,
+            E,
+            R,
+            C,
+            U * CH,
+            VEC,
+            W,
+            HAS_MASK,
+        )
+        acc_p = _chain_add_wide(acc_p, p, R, U, CH, C)
+        acc_c = _chain_add_wide(acc_c, r, R, U, CH, C)
+    cols = tl.arange(0, EP)
+    cmask2 = cols < E
+    if CH == 4 * BH:
+        # The CTA's result: ((a0 + a1) + a2) + a3 per warp, then warp_tree.
+        c0, c1, c2, c3 = _split4(acc_c, R, BH, C)
+        sc = warp_tree(((c0 + c1) + c2) + c3, BH, EP)
+        p0, p1, p2, p3 = _split4(acc_p, R, BH, C)
+        sp = warp_tree(((p0 + p1) + p2) + p3, BH, EP)
+        if MULTI:
+            # Row z of SCRATCH [2, ctas, EP].
+            tl.store(SCRATCH + z * EP + cols, sc)
+            tl.store(SCRATCH + (ctas + z) * EP + cols, sp)
+            tl.debug_barrier()
+            # The ticket only picks which program adds; the order is by
+            # index: warp y adds CTAs y, y + BH, .. in order, then warp_tree
+            # (combine_partials).
+            if tl.atomic_add(TICKETS, 1, sem="acq_rel", scope="gpu") == ctas - 1:
+                tl.store(TICKETS, 0)
+                y = tl.arange(0, BH)
+                for kk in tl.static_range(2):
+                    acc = tl.zeros([BH, EP], tl.float32)
+                    for m in range(0, tl.cdiv(ctas, 4 * BH)):
+                        # 4 CTAs per warp per round, loaded first.
+                        z0 = 4 * m * BH + y
+                        z1 = z0 + BH
+                        z2 = z1 + BH
+                        z3 = z2 + BH
+                        base = SCRATCH + kk * ctas * EP + cols[None, :]
+                        x0 = tl.load(
+                            base + z0[:, None] * EP,
+                            mask=(z0 < ctas)[:, None],
+                            other=0.0,
+                            cache_modifier=".cg",
+                        )
+                        x1 = tl.load(
+                            base + z1[:, None] * EP,
+                            mask=(z1 < ctas)[:, None],
+                            other=0.0,
+                            cache_modifier=".cg",
+                        )
+                        x2 = tl.load(
+                            base + z2[:, None] * EP,
+                            mask=(z2 < ctas)[:, None],
+                            other=0.0,
+                            cache_modifier=".cg",
+                        )
+                        x3 = tl.load(
+                            base + z3[:, None] * EP,
+                            mask=(z3 < ctas)[:, None],
+                            other=0.0,
+                            cache_modifier=".cg",
+                        )
+                        acc = (((acc + x0) + x1) + x2) + x3
+                    out = COUNTS if kk == 0 else PROB_SUMS
+                    tl.store(out + cols, warp_tree(acc, BH, EP), mask=cmask2)
+        else:
+            tl.store(COUNTS + cols, sc, mask=cmask2)
+            tl.store(PROB_SUMS + cols, sp, mask=cmask2)
+    else:
+        # Rows k of SCRATCH [2, 4 BH, EP]: each chain's sum.
+        chain = (k0 + tl.arange(0, CH))[None, :, None] * EP + col
+        tl.store(SCRATCH + chain, acc_c)
+        tl.store(SCRATCH + 4 * BH * EP + chain, acc_p)
+        tl.debug_barrier()
+        # The ticket only picks which program adds; the order is the CTA's.
+        if tl.atomic_add(TICKETS, 1, sem="acq_rel", scope="gpu") == 4 * BH // CH - 1:
+            tl.store(TICKETS, 0)
+            y = tl.arange(0, BH)[:, None] * EP + cols[None, :]
+            for kk in tl.static_range(2):
+                base = SCRATCH + kk * 4 * BH * EP
+                a0 = tl.load(base + y, cache_modifier=".cg")
+                a1 = tl.load(base + BH * EP + y, cache_modifier=".cg")
+                a2 = tl.load(base + 2 * BH * EP + y, cache_modifier=".cg")
+                a3 = tl.load(base + 3 * BH * EP + y, cache_modifier=".cg")
+                s = warp_tree(((a0 + a1) + a2) + a3, BH, EP)
+                tl.store((COUNTS if kk == 0 else PROB_SUMS) + cols, s, mask=cmask2)
 
 
 @triton.jit
@@ -678,6 +933,54 @@ def _tile(num_experts: int, num_rows: int) -> tuple[int, int, int, int]:
     return vec, lanes, r, ep // r
 
 
+_TICKETS: dict[tuple[torch.device, int], torch.Tensor] = {}
+
+
+def _tickets(device: torch.device) -> torch.Tensor:
+    """_forward_chains_kernel's ticket counter, zero between launches (its
+    last program resets it). One per device and stream, as launches on one
+    stream don't overlap; a zeroed counter per launch would cost a memset. A
+    CUDA graph captured before its stream has one zeroes its own at each
+    replay."""
+    key = (device, torch.cuda.current_stream(device).cuda_stream)
+    if key not in _TICKETS:
+        tickets = torch.zeros((), device=device, dtype=torch.int32)
+        if torch.cuda.is_current_stream_capturing():
+            return tickets
+        _TICKETS[key] = tickets
+    return _TICKETS[key]
+
+
+# ATen's CTAs from which forward runs its two kernels instead of
+# _forward_chains_kernel, by E: from there the last program's sum over the
+# CTAs costs more than the final kernel's launch (GB300, fwd kernel time).
+_CHAINS_MAX_CTAS = {64: 128, 160: 32, 256: 32}
+
+
+def _chains_config(
+    num_experts: int, num_rows: int, height: int, ctas: int
+) -> tuple[int, int, int] | None:
+    """``(CH, U, warps)`` of _forward_chains_kernel for ATen's ``height``
+    and ``ctas``, or None past ``_CHAINS_MAX_CTAS``. Measured on GB300: one
+    load of all of a chain's steps (U) beats any split, and the last
+    program's sum beats a second launch."""
+    if ctas > 1:
+        # A program per CTA, whose chains take at most 4 steps here.
+        if ctas > _CHAINS_MAX_CTAS[num_experts]:
+            return None
+        return 4 * height, 4, 8
+    steps = triton.next_power_of_2(triton.cdiv(num_rows, 4 * height))
+    if num_experts == 64:
+        if height == 1:  # 4 chains, one program
+            u = max(4, min(steps, 32))
+            return 4, u, 4 if u == 4 else 8
+        return 1, max(8, min(steps, 32)), 4
+    if height == 1 and steps <= 4:
+        return 4, 4, 4
+    u = max(4, min(steps, 32 if height > 1 else 16))
+    return 1, u, 4 if height > 1 and u <= 16 else 8
+
+
 def forward(scores_TE, routing_map_TE, padding_mask_T):
     """``counts_E``, ``prob_sums_E`` and each token's L1 norm ``norm_T``
     (fp32, for the backward)."""
@@ -688,6 +991,41 @@ def forward(scores_TE, routing_map_TE, padding_mask_T):
     norm_T = torch.empty(num_rows, device=device, dtype=torch.float32)
     has_mask = padding_mask_T is not None
     vec, lanes, r, c = _tile(num_experts, num_rows)
+    height, ctas, stride = column_sum_config(num_rows, num_experts, device)
+    config = _chains_config(num_experts, num_rows, height, ctas)
+    if config is not None:
+        # One launch (fewer than 2^31 bytes here: no row pieces).
+        ch, u, warps = config
+        multi = ctas > 1
+        programs = ctas if multi else 4 * height // ch
+        rows = ctas if multi else 4 * height
+        _forward_chains_kernel[(programs,)](
+            scores_TE,
+            routing_map_TE,
+            padding_mask_T if has_mask else scores_TE,
+            norm_T,
+            torch.empty(2, rows, r * c, device=device, dtype=torch.float32),
+            _tickets(device),
+            counts_E,
+            prob_sums_E,
+            num_rows,
+            stride,
+            ctas,
+            EPS,
+            E=num_experts,
+            R=r,
+            C=c,
+            BH=height,
+            CH=ch,
+            U=u,
+            VEC=vec,
+            W=lanes,
+            MULTI=multi,
+            HAS_MASK=has_mask,
+            num_warps=warps,
+            **_CHAINS_LAUNCH,
+        )
+        return counts_E, prob_sums_E, norm_T
     # A [T, E] whose byte offsets pass 32 bits sums over tokens in row
     # pieces (ATen's 32-bit indexing), each piece's sum added in order.
     for k, (start, n) in enumerate(row_pieces(num_rows, num_experts, element_size=4)):
