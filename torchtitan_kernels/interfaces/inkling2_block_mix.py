@@ -14,12 +14,15 @@ fp32) followed by the RMS-normalized partial block.
 
 Call sites: a layer's attention input (Q = 1, or Q = 3 for the query, key and
 value of a full-attention layer; bf16 partial), its MLP input (Q = 1; fp32
-partial) and the final mix before the LM head (Q = 1; bf16 partial). The
-queries are fp32 parameters.
+partial), the final mix before the LM head (Q = 1; bf16 partial) and, in
+Inkling 2 Mini, each recurrent core layer's messages on every pass but the
+first (Q = 4; bf16 partial; the query a ``[4, D]`` slice of the
+``[core layers, 4, D]`` message queries). The queries are fp32 parameters.
 
-Dims: T tokens (dynamic), Q queries (1 or 3, by call site), B block snapshots
-(dynamic: 1 to 8 in Inkling 2 2-small, one per block of 6 layers so far),
-D model dim. ``MODEL_DIMS`` lists the fixed dims of each model that runs the op.
+Dims: T tokens (dynamic), Q queries (1, 3 or 4, by call site), B block
+snapshots (dynamic: 1 to 8 in Inkling 2 2-small, one per block of 6 layers so
+far; 1 for 2-mini's message mixes), D model dim. ``MODEL_DIMS`` lists the
+fixed dims of each model that runs the op.
 
 Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
@@ -28,7 +31,10 @@ Backends:
       that add, round and order every reduction as ATen's kernels do for
       native: its row sums over D, warp softmax, sums over the queries,
       the query gradient's sums over tokens and autograd's accumulation of
-      them. Bitwise with native on GB300 (sm_103) with
+      them, and hand autograd each block's and an fp32 partial block's
+      gradient as native's two terms, which it adds to the input's other
+      gradients (the later mixes read the same blocks) in native's order.
+      Bitwise with native on GB300 (sm_103) with
       torch 2.17.0.dev20261215+cu132 and Triton 3.9.0; other builds or GPUs
       can change native's order. Nothing checks the target at run time.
       Inputs the kernels don't take run native.
@@ -49,6 +55,7 @@ IN_UPSTREAM_TORCHTITAN = True  # see README.md
 # Fixed dims per model flavor, unsharded (TP 1).
 MODEL_DIMS: dict[str, dict[str, int]] = {
     "Inkling 2 2-small": {"D": 4608},
+    "Inkling 2 2-mini": {"D": 2304},
 }
 
 
