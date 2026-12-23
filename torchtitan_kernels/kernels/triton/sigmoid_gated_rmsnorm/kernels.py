@@ -259,13 +259,16 @@ def _gate_ptx():
 
 # Each direction's PTX and constraint strings are one constexpr tuple: Triton
 # compares every global a kernel uses on each launch, about 0.7 us of host
-# time apiece.
+# time apiece. Every output of these multi-step blocks is early-clobber (=&):
+# a block writes some outputs before it reads its last inputs (_gate writes
+# element k's pair before reading element k + 1's), and a plain output may
+# share a register with an input still to be read.
 _FWD_ASM = tl.constexpr(
     (
         _row_sums_ptx(),
-        ",".join(["=r"] * 4 + ["r"] * 16),
+        ",".join(["=&r"] * 4 + ["r"] * 16),
         _gate_ptx(),
-        ",".join(["=r"] * 8 + ["r"] * 16 + ["f"] * 20 + ["r"] * 4),
+        ",".join(["=&r"] * 8 + ["r"] * 16 + ["f"] * 20 + ["r"] * 4),
     )
 )
 
@@ -580,12 +583,14 @@ def _pairs(constraints):
     return ",".join(c for c in constraints for _ in range(2))
 
 
+# Outputs early-clobber, as _FWD_ASM's: _bwd_input writes each column's
+# weight-gradient sum and grad_x pair before it reads the next column's inputs.
 _BWD_ASM = tl.constexpr(
     (
         _bwd_gate_ptx(),
-        _pairs(["=f"] + ["=r"] * 4 + ["=f"] * 8 + ["r"] * 12 + ["f"] * 9),
+        _pairs(["=&f"] + ["=&r"] * 4 + ["=&f"] * 8 + ["r"] * 12 + ["f"] * 9),
         _bwd_input_ptx(),
-        _pairs(["=r"] * 4 + ["=f"] * 8 + ["r"] * 4 + ["f"] * 26),
+        _pairs(["=&r"] * 4 + ["=&f"] * 8 + ["r"] * 4 + ["f"] * 26),
     )
 )
 
