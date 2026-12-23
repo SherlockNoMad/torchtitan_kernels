@@ -375,14 +375,17 @@ def _weight_grad_kernel(
     ACCUMULATE: tl.constexpr,
 ):
     # Each tap's column sum from its CTAs' results (combine_partials), row
-    # piece by row piece in order, into the [D, 1, K] gradient; added onto it
-    # for a later launch's pieces.
+    # piece by row piece in order, into the [D, 1, K] gradient. A later
+    # launch's pieces are added onto it one at a time, as ATen adds each
+    # piece's sum into its output: ((g + s0) + s1) + ..., not g + (s0 + s1).
     cols = tl.program_id(0) * CB + tl.arange(0, CB)
     cmask = cols < D
     for k in tl.static_range(K):
         s = combine_partials(
             PART + k * part_strides[0], ctas, cols, cmask, part_strides, BH, CB, UNROLL
         )
+        if ACCUMULATE:
+            s = tl.load(GRAD_W + cols * K + k, mask=cmask, other=0.0) + s
         for p in range(1, pieces):
             s = s + combine_partials(
                 PART + (p * K + k).to(tl.int64) * part_strides[0],
@@ -394,8 +397,6 @@ def _weight_grad_kernel(
                 CB,
                 UNROLL,
             )
-        if ACCUMULATE:
-            s = tl.load(GRAD_W + cols * K + k, mask=cmask, other=0.0) + s
         tl.store(GRAD_W + cols * K + k, s, mask=cmask)
 
 
