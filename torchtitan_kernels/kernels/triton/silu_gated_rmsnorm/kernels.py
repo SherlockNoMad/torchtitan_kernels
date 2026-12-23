@@ -969,12 +969,21 @@ def covers(x_THV, gate_THV, weight_V) -> bool:
     )
 
 
+def _aligned(t: torch.Tensor) -> torch.Tensor:
+    """``t``, or a copy of it if it isn't 4-byte aligned: the kernels load
+    rows (and a bf16 weight) as int32 pairs of bf16 (a misaligned tensor
+    faulted them)."""
+    return t.clone() if t.data_ptr() % 4 else t
+
+
 def forward(x_THV, gate_THV, weight_V, *, eps):
     """``out_THV`` (bf16) and ``rstd_M`` (fp32, one per row of V)."""
     T, H, _ = x_THV.shape
     token_minor = not x_THV.is_contiguous()
-    gate_MV = gate_THV.contiguous().view(-1, V)
-    weight_V = weight_V.contiguous()
+    if not token_minor:  # a token-minor x loads as bf16
+        x_THV = _aligned(x_THV)
+    gate_MV = _aligned(gate_THV.contiguous()).view(-1, V)
+    weight_V = _aligned(weight_V.contiguous())
     num_rows = gate_MV.shape[0]
     out_MV = torch.empty_like(gate_MV)
     rstd_M = torch.empty(num_rows, device=gate_MV.device, dtype=torch.float32)
@@ -1007,10 +1016,10 @@ def forward(x_THV, gate_THV, weight_V, *, eps):
 
 def backward(grad_THV, x_THV, gate_THV, weight_V, rstd_M):
     """``x``'s, the gate's and the weight's gradients."""
-    x_MV = x_THV.contiguous().view(-1, V)
-    gate_MV = gate_THV.contiguous().view(-1, V)
-    grad_MV = grad_THV.contiguous().view(-1, V)
-    weight_V = weight_V.contiguous()
+    x_MV = _aligned(x_THV.contiguous()).view(-1, V)
+    gate_MV = _aligned(gate_THV.contiguous()).view(-1, V)
+    grad_MV = _aligned(grad_THV.contiguous()).view(-1, V)
+    weight_V = _aligned(weight_V.contiguous())
     num_rows = x_MV.shape[0]
     grad_x_MV = torch.empty_like(x_MV)
     grad_gate_MV = torch.empty_like(x_MV)
