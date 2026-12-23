@@ -142,6 +142,22 @@ class TestResidualSumAndRMSNorm(OpContract, unittest.TestCase):
                     primals, tangents = self._width_inputs(dim, num_tokens, True)
                     self._assert_triton_bitwise(primals, tangents, 1e-5)
 
+    def test_triton_misaligned_grad_out(self):
+        # An output gradient at a 2-, 4- or 8-byte offset: native's RMSNorm
+        # backward runs ATen's own kernel there (below 2^24 elements), in
+        # another order, and the op runs native's backward. At a 16-byte
+        # offset both run their fused kernels, as on a fresh gradient.
+        for dim in (512, 2048, 3072, 4096, 8192):
+            for num_tokens in (129, 4096):
+                for offset in (1, 2, 4, 8):
+                    with self.subTest(dim=dim, num_tokens=num_tokens, offset=offset):
+                        primals, (grad_h, grad_out) = self._width_inputs(
+                            dim, num_tokens, True
+                        )
+                        storage = grad_out.new_empty(grad_out.numel() + offset)
+                        shifted = storage[offset:].view_as(grad_out).copy_(grad_out)
+                        self._assert_triton_bitwise(primals, [grad_h, shifted], 1e-5)
+
     def test_triton_frozen_weight(self):
         # Without the weight's gradient native's fused backward compiles
         # without the weight-gradient partials; the input gradient keeps its

@@ -94,6 +94,14 @@ _HOLD_MAX_VECTORS = 15
 # their rows with evict_first: up to 5% faster at 4k and 16k rows, 1-3%
 # slower at 64k from D = 2880 (GB300).
 _EVICT_FIRST_MAX_ROWS = 32768
+# The output gradient's alignment, in bytes, that native's RMSNorm backward
+# needs to run the fused kernel these kernels model (its row alignment,
+# gcd(2 D, 16), with D a multiple of 8). On an output gradient at a 2-, 4- or
+# 8-byte offset it runs ATen's own RMSNorm backward instead (below 2^24
+# elements; past that it copies the gradient to an aligned buffer), whose
+# order differs; the alignment of h's gradient and of the inputs changes
+# nothing.
+_GRAD_OUT_ALIGN = 16
 
 
 @triton.jit
@@ -464,6 +472,13 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
     """``(grad_in_TD, grad_weight_D)``: the gradient of ``residual_TD`` (and
     of ``delta_TD``), and of ``weight_D``."""
     t, d = h_TD.shape
+    if grad_out_TD.data_ptr() % _GRAD_OUT_ALIGN:
+        # Native's ops on native's operands (rstd is the fused forward's, bit
+        # for bit): native's bits by construction, whichever kernel it picks.
+        grad_x_TD, grad_w = torch.ops.aten._fused_rms_norm_backward(
+            grad_out_TD, h_TD, [d], rstd_T.view(t, 1), weight_D, [True, True]
+        )
+        return grad_h_TD + grad_x_TD, grad_w
     dev = h_TD.device
     grad_in = torch.empty_like(h_TD)
     lanes = backward_lanes(d, 2)
