@@ -58,10 +58,15 @@ _RUN = 10
 MAX_FEATURE_KERNEL_SLOTS = 3072
 MAX_HEAD_DIM = 256
 
-# Launch shapes (tuned on GB300): the gather takes 32 slots per program; the
-# segment sum one row per program, 8 runs at a time, 3 steps in flight.
+# Launch shapes (tuned on GB300): the gather takes 32 slots per program, in
+# one warp (4x the bytes in flight per thread), or in 4 warps up to
+# _GATHER_FEW_SLOTS slots, where those are faster (one warp pays from about
+# 32k slots: 16 Kimi K3.1 tokens); the segment sum one row per program, 8
+# runs at a time, 3 steps in flight.
 _GATHER_SLOTS = 32
-_GATHER_WARPS = 4
+_GATHER_WARPS = 1
+_GATHER_FEW_SLOTS = 16384
+_GATHER_FEW_WARPS = 4
 _RUNS = 8
 _SEGMENT_WARPS = 2
 _SEGMENT_STAGES = 3
@@ -345,7 +350,9 @@ def gather(idx_k_SD, topk_TK, gather_TK):
         num_pool_rows,
         D=d,
         BLOCK=_GATHER_SLOTS,
-        num_warps=_GATHER_WARPS,
+        num_warps=(
+            _GATHER_FEW_WARPS if num_entries <= _GATHER_FEW_SLOTS else _GATHER_WARPS
+        ),
         **_OPTIONS,
     )
     return selected_TKD, valid_TK, rows_TK

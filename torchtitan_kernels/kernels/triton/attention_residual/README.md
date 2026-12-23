@@ -114,23 +114,32 @@ and a partial block: 9 entries), microseconds:
 
 | tokens | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|
-| 4k | 3152.9 / 6433.4 | 899.8 / 673.2 | 150.3 / 389.6 |
-| 16k | 12436.8 / 25449.1 | 3554.3 / 13969.6 | 541.7 / 1372.3 |
-| 64k | 49593.8 / 101641.0 | 13791.2 / 74480.2 | 2098.2 / 5331.5 |
-| 256k | out of memory | out of memory | 8335.7 / 21180.8 |
+| 4k | 3152.9 / 6433.4 | 899.8 / 673.2 | 150.3 / 377.4 |
+| 16k | 12436.8 / 25449.1 | 3554.3 / 13969.6 | 541.7 / 1349.8 |
+| 64k | 49593.8 / 101641.0 | 13791.2 / 74480.2 | 2098.2 / 5259.5 |
+| 256k | out of memory | out of memory | 8335.7 / 20830.4 |
 
 At 4k to 64k tokens:
 - forward: 21.0x to 23.6x native's speed (geomean 22.5x), and 0.16x
   `torch.compile`'s time (geomean, up to 0.17x); 49% to 57% of the DRAM
   roofline;
-- backward: 16.5x to 19.1x native's speed (geomean 18.0x), and 0.16x
-  `torch.compile`'s time (geomean, up to 0.58x at 4k tokens).
+- backward: 17.0x to 19.3x native's speed (geomean 18.4x), and 0.16x
+  `torch.compile`'s time (geomean, up to 0.56x at 4k tokens).
 
 The fused forward is the larger part of that at fewer entries: at 4096
 tokens it takes 0.68x to 0.69x the two-kernel forward's time at 4 or 5
 entries and 0.80x at 9. Right after about 30 ms of GEMMs (the GPU at lowered
 clocks, as in a model step) the margin narrows, to 0.85x at 5 entries and
 0.97x at 9: the fused kernel's per-token chain runs at the SM clock.
+
+The backward's column kernel does its row index math in 32 bits when the
+host has checked that every row index fits (fewer than 2^31 rows; 64-bit
+math otherwise), widening each product to 64 bits (and, for a contiguous
+block residual, with no multiplies by runtime strides), and loads a step's
+four row blocks before its math. At 4096 tokens and the model's 4 to 9
+entries the backward takes 0.96x to 0.97x the time of the kernel before it,
+and 0.93x right after about 30 ms of GEMMs (the GPU at lowered clocks, as in
+a model step).
 
 The forward at an RL generator's sizes (`--regime rl`, inference mode),
 microseconds; below 2048 tokens these are the two-kernel forward's:
