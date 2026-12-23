@@ -154,6 +154,8 @@ tr.group > td { padding-top: 18px; font-weight: 600; color: var(--text-secondary
 .heat .v { font-weight: 600; font-size: 15px; display: block; }
 .heat .r { font-size: 11px; opacity: 0.85; display: block; white-space: nowrap; }
 .heat.empty { color: var(--text-secondary); background: transparent; border: 1px dashed var(--grid); text-align: center; }
+/* an RL case (or cell with one) on CUDA-event time where the run has the kernels' device time */
+.fb { font-weight: 400; opacity: 0.75; margin-left: 1px; }
 .heat.pill { display: inline-block; margin: 0; padding: 2px 8px; min-height: 0; font-weight: 600; }
 .memup { display: inline-block; color: var(--unmet); font-weight: 600; background: color-mix(in oklab, var(--div-slower) 14%, transparent); border-radius: 4px; padding: 1px 4px; }
 th.selcol { color: var(--text-primary); box-shadow: inset 0 -2px 0 var(--text-primary); }
@@ -342,8 +344,11 @@ function fmtBytes(b) {
 }
 function norm(s) { return String(s || "").toLowerCase().replace(/[-_\s]+/g, " "); }
 
-function makeModel(D) {
+// opts.kernelTime: whether comparisons may use the kernels' device time (the
+// page's RL view; default always).
+function makeModel(D, opts = {}) {
   const M = { D };
+  const kernelTimeOn = () => (opts.kernelTime ? opts.kernelTime() : true);
   M.opNames = Object.keys(D.ops).filter(op => D.records.some(r => r.op === op));
   M.byOp = {};
   for (const op of M.opNames) M.byOp[op] = { records: [] };
@@ -352,22 +357,81 @@ function makeModel(D) {
   M.srcTime = src => { const s = D.sources[src] || {}; return s.started || s.date || ""; };
   M.sourceOrder = srcs => [...new Set(srcs)].sort((a, b) => M.srcTime(b).localeCompare(M.srcTime(a)) || String(b).localeCompare(String(a)));
 
-  // GPU time of (src, case, tokens, series, pass); fwd+bwd sums the two.
+  const key = (...parts) => parts.join("\u0001");
+  // GPU time (CUDA events) of (src, case, tokens, series, pass).
   M.cellIndex = op => {
     if (M.byOp[op].cells) return M.byOp[op].cells;
     const cells = new Map();
     for (const r of M.byOp[op].records) {
       if (r.metric !== "gpu_us" || r.value == null) continue;
-      cells.set([r.src, r.case, r.tokens, r.series, r.pass].join("\u0001"), r.value);
+      cells.set(key(r.src, r.case, r.tokens, r.series, r.pass), r.value);
     }
     M.byOp[op].cells = cells;
     return cells;
   };
-  M.value = (op, src, cs, tokens, series, pass) => {
-    const c = M.cellIndex(op), k = (p) => [src, cs, tokens, series, p].join("\u0001");
-    if (c.has(k(pass))) return c.get(k(pass));
-    if (pass === "fwd+bwd" && c.has(k("fwd")) && c.has(k("bwd"))) return c.get(k("fwd")) + c.get(k("bwd"));
-    return null;
+  // The kernels' device time of an RL record (bench.py --regime rl: kernel_us,
+  // the CUPTI durations of the call's kernels in the same flushed graph replay,
+  // repeatable to ~1% where GPU time moves in ~2 µs steps; kernel_pct_roofline,
+  // the same bytes over it) by (src, case, tokens, series, pass): {us, pct}.
+  // Training records have none: they stay on GPU time.
+  M.kernelIndex = op => {
+    const o = M.byOp[op];
+    if (o.ktimes) return o.ktimes;
+    o.ktimes = new Map(); o.ktimed = new Set(); o.rlKeys = new Set();
+    for (const r of o.records) {
+      if (r.regime !== "rl") continue;
+      if (r.metric === "gpu_us") o.rlKeys.add(key(r.src, r.case, r.tokens, r.pass));
+      if (r.value == null || (r.metric !== "kernel_us" && r.metric !== "kernel_pct_roofline")) continue;
+      const k = key(r.src, r.case, r.tokens, r.series, r.pass), e = o.ktimes.get(k) || {};
+      e[r.metric === "kernel_us" ? "us" : "pct"] = r.value;
+      o.ktimes.set(k, e);
+      if (r.metric === "kernel_us") o.ktimed.add(r.src);
+    }
+    return o.ktimes;
+  };
+  // Whether a run (any run: src null) timed the op's kernels.
+  M.kernelTimed = (op, src) => { M.kernelIndex(op); const t = M.byOp[op].ktimed; return src == null ? t.size > 0 : t.has(src); };
+  M.anyKernelTimed = () => M.opNames.some(op => M.kernelTimed(op, null));
+  // The backends with a GPU time at (src, case, tokens, pass) but not the
+  // kernels' device time (nor, with a % roofline, its kernel % roofline).
+  M.untimed = (op, src, cs, tokens, pass) => {
+    const kt = M.kernelIndex(op), cells = M.cellIndex(op), roofs = M.roofIndex(op);
+    return SERIES_ORDER.filter(s => {
+      const k = key(src, cs, tokens, s, pass), e = kt.get(k);
+      return cells.has(k) && !(e && e.us != null && (e.pct != null || !roofs.has(k)));
+    });
+  };
+  // The time one comparison (every backend of a case at a token count and
+  // pass) uses: "kernel" (kernel_us, kernel_pct_roofline) when each backend
+  // with a GPU time there has the kernels' device time too, else "gpu"
+  // (gpu_us, pct_roofline) for all of them, so a kernel time is never compared
+  // with an event time. fwd+bwd: "kernel" when both passes are. Always "gpu"
+  // when opts.kernelTime says no.
+  M.timing = (op, src, cs, tokens, pass) => {
+    if (pass === "fwd+bwd")
+      return M.timing(op, src, cs, tokens, "fwd") === "kernel" && M.timing(op, src, cs, tokens, "bwd") === "kernel" ? "kernel" : "gpu";
+    if (!kernelTimeOn() || !M.kernelTimed(op, src)) return "gpu";
+    const o = M.byOp[op], memo = o.timings || (o.timings = new Map()), k = key(src, cs, tokens, pass);
+    if (!memo.has(k)) {
+      const anyTime = SERIES_ORDER.some(s => M.cellIndex(op).has(key(src, cs, tokens, s, pass)));
+      memo.set(k, anyTime && !M.untimed(op, src, cs, tokens, pass).length ? "kernel" : "gpu");
+    }
+    return memo.get(k);
+  };
+  // An RL case on GPU time in a run that timed the op's kernels: it fell back.
+  M.fellBack = (op, src, cs, tokens, pass) => kernelTimeOn() && M.kernelTimed(op, src) && M.byOp[op].rlKeys.has(key(src, cs, tokens, pass))
+    && M.timing(op, src, cs, tokens, pass) === "gpu";
+  // The time of (src, case, tokens, series, pass) in its comparison's timing
+  // (M.timing); fwd+bwd sums the two passes.
+  M.value = (op, src, cs, tokens, series, pass, timing = M.timing(op, src, cs, tokens, pass)) => {
+    if (pass === "fwd+bwd") {
+      const f = M.value(op, src, cs, tokens, series, "fwd", timing), b = M.value(op, src, cs, tokens, series, "bwd", timing);
+      return f != null && b != null ? f + b : null;
+    }
+    const k = key(src, cs, tokens, series, pass);
+    if (timing === "kernel") { const e = M.kernelIndex(op).get(k); return e && e.us != null ? e.us : null; }
+    const c = M.cellIndex(op);
+    return c.has(k) ? c.get(k) : null;
   };
   // The kernel backends a run measured for the op, in KERNELS order.
   M.kernelsOf = op => {
@@ -405,9 +469,12 @@ function makeModel(D) {
     return true;
   };
 
+  // Over a result's items (cases, each with its timing and whether it fell
+  // back): how many are on the kernels' device time, how many fell back.
+  const timings = items => ({ nKernel: items.filter(i => i.timing === "kernel").length, nFellBack: items.filter(i => i.fellBack).length });
   // `kernel`'s speedup over `base` at `tokens`, over the cases of the newest
   // run that measured both there: one run, so every speedup divides two times
-  // from the same process.
+  // from the same process, in the same timing (M.timing).
   M.pick = (op, tokens, pass, base, filt, kernel = M.kernel(op)) => {
     if (filt && filt.keys && !filt.keys.size) return null;
     const recs = M.byOp[op].records.filter(r => r.tokens === tokens && r.metric === "gpu_us" && r.value != null);
@@ -415,15 +482,17 @@ function makeModel(D) {
       const items = [];
       for (const cs of new Set(recs.filter(r => r.src === src).map(r => r.case))) {
         if (!M.caseAllowed(op, cs, filt)) continue;
-        const k = M.value(op, src, cs, tokens, kernel, pass);
-        const b = M.value(op, src, cs, tokens, base, pass);
-        if (k != null && b != null && k > 0) items.push({ case: cs, speedup: b / k, kernel: k, base: b });
+        const timing = M.timing(op, src, cs, tokens, pass);
+        const k = M.value(op, src, cs, tokens, kernel, pass, timing);
+        const b = M.value(op, src, cs, tokens, base, pass, timing);
+        if (k != null && b != null && k > 0)
+          items.push({ case: cs, speedup: b / k, kernel: k, base: b, timing, fellBack: M.fellBack(op, src, cs, tokens, pass) });
       }
       if (items.length) {
         const sorted = [...items].sort((a, b) => a.speedup - b.speedup);
         return { src, kernel, items, n: items.length, geo: geomean(items.map(x => x.speedup)),
           min: sorted[0].speedup, max: sorted[sorted.length - 1].speedup,
-          minCase: sorted[0].case, maxCase: sorted[sorted.length - 1].case };
+          minCase: sorted[0].case, maxCase: sorted[sorted.length - 1].case, ...timings(items) };
       }
     }
     return null;
@@ -445,28 +514,30 @@ function makeModel(D) {
     const roofs = new Map();
     for (const r of M.byOp[op].records) {
       if (r.metric !== "pct_roofline" || r.value == null) continue;
-      roofs.set([r.src, r.case, r.tokens, r.series, r.pass].join("\u0001"), r.value);
+      roofs.set(key(r.src, r.case, r.tokens, r.series, r.pass), r.value);
     }
     M.byOp[op].roofs = roofs;
     return roofs;
   };
-  // The bytes bench.py counts for a pass, from its % roofline and GPU time;
-  // fwd+bwd sums the two passes'. (Without the run's peak, in units of it: a
-  // share of the roofline doesn't need it.)
+  // The bytes bench.py counts for a pass, from its % roofline and time (the
+  // case's timing); fwd+bwd sums the two passes'. (Without the run's peak, in
+  // units of it: a share of the roofline doesn't need it.)
   M.bytes = (op, src, cs, tokens, series, pass) => {
     if (pass === "fwd+bwd") {
       const f = M.bytes(op, src, cs, tokens, series, "fwd"), b = M.bytes(op, src, cs, tokens, series, "bwd");
       return f != null && b != null ? f + b : null;
     }
-    const k = [src, cs, tokens, series, pass].join("\u0001");
-    const pct = M.roofIndex(op).get(k), us = M.cellIndex(op).get(k);
+    const pct = M.roof(op, src, cs, tokens, series, pass), us = M.value(op, src, cs, tokens, series, pass);
     return pct != null && us != null ? pct / 100 * us * 1e3 * (M.env(src).dram_roofline_gbps || 1) : null;
   };
-  // A case's % of the roofline. fwd+bwd weighs the passes by their bytes:
-  // both passes' bytes over both passes' time.
+  // A case's % of the roofline, in its timing: kernel_pct_roofline on the
+  // kernels' device time, else pct_roofline. fwd+bwd weighs the passes by
+  // their bytes: both passes' bytes over both passes' time.
   M.roof = (op, src, cs, tokens, series, pass) => {
     if (pass !== "fwd+bwd") {
-      const v = M.roofIndex(op).get([src, cs, tokens, series, pass].join("\u0001"));
+      const k = key(src, cs, tokens, series, pass);
+      if (M.timing(op, src, cs, tokens, pass) === "kernel") { const e = M.kernelIndex(op).get(k); return e && e.pct != null ? e.pct : null; }
+      const v = M.roofIndex(op).get(k);
       return v == null ? null : v;
     }
     const b = M.bytes(op, src, cs, tokens, series, pass), us = M.value(op, src, cs, tokens, series, pass);
@@ -478,12 +549,13 @@ function makeModel(D) {
     const items = [];
     for (const cs of cases) {
       const pct = M.roof(op, src, cs, tokens, series, pass);
-      if (pct != null) items.push({ case: cs, pct, us: M.value(op, src, cs, tokens, series, pass), bytes: M.bytes(op, src, cs, tokens, series, pass) });
+      if (pct != null) items.push({ case: cs, pct, us: M.value(op, src, cs, tokens, series, pass), bytes: M.bytes(op, src, cs, tokens, series, pass),
+        timing: M.timing(op, src, cs, tokens, pass), fellBack: M.fellBack(op, src, cs, tokens, pass) });
     }
     if (!items.length) return null;
     const sorted = [...items].sort((a, b) => a.pct - b.pct), lo = sorted[0], hi = sorted[sorted.length - 1];
     return { src, kernel: series, items, n: items.length, geo: geomean(items.map(x => x.pct)) || 0,
-      min: lo.pct, max: hi.pct, minCase: lo.case, maxCase: hi.case };
+      min: lo.pct, max: hi.pct, minCase: lo.case, maxCase: hi.case, ...timings(items) };
   };
   // `series`' % of the roofline at `tokens`, over the cases of the newest run
   // that measured it there.
@@ -833,7 +905,9 @@ if (typeof module !== "undefined") {
 // ===========================================================================
 if (typeof document !== "undefined") (function () {
 const D = JSON.parse(document.getElementById("data").textContent);
-const M = makeModel(D);
+// The kernels' device time in the RL view only: the training view, its op
+// pages' charts' RL token counts too, stays on GPU time.
+const M = makeModel(D, { kernelTime: () => state.shapes === "rl" });
 const root = document.getElementById("root");
 const view = document.getElementById("view");
 const tip = document.getElementById("tooltip");
@@ -1120,6 +1194,39 @@ function renderFilters() {
   return search;
 }
 
+// -- the RL view's time ----------------------------------------------------------
+// The RL generator's shapes compare the kernels' device time (bench.py --regime
+// rl's kernel_us) where a run has it for every backend of a case, else the
+// CUDA-event GPU time (M.timing); a case that fell back is marked "*". Data
+// without kernel times shows neither: the page as before.
+const RL_TIME_NOTE = "RL shapes: the kernels' device time (CUPTI) where measured, else CUDA-event GPU time (marked *).";
+const RL_TIME_WHY = "The kernels' device time: the CUPTI durations of a call's kernels in the same L2-flushed CUDA-graph replay, "
+  + "repeatable to about 1%, where the CUDA-event GPU time moves in steps of about 2 µs at these sizes. "
+  + "A case where a backend has no kernel time compares every backend on GPU time.";
+// Whether the view shows kernel times: the RL shapes, with a run (of the op)
+// that timed kernels.
+function rlKernelTime(op) { return state.shapes === "rl" && (op ? M.kernelTimed(op, null) : M.anyKernelTimed()); }
+function rlTimeNote(op, lead) { return rlKernelTime(op) ? el("span", { title: RL_TIME_WHY }, (lead || " ") + RL_TIME_NOTE) : null; }
+// "*" after a result whose cases fell back (M.pick, M.roofStats), else null.
+function fellBackMark(res) { return res && res.nFellBack ? el("span", { class: "fb" }, "*") : null; }
+// A result's timing, for its hover: null without kernel times.
+function timingTip(op, tokens, res) {
+  if (!res.nKernel && !res.nFellBack) return null;
+  if (!res.nFellBack) return el("div", { class: "muted" }, "Times: the kernels' device time (CUPTI)");
+  const fb = res.items.filter(i => i.fellBack);
+  const who = fb.length === 1 ? M.untimed(op, res.src, fb[0].case, tokens, state.pass).join(", ") : "";
+  return el("div", { class: "muted" }, `* ${fb.length} of ${plural(res.n, "case")} on CUDA-event GPU time`
+    + (who ? ` (${fb[0].case}: no kernel time for ${who})` : ": a backend there has no kernel time")
+    + (res.nKernel ? "; the rest on the kernels' device time (CUPTI)" : ""));
+}
+// Under a case's name: it fell back, and which backends have no kernel time.
+function fellBackNote(op, src, cs, tokens, pass) {
+  if (!M.fellBack(op, src, cs, tokens, pass)) return null;
+  const who = M.untimed(op, src, cs, tokens, pass).join(", ");
+  return el("div", { class: "small muted", title: `No kernel time for ${who} here: every backend of this case on CUDA-event GPU time, so a kernel time isn't compared with an event time` },
+    `* GPU time: no kernel time for ${who}`);
+}
+
 // -- overview ----------------------------------------------------------------
 function heatCell(res, tokens, op, extraTip) {
   const base = BASELINES[state.base];
@@ -1135,7 +1242,7 @@ function heatCell(res, tokens, op, extraTip) {
   const bg = heatColor(res.geo, capFor(base)), ink = inkOn(bg);
   const sub = res.n > 1 ? `${fmtX(res.min)}–${fmtX(res.max)} · ${res.n}` : "1 case";
   const span = el("span", { class: "heat", style: `background:${bg};color:${ink}` },
-    el("span", { class: "v" }, fmtX(res.geo)), el("span", { class: "r" }, sub));
+    el("span", { class: "v" }, fmtX(res.geo), fellBackMark(res)), el("span", { class: "r" }, sub));
   tipFocus(span, () => cellTip(op, tokens, res, extraTip));
   td.appendChild(span);
   return td;
@@ -1149,6 +1256,8 @@ function cellTip(op, tokens, res, extra) {
   out.push(el("div", { class: "muted" }, res.n > 1
     ? `${res.n} model cases; slowest ${fmtX(res.min)} (${res.minCase}), fastest ${fmtX(res.max)} (${res.maxCase})`
     : `1 model case: ${res.items[0].case} (${fmtUs(res.items[0].base)} → ${fmtUs(res.items[0].kernel)} µs)`));
+  const t = timingTip(op, tokens, res);
+  if (t) out.push(t);
   out.push(el("div", { class: "muted" }, "Source: " + srcLabel(res.src)));
   return out;
 }
@@ -1169,7 +1278,7 @@ function roofSpan(res, tokens, op, extraTip) {
   const c = ceilingOf(res.src), bg = roofColor(res.geo), ink = inkOn(bg);
   const sub = res.n > 1 ? `${fmtRoof(res.min)}–${fmtRoof(res.max)} · ${res.n}` : "1 case";
   const span = el("span", { class: "heat", style: `background:${bg};color:${ink}` },
-    el("span", { class: "v" }, fmtRoof(res.geo)), el("span", { class: "r" }, sub),
+    el("span", { class: "v" }, fmtRoof(res.geo), fellBackMark(res)), el("span", { class: "r" }, sub),
     el("span", { class: "rbar", "aria-hidden": "true" },
       el("span", { style: `width:${Math.min(100, res.geo).toFixed(1)}%` }),
       c ? el("span", { class: "cap", style: `left:${c.toFixed(1)}%` }) : null));
@@ -1191,6 +1300,8 @@ function roofTip(op, tokens, res, extra) {
   out.push(el("div", { class: "muted" }, res.n > 1
     ? `${res.n} model cases; lowest ${fmtRoof(res.min)} (${res.minCase}${moved(res.minCase)}), highest ${fmtRoof(res.max)} (${res.maxCase}${moved(res.maxCase)})`
     : `1 model case: ${res.items[0].case}${moved(res.items[0].case)}`));
+  const t = timingTip(op, tokens, res);
+  if (t) out.push(t);
   if (c) out.push(el("div", {}, res.geo < c ? `Up to ${fmtX(c / res.geo)} faster at the plain-copy ceiling (${fmtRoof(c)}), if memory-bound` : `At or above the plain-copy ceiling (${fmtRoof(c)})`));
   if (D.ops[op].gemm) out.push(el("div", { class: "muted" }, "Its reference multiplies matrices: compute may bound it, not memory."));
   out.push(el("div", { class: "muted" }, "Source: " + srcLabel(res.src)));
@@ -1322,7 +1433,8 @@ function kernelSection(kernel, used, qMatchOp) {
         el("span", { class: "spacer" }), scaleLegend(capFor(base))),
       el("p", { class: "muted small", style: "margin:0 0 8px" },
         (who ? `Interfaces ${who} runs, and only the cases on its shapes. ` : "")
-        + `Geomean over the model cases (each model's real dims, rank-local) the newest run measured at that token count; below it the slowest–fastest case and the case count. Click a row for every shape, case and run.`),
+        + `Geomean over the model cases (each model's real dims, rank-local) the newest run measured at that token count; below it the slowest–fastest case and the case count. Click a row for every shape, case and run.`,
+        rlTimeNote()),
       table));
 }
 function roofCard(kernel, table, who) {
@@ -1333,7 +1445,8 @@ function roofCard(kernel, table, who) {
     el("div", { class: "card-head" },
       el("p", { class: "muted small", style: "margin:0;flex:1" },
         (who ? `Interfaces ${who} runs, and only the cases on its shapes. ` : "")
-        + `Geomean over the model cases the newest run measured at that token count of each case's share of the DRAM roofline; below it the lowest–highest case and the case count. Click a row for every backend's share.`),
+        + `Geomean over the model cases the newest run measured at that token count of each case's share of the DRAM roofline; below it the lowest–highest case and the case count. Click a row for every backend's share.`,
+        rlTimeNote()),
       seg("Order", "sort", [["", "interface"], ["headroom", `most headroom first (${fmtTokens(state.tokens)})`]])),
     roofCaveat(null),
     table);
@@ -1520,7 +1633,7 @@ function speedupChart(op, base, title) {
   wrap.appendChild(svg);
   // table view twin
   const tbl = el("table", { class: "small" }, el("thead", {}, el("tr", {}, ["Tokens", "Geomean", "Slowest", "Fastest", "Cases", "From"].map((h, i) => el("th", { class: i && i < 5 ? "num" : "" }, h)))),
-    el("tbody", {}, pts.map(p => el("tr", {}, el("td", {}, fmtTokens(p.t)), el("td", { class: "num" }, fmtX(p.r.geo)),
+    el("tbody", {}, pts.map(p => el("tr", {}, el("td", {}, fmtTokens(p.t)), el("td", { class: "num" }, fmtX(p.r.geo), fellBackMark(p.r)),
       el("td", { class: "num" }, fmtX(p.r.min)), el("td", { class: "num" }, fmtX(p.r.max)),
       el("td", { class: "num" }, String(p.r.n)), el("td", {}, srcLabel(p.r.src))))));
   wrap.appendChild(tableToggle(tbl));
@@ -1579,7 +1692,7 @@ function roofChart(op) {
     showTip(e, () => [el("div", {}, `${fmtTokens(p.t)} tokens · ${pass} · ${plural(p.k.n, "case")}`),
       ...series.map(s => el("div", { class: "row" }, el("span", { class: "key", style: `background:${seriesColor(s)}` }),
         el("span", { class: "tv" }, geo(p, s) == null ? "–" : fmtRoof(geo(p, s))), el("span", { class: "muted" }, s))),
-      c ? el("div", { class: "muted" }, `plain copy ${fmtRoof(c)}`) : null].filter(Boolean));
+      c ? el("div", { class: "muted" }, `plain copy ${fmtRoof(c)}`) : null, timingTip(op, p.t, p.k)].filter(Boolean));
   });
   hit.addEventListener("pointerleave", () => { cross.setAttribute("x1", -10); cross.setAttribute("x2", -10); hideTip(); });
   svg.appendChild(hit);
@@ -1587,7 +1700,7 @@ function roofChart(op) {
   wrap.appendChild(svg);
   const tbl = el("table", { class: "small" }, el("thead", {}, el("tr", {}, el("th", {}, "Tokens"),
     ...series.map(s => el("th", { class: "num" }, s)), el("th", { class: "num" }, "Cases"), el("th", {}, "From"))),
-    el("tbody", {}, pts.map(p => el("tr", {}, el("td", {}, fmtTokens(p.t)), ...series.map(s => el("td", { class: "num" }, fmtRoof(geo(p, s)))),
+    el("tbody", {}, pts.map(p => el("tr", {}, el("td", {}, fmtTokens(p.t)), ...series.map(s => el("td", { class: "num" }, fmtRoof(geo(p, s)), fellBackMark(p.s[s]))),
       el("td", { class: "num" }, String(p.k.n)), el("td", {}, srcLabel(p.k.src))))));
   wrap.appendChild(tableToggle(tbl));
   return wrap;
@@ -1675,7 +1788,9 @@ function caseChart(op, src, cs, pass) {
     showTip(e, () => [el("div", {}, `${fmtTokens(toks[best])} tokens · ${pass}`),
       ...series.map(s => { const v = M.value(op, src, cs, toks[best], s, pass);
         return el("div", { class: "row" }, el("span", { class: "key", style: `background:${seriesColor(s)}` }),
-          el("span", { class: "tv" }, v == null ? "–" : fmtUs(v) + " µs"), el("span", { class: "muted" }, s)); })]);
+          el("span", { class: "tv" }, v == null ? "–" : fmtUs(v) + " µs"), el("span", { class: "muted" }, s)); }),
+      M.timing(op, src, cs, toks[best], pass) === "kernel" ? el("div", { class: "muted" }, "Times: the kernels' device time (CUPTI)")
+        : M.fellBack(op, src, cs, toks[best], pass) ? el("div", { class: "muted" }, `* CUDA-event GPU time: no kernel time for ${M.untimed(op, src, cs, toks[best], pass).join(", ")}`) : null].filter(Boolean));
   });
   hit.addEventListener("pointerleave", () => { cross.setAttribute("x1", -10); cross.setAttribute("x2", -10); hideTip(); });
   svg.appendChild(hit);
@@ -1704,12 +1819,12 @@ function renderOp(op) {
     numericsTable(op));
   const charts = isRoof() ? el("section", { class: "card" },
     el("div", { class: "card-head" }, el("h2", {}, "% of the DRAM roofline across sequence lengths" + (selLabel() ? ` · ${selLabel()}` : "")),
-      el("span", { class: "muted small" }, `${state.pass} · geomean over ${K}'s model cases; every backend on the same cases and run`)),
+      el("span", { class: "muted small" }, `${state.pass} · geomean over ${K}'s model cases; every backend on the same cases and run`, rlTimeNote(op, " · "))),
     roofCaveat(op),
     el("div", { style: "max-width:720px" }, roofChart(op)))
     : el("section", { class: "card" },
     el("div", { class: "card-head" }, el("h2", {}, "Speedup across sequence lengths" + (selLabel() ? ` · ${selLabel()}` : "")),
-      el("span", { class: "muted small" }, `${state.pass} · geomean over model cases, with the slowest–fastest band`)),
+      el("span", { class: "muted small" }, `${state.pass} · geomean over model cases, with the slowest–fastest band`, rlTimeNote(op, " · "))),
     el("div", { class: "charts2" }, speedupChart(op, COMPILE, `${K} vs torch.compile`), speedupChart(op, NATIVE, `${K} vs native`)));
   view.replaceChildren(header, charts, byShapeCard(op), casesCard(op), measurementsCard(op));
 }
@@ -1753,9 +1868,14 @@ function casesCard(op) {
   const K = opKernel(op);
   const res = roofMode ? M.pickRoof(op, tokens, pass, filtFor(op), K) : M.pick(op, tokens, pass, base, filtFor(op), K);
   const card = el("section", { class: "card" });
+  // The RL shapes of a run that timed the op's kernels: the kernels' device
+  // time where every backend of a case has it.
+  const ktime = res && state.shapes === "rl" && M.kernelTimed(op, res.src);
+  const timeText = ktime ? "the kernels' device time (CUPTI) where measured, else CUDA-event GPU time (marked *)" : null;
   card.appendChild(el("div", { class: "card-head" }, el("h2", {}, `Model cases at ${fmtTokens(tokens)} tokens`),
-    el("span", { class: "muted small" }, roofMode ? `${pass} % of the DRAM roofline per backend: the bytes bench.py counts over GPU time`
-      : `${pass} GPU time per call (µs): CUDA-graph replays, L2 flushed`)));
+    el("span", { class: "muted small", title: ktime ? RL_TIME_WHY : null }, roofMode
+      ? `${pass} % of the DRAM roofline per backend: the bytes bench.py counts over ${ktime ? timeText : "GPU time"}`
+      : ktime ? `${pass} time per call (µs): ${timeText}; CUDA-graph replays, L2 flushed` : `${pass} GPU time per call (µs): CUDA-graph replays, L2 flushed`)));
   if (!res) { card.appendChild(el("div", { class: "empty-note" }, `No ${pass} numbers at ${fmtTokens(tokens)} tokens. Pick another token count above, or see every run's numbers below.`)); return card; }
   const src = res.src;
   const cases = [...new Set(M.byOp[op].records.filter(r => r.src === src && r.tokens === tokens).map(r => r.case))]
@@ -1791,7 +1911,7 @@ function casesCard(op) {
     for (const r of sorted) {
       const tr = el("tr", { class: "clickable" },
         el("td", {}, r.cs, r.err.length ? el("span", { class: "tag" }, r.err.map(e => `${e.series}: ${e.error}`).join(", ")) : null,
-          coversNote(op, r.cs), kernelNote(op, src, r.cs, tokens)),
+          coversNote(op, r.cs), kernelNote(op, src, r.cs, tokens), fellBackNote(op, src, r.cs, tokens, pass)),
         ...shown.map(s => el("td", { class: "num" }, roofMode ? fmtRoof(r.p[s]) : fmtUs(r.v[s]))),
         el("td", { class: "num" }, fmtX(r.vsC)), el("td", { class: "num" }, fmtX(r.vsN)),
         hasRoof ? el("td", { class: "num" }, fmtPct(r.roof)) : null,
@@ -1813,7 +1933,7 @@ function casesCard(op) {
   const thead = el("thead", {}, el("tr", {},
     ...cols.map(([h], i) => el("th", { class: "sortable" + (i ? " num" : ""), title: roofMode && i && i <= shown.length ? `${h}'s % of the DRAM roofline · sort` : "Sort",
       onclick: () => { sortState = { i, dir: sortState.i === i ? -sortState.dir : (i ? -1 : 1) }; drawRows(); } }, h)),
-    hasRoof ? el("th", { class: "num", title: `${K}'s minimum bytes moved over its GPU time, as a share of the DRAM roofline` }, "kernel % roofline") : null,
+    hasRoof ? el("th", { class: "num", title: `${K}'s minimum bytes moved over its ${ktime ? "time (the kernels' device time where measured, else GPU time)" : "GPU time"}, as a share of the DRAM roofline` }, "kernel % roofline") : null,
     hostSeries.length ? el("th", { class: "num", title: "Host time per forward call, µs: " + hostSeries.join(" / ") }, "host fwd µs") : null,
     el("th", {}, seriesLegend(shown))));
   drawRows();
@@ -1822,10 +1942,11 @@ function casesCard(op) {
     const geo = s => { const st = M.roofStats(op, src, res.items.map(i => i.case), tokens, s, pass); return st ? `${s} ${fmtRoof(st.geo)}` : null; };
     const others = shown.filter(s => s !== K).map(geo).filter(Boolean), c = ceilingOf(src);
     card.appendChild(el("div", { class: "src" }, `${K}: geomean ${fmtRoof(res.geo)} of the DRAM roofline over ${res.n} case${res.n > 1 ? "s" : ""}`
-      + (others.length ? ` (on the same cases: ${others.join(", ")})` : "") + "."
+      + (others.length ? ` (on the same cases: ${others.join(", ")})` : "") + (res.nFellBack ? `; ${res.nFellBack} case${res.nFellBack > 1 ? "s" : ""} on CUDA-event GPU time (*)` : "") + "."
       + (c ? ` A plain copy reaches ${fmtRoof(c)} (the strip's dashed tick).` : "") + " Click a row for that case across token counts and runs."));
   } else {
-    card.appendChild(el("div", { class: "src" }, `Speedups are ${K}'s. Geomean ${fmtX(res.geo)} vs ${base} over ${res.n} case${res.n > 1 ? "s" : ""}. Click a row for that case across token counts and runs.`));
+    card.appendChild(el("div", { class: "src" }, `Speedups are ${K}'s. Geomean ${fmtX(res.geo)} vs ${base} over ${res.n} case${res.n > 1 ? "s" : ""}`
+      + (res.nFellBack ? ` (${res.nFellBack} on CUDA-event GPU time, *)` : "") + ". Click a row for that case across token counts and runs."));
   }
   card.appendChild(sourceLine(src));
   return card;
@@ -1842,7 +1963,8 @@ function coversNote(op, cs) {
 function caseDetail(op, src, cs) {
   const box = el("div", {});
   const chart = caseChart(op, src, cs, state.pass);
-  if (chart) box.appendChild(el("div", { style: "max-width:640px" }, el("h3", {}, `${cs}: ${state.pass} GPU time by token count (${srcLabel(src)})`), chart));
+  const what = state.shapes === "rl" && M.kernelTimed(op, src) ? "time by token count: RL shapes on the kernels' device time where measured (else GPU time, *)" : "GPU time by token count";
+  if (chart) box.appendChild(el("div", { style: "max-width:640px" }, el("h3", {}, `${cs}: ${state.pass} ${what} (${srcLabel(src)})`), chart));
   // every number for this case, any run or pass
   const recs = M.byOp[op].records.filter(r => r.case === cs).sort((a, b) =>
     (a.tokens - b.tokens) || a.pass.localeCompare(b.pass) || a.metric.localeCompare(b.metric) || SERIES_ORDER.indexOf(a.series) - SERIES_ORDER.indexOf(b.series));
