@@ -95,6 +95,24 @@ class TestInkling2ShortConvolution(OpContract, unittest.TestCase):
             forward_backward(op.native_inkling2_short_convolution, primals, tangents),
         )
 
+    def test_triton_row_piece_runs(self):
+        # At 58255 tokens and D = 4608 the row pieces are 29127, 14564 and
+        # 14564 rows: the backward launches the first alone, then the other
+        # two together, whose sums must go onto the first one at a time, as
+        # ATen adds them (they were added to each other first).
+        if torch.cuda.mem_get_info()[0] < 40 * 2**30:
+            self.skipTest("needs 40 GiB of free GPU memory")
+        num_tokens = 58255
+        runs = kernels._piece_runs(num_tokens, 4608, torch.device("cuda"))
+        self.assertEqual(
+            [(n, pieces) for _, n, pieces, _ in runs], [(29127, 1), (14564, 2)]
+        )
+        primals, tangents = self.make_inputs((num_tokens, 4608, 4))
+        self.assert_bitwise(
+            forward_backward(self._op, primals, tangents, backend="triton"),
+            forward_backward(op.native_inkling2_short_convolution, primals, tangents),
+        )
+
     def test_override_kernels_routes_to_kernel(self):
         # torchtitan's _local_short_convolution runs the kernel inside
         # override_kernels and its own body outside it. Both give the same
