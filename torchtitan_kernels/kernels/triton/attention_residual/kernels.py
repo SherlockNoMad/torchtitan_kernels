@@ -48,7 +48,8 @@ The kernels (their launch shapes never change the bits):
 
 - Forward: per row, rstd and the score, the row held in registers between
   its two sums (one read); per token and block of columns, the softmax and
-  the output.
+  the output. From ``fused.MIN_TOKENS`` tokens on (and D a multiple of 1024),
+  ``fused.py``'s Gluon kernel instead, which reads each value once.
 - Backward: per row, grad_probs; per row, the softmax backward, grad_rstd
   and grad_var, written with rstd and probs as one 16-byte record per row;
   then the column sum, which visits each (row, column) once and so also
@@ -72,6 +73,7 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
+from torchtitan_kernels.kernels.triton.attention_residual import fused
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
     combine,
@@ -955,6 +957,9 @@ def forward(
     # runs it
     proj_D = _unit_stride(projection_weight_1D.reshape(dim))
     norm_D = _unit_stride(norm_weight_D)
+    if fused.takes(bres, part, sp_t, lanes):
+        factor = mean_factor(rows, dim)
+        return fused.forward(bres, part, has_partial, proj_D, norm_D, factor, eps)
     sw_D = torch.empty(dim, device=dev, dtype=torch.float32)
     fuse_sw = rows <= FUSE_SW_ROWS
     if not fuse_sw:
