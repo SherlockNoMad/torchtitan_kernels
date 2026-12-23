@@ -71,7 +71,6 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`situ_glu`](situ_glu.py) | `fused_binary_activation` | Inkling 2, Kimi K3, Kimi K3.1 | yes | yes |
 | [`swiglu`](swiglu.py) | `fused_binary_activation` | DeepSeek V3, Kimi K2.7, Llama 3, Muse Glimmer, Muse Spark, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`gated_residual_add_residuals`](gated_residual_add_residuals.py) | `gated_residual` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
-| [`gated_residual_mix_activation`](gated_residual_mix_activation.py) | `gated_residual` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`gated_residual_read_streams`](gated_residual_read_streams.py) | `gated_residual` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`input_dtype_sigmoid_gated_rmsnorm`](input_dtype_sigmoid_gated_rmsnorm.py) | `gated_rmsnorm` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`sigmoid_gated_rmsnorm`](sigmoid_gated_rmsnorm.py) | `gated_rmsnorm` | Kimi K3, Kimi K3.1 | yes | yes |
