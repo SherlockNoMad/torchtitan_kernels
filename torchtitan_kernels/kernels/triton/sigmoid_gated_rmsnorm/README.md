@@ -72,9 +72,10 @@ a register with an input still to be read.
 
 bf16 `x_THV` and `gate_THV` of one shape `[T, H, 128]` (T, H >= 1), with
 `x_THV` contiguous, and a bf16 or fp32 `weight_V` `[128]`. `eps` is a runtime
-argument; a non-contiguous gate is copied to contiguous. `kernels.covers`
-checks these; the interface runs native on other inputs, which is bitwise with
-itself.
+argument; a non-contiguous gate is copied to contiguous, and a tensor that
+isn't 4-byte aligned (the kernels load bf16 pairs as int32) to one that is.
+`kernels.covers` checks these; the interface runs native on other inputs,
+which is bitwise with itself.
 
 ## Numerics
 
@@ -127,6 +128,16 @@ The RL forward (16 to 8192 tokens, inference mode) takes 0.92x
 1.01x). Run interleaved with it in one process, it takes 0.99x to 1.00x at 1k
 to 8k tokens, where `torch.compile` runs at a bf16 elementwise kernel's speed,
 and 0.66x to 0.88x at 64 to 256 tokens.
+
+Host time per call: after a kernel's first launch with a given
+specialization, it launches as the compiled kernel (`_launch`), without
+`JITFunction.run`'s per-call specialization; tensors that aren't 16-byte
+aligned and launches with a Triton launch hook set (a profiler's) take
+`JITFunction.run`'s path. With the weight gradient stored in the weight's
+dtype by its sum kernel, the inference forward takes ~24 us through the
+interface (47 us when every launch went through `JITFunction.run`),
+`kernels.forward` 14 us (37) and `kernels.backward` 29 us (91), on GB300's
+Grace CPU.
 
 `torch.compile` doesn't match native's bits: it uses approximate `exp` and
 division, and adds each row in its own order. On an idle GPU the forward is
