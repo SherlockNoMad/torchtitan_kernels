@@ -25,8 +25,22 @@ backward:
   autograd records the call (a forward under `no_grad` or inference mode
   skips it). That second read of a row loads with `evict_first`, which
   leaves more of L2 to rows still between their two reads.
-  - Many rows (more than 608 on GB300, or V <= 130560): a program per row
-    reads the row twice (`amax`, then the sums), and ATen sums `ce`.
+  - Many rows (more than 608 on GB300, or V <= 130560 but for the case
+    below): a program per row reads the row twice (`amax`, then the sums),
+    and ATen sums `ce`.
+  - Few rows that native doesn't split (V <= 130560 on GB300, below 80
+    rows: where V (100 - T) >= 5 x 2^19), in a forward without the
+    softmax's sum: two kernels. The first takes partial `amax`es as below;
+    the second splits each row's 512 lanes over P programs (16, or 32 up
+    to 8 rows).
+    The last log2(P) steps of native's halving trees (over the lanes' y,
+    then over x's low bits) are the ones between programs, so each program
+    holds the lanes whose sums meet before them: it adds their 4-vectors in
+    order, all of the row's chunks unrolled so the loads issue ahead of the
+    sums, and closes their trees. The grid's last program to finish (one
+    counter, which the first kernel zeroes) adds each row's partials by
+    those last steps, writes every row's outputs and sums `ce` over tokens
+    from registers.
   - Fewer rows, which native's reduction splits over `ctas` programs per
     row: two kernels. The first takes each program's `amax` over a slice of
     the row (and keeps it in L2: `evict_last`); the second adds each
@@ -106,7 +120,17 @@ matches main's kernels), with an eighth of the labels ignored:
 - rows with +inf, -inf or NaN logits and rows of all -inf, labeled (NaN ce)
   and ignored, every label ignored, and rows of +0 and -0, at T in {8, 9,
   16, 17, 33, 64, 100, 256, 609} for V = 248320, 163840 and 128256 (bf16),
-  202048 and 200058 (fp32).
+  202048 and 200058 (fp32);
+- the forward on and past the lane split (inference mode and `no_grad`, 2
+  seeds) at every T from 1 to 100 and T = 101 to 297 in steps of 7, 608,
+  609 and 1024, for V = 129280, 128256, 102400, 130560, 130559, 100002,
+  65539, 50001, 33333 (bf16) and 129280 (fp32); fp32 chunk views 1 to 3
+  elements past a 16-byte boundary at V = 100002; the non-finite rows
+  above, every label ignored, and rows of +-3e38 at T = 1, 2, 5, 8, 9, 16,
+  17, 31 to 33, 63 to 65, 95, 96, 100 and every multiple of 11; outputs
+  replayed from CUDA graphs captured on a fresh stream and on a used one;
+  the gradient (autograd, which keeps a program per row) at T in {1, 5, 9,
+  16, 17, 64, 95}.
 
 `tests/test_cross_entropy_and_logsumexp.py` checks each claim at the test
 cases and every model at 4096 tokens, the non-finite rows (NaN payloads
@@ -148,9 +172,12 @@ Over every model at 4k to 64k tokens, 27 cases (native ran out of memory at
   the softmax sum.
 
 At the RL generator's counts (`--regime rl`: 16 to 8192 tokens, the
-forward under inference mode) the forward takes 0.81x `torch.compile`'s
-time (geomean; 0.49x to 1.36x); main's took 0.98x (0.69x to 1.90x). At the
-two largest vocabularies, microseconds (main / triton / `torch.compile`):
+forward under inference mode) the forward's kernels take 0.75x
+`torch.compile`'s time (CUPTI, geomean over the 54 cases; 0.43x to 1.06x,
+the two losses Inkling2's unaligned fp32 rows at 1024 and 2048 tokens);
+before the lane split below they took 0.80x (up to 1.64x). At the two
+largest vocabularies, microseconds (an earlier main / triton /
+`torch.compile`, bench's gpu_us):
 
 | Tokens | Kimi K3.1, V = 163840 | Qwen3.5 397B-A17B, V = 248320 |
 |---|---|---|
@@ -173,7 +200,6 @@ triton forward without autograd and with it (the sum saved):
 | 16 | 248320 | 33.8 | 9.8 | 30.2 | 16.7 |
 | 64 | 248320 | 46.0 | 19.6 | 40.7 | 26.6 |
 | 256 | 248320 | 110.9 | 64.5 | 103.7 | 69.4 |
-| 16 | 128256 | 18.3 | 17.9 | 18.0 | 11.8 |
 | 64 | 202048, fp32 | 47.5 | 25.5 | 44.2 | 31.3 |
 
 Below 609 rows of V > 130560 native's reduction splits each row over
@@ -183,9 +209,35 @@ partials, the softmax's sum (a program per row, another read of each row)
 and ATen's sum of `ce` over tokens. Now the partial-sum kernel's last
 program per row combines the row's partials and writes its outputs, and
 the last row to finish sums `ce` (the first kernel zeroes the counters):
-two kernels, and a third, the softmax's sum, under autograd. At 16 rows of
-V <= 130560 (a program per row) `torch.compile` stays faster: 11.8 us
-against 17.9 us at V = 128256.
+two kernels, and a third, the softmax's sum, under autograd.
+
+Rows of V <= 130560, which native never splits: a program per row left most
+SMs idle at few rows (16 programs at 16 rows), and `torch.compile` was
+faster at 16 and 64 rows of V = 128256 and 129280. Below 80 rows (where
+V (100 - T) >= 5 x 2^19) a forward without the softmax's sum now splits
+each row's lanes over 16 or 32 programs. Microseconds, A/B/A on one GPU
+(main before and after): the kernels' time (CUPTI, L2 flushed before each
+call, mean of 50), and the time per call of 100 calls back to back in one
+CUDA graph (captured on a fresh stream; on a stream the op already ran on
+it is within 0.4 us):
+
+| Tokens | V | main | triton | `torch.compile` | graph: main | triton | `torch.compile` |
+|---|---|---|---|---|---|---|---|
+| 16 | 128256 | 17.7 | 8.1 | 11.7 | 13.6 | 6.5 | 8.8 |
+| 16 | 129280 | 18.0 | 8.2 | 11.0 | 13.4 | 6.7 | 8.8 |
+| 16 | 102400 | 15.1 | 7.9 | 15.8 | 11.0 | 6.3 | 11.2 |
+| 64 | 128256 | 18.6 | 13.5 | 16.9 | 13.6 | 10.0 | 13.3 |
+| 64 | 129280 | 19.0 | 13.9 | 17.6 | 13.7 | 10.4 | 13.3 |
+| 64 | 102400 | 15.8 | 11.9 | 23.9 | 11.2 | 9.2 | 21.0 |
+
+At 1 to 79 rows of these vocabularies, and of V = 32768 to 81920 inside
+the bound, the split takes 0.4x to 0.9x main's kernel time and 0.4x to
+0.93x its time back to back; past the bound, where back to back a program
+per row wins or ties, the forward launches main's kernel. Each call
+launches two kernels, as main's (its own and ATen's sum of `ce`), and
+needs no memset in a CUDA graph (the first kernel zeroes the counter);
+the host time per call rises from about 69 to 90 us, as on the rows
+native splits.
 
 The label assert costs nothing measurable: against the same launches with
 `debug=False`, the forward kernels take 0.98x to 1.02x the time (V = 163840
