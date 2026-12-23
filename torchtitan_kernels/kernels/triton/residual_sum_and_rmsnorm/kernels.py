@@ -21,19 +21,22 @@ vectors as ``[1, L, 8]`` blocks of a row:
   eps)`` and ``out = bf16((h * rstd) * w)``;
 - input gradient (``backward_lanes`` per row): ``xh = h * rstd``,
   ``wdy = dy * w``, the fma chain over ``(xh, wdy)``, ``mean = div.rn(s,
-  D)`` and ``dx = bf16(fma(-xh, mean, wdy) * rstd)``; where the fused kernel
-  reloads ``dy`` from shared memory after the row sum (64 bytes of the row
-  per thread or more: D >= 4096 here), it folds ``dy * w`` (exact for bf16)
-  into the subtraction instead, so ``xh * mean`` rounds on its own:
+  D)`` and ``dx = bf16(fma(-xh, mean, wdy) * rstd)``; from 4 vectors per
+  lane (a 64-byte fragment per thread, a partial vector counted whole:
+  D > 3072 here) the fused kernel folds ``dy * w`` (exact for bf16) into
+  the subtraction instead, so ``xh * mean`` rounds on its own:
   ``dx = bf16((wdy - xh * mean) * rstd)``. Then
   ``grad_in = bf16(grad_h + dx)``, the gradient of both ``residual`` and
   ``delta``;
 - weight gradient (the fused kernel's): ``weight_grad_programs`` programs,
   program ``b`` walking rows ``b, b + programs, ...`` and adding
-  ``fma(dy, xh, acc)`` from +0 per column (a row per tile at these widths).
-  The input gradient runs in that same persistent grid, so each program
-  ends with its partial; ``reduce_rows_kernel`` sums the partials and casts
-  the sum to bf16.
+  ``fma(dy, xh, acc)`` from +0 per column (a row per tile from D = 520).
+  Rows up to 512 wide share its 128-thread tiles, ``128 / lanes`` rows:
+  program ``b`` walks tiles ``b, b + programs, ...``, each row slot of a
+  tile keeps its own sum and the slots add in order into the partial. The
+  input gradient runs in that same persistent grid, so each program ends
+  with its partial; ``reduce_rows_kernel`` sums the partials and casts the
+  sum to bf16.
 
 Every fma above is written out; the compiler contracts nothing else
 (``enable_fp_fusion=False``), and no library call flushes denormals
@@ -66,11 +69,18 @@ _VEC = tl.constexpr(8)  # bf16 elements per 16-byte vector
 # The widest MODEL_DIMS. Past it the fused kernel's forward takes 256 lanes
 # per row, which rmsnorm_order.forward_lanes doesn't model.
 _MAX_D = 16384
-# Bytes of a row per thread from which native's fused backward reloads dy
-# from shared memory after the row sum (its launch config's reload_wdy).
+# Bytes per thread of the fused backward's row fragment (its vectors per
+# lane, a partial vector counted whole) from which its compiled kernel folds
+# dy * w into the input gradient's subtraction. From 64 its launch config
+# reloads dy from shared memory after the row sum (reload_wdy); that config
+# counts the row's bytes per thread rounded down (48 at D = 3080), yet with
+# 4 vectors per lane the kernel folds dy * w at every D in (3072, 4096) too.
 _DY_RELOAD_BYTES = 64
 _OPTIONS = dict(enable_fp_fusion=False, enable_reflect_ftz=False)
 _MAX_VECTORS_IN_REGS = 3
+# The fused backward's threads per tile: rows narrower than this many lanes
+# (up to 512 wide) share a tile, 128 / lanes rows.
+_TILE_THREADS = 128
 # Up to this many rows the forward rereads h and the weight from cache: with
 # few rows, rows in flight matter more than the extra cache reads (tuned on
 # GB300: 2-10% faster at 4k rows, even at 8k, 1% slower at 16k).
@@ -324,6 +334,65 @@ def _backward_kernel(
         tl.store(PART + pid.to(tl.int64) * D + col, accs[k], mask=col < D)
 
 
+@triton.jit
+def _slots_sum(acc, BM: tl.constexpr, L: tl.constexpr):
+    # [BM, L, 8] -> [1, L, 8]: the row slots added in order,
+    # ((acc[0] + acc[1]) + acc[2]) + ... (each slot alone is exact: a slot's
+    # accumulator, from +0, is never -0)
+    slot = tl.arange(0, BM)[:, None, None]
+    out = tl.sum(tl.where(slot == 0, acc, 0.0), axis=0)
+    for i in tl.static_range(1, BM):
+        out = out + tl.sum(tl.where(slot == i, acc, 0.0), axis=0)
+    return tl.reshape(out, [1, L, _VEC])
+
+
+@triton.jit
+def _backward_tiles_kernel(
+    GRAD_OUT,
+    GRAD_H,
+    H,
+    W,
+    RSTD,
+    GRAD_IN,
+    PART,
+    T,
+    programs,
+    D: tl.constexpr,
+    L: tl.constexpr,
+    BM: tl.constexpr,
+):
+    # Rows up to 512 wide, one vector per lane: the fused kernel's 128
+    # threads take tiles of BM = 128 / L rows. Program b walks tiles b,
+    # b + programs, ...; row slot i of tile t is row t * BM + i and keeps
+    # its own fma(dy, xh, acc) from +0 (a row past T adds fma(0, 0, acc),
+    # acc itself); the program's partial is its slots added in order. The
+    # input gradient folds xh * mean, as the fused kernel does for a
+    # fragment under 64 bytes.
+    pid = tl.program_id(0)
+    col = _cols(0, L)
+    cmask = col < D
+    w = tl.load(W + col, mask=cmask, other=0.0).to(tl.float32)
+    slot = tl.arange(0, BM)
+    acc = tl.zeros([BM, L, _VEC], tl.float32)
+    for t in tl.range(pid, tl.cdiv(T, BM), programs):
+        rows = t.to(tl.int64) * BM + slot
+        rmask = rows < T
+        offs = rows[:, None, None] * D + col
+        m = rmask[:, None, None] & cmask
+        dy = tl.load(GRAD_OUT + offs, mask=m, other=0.0).to(tl.float32)
+        gh = tl.load(GRAD_H + offs, mask=m, other=0.0).to(tl.float32)
+        r3 = tl.load(RSTD + rows, mask=rmask, other=0.0)[:, None, None]
+        xh = tl.load(H + offs, mask=m, other=0.0).to(tl.float32) * r3
+        wdy = dy * w
+        s = fma_chain(xh, wdy, tl.zeros([BM, L], tl.float32), BM, L, _VEC)
+        mean = tl.math.div_rn(row_sum(s, BM, L), tl.full([BM], D, tl.float32))
+        dx = tl.fma(-xh, mean[:, None, None], wdy) * r3
+        grad_in = gh + dx.to(tl.bfloat16).to(tl.float32)
+        tl.store(GRAD_IN + offs, grad_in.to(tl.bfloat16), mask=m)
+        acc = tl.fma(dy, xh, acc)
+    tl.store(PART + pid.to(tl.int64) * D + col, _slots_sum(acc, BM, L), mask=cmask)
+
+
 def covers(residual_TD, delta_TD, weight_D) -> bool:
     """Whether these kernels take the inputs: contiguous bf16 ``residual_TD``
     and ``delta_TD`` [T, D] with T >= 1, and a contiguous bf16 ``weight_D``
@@ -366,7 +435,7 @@ def forward(residual_TD, delta_TD, weight_D, *, eps: float):
         L=lanes,
         K=vectors,
         REREAD=t <= _REREAD_MAX_ROWS or vectors > _HOLD_MAX_VECTORS,
-        num_warps=lanes // 32,
+        num_warps=max(1, lanes // 32),
         **_OPTIONS,
     )
     return h, out, rstd
@@ -402,6 +471,24 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
     programs = weight_grad_programs(t, d, sm_count)
     part = torch.empty(programs, d, device=dev, dtype=torch.float32)
     vectors = triton.cdiv(d, _VEC.value * lanes)
+    if lanes < _TILE_THREADS:
+        _backward_tiles_kernel[(programs,)](
+            grad_out_TD,
+            grad_h_TD,
+            h_TD,
+            weight_D,
+            rstd_T,
+            grad_in,
+            part,
+            t,
+            programs,
+            D=d,
+            L=lanes,
+            BM=_TILE_THREADS // lanes,
+            num_warps=_TILE_THREADS // 32,
+            **_OPTIONS,
+        )
+        return grad_in, _reduce_partials(part, weight_D, programs, d)
     warps, stages, prefetch = _backward_launch(d)
     # The bulk prefetch faults on an address that isn't 16-byte aligned (a
     # gradient can be; rows are whole 16-byte units).
@@ -421,7 +508,7 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
         D=d,
         L=lanes,
         K=vectors,
-        FOLD_XH=d // lanes * h_TD.element_size() < _DY_RELOAD_BYTES,
+        FOLD_XH=vectors * _VEC.value * h_TD.element_size() < _DY_RELOAD_BYTES,
         STAGES=stages,
         # Up to 3 vectors per lane the weight stays in registers across
         # rows; past that it costs more registers than its loads.
@@ -431,6 +518,12 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
         num_warps=warps,
         **_OPTIONS,
     )
+    return grad_in, _reduce_partials(part, weight_D, programs, d)
+
+
+def _reduce_partials(part, weight_D, programs, d):
+    # The weight gradient: the partials' sum in the fused kernel's order, in
+    # the weight's dtype.
     grad_w = torch.empty_like(weight_D)
     cols, threads = reduce_rows_layout(programs, d)
     reduce_rows_kernel[(triton.cdiv(d, cols),)](
@@ -443,4 +536,4 @@ def backward(grad_out_TD, grad_h_TD, h_TD, weight_D, rstd_T):
         num_warps=threads // 32,
         **_OPTIONS,
     )
-    return grad_in, grad_w
+    return grad_w

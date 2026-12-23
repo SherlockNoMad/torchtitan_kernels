@@ -112,6 +112,43 @@ class TestSiluGatedRMSNorm(OpContract, unittest.TestCase):
                         ),
                     )
 
+    def test_triton_every_gate(self):
+        # The kernels take a fast path for a call's gates when every |g| < 87
+        # and libdevice's expf and div.rn otherwise. Every bf16 gate, shuffled
+        # so calls mix both and in order so whole calls take the fast path,
+        # forward and backward bitwise with native, both x layouts, with a
+        # bf16 and an fp32 weight.
+        torch.manual_seed(0)
+        kw = {"device": "cuda", "dtype": torch.bfloat16}
+        every = (
+            torch.arange(65536, dtype=torch.int32)
+            .to(torch.int16)
+            .view(torch.bfloat16)
+            .cuda()
+        )
+        shuffled = every[torch.randperm(65536, device="cuda")]
+        eps = self.scalars(CASES[0])
+        for name, gate_THV in [
+            ("shuffled", shuffled.view(64, 8, 128)),
+            ("in order", every.view(128, 4, 128)),
+        ]:
+            x_THV = torch.randn(gate_THV.shape, **kw)
+            grad_THV = torch.randn(gate_THV.shape, **kw)
+            token_minor = x_THV.permute(1, 2, 0).contiguous().permute(2, 0, 1)
+            for x_name, x in [("contiguous", x_THV), ("token-minor", token_minor)]:
+                for wdtype in (torch.bfloat16, torch.float32):
+                    weight_V = (1.0 + 0.1 * torch.randn(128, device="cuda")).to(wdtype)
+                    primals = [x, gate_THV, weight_V]
+                    with self.subTest(name, x=x_name, weight=wdtype):
+                        self.assert_bitwise(
+                            forward_backward(
+                                self._op, primals, [grad_THV], backend="triton", **eps
+                            ),
+                            forward_backward(
+                                op.native_silu_gated_rmsnorm, primals, [grad_THV], **eps
+                            ),
+                        )
+
     def torchtitan_reference(self):
         from torchtitan.models.common.activation import SiLU
         from torchtitan.models.common.norm import GatedRMSNorm
