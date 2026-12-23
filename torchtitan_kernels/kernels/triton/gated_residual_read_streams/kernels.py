@@ -181,8 +181,8 @@ def _launch(
     current stream.
 
     A ``JITFunction`` launch specializes its arguments on every call, about
-    10 us more host time than the kernel takes on the GPU at RL decode sizes
-    (as ``mask_padded_routes``): aligned tensors launch the kernel compiled
+    10 us more host time than the kernel takes on the GPU at RL decode sizes:
+    aligned tensors launch the kernel compiled
     for them directly, as ``JITFunction.run`` does after its lookup.
     """
     device = tensors[0].device.index

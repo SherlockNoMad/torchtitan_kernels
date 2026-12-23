@@ -24,6 +24,10 @@ One module per op. Each defines:
 An op starts with `native` only: its interface and tests come first, and
 generated or hand-written backends are added to it later.
 
+Ops whose kernels didn't pay for themselves are deleted and listed in
+[`RETIRED.md`](RETIRED.md), with why and how to bring them back. Check it
+before adding an interface.
+
 ## Ops
 
 The training `local_compile` regions covered here map to one op or to several
@@ -54,7 +58,6 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`deepseek_v4_hc_pre_reduce`](deepseek_v4_hc_pre_reduce.py) | `deepseek_v4_hc_pre_reduce` (kernel override) | DeepSeek V4 | yes | no: eager's fp32 sum over D (`pre`'s gradient) changes order with the token count |
 | [`deepseek_v4_hc_post`](deepseek_v4_hc_post.py) | `deepseek_v4_hc_post` (kernel override) | DeepSeek V4 | yes | no: eager's fp32 sums over D (`post`'s and `comb`'s gradients) change order with the token count |
 | [`deepseek_v4_q_rms_rescale`](deepseek_v4_q_rms_rescale.py) | `deepseek_v4_q_rms_rescale` (kernel override) | DeepSeek V4 | yes | yes |
-| [`mask_padded_routes`](mask_padded_routes.py) | `dist_moe_padded_route_mask` | DeepSeek V3, Inkling 2, Kimi K2.7, Kimi K3, Kimi K3.1, Muse Spark, Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`flux_gated_residual`](flux_gated_residual.py) | `flux_gated_residual` (kernel override) | Flux | yes | yes |
 | [`flux_qkv_split_qk_norm`](flux_qkv_split_qk_norm.py) | `flux_qkv_split_qk_norm` (kernel override) | Flux | yes | yes |
 | [`flux_adaln_modulate`](flux_adaln_modulate.py) | `flux_adaln_modulate` (kernel override) | Flux | yes | yes |
@@ -70,11 +73,9 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`gated_residual_add_residuals`](gated_residual_add_residuals.py) | `gated_residual` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`gated_residual_mix_activation`](gated_residual_mix_activation.py) | `gated_residual` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`gated_residual_read_streams`](gated_residual_read_streams.py) | `gated_residual` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
-| [`gated_residual_write_gates`](gated_residual_write_gates.py) | `gated_residual` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`input_dtype_sigmoid_gated_rmsnorm`](input_dtype_sigmoid_gated_rmsnorm.py) | `gated_rmsnorm` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`sigmoid_gated_rmsnorm`](sigmoid_gated_rmsnorm.py) | `gated_rmsnorm` | Kimi K3, Kimi K3.1 | yes | yes |
 | [`silu_gated_rmsnorm`](silu_gated_rmsnorm.py) | `gated_rmsnorm` | Qwen3.5, Qwen3.6, Qwen3.8 | yes | yes |
-| [`gdn_gate`](gdn_gate.py) | `gdn_gate` | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`gdn_split_in_proj`](gdn_split_in_proj.py) | `gdn_split_in_proj` | Qwen3.5, Qwen3.6, Qwen3.8 | yes | yes |
 | [`gdn_split_projections`](gdn_split_projections.py) | `gdn_split_in_proj` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`gpt_oss_expand_grouped_bias`](gpt_oss_expand_grouped_bias.py) | `gpt_oss_expand_grouped_bias` (kernel override) | gpt-oss | no: the backward's `index_add` adds with atomics, in row order only under deterministic algorithms | yes |
@@ -106,7 +107,6 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`muse_spark_input_scaled_rmsnorm`](muse_spark_input_scaled_rmsnorm.py) | `muse_spark_input_scaled_rmsnorm` | Muse Spark | yes | yes |
 | [`muse_spark_logit_postprocess`](muse_spark_logit_postprocess.py) | `muse_spark_logit_postprocess` | Muse Spark | yes | yes |
 | [`muse_spark_residual`](muse_spark_residual.py) | `muse_spark_residual` | Muse Spark | yes | yes |
-| [`muse_spark_rmsnorm`](muse_spark_rmsnorm.py) | `muse_spark_rmsnorm` | Muse Spark | yes | yes |
 | [`mxfp8_linear_quantize_1x32`](mxfp8_linear_quantize_1x32.py) | `mxfp8_linear_quantize_1x32` (kernel override) | DeepSeek V3, Flux, Kimi K3 | yes | no: a colwise block spans 32 tokens |
 | [`grouped_offset_rmsnorm`](grouped_offset_rmsnorm.py) | `offset_rmsnorm` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`offset_rmsnorm`](offset_rmsnorm.py) | `offset_rmsnorm` | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | no: eager's `pow().mean()` changes order with the token count |
@@ -114,7 +114,6 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`qwen3_8_flash_next_partial_rope`](qwen3_8_flash_next_partial_rope.py) | `partial_rope` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`ple_conv`](ple_conv.py) | `ple_conv` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`ple_gate`](ple_gate.py) | `ple_gate` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
-| [`ple_hash_ids`](ple_hash_ids.py) | `ple_hash_ids` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`residual_sum_and_offset_rmsnorm`](residual_sum_and_offset_rmsnorm.py) | `residual_sum_and_norm` | Qwen3.5, Qwen3.6, Qwen3.8 | yes | no: eager's `pow().mean()` changes order with the token count |
 | [`residual_sum_and_rmsnorm`](residual_sum_and_rmsnorm.py) | `residual_sum_and_norm` | DeepSeek V3, gpt-oss, Kimi K2.7, Llama 3, Qwen3 | yes | yes |
 | [`complex_rope`](complex_rope.py) | `rope` | DeepSeek V3, DeepSeek V4, Kimi K2.7, Llama 3, Muse Glimmer, Muse Spark | yes | yes |

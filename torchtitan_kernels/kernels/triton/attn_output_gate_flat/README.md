@@ -34,7 +34,7 @@ H and V are compile-time constants (one compile per head shape and layout); a
 program's offsets are int64, so any token count runs, past 2^31 elements
 included. No fma contraction (`enable_fp_fusion=False`), no flush to zero.
 Launches after the first go straight to the compiled kernel (about 10 us
-less host time than a `JITFunction` launch, as `mask_padded_routes` does).
+less host time than a `JITFunction` launch).
 
 Why these are faster than the `inductor_triton` kernels, which read and write
 the same bytes: Inductor's `rcp.rn` wraps each element's reciprocal in a

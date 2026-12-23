@@ -1,0 +1,169 @@
+# Retired ops
+
+An op is retired when its kernels don't pay for themselves end to end. Its code
+is deleted, and this file keeps what was built, why it was retired, and how to
+bring it back, so the work isn't repeated by accident.
+
+`tests/test_retired.py` fails if an interface or kernel package with a retired
+name comes back while its entry is still here. Reviving an op is therefore a
+deliberate change: delete its entry in the same PR and say what changed. For
+example: another backend or hardware, a model where the op is a larger share of
+the step, or a slower native.
+
+A retirement is about one set of kernels on one piece of hardware. The
+interface itself (the reference math, `MODEL_DIMS`, the tests) can still be the
+starting point for another backend.
+
+Each entry gives:
+
+- **Retired:** the date and the PR.
+- **Code:** the last commit with the op, and how to restore it from there.
+- **What it was:** the op and its kernels.
+- **Why:** the numbers, against native eager. Native eager is what a
+  `@kernel_override` point runs when no kernel is bound.
+- **History:** the PRs that built and tuned it.
+- **Reconsider if:** what would change the decision.
+
+## `muse_spark_rmsnorm`
+
+- **Retired:** 2026-12-23, #479.
+- **Code:** last at 7877539 (#478). Restore the files with
+  `git checkout 7877539 -- torchtitan_kernels/interfaces/muse_spark_rmsnorm.py torchtitan_kernels/kernels/triton/muse_spark_rmsnorm tests/test_muse_spark_rmsnorm.py`.
+  Then put back three entries:
+  - its row in `interfaces/README.md`;
+  - `"muse_spark_rmsnorm": ("weight_D",)` in `FSDP_BF16_PARAMETERS` in `tests/contract.py`;
+  - `"muse_spark_rmsnorm": "muse_spark_rmsnorm"` in `_OPS` in `benchmarks/e2e/e2e_kernels.py`, removed from `_NO_OP`.
+
+  Reverting #479's merge commit does all of this at once.
+- **What it was:**
+  - The op: Muse Spark's RMSNorm, `rms_norm(x_TD, (weight_D + gain_center).to(x.dtype))`, or with no weight for the norms that have none.
+  - The torchtitan point: `muse_spark_rmsnorm` (`MuseSparkRMSNorm.forward`).
+  - The kernels: a hand-written Triton backend, bitwise with native on GB300. Native is torch's fused CuTe-DSL RMSNorm (`torch._native`).
+- **Why:** no end-to-end gain over native eager.
+  - **Training:** at most 0.07% of the step in the five Muse Spark end-to-end configs (kernels d2e40da0). The profiled gains were +0.07%, +0.00%, +0.00% and -0.04%; the fifth config is within its 17.9% noise floor.
+  - **RL:** at RL sizes the forward is 1.07x native, saving 0.9 us per call (0e7b2f36 sweep).
+  - **Cause:** native already runs at 88-91% of the DRAM roofline on GB300, which leaves a kernel little room. It landed under a gate exception: forward 1.02x native, backward 1.09x.
+- **History:**
+  - #332: the Triton backend, bitwise with native.
+  - #408: launch shapes for the training step. In-model time went from 44.4 to 40.9 ms per step, against native's 42.6.
+  - #478: the RL forward issues all its weight loads at once, at 0.917x the previous kernel's time.
+- **Reconsider if:**
+  - native's RMSNorm loses its fused kernel, through a torch or GPU change;
+  - another backend or hardware needs the op. Restore the interface and tests; the Triton kernels are optional.
+
+## `ple_hash_ids`
+
+- **Retired:** 2026-12-23, #480.
+- **Code:** last at 42a4a9d. Restore the files with
+  `git checkout 42a4a9d -- torchtitan_kernels/interfaces/ple_hash_ids.py torchtitan_kernels/kernels/inductor_triton/ple_hash_ids tests/test_ple_hash_ids.py`.
+  Then put back two entries:
+  - its row in `interfaces/README.md`;
+  - `"ple_hash_ids": "ple_hash_ids"` in `_OPS` in `benchmarks/e2e/e2e_kernels.py`, removed from `_NO_OP`.
+
+  Reverting #480's merge commit does all of this at once.
+- **What it was:**
+  - The op: Qwen3.8 Flash Next's per-layer-embedding n-gram hash ids. Each token's document-local n-grams are XOR-mixed and hashed into table rows. It is integer arithmetic in int64, with no gradient.
+  - The torchtitan point: the `ple_hash_ids` region (`NGramEmbedding.hash_ids` and `mix_hashes`).
+  - The kernels: an inductor_triton backend, bitwise with native.
+- **Why:** the native op is too small for a kernel to matter.
+  - **Native cost:** one forward call per step and no backward, at 0.14-0.21 ms of device time per step (Qwen3.8 Flash Next 0.143 ms, Qwen4 35B-A3B 0.205 ms; d2e40da0 profiles).
+  - **Training:** the kernel saved 0.13-0.19 ms per step, 0.005-0.007% of the step.
+  - **RL:** at RL sizes the forward was 6.6x native, about 75 us per call (0e7b2f36 sweep), but with one call per step that is still small.
+  - **Determinism:** it was also the one inductor_triton kernel whose regenerated config flipped in the 2026-12-23 determinism check (1 flip in 189 regenerations).
+- **History:**
+  - #43: the inductor_triton backend.
+  - #340: one history-start scan and one specialization. At 4k tokens it went from 1.20x to 0.70x torch.compile's time.
+- **Reconsider if:**
+  - a model calls it many times per step, or at much larger token counts;
+  - another backend needs the op. Restore the interface and tests.
+
+## `gated_residual_write_gates`
+
+- **Retired:** 2026-12-23, #481.
+- **Code:** last at 2da00c5. Restore the files with
+  `git checkout 2da00c5 -- torchtitan_kernels/interfaces/gated_residual_write_gates.py torchtitan_kernels/kernels/inductor_triton/gated_residual_write_gates tests/test_gated_residual_write_gates.py`.
+  Then put back two entries:
+  - its row in `interfaces/README.md`;
+  - `"gated_residual_write_gates": "gated_residual_write_gates"` in `_OPS` in `benchmarks/e2e/e2e_kernels.py`, removed from `_NO_OP`.
+
+  Reverting #481's merge commit does all of this at once.
+- **What it was:**
+  - The op: the per-stream write gates of Qwen3.8 Flash Next's gated residual, `2 * sigmoid(inject_TS / num_streams)`. Qwen4-MoE reuses the module.
+  - The torchtitan point: the `gated_residual` region (`GatedResidual.write_gates`).
+  - The kernels: an inductor_triton backend, bitwise with native, including a specialization for the strided column slice that torchtitan_recipes' `FusedGatedResidual` passes.
+- **Why:** the native op is too small for a kernel to matter. On the d2e40da0 profiles, per step:
+
+  | Config | Native (forward, backward, recompute) | Kernel | Saved (% of step) |
+  |---|---|---|---|
+  | Qwen3.8 Flash Next 125B-A6B | 2.14 ms (0.80, 0.54, 0.80) | 0.77 ms | 0.03% |
+  | Qwen4 35B-A3B | 1.67 ms (0.62, 0.43, 0.62) | 0.73 ms | 0.033% |
+
+  Native is 0.05-0.06% of the step. At RL sizes the forward was 1.73x native, about 6 us per call (0e7b2f36 sweep).
+- **History:**
+  - #6: the interface.
+  - #49: the inductor_triton backend.
+  - #370: the strided column-slice specialization (#363).
+- **Reconsider if:**
+  - a model runs it at a much larger share of the step;
+  - another backend needs the op. Restore the interface and tests.
+
+## `gdn_gate`
+
+- **Retired:** 2026-12-23, #482.
+- **Code:** last at 2da00c5. Restore the files with
+  `git checkout 2da00c5 -- torchtitan_kernels/interfaces/gdn_gate.py torchtitan_kernels/kernels/triton/gdn_gate tests/test_gdn_gate.py`.
+  Then put back three entries:
+  - its row in `interfaces/README.md`;
+  - `"gdn_gate": ("A_log_H", "dt_bias_H")` in `FSDP_BF16_PARAMETERS` in `tests/contract.py`;
+  - `"gdn_gate": "gdn_gate"` in `_OPS` in `benchmarks/e2e/e2e_kernels.py`, removed from `_NO_OP`.
+
+  Reverting #482's merge commit does all of this at once.
+- **What it was:**
+  - The op: the Gated DeltaNet gates, `g_TH = -exp(A_log_H) * softplus(a_TH + dt_bias_H)` and `beta_TH = sigmoid(b_TH)`.
+  - The torchtitan point: the `gdn_gate` region (`InnerGDN._compute_gdn_gates`), used in Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8 Flash Next and Qwen4.
+  - The kernels: a hand-written Triton backend, bitwise with native. That includes `dt_bias`'s fp32 gradient under FSDP, using the shared `column_sum_order` for the parameter gradients.
+- **Why:** under 0.1% of the step everywhere. On the d2e40da0 profiles:
+
+  | Config | Native per step | Native as % of step | Saved (% of step) |
+  |---|---|---|---|
+  | Qwen3.5 397B-A17B | 5.96 ms | 0.045% | 0.032% |
+  | Qwen3.6 35B-A3B | 3.09 ms | 0.076% | 0.053% |
+  | Qwen3.8 Flash Next 125B-A6B | 3.08 ms | 0.071% | (one-override run, within noise) |
+  | Qwen4 35B-A3B | 2.59 ms | 0.091% | 0.068% |
+
+  At RL sizes the forward was 2.85x native, about 13 us per call (0e7b2f36 sweep).
+- **History:**
+  - #178: the Triton backend.
+  - #222: within torch.compile's time on every bench case.
+  - #227: no flush to zero for denormals.
+  - #390: `dt_bias` gradient in fp32, bitwise under FSDP.
+- **Reconsider if:**
+  - a model runs it at a much larger share of the step;
+  - another backend needs the op. Restore the interface and tests.
+
+## `mask_padded_routes`
+
+- **Retired:** 2026-12-23, #483.
+- **Code:** last at 2da00c5. Restore the files with
+  `git checkout 2da00c5 -- torchtitan_kernels/interfaces/mask_padded_routes.py torchtitan_kernels/kernels/triton/mask_padded_routes tests/test_mask_padded_routes.py`.
+  Then put back two entries:
+  - its row in `interfaces/README.md`;
+  - `"mask_padded_routes": "mask_padded_routes"` in `_OPS` in `benchmarks/e2e/e2e_kernels.py`, removed from `_NO_OP`.
+
+  Reverting #483's merge commit does all of this at once.
+- **What it was:**
+  - The op: Dist-MoE's padded-route mask. Routes past each rank's real token count get zero scores and an out-of-range expert id.
+  - The torchtitan point: `dist_moe_padded_route_mask` (`dist_moe.routed_experts._mask_padded_routes`).
+  - The kernels: a hand-written Triton backend, bitwise with native, launched straight to its compiled kernel to skip `JITFunction`'s per-call host time.
+- **Why:** under 0.1% of the step in every config. It runs in all 18 Dist-MoE priority configs. On the d2e40da0 profiles:
+  - **Native cost:** 0.51-2.18 ms per step, at most 0.13% of the step (DeepSeek V3 671B, last PP stage: 0.61 ms).
+  - **Training:** the best saving was 0.09% of the step (that same config).
+  - **RL:** at RL sizes the forward was 1.93x native, about 6 us per call (0e7b2f36 sweep).
+- **History:**
+  - #3: the interface.
+  - #320: the Triton backend.
+  - #424: 512-route blocks.
+  - #447: 128-route forward blocks up to 2048 routes, for RL.
+- **Reconsider if:**
+  - a model runs it at a much larger share of the step;
+  - another backend needs the op. Restore the interface and tests.

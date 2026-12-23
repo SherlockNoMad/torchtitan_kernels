@@ -18,8 +18,10 @@ input, with ``g`` the output gradient's half (cast to fp32):
   ``sum_to_size`` onto rstd), then rsqrt's
   ``fl(fl(-0.5 * gr) * fl(fl(rstd * rstd) * rstd))`` and the mean's
   ``c = fl(. * fl(1 / D))`` (ATen divides by a scalar with its reciprocal);
-- ``dx = fl(fl(g * rstd) + fl(c * fl(2 * x)))``: the mul's and pow's
-  gradients, added.
+- the mul's gradient ``fl(g * rstd)``, then the pow's ``fl(c * fl(2 * x))``:
+  two terms that autograd adds, in that order, to what the input's other
+  uses passed before (the message gate's combine reads both inputs, and a
+  sliding-window layer's q, k and v gates share one ``x_TD``).
 
 Both row sums add as ``kernels/triton/row_sum_order.py`` describes: L lanes
 per row (32 from 16 rows at the models' D; with fewer rows ATen widens a row
@@ -31,9 +33,13 @@ These kernels, one program per block of rows of one input (``x_TD`` or
 ``message_TD``, alternating): the forward adds the rows' squares in
 that order, keeps each row's rstd for the backward, then writes its half of
 the output from a second read of the rows. The backward adds ``fl(g * x)``
-the same way, then writes the input gradient from a second read. The first
-read keeps the rows in L2 (``evict_last``), the second evicts them, and the
-outputs stream past (``.cs``).
+the same way, then writes the input gradient's two terms from a second read,
+as two tensors: the op takes each input twice, the second time as a view
+(``__init__.py``), so autograd adds them as it adds native's. One summed
+gradient, ``fl(fl(g * rstd) + fl(c * fl(2 * x)))``, rounds as native only for
+an input with no other use. The first read keeps the rows in L2
+(``evict_last``), the second evicts them, and the outputs stream past
+(``.cs``).
 
 No op contracts into an fma (``enable_fp_fusion=False``); rsqrt is
 libdevice's, as ATen's, compiled without flushing denormals
@@ -174,8 +180,10 @@ def _backward_kernel(
     X,
     M,
     RSTD,
-    GX,
-    GM,
+    GX_MUL,
+    GX_SQUARE,
+    GM_MUL,
+    GM_SQUARE,
     T,
     stride_x,
     stride_m,
@@ -187,12 +195,15 @@ def _backward_kernel(
     OB: tl.constexpr,
 ):
     # fl(g * x) of the program's rows (see _half) added in ATen's row order,
-    # the coefficient c, then the input gradient from a second read.
+    # the coefficient c, then the input gradient's two terms from a second
+    # read.
     P, stride, col0 = _half(X, M, stride_x, stride_m, D)
     if tl.program_id(0) % 2 == 0:
-        GP = GX
+        G_MUL = GX_MUL
+        G_SQUARE = GX_SQUARE
     else:
-        GP = GM
+        G_MUL = GM_MUL
+        G_SQUARE = GM_SQUARE
     rows = tl.program_id(0) // 2 * BM + tl.arange(0, BM)
     rmask = rows < T
     r64 = rows.to(tl.int64)
@@ -228,8 +239,14 @@ def _backward_kernel(
             P + p_row + cols, mask=mask, other=0.0, eviction_policy="evict_first"
         )
         tl.store(
-            GP + grad_row + cols,
-            g.to(tl.float32) * rstd + c * (x * 2.0),
+            G_MUL + grad_row + cols,
+            g.to(tl.float32) * rstd,
+            mask=mask,
+            cache_modifier=".cs",
+        )
+        tl.store(
+            G_SQUARE + grad_row + cols,
+            c * (x * 2.0),
             mask=mask,
             cache_modifier=".cs",
         )
@@ -288,23 +305,24 @@ def forward(x_TD, message_TD, *, eps: float, dtype: torch.dtype):
 
 
 def backward(grad_TG, x_TD, message_TD, rstd_2T):
-    """``(grad_x_TD, grad_message_TD)``, from the contiguous output gradient
-    ``grad_TG``."""
+    """``(grad_x_mul, grad_x_square, grad_message_mul, grad_message_square)``,
+    each input's gradient as native's two terms (``fl(g * rstd)`` and
+    ``fl(c * fl(2 * x))``), from the contiguous output gradient ``grad_TG``."""
     t, d = x_TD.shape
-    grad_x = torch.empty(t, d, device=x_TD.device, dtype=torch.float32)
-    grad_m = torch.empty(t, d, device=x_TD.device, dtype=torch.float32)
+    grads = [
+        torch.empty(t, d, device=x_TD.device, dtype=torch.float32) for _ in range(4)
+    ]
     config = _launch(row_lanes(t, d), d, _BACKWARD_LAUNCH)
     _backward_kernel[(2 * triton.cdiv(t, config["BM"]),)](
         grad_TG,
         x_TD,
         message_TD,
         rstd_2T,
-        grad_x,
-        grad_m,
+        *grads,
         t,
         x_TD.stride(0),
         message_TD.stride(0),
         float(np.float32(1) / np.float32(d)),
         **config,
     )
-    return grad_x, grad_m
+    return grads

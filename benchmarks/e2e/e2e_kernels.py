@@ -58,7 +58,6 @@ _OPS = {
     "cross_entropy_loss": "cross_entropy_loss",
     "cross_entropy_and_logsumexp": "cross_entropy_and_logsumexp",
     "mse_loss": "mse_loss",
-    "mask_padded_routes": "mask_padded_routes",
     "fp32_to_bf16_split": "fp32_to_bf16_split",
     "microbatch_load_balance_local_stats": "microbatch_load_balance_local_stats",
     "attn_output_gate_flat": "attn_output_gate_flat",
@@ -72,14 +71,11 @@ _OPS = {
     "grouped_offset_rmsnorm": "grouped_offset_rmsnorm",
     "input_dtype_sigmoid_gated_rmsnorm": "input_dtype_sigmoid_gated_rmsnorm",
     "gdn_split_in_proj": "gdn_split_in_proj",
-    "gdn_gate": "gdn_gate",
     "qsa_selected_block_scores": "qsa_selected_block_scores",
     "qsa_block_kl": "qsa_block_kl",
-    "ple_hash_ids": "ple_hash_ids",
     "ple_conv": "ple_conv",
     "gdn_split_projections": "gdn_split_projections",
     "gated_residual_mix_activation": "gated_residual_mix_activation",
-    "gated_residual_write_gates": "gated_residual_write_gates",
     "gated_residual_read_streams": "gated_residual_read_streams",
     "gated_residual_add_residuals": "gated_residual_add_residuals",
     "sparse_indexer_scores": "sparse_indexer_scores",
@@ -88,7 +84,6 @@ _OPS = {
     "inkling2_block_mix": "inkling2_block_mix",
     "muse_glimmer_logit_postprocess": "muse_glimmer_logit_postprocess",
     "muse_spark_attention_output": "muse_spark_attention_output",
-    "muse_spark_rmsnorm": "muse_spark_rmsnorm",
     "muse_spark_input_scaled_rmsnorm": "muse_spark_input_scaled_rmsnorm",
     "muse_spark_residual": "muse_spark_residual",
     "muse_spark_logit_postprocess": "muse_spark_logit_postprocess",
@@ -103,7 +98,8 @@ _OPS = {
     "ple_gate": "ple_gate",
 }
 
-#: Declared points with no op here yet.
+#: Declared points with no op here: not yet, or retired
+#: (torchtitan_kernels/interfaces/RETIRED.md).
 _NO_OP = (
     "qwen3_8_flash_next_qsa_select_blocks",  # #5
     "deepseek_v4_hc_pre_mixes",  # #10
@@ -115,6 +111,11 @@ _NO_OP = (
     "gpt_oss_attention_sink_rescale",  # #22
     "nvfp4_grouped_mm",  # #28
     "sparse_indexer_topk_scores",  # #35
+    "muse_spark_rmsnorm",  # retired
+    "ple_hash_ids",  # retired
+    "gated_residual_write_gates",  # retired
+    "gdn_gate",  # retired
+    "mask_padded_routes",  # retired
 )
 
 #: Kernel backends in order of preference (only bitwise ones are bound).

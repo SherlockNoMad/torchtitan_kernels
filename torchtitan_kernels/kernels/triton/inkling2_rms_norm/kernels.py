@@ -29,9 +29,15 @@ one kernel each, with ``dy`` the output gradient (cast to fp32):
 
 These kernels:
 
-- forward: one program per block of rows adds each row's squares in ATen's
-  row order (``kernels/triton/row_sum_order.py``), keeps its rstd for the
-  backward, then writes the output from a second read of the rows (from L2).
+- forward (``_forward_row_kernel``): one program per row reads the whole row
+  into registers at once (every load in flight), adds its squares in ATen's
+  row order (``kernels/triton/row_sum_order.py``: each lane's accumulators
+  chunk by chunk, an in-thread cumsum over the chunk axis), keeps its rstd
+  for the backward and writes the output from the registers. Where a row
+  doesn't fit in registers, and for long rows at the row counts in
+  ``ROW_SKIP``, ``_forward_kernel`` runs instead: one program per block
+  of rows adds the squares chunk by chunk in a loop, then writes the output
+  from a second read of the rows (from L2).
 - backward (``_backward_chain_kernel``): one pass, with one program per
   accumulator of ATen's column sum of the weight's products (CTA z, warp y,
   accumulator i; ``kernels/triton/column_sum_order.py``), visiting its rows
@@ -70,17 +76,30 @@ from torchtitan_kernels.kernels.triton.column_sum_order import (
 from torchtitan_kernels.kernels.triton.row_sum_order import lane_chain, lane_tree
 
 # Launch shapes, tuned on GB300; they don't change the bits.
-# The forward's (rows per program, warps, chunks unrolled) by (lanes per row,
-# x's element size); other layouts (fewer than 16 rows) take one row per
+# _forward_kernel's (rows per program, warps, chunks unrolled) by (lanes per
+# row, x's element size); other layouts (fewer than 16 rows) take one row per
 # program. A row per program with 4 warps (fp32) or 2 (bf16) was the fastest
-# at D = 2304 and 4608 from 16k rows, up to 1.35x faster than 4 rows; a
-# variant that reads each row once into registers was faster only at 4k rows.
+# at D = 2304 and 4608 from 16k rows, up to 1.35x faster than 4 rows.
 FORWARD_LAUNCH = {
     (32, 4): (1, 4, 2),
     (32, 2): (1, 2, 2),
     (512, 4): (1, 8, 4),
     (512, 2): (1, 8, 4),
 }
+# _forward_row_kernel: at most this many values of a row per thread (x's,
+# and as many of the weight's), with 2 columns of each chunk per thread (2
+# warps per 32 lanes: 1.2x to 1.7x faster than 4 columns at 16 to 256 rows;
+# one row per program was at least as fast as 2 or 4 from 16 to 64k rows),
+# 4 from this many lanes per row (2 rows or fewer). Rows of more than this
+# many chunks run _forward_kernel at these row counts (both ends included)
+# by x's element size: there the row kernel, at 8 (fp32) or 10 (bf16)
+# programs per SM for want of registers, was up to 1.06x slower than
+# _forward_kernel's one wave of 16 (fp32) or 32 (bf16) programs per SM
+# (D = 4608 on GB300's 152 SMs).
+ROW_MAX_ELEMENTS = 72
+ROW_V4_FROM_LANES = 256
+ROW_SKIP_FROM_CHUNKS = 18
+ROW_SKIP = {4: (1280, 2432), 2: (2432, 4864)}
 # The backward's chain kernel: at most this many chunks of a row per group
 # (warp). 16 (groups of 9 chunks at D = 2304 and 4608) was 1.1x to 1.4x
 # faster than 8, 32, and than a row pass plus a column-sum pass, at 4k to 64k
@@ -209,6 +228,81 @@ def _forward_kernel(
             mask=mask,
             cache_modifier=".cs" if HINTS else "",
         )
+
+
+@triton.jit
+def _f32_again(x):
+    # x in fp32 for its second use: a bf16 x converted another way (the
+    # same bits), so the compiler keeps the bf16 values (half the registers)
+    # between the uses
+    if x.dtype == tl.bfloat16:
+        bits = x.to(tl.uint16, bitcast=True).to(tl.uint32) << 16
+        y = bits.to(tl.float32, bitcast=True)
+    else:
+        y = x
+    return y
+
+
+@triton.jit
+def _forward_row_kernel(
+    X,
+    W,
+    Y,
+    RSTD,
+    stride_x,
+    factor,
+    eps,
+    D: tl.constexpr,
+    L: tl.constexpr,
+    WARPS: tl.constexpr,
+    NA: tl.constexpr,
+    NB: tl.constexpr,
+    V: tl.constexpr,
+):
+    # One row per program, read once into registers as [chunk, lane, 4 / V,
+    # V]: chunk c holds columns 4 L c + 4 l + e (lane l's accumulator e), in
+    # pieces of NA and NB chunks, with the chunk axis within the thread (V
+    # columns of each chunk per thread), so all of the row's loads are in
+    # flight at once, in-thread cumsums add each accumulator's chunks in
+    # order, and the output is written from the registers.
+    C: tl.constexpr = 4 * L
+    row = tl.program_id(0).to(tl.int64)
+    x_row = X + row * stride_x
+    y_row = Y + row * D
+    lane = (
+        tl.arange(0, L)[None, :, None, None] * 4
+        + tl.arange(0, 4 // V)[None, None, :, None] * V
+        + tl.arange(0, V)[None, None, None, :]
+    )
+    c_a = tl.arange(0, NA)[:, None, None, None]
+    col_a = c_a * C + lane
+    m_a = col_a < D
+    x_a = tl.load(x_row + col_a, mask=m_a, other=0.0)
+    w_a = tl.load(W + col_a, mask=m_a, other=0.0)
+    xf_a = x_a.to(tl.float32)
+    # columns past D load 0, which leaves an accumulator unchanged; the
+    # first chunk's square is the accumulator's first add (+0 + x^2 = x^2)
+    acc = tl.cumsum(xf_a * xf_a, axis=0)
+    acc = tl.sum(tl.where(c_a == NA - 1, acc, -0.0), axis=0)
+    if NB > 0:
+        c_b = tl.arange(0, NB)[:, None, None, None]
+        col_b = (NA + c_b) * C + lane
+        m_b = col_b < D
+        x_b = tl.load(x_row + col_b, mask=m_b, other=0.0)
+        w_b = tl.load(W + col_b, mask=m_b, other=0.0)
+        xf_b = x_b.to(tl.float32)
+        v_b = xf_b * xf_b
+        acc = tl.cumsum(tl.where(c_b == 0, acc[None] + v_b, v_b), axis=0)
+        acc = tl.sum(tl.where(c_b == NB - 1, acc, -0.0), axis=0)
+    rstd = libdevice.rsqrt(
+        _row_sum(tl.reshape(acc, [1, C]), 1, L, WARPS) * factor + eps
+    )
+    tl.store(RSTD + row + tl.arange(0, 1), rstd)
+    y_a = w_a.to(tl.float32) * (_f32_again(x_a) * rstd)
+    tl.store(y_row + col_a, y_a.to(Y.dtype.element_ty), mask=m_a)
+    if NB > 0:
+        y_b = w_b.to(tl.float32) * (_f32_again(x_b) * rstd)
+        tl.store(y_row + col_b, y_b.to(Y.dtype.element_ty), mask=m_b)
 
 
 @triton.jit
@@ -464,6 +558,27 @@ def _out_block(d: int, rows: int, warps: int) -> int:
     return block
 
 
+def _row_columns(num_rows: int, d: int, lanes: int, element_size: int) -> int | None:
+    """Columns per thread of each chunk (V) of ``_forward_row_kernel``, or
+    None where ``_forward_kernel`` (the two-pass kernel) runs."""
+    chunks = _row_chunks(d, lanes)
+    v = 4 if lanes >= ROW_V4_FROM_LANES else 2
+    if sum(chunks) * v > ROW_MAX_ELEMENTS:
+        return None
+    lo, hi = ROW_SKIP[element_size]
+    if sum(chunks) > ROW_SKIP_FROM_CHUNKS and lo <= num_rows <= hi:
+        return None
+    return v
+
+
+def _row_chunks(d: int, lanes: int) -> tuple[int, int]:
+    """``(NA, NB)``: a row's chunks of ``4 * lanes`` columns in two pieces, a
+    power of 2 and (padded to) the next power of 2 of the rest."""
+    chunks = triton.cdiv(d, 4 * lanes)
+    na = _last_pow2(chunks)
+    return na, triton.next_power_of_2(chunks - na) if chunks > na else 0
+
+
 def forward(x_TD, weight_D, *, eps: float):
     """``(out_TD, rstd_T)``: the output (contiguous, ``x_TD``'s dtype) and each
     row's fp32 rstd, for the backward."""
@@ -471,6 +586,27 @@ def forward(x_TD, weight_D, *, eps: float):
     lanes, warps_per_row = row_layout(num_rows, d)
     out = torch.empty(x_TD.shape, dtype=x_TD.dtype, device=x_TD.device)
     rstd = torch.empty(num_rows, dtype=torch.float32, device=x_TD.device)
+    v = _row_columns(num_rows, d, lanes, x_TD.element_size())
+    if v is not None:
+        na, nb = _row_chunks(d, lanes)
+        _forward_row_kernel[(num_rows,)](
+            x_TD,
+            weight_D,
+            out,
+            rstd,
+            x_TD.stride(0),
+            row_sum_order.mean_factor(num_rows, d),
+            eps,
+            D=d,
+            L=lanes,
+            WARPS=warps_per_row,
+            NA=na,
+            NB=nb,
+            V=v,
+            num_warps=lanes // 32 * (4 // v),
+            **_OPTIONS,
+        )
+        return out, rstd
     rows, warps, unroll = FORWARD_LAUNCH.get(
         (lanes, x_TD.element_size()), (1, max(4, lanes // 32), 1)
     )

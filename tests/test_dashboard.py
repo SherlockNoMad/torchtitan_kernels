@@ -1279,6 +1279,57 @@ class TestTemplateScript(unittest.TestCase):
         self.assertEqual(got["median"], [2, 2.5, None])
         self.assertEqual(got["modes"], ["compile", "native", "roofline"])
 
+    def test_rl_kernel_timing(self):
+        # A case's comparison on the kernels' device time where each backend
+        # has it (RL records only), else on GPU time for all of its backends.
+        run = _rl_kernel_run(drop=(("B", "native"),))
+        # A training record's kernel time (bench.py writes none): ignored.
+        train = run["records"][0]
+        self.assertEqual((train["tokens"], train["metric"]), (16384, "gpu_us"))
+        run["records"].append(dict(train, metric="kernel_us", value=1.0))
+        code = (
+            "const P = require(process.argv[1]), D = JSON.parse(process.argv[2]);"
+            "const M = P.makeModel(D), src = Object.keys(D.sources)[0];"
+            "const at = [['A', 256], ['B', 256], ['A', 16384]];"
+            "const each = f => at.map(([cs, t]) => f(cs, t));"
+            "console.log(JSON.stringify({"
+            " timing: each((cs, t) => M.timing('swiglu', src, cs, t, 'fwd')),"
+            " untimed: each((cs, t) => M.untimed('swiglu', src, cs, t, 'fwd')),"
+            " fellBack: each((cs, t) => M.fellBack('swiglu', src, cs, t, 'fwd')),"
+            " value: each((cs, t) => M.value('swiglu', src, cs, t, 'inductor_triton', 'fwd')),"
+            " roof: each((cs, t) => M.roof('swiglu', src, cs, t, 'inductor_triton', 'fwd')),"
+            " pick: ['torch.compile', 'native'].map(b => M.pick('swiglu', 256, 'fwd', b, null, 'inductor_triton'))"
+            "  .map(r => [r.geo, r.nKernel, r.nFellBack]),"
+            # the page's training view: kernel times off
+            " off: (M2 => [M2.timing('swiglu', src, 'A', 256, 'fwd'), M2.fellBack('swiglu', src, 'B', 256, 'fwd'),"
+            "  M2.value('swiglu', src, 'A', 256, 'inductor_triton', 'fwd')])(P.makeModel(D, { kernelTime: () => false })),"
+            "}));"
+        )
+        data = {"ops": {"swiglu": {}}, **run}
+        got = self._node_args(code, json.dumps(data))
+        self.assertEqual(got["timing"], ["kernel", "gpu", "gpu"])
+        self.assertEqual(
+            got["untimed"],
+            [[], ["native"], ["native", "torch.compile", "inductor_triton"]],
+        )
+        self.assertEqual(got["fellBack"], [False, True, False])
+        self.assertEqual(got["value"], [2.0, 10.0, 60.0])
+        self.assertEqual(got["roof"], [60.0, 40.0, 2.0])
+        (geo_c, nk_c, fb_c), (geo_n, nk_n, fb_n) = got["pick"]
+        self.assertAlmostEqual(geo_c, (1.5 * 2.5) ** 0.5)  # A 3/2, B 25/10
+        self.assertAlmostEqual(geo_n, (2.0 * 4.0) ** 0.5)  # A 4/2, B 40/10
+        self.assertEqual((nk_c, fb_c, nk_n, fb_n), (1, 1, 1, 1))
+        self.assertEqual(got["off"], ["gpu", False, 6.0])
+
+    def _node_args(self, code: str, *args: str) -> dict:
+        out = subprocess.run(
+            ["node", "-e", code, str(self.script), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return json.loads(out.stdout)
+
 
 # A minimal DOM for the page's UI script in node: elements with attributes,
 # children and text; enough to render the e2e pages and read them back.
@@ -1477,7 +1528,11 @@ class TestE2EPageRender(unittest.TestCase):
         self.assertTrue(
             self._find(page, text="5.00%", title="offset_rmsnorm: saves 50.0 ms")
         )
-        self.assertIn("One-override run", page["text"])
+        # no one-override column: the run's gain under the row it gives (the
+        # profiles can't attribute it), and no noise next to a profiled share
+        self.assertNotIn("One-override run", page["text"])
+        self.assertIn("not used: host-boundone-override run: +10.00%", page["text"])
+        self.assertNotIn("5.00% \u00b1", page["text"])
         # "By override" on both e2e tabs: the chip says where its gain comes from
         for tab in ("#/e2e", "#/e2e/priority"):
             chip = self._find(self._render(tab), "chip", title="Qwen3.6 35B-A3B")
@@ -1527,7 +1582,7 @@ class TestE2EAttributionView(unittest.TestCase):
     profiles as before."""
 
     CASE = "#/e2e/case/qwen3_5_397b_a17b_dist_moe_tp2_ep64"
-    # the table's rows: [name, native, kernel, saved, attributed, one-override]
+    # the table's rows: [name, native, kernel, saved, attributed]
     ROWS = (
         "out.rows = page.view.querySelector('table.atable').querySelector('tbody')"
         ".children.map(tr => tr.children.map(text));"
@@ -1616,7 +1671,7 @@ class TestE2EAttributionView(unittest.TestCase):
             + "out.heads = all('th', page.view.querySelector('table.atable'));"
             "const t = page.view.querySelector('table.atable');"
             "out.muted = t.querySelectorAll('span.muted').map(text);"
-            "out.bad = t.querySelectorAll('td.bad').map(n => [text(n), n.getAttribute('title')]);"
+            "out.bad = t.querySelectorAll('div.bad').map(n => [text(n), n.getAttribute('title')]);"
         )
         got = self._page(_e2e_profiled(), self.CASE, steps)
         self.assertEqual(
@@ -1627,7 +1682,6 @@ class TestE2EAttributionView(unittest.TestCase):
                 "Kernel fwd / bwd / recompute (ms)",
                 "Saved (ms)",
                 "Attributed (% of step)",
-                "One-override run",
             ],
         )
         rows = got["rows"]
@@ -1643,22 +1697,23 @@ class TestE2EAttributionView(unittest.TestCase):
                 "104.0 / 105.0 / 101.0",
                 "4.0 / 5.0 / 1.0",
                 "300.0",
-                "3.00% \u00b10.01",
-                "\u2013",
+                "3.00%",
             ],
         )
-        self.assertEqual(rows[3][5], "+0.60%")  # swiglu's one-override run
+        # swiglu's one-override run isn't shown where the profile gives the gain
+        self.assertEqual(rows[3][4], "0.80%")
         # the profiles can't attribute these: not used, the one-override run
-        # instead (gray within the case's noise), or not run yet (red)
-        self.assertEqual(rows[5][4], "0.40% \u00b10.01not used: host-bound")
-        self.assertEqual(rows[5][5], "+0.25%")
+        # under it instead (gray within the case's noise), or not run yet (red)
+        self.assertEqual(
+            rows[5][4], "0.40%not used: host-boundone-override run: +0.25%"
+        )
         self.assertIn("+0.25%", got["muted"])
-        self.assertEqual(rows[8][5], "not run")
+        self.assertTrue(rows[8][4].endswith("one-override run: not run"))
         self.assertEqual(
             got["bad"],
             [
                 [
-                    "not run",
+                    "one-override run: not run",
                     "Needed: the profiles can't attribute it (host-bound: 20% queued); not run yet",
                 ]
             ],
@@ -1676,7 +1731,6 @@ class TestE2EAttributionView(unittest.TestCase):
                 "28.0 / 35.0 / 7.0",
                 "780.0",
                 "7.80%",
-                "+0.85%",
             ],
         )
         self.assertEqual(
@@ -1687,7 +1741,6 @@ class TestE2EAttributionView(unittest.TestCase):
                 "\u2013",
                 "700.0",
                 "7.00% \u00b10.20%",
-                "\u2013",
             ],
         )
         # older data, no phases: the kernel's total
@@ -1720,7 +1773,7 @@ class TestE2EAttributionView(unittest.TestCase):
             self.assertEqual(got["after"], 0, tab)
             self.assertEqual(
                 got["chip"],
-                [["Qwen3.5 397B-A17B 100 ms \u00b7 1.00% \u00b10.60", "muted"]],
+                [["Qwen3.5 397B-A17B 100 ms \u00b7 1.00%", "muted"]],
                 tab,
             )
 
@@ -1854,17 +1907,14 @@ class TestE2EAttributionView(unittest.TestCase):
         self.assertEqual(
             got["heads"][:3], ["Model \u00b7 layout", "Calls / step", "Native step, ms"]
         )
-        self.assertEqual(
-            got["heads"][-2:], ["Attributed (% of step)", "One-override run"]
-        )
+        self.assertEqual(got["heads"][-2:], ["Saved (ms)", "Attributed (% of step)"])
         self.assertEqual(
             got["rows"][0][3:],
             [
                 "37.3 / 38.3 / 34.3",
                 "4.0 / 5.0 / 1.0",
                 "100.0",
-                "1.00% \u00b10.60",
-                "\u2013",
+                "1.00%",
             ],
         )
 
@@ -2166,6 +2216,232 @@ class TestRlShapes(unittest.TestCase):
         )
         self.assertEqual(got["passes"], ["fwd"])
         self.assertEqual(got["backHash"], "#/")
+
+
+# swiglu at the RL generator's 256 tokens: (GPU time, kernels' device time) in
+# µs per case and backend. A's GPU times tie at the timer floor; its kernel
+# times don't. A case's % roofline at t µs is _RL_SHARE[case] / t.
+_RL_TIMES = {
+    ("A", "native"): (8.0, 4.0),
+    ("A", "torch.compile"): (6.0, 3.0),
+    ("A", "inductor_triton"): (6.0, 2.0),
+    ("B", "native"): (40.0, 24.0),
+    ("B", "torch.compile"): (25.0, 16.0),
+    ("B", "inductor_triton"): (10.0, 8.0),
+}
+_RL_SHARE = {"A": 120.0, "B": 400.0}
+
+
+def _rl_kernel_run(kernel: bool = True, drop: tuple = ()) -> dict:
+    """_rl_run with two swiglu cases and native: at 256 tokens (regime "rl")
+    _RL_TIMES' GPU times and % roofline, and with ``kernel`` the kernels'
+    device time and its % roofline too (bench.py --regime rl's kernel_us,
+    kernel_pct_roofline), but for the (case, series) in ``drop``; at 16K
+    tokens (training) both passes' GPU times, 10x the RL ones, and % roofline."""
+    src = "bench:2026-12-20T00:00:00+00:00"
+    models = {"A": ["Llama 3 8B"], "B": ["Llama 3 70B"]}
+    records = []
+
+    def rec(case, series, tokens, pss, metric, value, regime=None):
+        records.append(
+            dict(
+                op="swiglu",
+                case=case,
+                models=models[case],
+                tokens=tokens,
+                series=series,
+                src=src,
+                error=None,
+                raw=str(value),
+                **{"pass": pss, "metric": metric, "value": value},
+                **({"regime": regime} if regime else {}),
+            )
+        )
+
+    for (case, series), (gpu, kern) in _RL_TIMES.items():
+        share = _RL_SHARE[case]
+        for pss in ("fwd", "bwd"):
+            rec(case, series, 16384, pss, "gpu_us", 10 * gpu)
+            rec(case, series, 16384, pss, "pct_roofline", share / (10 * gpu))
+        rec(case, series, 256, "fwd", "gpu_us", gpu, "rl")
+        rec(case, series, 256, "fwd", "pct_roofline", share / gpu, "rl")
+        if kernel and (case, series) not in drop:
+            rec(case, series, 256, "fwd", "kernel_us", kern, "rl")
+            rec(case, series, 256, "fwd", "kernel_pct_roofline", share / kern, "rl")
+    run = _rl_run()
+    run["records"] = records
+    return run
+
+
+@unittest.skipUnless(shutil.which("node"), "needs node")
+class TestRlKernelTime(unittest.TestCase):
+    """The RL view on the kernels' device time (kernel_us) where every backend
+    of a case has it, else on GPU time (gpu_us) for all of them; data without
+    kernel times and the training view as before."""
+
+    _page_at = TestRooflineView._page
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.pages = {}
+        for name, run in (
+            ("kernel", _rl_kernel_run()),
+            ("fallback", _rl_kernel_run(drop=(("B", "native"),))),
+            ("old", _rl_kernel_run(kernel=False)),
+        ):
+            self.pages[name] = Path(tmp.name) / f"{name}.html"
+            self.pages[name].write_text(render.render(render.build([run])[0]))
+
+    def _page(self, name: str, hash_: str, steps: str) -> dict:
+        self.page = self.pages[name]
+        return self._page_at(hash_, steps)
+
+    # The overview (speedups vs torch.compile and native, roofline) and the op
+    # page's case table, at 256 tokens.
+    _STEPS = (
+        "const cell = () => all('span.heat').find(t => t !== 'no data');"
+        "const tip = () => { page.view.querySelectorAll('span.heat').find(n => text(n) !== 'no data').dispatch('pointermove');"
+        " return text(page.document.getElementById('tooltip')); };"
+        "out.compile = cell(); out.compileTip = tip();"
+        "out.kpis = all('div.kpi');"
+        "out.notes = all('p').filter(t => t.includes('RL shapes'));"
+        "out.marks = all('span.fb');"
+        "page.click(page.button('native (eager)')); out.native = cell();"
+        "page.click(page.button('roofline')); out.roof = cell(); out.roofTip = tip();"
+        "out.roofKpis = all('div.kpi');"
+        "page.go('#/op/swiglu?shapes=rl&tokens=256&base=compile');"
+        "const cases = () => page.view.children[3];"
+        "out.head = text(cases().querySelector('div.card-head'));"
+        "out.rows = cases().querySelector('tbody').children.map(tr => tr.children.slice(0, 7).map(text));"
+        "out.foot = text(cases().querySelector('div.src'));"
+        "out.chart = text(page.view.children[1].querySelector('table'));"
+        "out.chartHead = text(page.view.children[1].querySelector('div.card-head'));"
+        "page.click(page.button('roofline'));"
+        "out.roofRows = cases().querySelector('tbody').children.map(tr => tr.children.slice(0, 4).map(text));"
+    )
+
+    def test_kernel_time_drives_the_rl_view(self):
+        got = self._page("kernel", "#/?shapes=rl&tokens=256", self._STEPS)
+        # vs torch.compile: A 3/2, B 16/8 (on GPU time A's tie is 1.00x).
+        self.assertEqual(got["compile"], "1.73×1.50×–2.00× · 2")
+        self.assertIn("Geomean speedup vs torch.compile1.73×", got["kpis"][2])
+        self.assertEqual(got["native"], "2.45×2.00×–3.00× · 2")
+        # Roofline: kernel_pct_roofline, A 120/2 = 60%, B 400/8 = 50%.
+        self.assertEqual(got["roof"], "55%50%–60% · 2")
+        self.assertIn("Ops below 50% of roofline0 of 1", got["roofKpis"][1])
+        # The view says which time it shows; no case fell back.
+        self.assertEqual(len(got["notes"]), 1)
+        self.assertIn(
+            "RL shapes: the kernels' device time (CUPTI) where measured, else "
+            "CUDA-event GPU time (marked *).",
+            got["notes"][0],
+        )
+        self.assertEqual(got["marks"], [])
+        self.assertIn("Times: the kernels' device time (CUPTI)", got["compileTip"])
+        # The case table: every backend's kernel time, and its speedups.
+        self.assertIn("fwd time per call (µs): the kernels' device time", got["head"])
+        self.assertEqual(
+            got["rows"],
+            [
+                ["A", "4.0", "3.0", "2.0", "1.50×", "2.00×", "60%"],
+                ["B", "24.0", "16.0", "8.0", "2.00×", "3.00×", "50%"],
+            ],
+        )
+        self.assertNotIn("CUDA-event GPU time", got["foot"])
+        self.assertIn("2561.73×1.50×2.00×2", got["chart"])
+        self.assertIn("RL shapes: the kernels' device time", got["chartHead"])
+        self.assertEqual(
+            got["roofRows"], [["A", "30%", "40%", "60%"], ["B", "17%", "25%", "50%"]]
+        )
+
+    def test_a_case_missing_kernel_time_falls_back(self):
+        # B's native has no kernel time: all of B's backends on GPU time
+        # (vs torch.compile 25/10, vs native 40/10, inductor_triton at 40% of
+        # the roofline); A stays on kernel time.
+        got = self._page("fallback", "#/?shapes=rl&tokens=256", self._STEPS)
+        self.assertEqual(got["compile"], "1.94×*1.50×–2.50× · 2")
+        self.assertEqual(got["native"], "2.83×*2.00×–4.00× · 2")
+        self.assertEqual(got["roof"], "49%*40%–60% · 2")
+        self.assertEqual(got["marks"], ["*"])
+        for tip in (got["compileTip"], got["roofTip"]):
+            self.assertIn(
+                "* 1 of 2 cases on CUDA-event GPU time (B: no kernel time for "
+                "native); the rest on the kernels' device time (CUPTI)",
+                tip,
+            )
+        self.assertEqual(
+            got["rows"],
+            [
+                ["A", "4.0", "3.0", "2.0", "1.50×", "2.00×", "60%"],
+                [
+                    "B* GPU time: no kernel time for native",
+                    "40.0",
+                    "25.0",
+                    "10.0",
+                    "2.50×",
+                    "4.00×",
+                    "40%",
+                ],
+            ],
+        )
+        self.assertIn("over 2 cases (1 on CUDA-event GPU time, *).", got["foot"])
+        self.assertIn("2561.94×*1.50×2.50×2", got["chart"])
+        self.assertEqual(
+            got["roofRows"],
+            [
+                ["A", "30%", "40%", "60%"],
+                ["B* GPU time: no kernel time for native", "10%", "16%", "40%"],
+            ],
+        )
+
+    def test_older_rl_data_without_kernel_time(self):
+        # GPU time throughout, and no label or marker: the page as before.
+        got = self._page("old", "#/?shapes=rl&tokens=256", self._STEPS)
+        self.assertEqual(got["compile"], "1.58×1.00×–2.50× · 2")
+        self.assertEqual(got["native"], "2.31×1.33×–4.00× · 2")
+        self.assertEqual(got["roof"], "28%20%–40% · 2")
+        self.assertEqual((got["notes"], got["marks"]), ([], []))
+        for tip in (got["compileTip"], got["roofTip"]):
+            self.assertNotIn("CUPTI", tip)
+            self.assertNotIn("CUDA-event", tip)
+        self.assertIn("fwd GPU time per call (µs): CUDA-graph replays", got["head"])
+        self.assertEqual(
+            got["rows"],
+            [
+                ["A", "8.0", "6.0", "6.0", "1.00×", "1.33×", "20%"],
+                ["B", "40.0", "25.0", "10.0", "2.50×", "4.00×", "40%"],
+            ],
+        )
+        self.assertNotIn("RL shapes", got["chartHead"])
+        self.assertNotIn("RL shapes", got["head"] + got["foot"])
+
+    def test_training_unaffected(self):
+        # The training views of the three runs are the same DOM: kernel times
+        # are RL records' alone. (The op page less its "Every run" card, which
+        # counts the numbers.)
+        steps = "out.views = [];" + "".join(
+            f"page.go({json.dumps(h)});"
+            "out.views.push(page.serialize(page.filters)"
+            " + page.view.children.slice(0, 4).map(n => page.serialize(n)).join(''));"
+            for h in (
+                "#/?pass=fwd&base=compile",
+                "#/?base=native",
+                "#/?base=roofline",
+                "#/?pass=bwd&base=compile",
+                "#/op/swiglu?pass=fwd&base=compile",
+                "#/op/swiglu?base=roofline",
+                "#/op/swiglu?base=native",
+                "#/op/swiglu?pass=bwd&base=compile",
+            )
+        )
+        views = {name: self._page(name, "#/", steps)["views"] for name in self.pages}
+        self.assertEqual(views["kernel"], views["old"])
+        self.assertEqual(views["fallback"], views["old"])
+        self.assertNotIn("CUPTI", "".join(views["kernel"]))
+        self.assertNotIn('class="fb"', "".join(views["kernel"]))
+        # (the training numbers are there: A 60/60 µs, B 250/100 µs)
+        self.assertIn('"1.58×"', views["kernel"][0])
 
 
 if __name__ == "__main__":
