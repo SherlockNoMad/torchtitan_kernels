@@ -148,9 +148,10 @@ def _x_quotient(x, d, r1, lo, TWICE: tl.constexpr):
     bit, for d the clamped norm of x's token, ``r1 = _rcp_fast(d)`` and
     ``lo = _x_lo(d, 2**-75)`` (``2**-50`` with ``TWICE``): the fast path
     unless an ``|x| >= lo`` fails."""
+    # Outputs are early-clobber (=&): the asm writes outputs before it has read all inputs.
     return tl.inline_asm_elementwise(
         _XX_QUOTIENT_ASM if TWICE else _X_QUOTIENT_ASM,
-        "=f,=f,=f,=f," + ",".join(["f"] * 16),
+        "=&f,=&f,=&f,=&f," + ",".join(["f"] * 16),
         [x, d, r1, lo],
         dtype=tl.float32,
         is_pure=True,
@@ -219,10 +220,11 @@ def _grad(g, x, d, r1, lo, gn, keep, HAS_MASK: tl.constexpr):
     unless an ``|x| >= lo`` fails; else div.rn, and ``0 * gn`` for x zero or
     NaN. ``sgn(x) * gn`` takes gn's NaN as it is: the sum makes it NaN."""
     z = gn * 0.0
+    # Outputs are early-clobber (=&): the asm writes outputs before it has read all inputs.
     if HAS_MASK:
         return tl.inline_asm_elementwise(
             _GRAD_MASKED_ASM,
-            "=f,=f,=f,=f," + ",".join(["f"] * 32),
+            "=&f,=&f,=&f,=&f," + ",".join(["f"] * 32),
             [g, x, d, r1, lo, gn, z, keep],
             dtype=tl.float32,
             is_pure=True,
@@ -231,7 +233,7 @@ def _grad(g, x, d, r1, lo, gn, keep, HAS_MASK: tl.constexpr):
     else:
         return tl.inline_asm_elementwise(
             _GRAD_ASM,
-            "=f,=f,=f,=f," + ",".join(["f"] * 28),
+            "=&f,=&f,=&f,=&f," + ",".join(["f"] * 28),
             [g, x, d, r1, lo, gn, z],
             dtype=tl.float32,
             is_pure=True,

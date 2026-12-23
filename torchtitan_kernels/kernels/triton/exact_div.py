@@ -223,7 +223,10 @@ def _gate_bf16_ptx(silu):
 _SIGMOID_RN = tl.constexpr(_sigmoid_rn_ptx())
 _SIGMOID_GATE = tl.constexpr(_gate_bf16_ptx(silu=False))
 _SILU_GATE = tl.constexpr(_gate_bf16_ptx(silu=True))
-_GATE_CONSTRAINTS = tl.constexpr(",".join(["=r"] * (2 * _P) + (["f"] * (2 * _P) + ["r"] * _P) * 2))
+# Outputs are early-clobber (=&): the asm writes outputs before it has read all inputs.
+_GATE_CONSTRAINTS = tl.constexpr(
+    ",".join(["=&r"] * (2 * _P) + (["f"] * (2 * _P) + ["r"] * _P) * 2)
+)
 
 
 @triton.jit
@@ -232,8 +235,14 @@ def sigmoid_rn(g):
     with packed (f32x2) arithmetic: libdevice's expf (non-FTZ), then the
     fast path, and ``div.rn`` for all four if any d is at or past 2**126 (or
     NaN), behind one branch."""
+    # Outputs are early-clobber (=&): the asm writes outputs before it has read all inputs.
     return tl.inline_asm_elementwise(
-        _SIGMOID_RN, "=f,=f,=f,=f,f,f,f,f", [g], dtype=tl.float32, is_pure=True, pack=4
+        _SIGMOID_RN,
+        "=&f,=&f,=&f,=&f,f,f,f,f",
+        [g],
+        dtype=tl.float32,
+        is_pure=True,
+        pack=4,
     )
 
 
