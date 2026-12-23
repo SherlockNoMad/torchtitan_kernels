@@ -282,3 +282,33 @@ Each entry gives:
 - **Reconsider if:**
   - a model runs it at a much larger share of the step;
   - another backend needs the op. Restore the interface and tests.
+
+## `attn_output_gate_flat`
+
+- **Retired:** 2026-12-23, #488.
+- **Code:** last at d8c9549. Restore the files with
+  `git checkout d8c9549 -- torchtitan_kernels/interfaces/attn_output_gate_flat.py torchtitan_kernels/kernels/inductor_triton/attn_output_gate_flat torchtitan_kernels/kernels/triton/attn_output_gate_flat tests/test_attn_output_gate_flat.py`.
+  Then put back these entries:
+  - its row in `interfaces/README.md`;
+  - `"attn_output_gate_flat": "attn_output_gate_flat"` in `_OPS` in `benchmarks/e2e/e2e_kernels.py`, removed from `_NO_OP`;
+
+  Reverting #488's merge commit does all of this at once.
+- **What it was:**
+  - The op: Kimi K3's attention output gate, `out_THV * sigmoid(gate_TD)` with the gate flat over heads.
+  - The torchtitan point: Kimi's `attn_output_gate` region.
+  - The kernels: an inductor_triton backend and a hand-written Triton backend, both bitwise with native.
+  - **Not this op:** Qwen3.5's gate, the `attn_output_gate` interface on torchtitan's `qwen3_5_attn_output_gate` point, is a separate interface and stays.
+- **Why:** its best end-to-end gain is under 0.3% of the step, the retirement threshold. On the d2e40da0 profiles:
+  - **Kimi K3 512 4k, last PP stage:** native 8.73 ms per step, 0.347% of the step. The kernel took 4.48 ms and saved 0.169%.
+  - **The other three Kimi configs:** native 0.08-0.24% of the step, saving 0.045-0.117%.
+  - **RL:** at RL sizes the forward was 1.71x native, about 8 us per call (0e7b2f36 sweep).
+- **History:**
+  - #2: the interface.
+  - #36: the inductor_triton backend.
+  - #161: one int64 specialization per layout.
+  - #323: Kimi's head shape pinned.
+  - #426: the Triton backend, bitwise with native.
+  - #436: the sigmoid backward in ATen's order.
+- **Reconsider if:**
+  - a model runs it at a much larger share of the step;
+  - another backend needs the op. Restore the interface and tests.
