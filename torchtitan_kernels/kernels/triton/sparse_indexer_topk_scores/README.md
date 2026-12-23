@@ -83,18 +83,37 @@ process on the GPU), microseconds at 16k tokens:
 
 | Model | H, K, R | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| DeepSeek-V4 deepseek_v4_flash | 64, 512, 4 | 2627.9 / 6066.2 | 1202.3 / 12295.3 | 1018.0 / 2468.5 |
-| DeepSeek-V4 deepseek_v4_pro | 64, 1024, 4 | 5216.2 / 11762.8 | 2360.3 / 46176.7 | 2000.2 / 4720.1 |
-| Kimi K3.1 Kimi-K3.1-Pro | 32, 2048, 1 | 6665.5 / 16797.2 | 3370.4 / 37560.3 | 3244.8 / 8103.1 |
+| DeepSeek-V4 deepseek_v4_flash | 64, 512, 4 | 2627.3 / 6067.7 | 1202.4 / 12263.7 | 986.0 / 2469.1 |
+| DeepSeek-V4 deepseek_v4_pro | 64, 1024, 4 | 5235.9 / 11776.7 | 2358.0 / 46239.5 | 1925.1 / 4719.8 |
+| Kimi K3.1 Kimi-K3.1-Pro | 32, 2048, 1 | 6666.5 / 16806.8 | 3368.7 / 37443.1 | 3125.3 / 8137.4 |
 
-Over every model at 4k to 256k tokens (10 cases; pro at 256k and Kimi at
-256k run out of memory on native and triton):
-- forward: 2.02x to 2.65x native's speed (geomean 2.42x), and 1.14x
-  `torch.compile`'s speed (geomean; 1.04x to 1.19x);
-- backward: 2.03x to 2.58x native's speed (geomean 2.33x), and 6.11x
-  `torch.compile`'s speed (geomean; 3.27x to 9.78x).
+Over every model at 4k to 64k tokens (9 cases):
+- forward: 2.10x to 2.77x native's speed (geomean 2.49x), and 1.17x
+  `torch.compile`'s speed (geomean; 1.08x to 1.24x);
+- backward: 2.03x to 2.52x native's speed (geomean 2.31x), and 6.18x
+  `torch.compile`'s speed (geomean; 3.26x to 9.80x).
+
+The RL generator's forward (`--regime rl`: inference mode, few tokens),
+kernel time (bench's `fwd_kernel_us`, CUPTI), microseconds, Kimi K3.1:
+
+| tokens | native | torch.compile | triton |
+|---|---|---|---|
+| 16 | 30.1 | 11.0 | 10.1 |
+| 32 | 36.0 | 16.5 | 13.2 |
+| 64 | 46.3 | 17.4 | 17.5 |
+| 256 | 120.4 | 60.7 | 56.8 |
+| 1k | 455.5 | 226.7 | 211.6 |
+
+The forward is the gather, native's GEMM and the region's kernel; only the
+gather is this package's. It takes 32 slots per program in one warp (4
+warps up to 16k slots, where they are faster): against 4 warps everywhere,
+0.80x to 0.94x the gather's kernel time from 32k slots (16 Kimi K3.1
+tokens) on, and the whole forward 0.91x to 0.99x the kernel time at RL
+token counts and 0.95x to 0.97x the time at 4k to 64k tokens (0.83x to
+0.93x the gather's time right after GEMMs).
 
 At 16k tokens for pro (profiled separately, about): native's three GEMMs
 take 0.95 ms each and the backward's copy of the slot gradients to
-`[T, K, D]` 1.2 ms; the sort 0.4 ms; the gather writes the selected keys at
-about 6 TB/s and the segment sum reads the slot gradients at about 6.3 TB/s.
+`[T, K, D]` 1.2 ms; the sort 0.4 ms; the gather wrote the selected keys at
+about 6 TB/s (with 4 warps per program) and the segment sum reads the slot
+gradients at about 6.3 TB/s.
