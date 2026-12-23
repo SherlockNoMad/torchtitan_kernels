@@ -117,7 +117,6 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`qwen3_8_flash_next_partial_rope`](qwen3_8_flash_next_partial_rope.py) | `partial_rope` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`ple_conv`](ple_conv.py) | `ple_conv` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`ple_gate`](ple_gate.py) | `ple_gate` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
-| [`ple_hash_ids`](ple_hash_ids.py) | `ple_hash_ids` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`residual_sum_and_offset_rmsnorm`](residual_sum_and_offset_rmsnorm.py) | `residual_sum_and_norm` | Qwen3.5, Qwen3.6, Qwen3.8 | yes | no: eager's `pow().mean()` changes order with the token count |
 | [`residual_sum_and_rmsnorm`](residual_sum_and_rmsnorm.py) | `residual_sum_and_norm` | DeepSeek V3, gpt-oss, Kimi K2.7, Llama 3, Qwen3 | yes | yes |
 | [`complex_rope`](complex_rope.py) | `rope` | DeepSeek V3, DeepSeek V4, Kimi K2.7, Llama 3, Muse Glimmer, Muse Spark | yes | yes |
