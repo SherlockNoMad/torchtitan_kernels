@@ -60,7 +60,6 @@ _OPS = {
     "mse_loss": "mse_loss",
     "fp32_to_bf16_split": "fp32_to_bf16_split",
     "microbatch_load_balance_local_stats": "microbatch_load_balance_local_stats",
-    "attn_output_gate_flat": "attn_output_gate_flat",
     "attention_residual": "attention_residual",
     "shared_expert_gate": "shared_expert_gate",
     "sigmoid_gated_rmsnorm": "sigmoid_gated_rmsnorm",
@@ -116,6 +115,7 @@ _NO_OP = (
     "qsa_block_kl",  # retired
     "gated_residual_mix_activation",  # retired
     "qwen3_8_flash_next_rope",  # retired
+    "attn_output_gate_flat",  # retired
 )
 
 #: Kernel backends in order of preference (only bitwise ones are bound).

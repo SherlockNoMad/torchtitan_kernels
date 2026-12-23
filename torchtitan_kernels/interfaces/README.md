@@ -49,7 +49,6 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 |---|---|---|---|---|
 | [`attention_residual`](attention_residual.py) | `attention_residual` | Kimi K3, Kimi K3.1 | yes | no: eager's fp32 sums over D change order with the token count |
 | [`attn_output_gate`](attn_output_gate.py) | `qwen3_5_attn_output_gate` (kernel override) | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
-| [`attn_output_gate_flat`](attn_output_gate_flat.py) | `attn_output_gate` | Kimi K3, Kimi K3.1 | yes | yes |
 | [`complex_vision_rope`](complex_vision_rope.py) | `complex_vision_rope` (kernel override) | Kimi K2.7, Kimi K3, Kimi K3.1, Muse Glimmer, Muse Glimmer 1.5, Muse Spark | yes | yes |
 | [`cos_sin_vision_rope`](cos_sin_vision_rope.py) | `cos_sin_vision_rope` (kernel override) | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next | yes | yes |
 | [`deepseek_v4_compressor_pool`](deepseek_v4_compressor_pool.py) | `deepseek_v4_compressor_pool` (kernel override) | DeepSeek V4 | yes | yes |
