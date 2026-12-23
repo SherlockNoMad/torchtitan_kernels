@@ -224,6 +224,34 @@ class TestMoeUnpermuteAndUnpad(OpContract, unittest.TestCase):
                 want_PD = torch.cat([grad_RD, grad_RD.new_zeros(1, grad_RD.shape[1])])
                 self.assert_bitwise([grad_y_PD], [want_PD[perm_P.long()]])
 
+    def test_triton_strided_grad(self):
+        # The output gradient in other layouts, bitwise with native: a
+        # column-major copy, every other column of a wider buffer and
+        # stride-0 expands. The gradient's gather read columns at stride 1
+        # whatever the layout, so these were silently wrong before.
+        for case in self.CASES[:3] + self.CASES[-3:]:
+            primals, (grad_RD,) = self.make_inputs(case)
+            num_rows, dim = grad_RD.shape
+            wide = torch.full((num_rows, 2 * dim), float("nan"), device="cuda")
+            wide = wide.to(grad_RD.dtype)
+            wide[:, ::2] = grad_RD
+            for name, grad in [
+                ("column-major", grad_RD.t().contiguous().t()),
+                ("inner stride 2", wide[:, ::2]),
+                ("expand columns", grad_RD[:, :1].expand(num_rows, dim)),
+                ("expand all", grad_RD[:1, :1].expand(num_rows, dim)),
+            ]:
+                with self.subTest(case=case, layout=name):
+                    kw = self.scalars(case)
+                    self.assert_bitwise(
+                        forward_backward(
+                            self._op, primals, [grad], backend="triton", **kw
+                        ),
+                        forward_backward(
+                            op.native_moe_unpermute_and_unpad, primals, [grad], **kw
+                        ),
+                    )
+
 
 if __name__ == "__main__":
     unittest.main()
