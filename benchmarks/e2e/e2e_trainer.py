@@ -44,6 +44,7 @@ run with graphs on profiles nothing and says why (``profile_skipped``).
 import collections
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import json
 import os
@@ -279,6 +280,29 @@ def _grad_hashes(model_parts: list[torch.nn.Module]) -> dict[str, str | None]:
     return out
 
 
+def _hash_forward_outputs(trainer: Trainer) -> None:
+    """Experiment (``E2E_FWD_HASH=1``): hash every module's tensor outputs in
+    the first step's forward (not activation recompute), in call order, into
+    ``fwd_hashes`` ([module, hash]): two runs' first differing entry names
+    the module whose forward first computed other bits."""
+    trainer._e2e_fwd_hashes = []
+
+    def hook(module, args, output, name):
+        todo = trainer._e2e_fwd_hashes
+        if todo is None or torch._C._current_graph_task_id() != -1:
+            return
+        for i, t in enumerate(torch.utils._pytree.tree_leaves(output)):
+            if isinstance(t, torch.Tensor) and t.numel():
+                t = t.to_local() if hasattr(t, "to_local") else t
+                todo.append((f"{name}#{i}", _bits_hash(t)))
+
+    for k, part in enumerate(trainer.engine.model_parts):
+        for name, module in part.named_modules():
+            module.register_forward_hook(
+                functools.partial(hook, name=f"{k}:{name}" if name else f"{k}:<root>")
+            )
+
+
 def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
     @dataclasses.dataclass(kw_only=True, slots=True)
     class Config(owner.Config):  # pyrefly: ignore [invalid-inheritance]
@@ -313,7 +337,12 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
             last["loss"] = getattr(result, "loss", None)
             return result
 
-        hash_grads = bool(config.debug.deterministic)
+        # Deterministic runs, and default-mode runs with E2E_HASH_PRECLIP=1
+        # (experiments), hash each step's gradients before clipping: hashes
+        # after clipping all differ once the grad norm does.
+        hash_grads = bool(config.debug.deterministic) or (
+            os.environ.get("E2E_HASH_PRECLIP") == "1"
+        )
 
         def recording_optim_step(*args: Any, **kwargs: Any) -> Any:
             if hash_grads:  # before the step clips and consumes them
@@ -323,6 +352,8 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
             return grad_norm
 
         engine.forward_backward = recording_forward_backward
+        if os.environ.get("E2E_FWD_HASH") == "1":
+            _hash_forward_outputs(self)
         engine.optim_step = recording_optim_step
         self._e2e_last = last
 
@@ -434,6 +465,10 @@ def _e2e_trainer(owner: type[Trainer]) -> type[Trainer]:
             except Exception as e:  # the timed steps stand; attribution has no trace
                 self._e2e["profile_error"] = f"{type(e).__name__}: {e}"
             self._e2e["profile_s"] = time.perf_counter() - self._e2e_profile_t0
+        if getattr(self, "_e2e_fwd_hashes", None) is not None:
+            todo, self._e2e_fwd_hashes = self._e2e_fwd_hashes, None  # step 1 only
+            values = torch.stack([h for _, h in todo]).tolist() if todo else []
+            self._e2e["fwd_hashes"] = [[n, v] for (n, _), v in zip(todo, values)]
         if HASH_LAST and self.engine.num_completed_steps == self.config.training.steps:
             # The gradients the last step left (after clipping), hashed after
             # its timing and its profile: the hash kernels and the copy (a
