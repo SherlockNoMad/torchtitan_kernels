@@ -16,7 +16,10 @@ These kernels run one launch each way:
   from the padding mask, and writes both outputs: id -1 and score +0 for a
   padding token's route, the input's bits otherwise. 512 routes, not 2048,
   give 4x the programs: 320 at 16k tokens and K = 10, where 2048 left 80 of
-  152 SMs busy, and less latency per program at RL token counts.
+  152 SMs busy, and less latency per program at RL token counts. Up to
+  2048 routes (128 tokens at K = 16, 256 at K = 8) programs take 128
+  routes, one a thread: 0.07 to 0.23 us less kernel time than 512 at 16
+  and 64 tokens (of 1.6 to 1.9 us).
 - Backward: the same walk over the tangent, writing +0 where the token is
   padding, 512 routes a program up to 2^17 routes and 2048 past that
   (where 512 measures up to 6% slower).
@@ -59,7 +62,10 @@ other inputs. Indexing is int64: the kernels run past 2^31 routes.
 Target: GB300 (sm_103, 152 SMs) with torch 2.17.0.dev20261215+cu132 and
 Triton 3.9.0. Nothing checks the target at run time.
 
-Verified on that target against native, every bit compared, all bitwise:
+Verified on that target against native, every bit compared, all bitwise
+(the 128-route blocks: 288 more runs, K in {1, 6, 8, 10, 16, 22}, T from 1
+to 65536 around the block edges, fp32 and bf16 scores of every bit pattern,
+ids from -5 to 999, 30% padding tokens, forward and backward):
 every model's K (6, 8, 10, 16) plus K = 1 and 22, with fp32 and bf16 scores,
 at 0, 1, 2, 129, 4096 and 262144 tokens, with NaN, inf, -inf and -0 scores
 and gradients; inputs that start off a 16-byte boundary (the ids, the
@@ -126,3 +132,21 @@ Host time per forward call (bench's `host_fwd_us`, no autograd): 18 to 21
 us, against 43 to 47 us for native and 32 to 34 us for `torch.compile`.
 With scores that require grad (the `TritonOp`'s autograd function), 31 to
 33 us against native's 43 to 45 us.
+
+### 128-route blocks at few routes
+
+Main's 512-route blocks, these, main's again, on one GPU; torch.compile
+from the same job. Forward kernel time (`bench.py --regime rl`'s
+`fwd_kernel_us`: CUPTI over a CUDA-graph replay, L2 flushed), microseconds,
+main -> these (torch.compile):
+
+| Models | Dims | 16 tokens | 64 tokens |
+|---|---|---|---|
+| Qwen3.5 397B-A17B | K=10 | 1.63 -> 1.49 (1.49) | 1.82 -> 1.71 (2.26) |
+| Kimi K3.1 Kimi-K3.1-Pro | K=16 | 1.64 -> 1.51 (1.48) | 1.82 -> 1.70 (2.38) |
+
+At 16 tokens this ties torch.compile's one pointwise kernel (1.00x to
+1.02x), where main's blocks took 1.10x. Every model at 16 and 64 tokens (8
+cases): 0.88x to 0.95x main's kernel time; past 2048 routes the launch is
+main's (16 cases at 256 to 8192 tokens, 0.99x to 1.01x once a one-off
+1.14x re-measured 1.00x in an A/B/A/B run). The backward is unchanged.

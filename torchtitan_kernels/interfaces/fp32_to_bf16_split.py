@@ -29,6 +29,10 @@ Backends:
       Default.
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
       frozen (``kernels/inductor_triton/fp32_to_bf16_split``).
+    - TRITON: a hand-written Triton kernel
+      (``kernels/triton/fp32_to_bf16_split``), one launch that reads each
+      element of x once and writes its pieces. Bitwise with native. Takes a
+      contiguous fp32 x of any T and O; other inputs raise ``ValueError``.
 """
 
 import enum
@@ -38,6 +42,9 @@ import torch
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.fp32_to_bf16_split import (
     REGION as _INDUCTOR_TRITON_REGION,
+)
+from torchtitan_kernels.kernels.triton.fp32_to_bf16_split import (
+    fp32_to_bf16_split as _triton_fp32_to_bf16_split,
 )
 
 IN_UPSTREAM_TORCHTITAN = True  # see README.md
@@ -75,6 +82,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 class Backend(enum.Enum):
     NATIVE = "native"
     INDUCTOR_TRITON = "inductor_triton"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -84,6 +92,9 @@ _NUMERICS: dict[str, Numerics] = {
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
     Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -125,7 +136,7 @@ def fp32_to_bf16_split(
         num_pieces: 2 for ``[hi, mid]`` (about 16 of the 24 significant
             bits), 3 for ``[hi, mid, lo]`` (exact for ``|x| >= 2^-110``).
         dim: 0 to stack the pieces along rows, 1 along columns.
-        backend: ``"native"`` or ``"inductor_triton"``.
+        backend: ``"native"``, ``"inductor_triton"`` or ``"triton"``.
 
     Returns:
         The pieces, bf16, ``[P * T, O]`` (``dim = 0``) or ``[T, P * O]``
@@ -140,5 +151,7 @@ def fp32_to_bf16_split(
     if backend == Backend.NATIVE.value:
         return native_fp32_to_bf16_split(x_TO, num_pieces, dim)
     _NUMERICS[backend].check()
+    if backend == Backend.TRITON.value:
+        return _triton_fp32_to_bf16_split(x_TO, num_pieces, dim)
     (pieces,) = _INDUCTOR_TRITON_REGION(x_TO, num_pieces, dim)
     return pieces
