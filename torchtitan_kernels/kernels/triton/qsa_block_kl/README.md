@@ -20,6 +20,9 @@ backward. These kernels do each direction in one kernel:
   accumulator, then stores the row's max, `log(sum)`, clamped teacher sum and
   reciprocal. The last of a CTA's programs to finish sums its accumulators in
   ATen's order, and the last CTA adds the CTAs' sums, as ATen's semaphores do.
+  The kernel resets its counters, which come from a `TicketPool`
+  ([`ticket_pool.py`](../ticket_pool.py)), so no call and no CUDA graph
+  replay needs a memset.
   No `[Q, B]` buffer is written, so the loss sums in native's order at every
   Q. Below 16 rows (another teacher-sum order) or past 2^29 slots, one warp
   per row writes each slot's value and ATen sums them, as native does.

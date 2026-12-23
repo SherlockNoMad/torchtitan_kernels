@@ -25,10 +25,9 @@ one pass over the tokens each way, plus a small final sum forward:
   a chain's steps at once instead of one per step. Past one CTA, a program
   per CTA loads its 4 steps at once. The last program to finish (an atomic
   ticket; no program waits) adds the chains and the CTAs in ATen's order.
-  Its ticket counter comes from a pool zeroed once per device, outside any
-  CUDA graph capture, and is zero again after each launch, so no call (and
-  no graph replay) needs a memset; each stream's eager calls share one, and
-  each call captured in a graph has its own. At more tokens each program
+  Its ticket counter comes from a `TicketPool`
+  ([`ticket_pool.py`](../ticket_pool.py)) and is zero again after each
+  launch, so no call (and no graph replay) needs a memset. At more tokens each program
   is one CTA, and a second kernel adds the programs' results. The launches
   for each shape are planned once and cached.
 - Backward: a persistent grid, each program taking a few tokens at a time
