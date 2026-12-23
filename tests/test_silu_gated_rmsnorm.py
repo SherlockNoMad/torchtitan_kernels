@@ -149,6 +149,40 @@ class TestSiluGatedRMSNorm(OpContract, unittest.TestCase):
                             ),
                         )
 
+    def test_triton_misaligned(self):
+        # Tensors 2 and 4 bytes past a 16-byte boundary (a storage offset of
+        # 1 or 2 elements), forward and backward bitwise with native, x
+        # contiguous and token-minor, with a bf16 and an fp32 weight: the
+        # kernels load rows as int32 pairs of bf16, so a 2-byte offset is
+        # copied first (it faulted them before).
+        (x_THV, gate_THV, weight_V), (grad_THV,) = self.make_inputs(CASES[0])
+        kw = self.scalars(CASES[0])
+
+        def misaligned(t, offset):
+            # t's values and strides, offset elements into a fresh buffer
+            flat = torch.empty(t.numel() + offset, device=t.device, dtype=t.dtype)
+            out = flat.as_strided(t.shape, t.stride(), offset)
+            out.copy_(t.detach())
+            return out.requires_grad_(t.requires_grad)
+
+        for offset in (1, 2):
+            for x_layout, x in [
+                ("contiguous", x_THV.contiguous()),
+                ("token-minor", x_THV),
+            ]:
+                for weight in (weight_V, weight_V.detach().bfloat16()):
+                    weight = weight.detach().requires_grad_(True)
+                    primals = [misaligned(t, offset) for t in (x, gate_THV, weight)]
+                    tangents = [misaligned(grad_THV, offset)]
+                    with self.subTest(offset=offset, x=x_layout, weight=weight.dtype):
+                        got = forward_backward(
+                            self._op, primals, tangents, backend="triton", **kw
+                        )
+                        want = forward_backward(
+                            op.native_silu_gated_rmsnorm, primals, tangents, **kw
+                        )
+                        self.assert_bitwise(got, want)
+
     def torchtitan_reference(self):
         from torchtitan.models.common.activation import SiLU
         from torchtitan.models.common.norm import GatedRMSNorm
