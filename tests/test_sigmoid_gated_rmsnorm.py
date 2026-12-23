@@ -120,6 +120,47 @@ class TestSigmoidGatedRMSNorm(OpContract, unittest.TestCase):
                     )
                     self.assert_bitwise(got, want)
 
+    def test_triton_every_forward_launch(self):
+        # The forward's launch depends on the row count (warps, where the
+        # sigmoid runs, the loads' eviction hint). Each launch it takes for a
+        # bf16 weight, forced on every bf16 gate and on rows that don't fill
+        # the last tile, forward and backward bitwise with native.
+        from torchtitan_kernels.kernels.triton.sigmoid_gated_rmsnorm import (
+            kernels,
+        )
+
+        launches = {kernels._forward_config(n, True) for n in (1, 2**12, 2**19, 2**20)}
+        self.assertEqual(len(launches), 4)
+        torch.manual_seed(0)
+        kw = dict(device="cuda", dtype=torch.bfloat16)
+        every = (
+            torch.arange(65536, dtype=torch.int32)
+            .to(torch.int16)
+            .view(torch.bfloat16)
+            .cuda()
+        )
+        weight_V = (1.0 + 0.1 * torch.randn(128, **kw)).requires_grad_(True)
+        shuffled = every[torch.randperm(65536, device="cuda")]
+        for name, gate_THV in [
+            ("every gate", shuffled.view(64, 8, 128)),
+            ("tail rows", 4 * torch.randn(7, 5, 128, **kw)),
+        ]:
+            x_THV = torch.randn(gate_THV.shape, **kw)
+            grad_THV = torch.randn(gate_THV.shape, **kw)
+            primals = [t.clone().requires_grad_(True) for t in (x_THV, gate_THV)]
+            primals.append(weight_V)
+            want = forward_backward(
+                op.native_sigmoid_gated_rmsnorm, primals, [grad_THV], eps=1e-5
+            )
+            for launch in sorted(launches, key=str):
+                with self.subTest(name, launch=launch), mock.patch.object(
+                    kernels, "_forward_config", return_value=launch
+                ):
+                    got = forward_backward(
+                        self._op, primals, [grad_THV], backend="triton", eps=1e-5
+                    )
+                    self.assert_bitwise(got, want)
+
     def torchtitan_reference(self):
         from torchtitan.models.common.activation import Sigmoid
         from torchtitan.models.common.norm import GatedRMSNorm

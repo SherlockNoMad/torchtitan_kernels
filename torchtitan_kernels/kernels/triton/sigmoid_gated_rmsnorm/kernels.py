@@ -23,13 +23,14 @@ gradient's final sum, with every rounding native makes:
   ``y = (x * rstd) * w``.
 - ATen's sigmoid: ``1 / (1 + exp(-g))`` with CUDA's ``expf`` and IEEE
   division. ``out = bf16(y * sigmoid(g))``. The gate is bf16, so the sigmoid
-  is a function of 16 bits, checked bit for bit on all 65536 of them: when a
-  thread's gates are all ``|g| < 87`` it takes libdevice's ``expf`` steps
-  without ``.sat`` (a no-op there), adds the exponent scale to ``e``'s bits by
-  one integer multiply-add (``e`` and ``e * 2**n`` are normal there), and
+  is a function of 16 bits, checked bit for bit on all 65536 of them: when
+  the gates of an asm call (two rows of a thread) are all ``|g| < 87`` it
+  takes libdevice's ``expf`` steps without ``.sat`` (a no-op there), adds the
+  exponent scale to ``e``'s bits by one integer multiply-add (``e`` and ``e *
+  2**n`` are normal there), and
   rounds ``1 / (1 + e)`` with one Newton step from ``rcp.approx``
   (``fma(r, fma(-d, r, 1), r)``, already ``div.rn``'s quotient for every such
-  gate); otherwise the thread's call runs libdevice's ``expf`` and ``div.rn``.
+  gate); otherwise the call runs libdevice's ``expf`` and ``div.rn``.
   The arithmetic is packed two elements per f32x2 instruction.
 - Backward: ``dn = dy * s`` and ``ds = dy * y`` (the product's gradients),
   ``grad_gate = bf16((ds * (1 - s)) * s)`` (ATen's sigmoid backward); the
@@ -89,9 +90,11 @@ def _pair_cols(L: tl.constexpr = _LANES):
     return tl.arange(0, L)[:, None] * 2 + tl.arange(0, 2)[None, :]
 
 
-# The forward's PTX. A thread holds lane c's bf16 pairs of two rows (8 rows
-# per program, 2 warps): pairs 2 c + j of each row half, j = 0, 1, as int32.
+# The forward's PTX. Each call takes lane c's bf16 pairs of two rows (a
+# thread holds two rows, or four with a warp per program): pairs 2 c + j of
+# each row half, j = 0, 1, as int32.
 _FWD_PAIRS = 4  # bf16 pairs of each row half per thread
+_FWD_ROWS = 8  # rows per forward program
 
 # Packed (f32x2) constants. MAGIC and K are libdevice expf's 0x4B400001 and
 # 0x4B40007F less 127, so that the low bits of j are the exponent scale's
@@ -154,13 +157,15 @@ def _row_sums_ptx():
     return _asm(s)
 
 
-def _gate_ptx():
+def _gate_ptx(packed_w):
     # bf16(((x * rstd) * w) * sigmoid(g)) for a thread's pairs. Outputs $0..$3
     # (half a), $4..$7 (half b): bf16 pairs; inputs per element: x pair a,
-    # gate pair a, x pair b, gate pair b, rstd, w low a, w high a, w low b,
-    # w high b (fp32), the row's packed |gate| maximum.
+    # gate pair a, x pair b, gate pair b, rstd, then w low a, w high a, w low
+    # b, w high b (fp32) or, packed_w, the weight's bf16 pairs a and b, then
+    # the row's packed |gate| maximum.
     P = _FWD_PAIRS
-    names = ["xa", "ga", "xb", "gb", "r", "wla", "wha", "wlb", "whb", "m"]
+    w_names = ["wa", "wb"] if packed_w else ["wla", "wha", "wlb", "whb"]
+    names = ["xa", "ga", "xb", "gb", "r"] + w_names + ["m"]
 
     def op(name, k):
         return "$%d" % (2 * P + names.index(name) * P + k)
@@ -170,7 +175,8 @@ def _gate_ptx():
         ".reg .b64 gx, x2, r2, w2, y, t, j, nf, rr, ee, nd, rc, er, q, o;",
         ".reg .b64 %s;" % ", ".join(_FWD_CONSTS),
         ".reg .f32 ga, xl, ea, eb, ra, rb, ol, oh, ta, jf, nff, rf, ef, scf, df, yl, yh, ql, qh;",
-        ".reg .b32 u, v, ja, jb, ji, gi, m, mh;",
+        ".reg .b32 u, v, ja, jb, ji, gi, m, mh, wu, wv;",
+        ".reg .f32 wf;",
         "max.u16x2 m, %s, %s;" % (op("m", 0), op("m", 1)),
     ]
     for k in range(2, P):
@@ -194,7 +200,16 @@ def _gate_ptx():
             "and.b32 v, %s, 0xFFFF0000;" % x,
             "mov.b64 x2, {u, v};",
             "mov.b64 r2, {%s, %s};" % (r, r),
-            "mov.b64 w2, {%s, %s};" % (op("wl" + h, k), op("wh" + h, k)),
+        ]
+        if packed_w:
+            s += [
+                "shl.b32 wu, %s, 16;" % op("w" + h, k),
+                "and.b32 wv, %s, 0xFFFF0000;" % op("w" + h, k),
+                "mov.b64 w2, {wu, wv};",
+            ]
+        else:
+            s += ["mov.b64 w2, {%s, %s};" % (op("wl" + h, k), op("wh" + h, k))]
+        s += [
             "mul.rn.f32x2 y, x2, r2;",
             "mul.rn.f32x2 y, y, w2;",
             # e = expf(-g), libdevice's steps without .sat (a no-op for
@@ -238,9 +253,14 @@ def _gate_ptx():
         x, g, r = op("x" + h, k), op("g" + h, k), op("r", k)
         out = "$%d" % ((0 if h == "a" else P) + k)
         for unpack, w, q, y in (
-            ("shl.b32 gi, %s, 16;", op("wl" + h, k), "ql", "yl"),
-            ("and.b32 gi, %s, 0xFFFF0000;", op("wh" + h, k), "qh", "yh"),
+            ("shl.b32 gi, %s, 16;", "wl", "ql", "yl"),
+            ("and.b32 gi, %s, 0xFFFF0000;", "wh", "qh", "yh"),
         ):
+            if packed_w:
+                s += [unpack % op("w" + h, k), "mov.b32 wf, gi;"]
+                w = "wf"
+            else:
+                w = op(w + h, k)
             s += [unpack % x, "mov.b32 xl, gi;"]
             s += [
                 "mul.rn.f32 %s, xl, %s;" % (y, r),
@@ -257,6 +277,122 @@ def _gate_ptx():
     return _asm(s)
 
 
+def _sigmoid_ptx():
+    # sigmoid(g) = div.rn(1, 1 + expf(-g)) in fp32 for _gate's pairs, the
+    # same steps (_gate is this and _combine in one block, after the row
+    # sums). Outputs $0..$3 low a, $4..$7 high a, $8..$11 low b, $12..$15
+    # high b (one per element); inputs per element: gate pair a, gate pair b,
+    # the row's packed |gate| maximum. The fast path runs for every gate
+    # without a branch, so it shares a basic block with the row sums and
+    # their shuffles, and only _combine's multiplies wait for rstd; when a
+    # gate of the call has |g| >= 87, the whole call runs again as
+    # libdevice's expf and div.rn.
+    P = _FWD_PAIRS
+
+    def out(lohi, h, k):
+        return "$%d" % ((("ab".index(h)) * 2 + lohi) * P + k)
+
+    def op(name, k):
+        return "$%d" % (4 * P + ["ga", "gb", "m"].index(name) * P + k)
+
+    s = [
+        ".reg .pred p;",
+        ".reg .b64 gx, t, j, nf, rr, ee, nd, rc, er, q;",
+        ".reg .b64 %s;" % ", ".join(_FWD_CONSTS),
+        ".reg .f32 ga, ra, rb, ea, eb, ta, jf, nff, rf, ef, scf, df;",
+        ".reg .b32 u, v, ja, jb, ji, gi, m, mh;",
+    ]
+    s += ["mov.b64 %s, {0f%s, 0f%s};" % (n, v, v) for n, v in _FWD_CONSTS.items()]
+    elems = [(h, k) for h in "ab" for k in range(P)]
+    for h, k in elems:
+        g = op("g" + h, k)
+        s += [
+            "shl.b32 u, %s, 16;" % g,
+            "and.b32 v, %s, 0xFFFF0000;" % g,
+            "mov.b64 gx, {u, v};",
+            "fma.rn.f32x2 t, gx, NC1, HALF;",
+            "fma.rm.f32x2 j, t, C252, MAGIC;",
+            "sub.rn.f32x2 nf, K, j;",
+            "fma.rn.f32x2 rr, gx, NL2E, nf;",
+            "fma.rn.f32x2 rr, gx, NL2ELO, rr;",
+            "mov.b64 {ra, rb}, rr;",
+            "ex2.approx.ftz.f32 ea, ra;",
+            "ex2.approx.ftz.f32 eb, rb;",
+            "mov.b64 {ja, jb}, j;",
+            "mov.b32 u, ea;",
+            "mov.b32 v, eb;",
+            "mad.lo.u32 u, ja, 8388608, u;",
+            "mad.lo.u32 v, jb, 8388608, v;",
+            "mov.b64 ee, {u, v};",
+            "sub.rn.f32x2 nd, NEG1, ee;",
+            "mov.b64 {ra, rb}, nd;",
+            "neg.f32 ra, ra;",
+            "neg.f32 rb, rb;",
+            "rcp.approx.ftz.f32 ra, ra;",
+            "rcp.approx.ftz.f32 rb, rb;",
+            "mov.b64 rc, {ra, rb};",
+            "fma.rn.f32x2 er, nd, rc, ONE;",
+            "fma.rn.f32x2 q, rc, er, rc;",
+            "mov.b64 {%s, %s}, q;" % (out(0, h, k), out(1, h, k)),
+        ]
+    s += ["max.u16x2 m, %s, %s;" % (op("m", 0), op("m", 1))]
+    for k in range(2, P):
+        s += ["max.u16x2 m, m, %s;" % op("m", k)]
+    s += [
+        "shr.u32 mh, m, 16;",
+        "and.b32 m, m, 0xFFFF;",
+        "max.u32 m, m, mh;",
+        "setp.lt.u32 p, m, 0x42AE;",
+        "@p bra DONE_${:uid};",
+    ]
+    for h, k in elems:
+        g = op("g" + h, k)
+        for lohi, unpack in (
+            (0, "shl.b32 gi, %s, 16;"),
+            (1, "and.b32 gi, %s, 0xFFFF0000;"),
+        ):
+            s += [unpack % g, "mov.b32 ga, gi;"] + _expf_scalar("ga")
+            s += [
+                "add.rn.f32 df, ef, 0f3F800000;",
+                "div.rn.f32 %s, 0f3F800000, df;" % out(lohi, h, k),
+            ]
+    s += ["DONE_${:uid}:"]
+    return _asm(s)
+
+
+def _combine_ptx():
+    # bf16(((x * rstd) * w) * q) for a thread's pairs, q the gate's sigmoid.
+    # Outputs $0..$3 (half a), $4..$7 (half b): bf16 pairs; inputs per
+    # element: x pair a, x pair b, rstd, the weight's bf16 pairs a and b,
+    # then q low a, high a, low b, high b.
+    P = _FWD_PAIRS
+    names = ["xa", "xb", "r", "wa", "wb", "qla", "qha", "qlb", "qhb"]
+
+    def op(name, k):
+        return "$%d" % (2 * P + names.index(name) * P + k)
+
+    s = [".reg .b64 x2, r2, w2, y, q2, o;", ".reg .b32 u, v;", ".reg .f32 ol, oh;"]
+    for h in "ab":
+        for k in range(P):
+            x, w, r = op("x" + h, k), op("w" + h, k), op("r", k)
+            s += [
+                "shl.b32 u, %s, 16;" % x,
+                "and.b32 v, %s, 0xFFFF0000;" % x,
+                "mov.b64 x2, {u, v};",
+                "mov.b64 r2, {%s, %s};" % (r, r),
+                "shl.b32 u, %s, 16;" % w,
+                "and.b32 v, %s, 0xFFFF0000;" % w,
+                "mov.b64 w2, {u, v};",
+                "mul.rn.f32x2 y, x2, r2;",
+                "mul.rn.f32x2 y, y, w2;",
+                "mov.b64 q2, {%s, %s};" % (op("ql" + h, k), op("qh" + h, k)),
+                "mul.rn.f32x2 o, y, q2;",
+                "mov.b64 {ol, oh}, o;",
+                "cvt.rn.bf16x2.f32 $%d, oh, ol;" % ((0 if h == "a" else P) + k),
+            ]
+    return _asm(s)
+
+
 # Each direction's PTX and constraint strings are one constexpr tuple: Triton
 # compares every global a kernel uses on each launch, about 0.7 us of host
 # time apiece. Every output of these multi-step blocks is early-clobber (=&):
@@ -267,8 +403,14 @@ _FWD_ASM = tl.constexpr(
     (
         _row_sums_ptx(),
         ",".join(["=&r"] * 4 + ["r"] * 16),
-        _gate_ptx(),
+        _gate_ptx(False),
         ",".join(["=&r"] * 8 + ["r"] * 16 + ["f"] * 20 + ["r"] * 4),
+        _gate_ptx(True),
+        ",".join(["=&r"] * 8 + ["r"] * 16 + ["f"] * 4 + ["r"] * 12),
+        _sigmoid_ptx(),
+        ",".join(["=&f"] * 16 + ["r"] * 12),
+        _combine_ptx(),
+        ",".join(["=&r"] * 8 + ["r"] * 8 + ["f"] * 4 + ["r"] * 8 + ["f"] * 16),
     )
 )
 
@@ -299,10 +441,62 @@ def _gate(xa, ga, xb, gb, r, wla, wha, wlb, whb, gmax):
 
 
 @triton.jit
+def _gate_packed_w(xa, ga, xb, gb, r, wa, wb, gmax):
+    # _gate with the weight as bf16 pairs
+    return tl.inline_asm_elementwise(
+        _FWD_ASM[4],
+        _FWD_ASM[5],
+        [xa, ga, xb, gb, r, wa, wb, gmax],
+        dtype=(tl.int32, tl.int32),
+        is_pure=True,
+        pack=4,
+    )
+
+
+@triton.jit
+def _sigmoid(ga, gb, gmax):
+    return tl.inline_asm_elementwise(
+        _FWD_ASM[6],
+        _FWD_ASM[7],
+        [ga, gb, gmax],
+        dtype=(tl.float32, tl.float32, tl.float32, tl.float32),
+        is_pure=True,
+        pack=4,
+    )
+
+
+@triton.jit
+def _combine(xa, xb, r, wa, wb, qla, qha, qlb, qhb):
+    return tl.inline_asm_elementwise(
+        _FWD_ASM[8],
+        _FWD_ASM[9],
+        [xa, xb, r, wa, wb, qla, qha, qlb, qhb],
+        dtype=(tl.int32, tl.int32),
+        is_pure=True,
+        pack=4,
+    )
+
+
+@triton.jit
 def _forward_kernel(
-    X, G, W, OUT, RSTD, eps, M, EVEN: tl.constexpr, OFF32: tl.constexpr
+    X,
+    G,
+    W,
+    OUT,
+    RSTD,
+    eps,
+    M,
+    EVEN: tl.constexpr,
+    OFF32: tl.constexpr,
+    SPLIT: tl.constexpr,
+    EVICT: tl.constexpr,
 ):
-    # 8 rows per program, 2 warps; rows as 64 int32 (bf16 pairs)
+    # 8 rows per program, rows as 64 int32 (bf16 pairs). SPLIT (bf16 weight
+    # only): the gate's sigmoid by _sigmoid before the row sums' shuffles, the
+    # rest by _combine after; else all of it by _gate after. EVICT: the cache
+    # eviction policy of x's and the gate's loads.
+    # _FWD_ROWS, as a literal: Triton checks every global a kernel reads on
+    # each launch
     BM: tl.constexpr = 8
     N: tl.constexpr = 128
     P: tl.constexpr = N // 2
@@ -310,14 +504,12 @@ def _forward_kernel(
     L: tl.constexpr = pc.shape[0]
     shape: tl.constexpr = [BM, L, 2]
     wc = pc[None, :, :]
-    if W.dtype.element_ty == tl.bfloat16:
+    PACKED_W: tl.constexpr = W.dtype.element_ty == tl.bfloat16
+    if PACKED_W:
+        # the weight's bf16 pairs, widened in the asm
         W2 = W.to(tl.pointer_type(tl.int32))
         wpa = tl.load(W2 + wc)
         wpb = tl.load(W2 + wc + P // 2)
-        wla = (wpa << 16).to(tl.float32, bitcast=True)
-        wha = (wpa & -65536).to(tl.float32, bitcast=True)
-        wlb = (wpb << 16).to(tl.float32, bitcast=True)
-        whb = (wpb & -65536).to(tl.float32, bitcast=True)
     else:
         wla = tl.load(W + 2 * wc)
         wha = tl.load(W + 2 * wc + 1)
@@ -334,20 +526,23 @@ def _forward_kernel(
     G2 = G.to(tl.pointer_type(tl.int32))
     O2 = OUT.to(tl.pointer_type(tl.int32))
     if EVEN:
-        xa = tl.load(X2 + offs)
-        xb = tl.load(X2 + offs + P // 2)
-        ga = tl.load(G2 + offs)
-        gb = tl.load(G2 + offs + P // 2)
+        xa = tl.load(X2 + offs, eviction_policy=EVICT)
+        xb = tl.load(X2 + offs + P // 2, eviction_policy=EVICT)
+        ga = tl.load(G2 + offs, eviction_policy=EVICT)
+        gb = tl.load(G2 + offs + P // 2, eviction_policy=EVICT)
     else:
-        xa = tl.load(X2 + offs, mask=m3, other=0)
-        xb = tl.load(X2 + offs + P // 2, mask=m3, other=0)
-        ga = tl.load(G2 + offs, mask=m3, other=0)
-        gb = tl.load(G2 + offs + P // 2, mask=m3, other=0)
+        xa = tl.load(X2 + offs, mask=m3, other=0, eviction_policy=EVICT)
+        xb = tl.load(X2 + offs + P // 2, mask=m3, other=0, eviction_policy=EVICT)
+        ga = tl.load(G2 + offs, mask=m3, other=0, eviction_policy=EVICT)
+        gb = tl.load(G2 + offs + P // 2, mask=m3, other=0, eviction_policy=EVICT)
     xa0, xa1 = tl.split(xa)
     xb0, xb1 = tl.split(xb)
     ga0, ga1 = tl.split(ga)
     gb0, gb1 = tl.split(gb)
     s, gmax = _row_sums(xa0, xa1, xb0, xb1, ga0, ga1, gb0, gb1)
+    gmax = tl.broadcast_to(gmax[:, :, None], shape)
+    if SPLIT:
+        qla, qha, qlb, qhb = _sigmoid(ga, gb, gmax)
     # the lanes' halving tree (tl.sum's butterfly); _over_v is div.rn(s, 128)
     rstd = rsqrt_approx_ftz(_over_v(tl.sum(s, axis=1, keep_dims=True)) + eps)
     # each row's first lane stores its rstd from the sum's layout (tl.store
@@ -365,18 +560,28 @@ def _forward_kernel(
         is_pure=False,
         pack=1,
     )
-    oa, ob = _gate(
-        xa,
-        ga,
-        xb,
-        gb,
-        tl.broadcast_to(rstd[:, :, None], shape),
-        tl.broadcast_to(wla, shape),
-        tl.broadcast_to(wha, shape),
-        tl.broadcast_to(wlb, shape),
-        tl.broadcast_to(whb, shape),
-        tl.broadcast_to(gmax[:, :, None], shape),
-    )
+    r = tl.broadcast_to(rstd[:, :, None], shape)
+    if SPLIT:
+        wa = tl.broadcast_to(wpa, shape)
+        wb = tl.broadcast_to(wpb, shape)
+        oa, ob = _combine(xa, xb, r, wa, wb, qla, qha, qlb, qhb)
+    elif PACKED_W:
+        wa = tl.broadcast_to(wpa, shape)
+        wb = tl.broadcast_to(wpb, shape)
+        oa, ob = _gate_packed_w(xa, ga, xb, gb, r, wa, wb, gmax)
+    else:
+        oa, ob = _gate(
+            xa,
+            ga,
+            xb,
+            gb,
+            r,
+            tl.broadcast_to(wla, shape),
+            tl.broadcast_to(wha, shape),
+            tl.broadcast_to(wlb, shape),
+            tl.broadcast_to(whb, shape),
+            gmax,
+        )
     if EVEN:
         tl.store(O2 + offs, oa)
         tl.store(O2 + offs + P // 2, ob)
@@ -753,6 +958,33 @@ def covers(x_THV, gate_THV, weight_V) -> bool:
     )
 
 
+def _forward_config(num_rows, packed_w):
+    """The forward's launch for ``num_rows`` rows: (warps, maxnreg, SPLIT,
+    eviction policy of x's and the gate's loads). None of it changes the
+    bits.
+
+    Tuned at the models' H (96) by CUPTI kernel time at 16 to 8192 tokens
+    (inference, L2 flushed) and by event time after an L2 flush and after
+    GEMMs at 1k to 256k tokens:
+    - x and the gate are read once: evicting them first keeps the output in
+      L2, 0.4-1.5 us less from 1k to 6k tokens. From 2**20 rows (~11k tokens),
+      where it no longer fits, it cost 1-2%, so the loads take no hint there.
+    - SPLIT from 4096 rows (~43 tokens): 1-4% less from 256 to 5k tokens; at
+      16 tokens (one program per SM or fewer) 0.08 us more.
+    - From 2**19 rows (~5.5k tokens), a warp per program (4 rows per thread,
+      75 registers): more of a warp's loads in flight, 0-3% less than 2 warps
+      at 8k to 256k tokens.
+    An fp32 weight (no model's) keeps 2 warps, 56 registers and no hint.
+    """
+    if not packed_w:
+        return 2, 56, False, ""
+    if num_rows < 4096:
+        return 2, None, False, "evict_first"
+    if num_rows < 2**19:
+        return 2, None, True, "evict_first"
+    return 1, None, False, "evict_first" if num_rows < 2**20 else ""
+
+
 def forward(x_THV, gate_THV, weight_V, *, eps):
     """``out_THV`` (bf16) and ``rstd_M`` (fp32, one per row of V)."""
     x_MV = x_THV.contiguous().view(-1, V)
@@ -761,10 +993,12 @@ def forward(x_THV, gate_THV, weight_V, *, eps):
     num_rows = x_MV.shape[0]
     out_MV = torch.empty_like(x_MV)
     rstd_M = torch.empty(num_rows, device=x_MV.device, dtype=torch.float32)
-    # Rows don't interact in the forward: 8 rows per program, 2 warps (tuned
-    # at 1k to 16k tokens, cold and after GEMMs; 56 registers spill least
-    # without costing blocks that hide the loads).
-    _forward_kernel[(triton.cdiv(num_rows, 8),)](
+    # Rows don't interact in the forward.
+    warps, maxnreg, split, evict = _forward_config(
+        num_rows, weight_V.dtype == torch.bfloat16
+    )
+    bm = _FWD_ROWS
+    _forward_kernel[(triton.cdiv(num_rows, bm),)](
         x_MV,
         gate_MV,
         weight_V,
@@ -772,10 +1006,12 @@ def forward(x_THV, gate_THV, weight_V, *, eps):
         rstd_M,
         eps,
         num_rows,
-        EVEN=num_rows % 8 == 0,
-        OFF32=triton.cdiv(num_rows, 8) * 8 * (V // 2) < 2**31,
-        num_warps=2,
-        maxnreg=56,
+        EVEN=num_rows % bm == 0,
+        OFF32=triton.cdiv(num_rows, bm) * bm * (V // 2) < 2**31,
+        SPLIT=split,
+        EVICT=evict,
+        num_warps=warps,
+        maxnreg=maxnreg,
         **_LAUNCH,
     )
     return out_MV.view(x_THV.shape), rstd_M
