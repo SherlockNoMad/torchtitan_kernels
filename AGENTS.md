@@ -2,6 +2,14 @@
 
 Rules for agents (and people) changing this repo.
 
+## Retired ops
+
+- Before adding an interface or a kernel, check
+  `torchtitan_kernels/interfaces/RETIRED.md`: the op may have been built and
+  retired already, with the numbers that retired it.
+- Bringing one back (for another backend or hardware, or because its numbers
+  changed) deletes its entry there in the same PR, and the PR says what changed.
+
 ## Index width (inductor_triton kernels)
 
 - Compile every specialization with int64 indexing: put

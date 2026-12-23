@@ -88,7 +88,6 @@ _OPS = {
     "inkling2_block_mix": "inkling2_block_mix",
     "muse_glimmer_logit_postprocess": "muse_glimmer_logit_postprocess",
     "muse_spark_attention_output": "muse_spark_attention_output",
-    "muse_spark_rmsnorm": "muse_spark_rmsnorm",
     "muse_spark_input_scaled_rmsnorm": "muse_spark_input_scaled_rmsnorm",
     "muse_spark_residual": "muse_spark_residual",
     "muse_spark_logit_postprocess": "muse_spark_logit_postprocess",
@@ -103,7 +102,8 @@ _OPS = {
     "ple_gate": "ple_gate",
 }
 
-#: Declared points with no op here yet.
+#: Declared points with no op here: not yet, or retired
+#: (torchtitan_kernels/interfaces/RETIRED.md).
 _NO_OP = (
     "qwen3_8_flash_next_qsa_select_blocks",  # #5
     "deepseek_v4_hc_pre_mixes",  # #10
@@ -115,6 +115,7 @@ _NO_OP = (
     "gpt_oss_attention_sink_rescale",  # #22
     "nvfp4_grouped_mm",  # #28
     "sparse_indexer_topk_scores",  # #35
+    "muse_spark_rmsnorm",  # retired
 )
 
 #: Kernel backends in order of preference (only bitwise ones are bound).

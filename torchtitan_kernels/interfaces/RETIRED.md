@@ -1,0 +1,52 @@
+# Retired ops
+
+An op is retired when its kernels don't pay for themselves end to end. Its code
+is deleted, and this file keeps what was built, why it was retired, and how to
+bring it back, so the work isn't repeated by accident.
+
+`tests/test_retired.py` fails if an interface or kernel package with a retired
+name comes back while its entry is still here. Reviving an op is therefore a
+deliberate change: delete its entry in the same PR and say what changed. For
+example: another backend or hardware, a model where the op is a larger share of
+the step, or a slower native.
+
+A retirement is about one set of kernels on one piece of hardware. The
+interface itself (the reference math, `MODEL_DIMS`, the tests) can still be the
+starting point for another backend.
+
+Each entry gives:
+
+- **Retired:** the date and the PR.
+- **Code:** the last commit with the op, and how to restore it from there.
+- **What it was:** the op and its kernels.
+- **Why:** the numbers, against native eager. Native eager is what a
+  `@kernel_override` point runs when no kernel is bound.
+- **History:** the PRs that built and tuned it.
+- **Reconsider if:** what would change the decision.
+
+## `muse_spark_rmsnorm`
+
+- **Retired:** 2026-12-23, #479.
+- **Code:** last at 7877539 (#478). Restore the files with
+  `git checkout 7877539 -- torchtitan_kernels/interfaces/muse_spark_rmsnorm.py torchtitan_kernels/kernels/triton/muse_spark_rmsnorm tests/test_muse_spark_rmsnorm.py`.
+  Then put back three entries:
+  - its row in `interfaces/README.md`;
+  - `"muse_spark_rmsnorm": ("weight_D",)` in `FSDP_BF16_PARAMETERS` in `tests/contract.py`;
+  - `"muse_spark_rmsnorm": "muse_spark_rmsnorm"` in `_OPS` in `benchmarks/e2e/e2e_kernels.py`, removed from `_NO_OP`.
+
+  Reverting #479's merge commit does all of this at once.
+- **What it was:**
+  - The op: Muse Spark's RMSNorm, `rms_norm(x_TD, (weight_D + gain_center).to(x.dtype))`, or with no weight for the norms that have none.
+  - The torchtitan point: `muse_spark_rmsnorm` (`MuseSparkRMSNorm.forward`).
+  - The kernels: a hand-written Triton backend, bitwise with native on GB300. Native is torch's fused CuTe-DSL RMSNorm (`torch._native`).
+- **Why:** no end-to-end gain over native eager.
+  - **Training:** at most 0.07% of the step in the five Muse Spark end-to-end configs (kernels d2e40da0). The profiled gains were +0.07%, +0.00%, +0.00% and -0.04%; the fifth config is within its 17.9% noise floor.
+  - **RL:** at RL sizes the forward is 1.07x native, saving 0.9 us per call (0e7b2f36 sweep).
+  - **Cause:** native already runs at 88-91% of the DRAM roofline on GB300, which leaves a kernel little room. It landed under a gate exception: forward 1.02x native, backward 1.09x.
+- **History:**
+  - #332: the Triton backend, bitwise with native.
+  - #408: launch shapes for the training step. In-model time went from 44.4 to 40.9 ms per step, against native's 42.6.
+  - #478: the RL forward issues all its weight loads at once, at 0.917x the previous kernel's time.
+- **Reconsider if:**
+  - native's RMSNorm loses its fused kernel, through a torch or GPU change;
+  - another backend or hardware needs the op. Restore the interface and tests; the Triton kernels are optional.
