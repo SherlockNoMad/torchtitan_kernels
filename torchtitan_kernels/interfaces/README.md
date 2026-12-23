@@ -77,7 +77,6 @@ don't depend on the rest of the batch; parameter gradients are excluded (see
 | [`input_dtype_sigmoid_gated_rmsnorm`](input_dtype_sigmoid_gated_rmsnorm.py) | `gated_rmsnorm` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`sigmoid_gated_rmsnorm`](sigmoid_gated_rmsnorm.py) | `gated_rmsnorm` | Kimi K3, Kimi K3.1 | yes | yes |
 | [`silu_gated_rmsnorm`](silu_gated_rmsnorm.py) | `gated_rmsnorm` | Qwen3.5, Qwen3.6, Qwen3.8 | yes | yes |
-| [`gdn_gate`](gdn_gate.py) | `gdn_gate` | Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`gdn_split_in_proj`](gdn_split_in_proj.py) | `gdn_split_in_proj` | Qwen3.5, Qwen3.6, Qwen3.8 | yes | yes |
 | [`gdn_split_projections`](gdn_split_projections.py) | `gdn_split_in_proj` | Qwen3.8-Flash-Next, Qwen4-MoE | yes | yes |
 | [`gpt_oss_expand_grouped_bias`](gpt_oss_expand_grouped_bias.py) | `gpt_oss_expand_grouped_bias` (kernel override) | gpt-oss | no: the backward's `index_add` adds with atomics, in row order only under deterministic algorithms | yes |

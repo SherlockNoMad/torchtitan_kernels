@@ -65,7 +65,7 @@ _MAX_THREADS = 512  # ATen's reduction block size limit
 # 4-CTA loads in flight to hide the memory latency.
 _FINAL_UNROLL = 16
 # From this C on, the partials are column-contiguous (see above). Measured on
-# the backwards of grouped_offset_rmsnorm, gdn_gate and attention_residual:
+# the backwards of grouped_offset_rmsnorm, gdn_gate (since retired) and attention_residual:
 # chain-contiguous is faster below it (up to 1.4x at C = 128, up to 2% at
 # 2048), the two tie at 4096, and column-contiguous is 4% faster at 7168.
 _WIDE_C = 4096

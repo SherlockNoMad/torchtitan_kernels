@@ -106,3 +106,37 @@ Each entry gives:
 - **Reconsider if:**
   - a model runs it at a much larger share of the step;
   - another backend needs the op. Restore the interface and tests.
+
+## `gdn_gate`
+
+- **Retired:** 2026-12-23, #482.
+- **Code:** last at 2da00c5. Restore the files with
+  `git checkout 2da00c5 -- torchtitan_kernels/interfaces/gdn_gate.py torchtitan_kernels/kernels/triton/gdn_gate tests/test_gdn_gate.py`.
+  Then put back three entries:
+  - its row in `interfaces/README.md`;
+  - `"gdn_gate": ("A_log_H", "dt_bias_H")` in `FSDP_BF16_PARAMETERS` in `tests/contract.py`;
+  - `"gdn_gate": "gdn_gate"` in `_OPS` in `benchmarks/e2e/e2e_kernels.py`, removed from `_NO_OP`.
+
+  Reverting #482's merge commit does all of this at once.
+- **What it was:**
+  - The op: the Gated DeltaNet gates, `g_TH = -exp(A_log_H) * softplus(a_TH + dt_bias_H)` and `beta_TH = sigmoid(b_TH)`.
+  - The torchtitan point: the `gdn_gate` region (`InnerGDN._compute_gdn_gates`), used in Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8 Flash Next and Qwen4.
+  - The kernels: a hand-written Triton backend, bitwise with native. That includes `dt_bias`'s fp32 gradient under FSDP, using the shared `column_sum_order` for the parameter gradients.
+- **Why:** under 0.1% of the step everywhere. On the d2e40da0 profiles:
+
+  | Config | Native per step | Native as % of step | Saved (% of step) |
+  |---|---|---|---|
+  | Qwen3.5 397B-A17B | 5.96 ms | 0.045% | 0.032% |
+  | Qwen3.6 35B-A3B | 3.09 ms | 0.076% | 0.053% |
+  | Qwen3.8 Flash Next 125B-A6B | 3.08 ms | 0.071% | (one-override run, within noise) |
+  | Qwen4 35B-A3B | 2.59 ms | 0.091% | 0.068% |
+
+  At RL sizes the forward was 2.85x native, about 13 us per call (0e7b2f36 sweep).
+- **History:**
+  - #178: the Triton backend.
+  - #222: within torch.compile's time on every bench case.
+  - #227: no flush to zero for denormals.
+  - #390: `dt_bias` gradient in fp32, bitwise under FSDP.
+- **Reconsider if:**
+  - a model runs it at a much larger share of the step;
+  - another backend needs the op. Restore the interface and tests.
