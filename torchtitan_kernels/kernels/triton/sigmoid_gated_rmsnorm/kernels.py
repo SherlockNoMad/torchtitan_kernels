@@ -55,9 +55,13 @@ property of torch's native kernels and the compiler they are built with; other
 torch builds, cutlass-dsl versions or GPUs can change it.
 """
 
+import functools
+
 import torch
 import triton
 import triton.language as tl
+from triton import knobs
+from triton.runtime import driver
 
 from torchtitan_kernels.kernels.triton.exact_div import _asm, _expf_scalar
 from torchtitan_kernels.kernels.triton.rmsnorm_order import (
@@ -939,6 +943,84 @@ def _backward_kernel(
 # and add rounds on its own.
 _LAUNCH = dict(enable_fp_fusion=False)
 
+# Each kernel compiled for 16-byte aligned tensors, by kernel, device, the
+# tensors' dtypes, Triton's specialization of each integer argument (1, a
+# multiple of 16, 64-bit), the constexprs and the launch options.
+_COMPILED: dict[tuple, triton.compiler.CompiledKernel] = {}
+
+
+def _launch(kernel, grid, tensors, scalars, constexprs, num_warps, maxnreg=None):
+    """``kernel[(grid,)](*tensors, *scalars, *constexprs)`` on the current
+    stream; ``scalars`` are the ints and floats between the tensors and the
+    constexprs in ``kernel``'s signature.
+
+    A ``JITFunction`` launch specializes its arguments on every call, about
+    20 us of host time per launch here, several times the forward's kernel
+    time at RL's token counts. The launch after the first with the same
+    specialization is the compiled kernel's, as ``JITFunction.run`` does after
+    its lookup, with the tensors' addresses as integers (which Triton's
+    launcher takes as they are).
+    """
+    device = torch.cuda.current_device()
+    addresses = [t.data_ptr() for t in tensors]
+    aligned = all(a % 16 == 0 for a in addresses)
+    key = (
+        kernel,
+        device,
+        *(t.dtype for t in tensors),
+        *((s == 1, s % 16 == 0, s >= 2**31) if type(s) is int else 0 for s in scalars),
+        *constexprs,
+        num_warps,
+        maxnreg,
+    )
+    compiled = _COMPILED.get(key) if aligned else None
+    # With a launch hook (a profiler's), JITFunction.run's path, which builds
+    # the launch metadata the hook reads.
+    hooked = (
+        knobs.runtime.launch_enter_hook.calls or knobs.runtime.launch_exit_hook.calls
+    )
+    if compiled is None or hooked:
+        launched = kernel[(grid,)](
+            *tensors,
+            *scalars,
+            *constexprs,
+            num_warps=num_warps,
+            maxnreg=maxnreg,
+            **_LAUNCH,
+        )
+        if aligned:
+            _COMPILED[key] = launched
+        return
+    # TODO: CompiledKernel's launcher signature and HookChain.calls are
+    # private to Triton; a public low-overhead launch API in Triton would
+    # replace them.
+    compiled.run(
+        grid,
+        1,
+        1,
+        driver.active.get_current_stream(device),
+        compiled.function,
+        compiled.packed_metadata,
+        None,  # no launch metadata or hooks
+        None,
+        None,
+        *addresses,
+        *scalars,
+        *constexprs,
+    )
+
+
+def _rows(t):
+    """``t`` as the kernels read it: contiguous, and 4-byte aligned for the
+    loads of bf16 pairs as int32 (a copy otherwise)."""
+    t = t.contiguous()
+    return t if t.data_ptr() % 4 == 0 else t.clone()
+
+
+@functools.cache
+def _sm_count(device: int) -> int:
+    return torch.cuda.get_device_properties(device).multi_processor_count
+
 
 def covers(x_THV, gate_THV, weight_V) -> bool:
     """Whether these kernels take the inputs: bf16 x and gate of one shape
@@ -987,84 +1069,79 @@ def _forward_config(num_rows, packed_w):
 
 def forward(x_THV, gate_THV, weight_V, *, eps):
     """``out_THV`` (bf16) and ``rstd_M`` (fp32, one per row of V)."""
-    x_MV = x_THV.contiguous().view(-1, V)
-    gate_MV = gate_THV.contiguous().view(-1, V)
-    weight_V = weight_V.contiguous()
-    num_rows = x_MV.shape[0]
-    out_MV = torch.empty_like(x_MV)
-    rstd_M = torch.empty(num_rows, device=x_MV.device, dtype=torch.float32)
+    # The kernels take the tensors as [M, V] rows (M = T * H); no views, each
+    # about 0.75 us of host time.
+    x_THV = _rows(x_THV)
+    gate_THV = _rows(gate_THV)
+    weight_V = _rows(weight_V)
+    num_rows = x_THV.numel() // V
+    out_THV = torch.empty_like(x_THV)
+    rstd_M = torch.empty(num_rows, device=x_THV.device, dtype=torch.float32)
     # Rows don't interact in the forward.
     warps, maxnreg, split, evict = _forward_config(
         num_rows, weight_V.dtype == torch.bfloat16
     )
-    bm = _FWD_ROWS
-    _forward_kernel[(triton.cdiv(num_rows, bm),)](
-        x_MV,
-        gate_MV,
-        weight_V,
-        out_MV,
-        rstd_M,
-        eps,
-        num_rows,
-        EVEN=num_rows % bm == 0,
-        OFF32=triton.cdiv(num_rows, bm) * bm * (V // 2) < 2**31,
-        SPLIT=split,
-        EVICT=evict,
-        num_warps=warps,
-        maxnreg=maxnreg,
-        **_LAUNCH,
+    grid = -(-num_rows // _FWD_ROWS)
+    _launch(
+        _forward_kernel,
+        grid,
+        (x_THV, gate_THV, weight_V, out_THV, rstd_M),
+        (eps, num_rows),
+        # EVEN, OFF32, SPLIT, EVICT
+        (num_rows % _FWD_ROWS == 0, grid * _FWD_ROWS * (V // 2) < 2**31, split, evict),
+        warps,
+        maxnreg,
     )
-    return out_MV.view(x_THV.shape), rstd_M
+    return out_THV, rstd_M
 
 
 def backward(grad_THV, x_THV, gate_THV, weight_V, rstd_M):
     """``x``'s, the gate's and the weight's gradients."""
-    x_MV = x_THV.contiguous().view(-1, V)
-    gate_MV = gate_THV.contiguous().view(-1, V)
-    grad_MV = grad_THV.contiguous().view(-1, V)
-    weight_V = weight_V.contiguous()
-    num_rows = x_MV.shape[0]
-    grad_x_MV = torch.empty_like(x_MV)
-    grad_gate_MV = torch.empty_like(x_MV)
-    sm_count = torch.cuda.get_device_properties(x_MV.device).multi_processor_count
-    blocks = weight_grad_programs(num_rows, V, sm_count)
-    partial = torch.empty(blocks, V, device=x_MV.device, dtype=torch.float32)
+    # [M, V] rows, as in forward
+    x_THV = _rows(x_THV)
+    gate_THV = _rows(gate_THV)
+    grad_THV = _rows(grad_THV)
+    weight_V = _rows(weight_V)
+    num_rows = x_THV.numel() // V
+    device = x_THV.device
+    grad_x_THV = torch.empty_like(x_THV)
+    grad_gate_THV = torch.empty_like(x_THV)
+    blocks = weight_grad_programs(num_rows, V, _sm_count(device.index))
+    partial = torch.empty(blocks, V, device=device, dtype=torch.float32)
     # Programs with 8 or more tiles each take one warp (4 rows per thread):
     # at 128 registers every program of native's grid is resident (16 per SM),
     # where 2 warps (96 registers) fit 10 and run the grid in two waves. With
     # fewer tiles per program, 2 warps finish each tile sooner.
-    one_warp = triton.cdiv(num_rows, 8) >= 8 * blocks
-    warps = {"num_warps": 1, "maxnreg": 128} if one_warp else {"num_warps": 2}
-    _backward_kernel[(blocks,)](
-        x_MV,
-        gate_MV,
-        weight_V,
-        grad_MV,
-        rstd_M,
-        grad_x_MV,
-        grad_gate_MV,
-        partial,
-        num_rows,
+    tiles = -(-num_rows // 8)
+    one_warp = tiles >= 8 * blocks
+    _launch(
+        _backward_kernel,
         blocks,
-        EVEN=num_rows % 8 == 0,
-        OFF32=triton.cdiv(num_rows, 8) * 8 * (V // 2) < 2**31,
-        **warps,
-        **_LAUNCH,
+        (
+            x_THV,
+            gate_THV,
+            weight_V,
+            grad_THV,
+            rstd_M,
+            grad_x_THV,
+            grad_gate_THV,
+            partial,
+        ),
+        (num_rows, blocks),
+        (num_rows % 8 == 0, tiles * 8 * (V // 2) < 2**31),  # EVEN, OFF32
+        1 if one_warp else 2,
+        128 if one_warp else None,
     )
-    grad_weight_V = torch.empty(V, device=x_MV.device, dtype=torch.float32)
+    # In the weight's dtype: the kernel's store rounds the fp32 sum to it
+    # (cvt.rn, as ATen's cast does), one launch less than a cast after it.
+    grad_weight_V = torch.empty(V, device=device, dtype=weight_V.dtype)
     cols, threads = reduce_rows_layout(blocks, V)
-    reduce_rows_kernel[(V // cols,)](
-        partial,
-        grad_weight_V,
-        blocks,
-        V,
-        COLS=cols,
-        THREADS=threads,
-        num_warps=threads // 32,
-        **_LAUNCH,
+    _launch(
+        reduce_rows_kernel,
+        V // cols,
+        (partial, grad_weight_V),
+        (blocks, V),
+        (cols, threads),  # COLS, THREADS
+        threads // 32,
     )
-    return (
-        grad_x_MV.view(x_THV.shape),
-        grad_gate_MV.view(x_THV.shape),
-        grad_weight_V.to(weight_V.dtype),
-    )
+    return grad_x_THV, grad_gate_THV, grad_weight_V
