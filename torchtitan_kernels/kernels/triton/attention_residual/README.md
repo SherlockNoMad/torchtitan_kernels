@@ -31,6 +31,17 @@ keep every rounding and every order of native's:
   pieces' sums and computes both weights' gradients (ATen's multiplies and
   casts).
 
+From 2048 tokens on, the forward runs as one Gluon kernel instead
+(`fused.py`) that reads each value from DRAM once (the rows and output
+kernels read it twice). It is persistent, one CTA per SM taking a token at a
+time, and its warps specialize: a loader warp streams the rows into a ring of
+row slots in shared memory with TMA; two-warp row workers compute each row's
+rstd and score from its slot in the same order; a softmax warp runs the
+token's softmax once its scores are in; the output warps sum the entries from
+the slots and free them for later rows. It takes D a multiple of 1024 and at
+least 16 rows, with 16-byte aligned rows and strides; other inputs, and fewer
+tokens, where it is no faster, run the kernels above.
+
 The orders, from ATen's kernels (`kernels.py`'s docstring spells out each
 rounding):
 - A row sum over D is ATen's reduction of a contiguous fp32 `[R, D]`. Each row
@@ -86,6 +97,13 @@ gradients:
 - the softmax alone against `torch.softmax`, for 1 to 32 entries, on scores
   whose sum depends on the order.
 
+The fused forward was checked bit for bit against the two-kernel forward
+(output, rstd, probabilities, score weight, and the backward's gradients from
+them): at T in {2048, 2049, 3001, 4096, 8192}, 2 to 14 entries with and
+without a partial block, contiguous and strided layouts, bf16 and fp32
+weights, random and extreme values, 2 seeds; and, with its token threshold
+lowered, at T from 2 to 1000.
+
 `tests/test_attention_residual.py` checks each claim at the test cases and
 every model at 4096 tokens.
 
@@ -96,28 +114,44 @@ and a partial block: 9 entries), microseconds:
 
 | tokens | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|
-| 4k | 3152.8 / 6432.1 | 899.8 / 673.4 | 187.1 / 389.8 |
-| 16k | 12429.9 / 25452.9 | 3554.0 / 13995.2 | 694.4 / 1373.8 |
-| 64k | 49589.5 / 101637.6 | 13789.6 / 74510.6 | 2712.5 / 5333.3 |
-| 256k | out of memory | out of memory | 10768.5 / 21181.0 |
+| 4k | 3152.9 / 6433.4 | 899.8 / 673.2 | 150.3 / 377.4 |
+| 16k | 12436.8 / 25449.1 | 3554.3 / 13969.6 | 541.7 / 1349.8 |
+| 64k | 49593.8 / 101641.0 | 13791.2 / 74480.2 | 2098.2 / 5259.5 |
+| 256k | out of memory | out of memory | 8335.7 / 20830.4 |
 
 At 4k to 64k tokens:
-- forward: 16.8x to 18.3x native's speed (geomean 17.7x), and 0.20x
-  `torch.compile`'s time (geomean, up to 0.21x);
-- backward: 16.5x to 19.1x native's speed (geomean 18.0x), and 0.16x
-  `torch.compile`'s time (geomean, up to 0.58x at 4k tokens).
+- forward: 21.0x to 23.6x native's speed (geomean 22.5x), and 0.16x
+  `torch.compile`'s time (geomean, up to 0.17x); 49% to 57% of the DRAM
+  roofline;
+- backward: 17.0x to 19.3x native's speed (geomean 18.4x), and 0.16x
+  `torch.compile`'s time (geomean, up to 0.56x at 4k tokens).
+
+The fused forward is the larger part of that at fewer entries: at 4096
+tokens it takes 0.68x to 0.69x the two-kernel forward's time at 4 or 5
+entries and 0.80x at 9. Right after about 30 ms of GEMMs (the GPU at lowered
+clocks, as in a model step) the margin narrows, to 0.85x at 5 entries and
+0.97x at 9: the fused kernel's per-token chain runs at the SM clock.
+
+The backward's column kernel does its row index math in 32 bits when the
+host has checked that every row index fits (fewer than 2^31 rows; 64-bit
+math otherwise), widening each product to 64 bits (and, for a contiguous
+block residual, with no multiplies by runtime strides), and loads a step's
+four row blocks before its math. At 4096 tokens and the model's 4 to 9
+entries the backward takes 0.96x to 0.97x the time of the kernel before it,
+and 0.93x right after about 30 ms of GEMMs (the GPU at lowered clocks, as in
+a model step).
 
 The forward at an RL generator's sizes (`--regime rl`, inference mode),
-microseconds:
+microseconds; below 2048 tokens these are the two-kernel forward's:
 
 | tokens | native | torch.compile | triton |
 |---|---|---|---|
-| 16 | 74.2 | 20.9 | 14.8 |
-| 64 | 100.2 | 29.0 | 16.9 |
-| 256 | 254.2 | 72.2 | 25.1 |
-| 1k | 830.4 | 244.2 | 58.6 |
-| 2k | 1611.4 | 477.7 | 103.3 |
-| 8k | 6264.6 | 1786.3 | 356.4 |
+| 16 | 75.0 | 21.2 | 15.1 |
+| 64 | 101.1 | 27.3 | 17.1 |
+| 256 | 254.7 | 72.6 | 25.6 |
+| 1k | 830.1 | 244.4 | 58.6 |
+| 2k | 1613.5 | 477.9 | 87.2 |
+| 8k | 6235.0 | 1786.6 | 281.1 |
 
 Native and `torch.compile` hold fp32 `[T, N, D]` intermediates (68 GB each
 at 256k tokens and 9 entries); these kernels hold only per-row scalars.

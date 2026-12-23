@@ -39,14 +39,22 @@ The order is the fused kernel's, from `kernels/triton/rmsnorm_order.py`
 `rsqrt.approx.ftz(div.rn(sum, D) + eps)`). Two rules are this op's:
 
 - The input gradient `(dy * w - xh * mean) * rstd` contracts one multiply
-  into the subtraction, and which one depends on the compiled kernel. Up to
-  D = 3072 the fused kernel keeps `dy * w` in registers across the row sum
-  and folds `xh * mean`. From D = 4096 (64 bytes of the row per thread) it
-  reloads `dy` from shared memory and folds `dy * w` instead (exact for bf16),
-  so `xh * mean` rounds on its own.
-- The weight partials depend on the SM count: `min(T, 8, 4 or 2 x SMs)`
-  programs at D <= 1024, <= 2048 and wider (`weight_grad_programs`), each
-  adding `fma(dy, xh, acc)` over its rows from +0.
+  into the subtraction, and which one depends on the compiled kernel. With up
+  to 3 vectors per lane (D <= 3072) the fused kernel keeps `dy * w` in
+  registers across the row sum and folds `xh * mean`. From 4 vectors per lane
+  (a 64-byte fragment per thread, a partial vector counted whole: D > 3072)
+  it folds `dy * w` instead (exact for bf16), so `xh * mean` rounds on its
+  own. From D = 4096 its launch config reloads `dy` from shared memory after
+  the row sum; between 3072 and 4096 that config counts the row's bytes per
+  thread rounded down (48 at D = 3080) and does not reload `dy`, yet the
+  compiled kernel folds `dy * w` all the same.
+- The weight partials depend on the SM count: `min(T, 16, 8, 4 or 2 x SMs)`
+  programs at D <= 256, <= 1024, <= 2048 and wider (`weight_grad_programs`),
+  each adding `fma(dy, xh, acc)` over its rows from +0. Rows up to 512 wide
+  share the fused kernel's 128-thread tiles (128 / lanes rows: 16 at
+  D <= 64 down to 2 at D <= 512): program `b` walks tiles `b`,
+  `b + programs`, ..., each row slot of a tile keeps its own sum, and the
+  slots add in order into the program's partial.
 
 `kernels.py`'s docstring spells out each rounding. The launch shapes (warps,
 pipelining stages) never change the bits.
@@ -93,13 +101,19 @@ residual's and delta's gradients, and the weight's):
   over 12, at `eps` 1e-5 and 1e-6: 2040 runs;
 - every model's D at T in {129, 4096} with `eps` 0, 1e-12 and 0.1;
 - past 2^31 elements: D = 16384, 8192, 7168, 4096, 2880 and 1024 at
-  131073, 262145, 299594, 524289, 745655 and 2097153 rows.
+  131073, 262145, 299594, 524289, 745655 and 2097153 rows;
+- D = 8, 16, 24, 40, 64, 72, 104, 120, 128, 136, 200, 256, 264, 320, 384,
+  448, 504, 512 and 520 at T in {1, 7, 129, 1000, 4096, 9999}, and D = 8,
+  64, 128, 136, 256, 264 and 512 at T in {40000, 131071} (several tiles per
+  program); every multiple of 8 in (3072, 4096) at T in {4096, 9999}; normal
+  values and spread rows.
 
 `tests/test_residual_sum_and_rmsnorm.py` checks each claim at the test cases
 (2, 129 and 256 tokens: one row per program) and every model at 4096 tokens
 (several rows per program), rows whose sum of squares overflows, underflows
-or is 0, and a weight that takes no gradient (native compiles its backward
-without the partials).
+or is 0, a weight that takes no gradient (native compiles its backward
+without the partials), D = 3080, 3584 and 4088 (4 vectors per lane below
+4096), and D = 64, 128, 200 and 512 (tiles of several rows).
 
 ## Performance
 
