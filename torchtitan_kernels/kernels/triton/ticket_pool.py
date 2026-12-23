@@ -21,10 +21,15 @@ hands out such counters:
   ``torch.zeros`` during capture would put a memset in every replay (about
   1 to 4 us per call on GB300).
 
-An eager call finding more than half of the pool taken makes a new one, so
-a capture of up to ``slots // 2`` calls after an eager call always finds
-zeroed slots. If none is left when a call is captured, the capture zeroes
-its own buffer, which costs a memset per replay but stays correct.
+An eager call that would leave less than half of the pool free makes a new
+one, so a capture of up to ``slots // 2`` calls after an eager call always
+finds zeroed slots. If none is left when a call is captured, the capture
+zeroes its own buffer, which costs a memset per replay but stays correct.
+
+A pool is zeroed on the stream of the eager call that makes it. An eager
+call on another stream that takes a slot first waits for that memset (an
+event). ``torch.cuda.graph`` synchronizes the device before it captures, so
+captured calls find their slots zeroed.
 
 The kernels must reset every counter they use before they finish; the pool
 never zeroes a slot after handing it out. Pools are never freed (a CUDA
@@ -57,12 +62,17 @@ class TicketPool:
         return self._size(device) if callable(self._size) else self._size
 
     def __call__(self, device: torch.device) -> torch.Tensor:
-        capturing = torch.cuda.is_current_stream_capturing()
+        if device.index == torch.cuda.current_device():
+            capturing = torch.cuda.is_current_stream_capturing()
+        else:
+            with torch.cuda.device(device):
+                capturing = torch.cuda.is_current_stream_capturing()
         pool = self._pools.get(device)
         if not capturing:
-            if pool is None or 2 * pool[1] > self._slots:
-                # A new pool, zeroed here, for the captures to come: from
-                # here on ``slots // 2`` captured calls get a slot.
+            stream = torch.cuda.current_stream(device)
+            if pool is None or 2 * (pool[1] + 1) > self._slots:
+                # A new pool, zeroed here, for the captures to come: after
+                # this call, ``slots // 2`` captured calls get a slot.
                 pool = [
                     torch.zeros(
                         self._slots,
@@ -71,10 +81,14 @@ class TicketPool:
                         dtype=torch.int32,
                     ),
                     0,
+                    torch.cuda.Event(),
                 ]
+                # The memset runs on this stream: another stream waits for
+                # it before it first uses a slot (below).
+                pool[2].record(stream)
                 self._pools[device] = pool
                 self._kept.append(pool[0])
-            key = (device, torch.cuda.current_stream(device).cuda_stream)
+            key = (device, stream.cuda_stream)
             counters = self._streams.get(key)
             if counters is not None:
                 return counters
@@ -87,5 +101,6 @@ class TicketPool:
         counters = pool[0][pool[1]]
         pool[1] += 1
         if not capturing:
+            stream.wait_event(pool[2])
             self._streams[key] = counters
         return counters

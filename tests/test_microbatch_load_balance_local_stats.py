@@ -13,7 +13,10 @@ from unittest import mock
 import torch
 
 from contract import forward_backward, OpContract
-from ticket_graphs import check_tickets_in_cuda_graphs
+from ticket_graphs import (
+    check_new_pool_ordered_across_streams,
+    check_tickets_in_cuda_graphs,
+)
 from torchtitan_kernels.interfaces import microbatch_load_balance_local_stats as op
 
 # Each flavor's router: (top_k, score function).
@@ -128,7 +131,8 @@ class TestMicrobatchLoadBalanceLocalStats(OpContract, unittest.TestCase):
 
     def test_forward_in_cuda_graphs(self):
         # The forward's ticket counters (kernels._tickets, a TicketPool) in
-        # CUDA graphs and on several streams (tests/ticket_graphs.py).
+        # CUDA graphs, on several streams, and a new pool's first calls on two
+        # streams (tests/ticket_graphs.py).
         from torchtitan_kernels.kernels.triton.microbatch_load_balance_local_stats import (
             kernels,
         )
@@ -145,6 +149,14 @@ class TestMicrobatchLoadBalanceLocalStats(OpContract, unittest.TestCase):
                 wants = [list(native(*x)) for x in sets]
             with self.subTest(case):
                 check_tickets_in_cuda_graphs(
+                    self,
+                    kernels,
+                    "_tickets",
+                    lambda x: list(self._op(*x, backend="triton")),
+                    sets,
+                    wants,
+                )
+                check_new_pool_ordered_across_streams(
                     self,
                     kernels,
                     "_tickets",

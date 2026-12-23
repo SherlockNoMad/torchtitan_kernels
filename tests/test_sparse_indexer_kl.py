@@ -14,7 +14,10 @@ from unittest import mock
 import torch
 
 from contract import forward_backward, OpContract
-from ticket_graphs import check_tickets_in_cuda_graphs
+from ticket_graphs import (
+    check_new_pool_ordered_across_streams,
+    check_tickets_in_cuda_graphs,
+)
 from torchtitan_kernels.interfaces import sparse_indexer_kl as op
 
 # (num_tokens, dims, mass_weighted): every model's dims at a few token counts,
@@ -105,7 +108,8 @@ class TestSparseIndexerKl(OpContract, unittest.TestCase):
 
     def test_forward_in_cuda_graphs(self):
         # The forward's ticket counters (kernels._counters, a TicketPool) in
-        # CUDA graphs and on several streams (tests/ticket_graphs.py).
+        # CUDA graphs, on several streams, and a new pool's first calls on two
+        # streams (tests/ticket_graphs.py).
         from torchtitan_kernels.kernels.triton.sparse_indexer_kl import kernels
 
         flash = op.MODEL_DIMS["DeepSeek-V4 deepseek_v4_flash"]
@@ -129,6 +133,14 @@ class TestSparseIndexerKl(OpContract, unittest.TestCase):
                 wants = [[op.native_sparse_indexer_kl(*x, **kw)] for x in sets]
             with self.subTest(**label):
                 check_tickets_in_cuda_graphs(
+                    self,
+                    kernels,
+                    "_counters",
+                    lambda x, kw=kw: [self._op(*x, backend="triton", **kw)],
+                    sets,
+                    wants,
+                )
+                check_new_pool_ordered_across_streams(
                     self,
                     kernels,
                     "_counters",

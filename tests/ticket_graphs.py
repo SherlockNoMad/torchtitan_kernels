@@ -80,3 +80,50 @@ def check_tickets_in_cuda_graphs(test, kernels, name, run, sets, wants, rounds=6
             test.assertEqual(
                 c.untyped_storage().data_ptr(), slots.untyped_storage().data_ptr()
             )
+
+
+def check_new_pool_ordered_across_streams(test, kernels, name, run, sets, wants):
+    """A pool is zeroed on the stream whose eager call makes it. The first
+    eager call on another stream, right after, must wait for that memset.
+    Stream 1 is kept busy so its memset runs late, over large counts left
+    where the pool lands; then each stream runs the op once. Both match
+    native. ``kernels.<name>``, ``run``, ``sets`` and ``wants`` as in
+    ``check_tickets_in_cuda_graphs`` (2 sets are enough)."""
+    pool = getattr(kernels, name)
+    device = sets[0][0].device
+    s1, s2 = torch.cuda.Stream(), torch.cuda.Stream()
+    with torch.no_grad():
+        # Both streams' allocator pools warm, as in a long-running process
+        # (a cold one's cudaMalloc would synchronize the device).
+        for stream in (s1, s2):
+            stream.wait_stream(torch.cuda.current_stream())
+            with torch.cuda.stream(stream):
+                for _ in range(2):
+                    run(sets[0])
+        torch.cuda.synchronize()
+        with (
+            mock.patch.dict(pool._pools, clear=True),
+            mock.patch.dict(pool._streams, clear=True),
+            mock.patch.object(pool, "_kept", []),
+        ):
+            with torch.cuda.stream(s1):
+                # Counts no program reaches, in blocks of the pool's size.
+                junk = [
+                    torch.full(
+                        (pool._slots, pool._buffer_size(device)),
+                        1 << 20,
+                        device=device,
+                        dtype=torch.int32,
+                    )
+                    for _ in range(8)
+                ]
+                del junk
+            torch.cuda.synchronize()
+            with torch.cuda.stream(s1):
+                torch.cuda._sleep(50_000_000)
+                got_1 = run(sets[0])  # makes the pool; its memset waits
+            with torch.cuda.stream(s2):
+                got_2 = run(sets[1])
+            torch.cuda.synchronize()
+    test.assert_bitwise(got_1, wants[0])
+    test.assert_bitwise(got_2, wants[1])

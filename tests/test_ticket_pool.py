@@ -30,6 +30,24 @@ class TestTicketPool(unittest.TestCase):
             other = pool(self.device)
         self.assertNotEqual(other.data_ptr(), first.data_ptr())
 
+    def test_other_streams_wait_for_the_pool_memset(self):
+        # A pool is zeroed on the stream that makes it; another stream's
+        # first eager call must not read its slot before that memset runs.
+        pool = TicketPool(4096, slots=8)
+        s1, s2 = torch.cuda.Stream(), torch.cuda.Stream()
+        with torch.cuda.stream(s1):
+            # Nonzero bytes where s1's next allocation of this size lands.
+            junk = torch.full((8, 4096), 5, device=self.device, dtype=torch.int32)
+            del junk
+        torch.cuda.synchronize()
+        with torch.cuda.stream(s1):
+            torch.cuda._sleep(50_000_000)  # the memset waits behind this
+            pool(self.device)
+        with torch.cuda.stream(s2):
+            seen = pool(self.device).clone()
+        torch.cuda.synchronize()
+        self.assertEqual(torch.count_nonzero(seen).item(), 0)
+
     def test_captured_calls_take_slots_of_their_own(self):
         pool = TicketPool(3)
         eager = pool(self.device)  # makes the pool
