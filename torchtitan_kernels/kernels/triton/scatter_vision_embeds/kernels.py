@@ -21,7 +21,9 @@ launch takes the table one of two ways:
 
 - Forward: ``out[t]`` is ``vision_embeds[v]`` cast to ``inputs_embeds``'
   dtype for a run row, ``inputs_embeds[t]`` for another; each element is read
-  once, from one of the two.
+  once, from one of the two. A program copies one block of one row's columns:
+  it finds the row's run on scalars, then loads from that row's one source,
+  every load in flight at once.
 - Backward: ``grad_inputs[t]`` is +0.0 for a run row and ``grad[t]``
   otherwise; ``grad_vision[v] = grad[t]`` cast to ``vision_embeds``' dtype,
   with -0.0 written as +0.0 when the op has two entries or more (native sums
@@ -46,12 +48,13 @@ _ARG_RUN_COUNTS = (4, 8, 16, 32)
 
 
 @triton.jit
-def _search_table(RUNS, rows, num_runs, steps, BM: tl.constexpr):
+def _search_table(RUNS, rows, num_runs, steps):
     """``(start, length, first)`` of each row's run (the last starting at or
-    before it), from the table on the GPU; zeros for a row before every run."""
+    before it), from the table on the GPU; zeros for a row before every run.
+    ``rows``: a block of rows or one row."""
     # Upper bound: the number of runs starting at or before each row.
-    lo = tl.zeros([BM], dtype=tl.int32)
-    hi = tl.full([BM], 0, dtype=tl.int32) + num_runs
+    lo = tl.zeros_like(rows)
+    hi = tl.zeros_like(rows) + num_runs
     for _ in range(steps):
         searching = lo < hi
         mid = (lo + hi) // 2
@@ -84,20 +87,12 @@ def _scan_args(RUN_ARGS, rows, NUM_ARG_RUNS: tl.constexpr):
 
 
 @triton.jit
-def _find_runs(
-    RUNS,
-    RUN_ARGS,
-    rows,
-    num_runs,
-    steps,
-    BM: tl.constexpr,
-    NUM_ARG_RUNS: tl.constexpr,
-):
+def _find_runs(RUNS, RUN_ARGS, rows, num_runs, steps, NUM_ARG_RUNS: tl.constexpr):
     """Whether each row is in a run, and its vision row if so."""
     if NUM_ARG_RUNS > 0:
         start, length, first = _scan_args(RUN_ARGS, rows, NUM_ARG_RUNS)
     else:
-        start, length, first = _search_table(RUNS, rows, num_runs, steps, BM)
+        start, length, first = _search_table(RUNS, rows, num_runs, steps)
     in_run = (start <= rows) & (rows < start + length)
     vision_row = first.to(tl.int64) + (rows - start)
     return in_run, vision_row
@@ -110,33 +105,27 @@ def _forward_kernel(
     OUT,
     RUNS,
     RUN_ARGS,
-    T,
     num_runs,
     steps,
     D: tl.constexpr,
-    BM: tl.constexpr,
     BD: tl.constexpr,
     NUM_ARG_RUNS: tl.constexpr,
 ):
-    rows32 = tl.program_id(0) * BM + tl.arange(0, BM)
-    row_ok = rows32 < T
+    """One row (grid axis 0) and one block of its columns (axis 1) per
+    program."""
+    row32 = tl.program_id(0)
     in_run, vision_row = _find_runs(
-        RUNS, RUN_ARGS, rows32, num_runs, steps, BM, NUM_ARG_RUNS
+        RUNS, RUN_ARGS, row32, num_runs, steps, NUM_ARG_RUNS
     )
-    rows = rows32.to(tl.int64)
-    from_vision = (row_ok & in_run)[:, None]
-    from_text = (row_ok & ~in_run)[:, None]
-    for c in tl.static_range(0, D, BD):
-        cols = c + tl.arange(0, BD)
-        col_ok = (cols < D)[None, :]
-        v = tl.load(
-            VISION + vision_row[:, None] * D + cols[None, :], mask=from_vision & col_ok
-        )
-        x = tl.load(X + rows[:, None] * D + cols[None, :], mask=from_text & col_ok)
-        out = tl.where(from_vision, v.to(OUT.dtype.element_ty), x)
-        tl.store(
-            OUT + rows[:, None] * D + cols[None, :], out, mask=row_ok[:, None] & col_ok
-        )
+    row = row32.to(tl.int64)
+    cols = tl.program_id(1) * BD + tl.arange(0, BD)
+    col_ok = None if D % BD == 0 else cols < D
+    if in_run:
+        v = tl.load(VISION + vision_row * D + cols, mask=col_ok)
+        tl.store(OUT + row * D + cols, v.to(OUT.dtype.element_ty), mask=col_ok)
+    else:
+        x = tl.load(X + row * D + cols, mask=col_ok)
+        tl.store(OUT + row * D + cols, x, mask=col_ok)
 
 
 @triton.jit
@@ -158,7 +147,7 @@ def _backward_kernel(
     rows32 = tl.program_id(0) * BM + tl.arange(0, BM)
     row_ok = rows32 < T
     in_run, vision_row = _find_runs(
-        RUNS, RUN_ARGS, rows32, num_runs, steps, BM, NUM_ARG_RUNS
+        RUNS, RUN_ARGS, rows32, num_runs, steps, NUM_ARG_RUNS
     )
     rows = rows32.to(tl.int64)
     to_vision = (row_ok & in_run)[:, None]
@@ -258,25 +247,46 @@ def arg_runs(table: list[int]) -> tuple[int, ...]:
     return tuple(2 * value + 3 for value in table)
 
 
+def _run_args(fallback: torch.Tensor, runs: torch.Tensor | tuple) -> tuple[list, int]:
+    """The kernels' run arguments (``RUNS``, ``RUN_ARGS``, ``num_runs``,
+    ``steps``: ``runs`` on the GPU, or as arguments with ``fallback`` for the
+    unread table pointer), and ``NUM_ARG_RUNS``."""
+    if isinstance(runs, torch.Tensor):
+        num_runs = runs.numel() // 3
+        return [runs, (3,), num_runs, num_runs.bit_length()], 0
+    num_runs = len(runs) // 3
+    return [fallback, runs, num_runs, 0], num_runs
+
+
 def _launch(
     num_tokens: int, d: int, fallback: torch.Tensor, runs: torch.Tensor | tuple
 ) -> tuple[tuple[int], list, dict]:
-    """The grid, the run arguments (``runs`` on the GPU, or as arguments with
-    ``fallback`` for the unread table pointer) and the launch's constants."""
+    """The backward's grid, run arguments (``_run_args``) and constants."""
     # Launch shape only: tuned on GB300.
     bd = min(triton.next_power_of_2(d), 1024)
     bm = max(1, 4096 // bd)
     grid = (triton.cdiv(num_tokens, bm),)
-    if isinstance(runs, torch.Tensor):
-        num_runs = runs.numel() // 3
-        args = [runs, (3,), num_runs, num_runs.bit_length()]
-        num_arg_runs = 0
-    else:
-        num_runs = len(runs) // 3
-        args = [fallback, runs, num_runs, 0]
-        num_arg_runs = num_runs
+    args, num_arg_runs = _run_args(fallback, runs)
     meta = {"D": d, "BM": bm, "BD": bd, "NUM_ARG_RUNS": num_arg_runs}
     return grid, args, {**meta, "num_warps": 4, **_OPTIONS}
+
+
+def _forward_launch(
+    num_tokens: int, d: int, fallback: torch.Tensor, runs: torch.Tensor | tuple
+) -> tuple[tuple[int, int], list, dict]:
+    """The forward's grid, run arguments (``_run_args``) and constants."""
+    # Launch shape only: tuned on GB300. Fewer warps as the programs grow,
+    # which keeps each thread's share of the run lookup small. (Copying all
+    # of a few rows' column blocks in a program, one after another, each
+    # block's loads waiting for the store before it, was 3.4x slower at 16
+    # tokens and 1% slower at 64k.)
+    bd = min(triton.next_power_of_2(d), 2048)
+    grid = (num_tokens, triton.cdiv(d, bd))
+    programs = grid[0] * grid[1]
+    num_warps = 4 if programs <= 512 else 2 if programs < 2048 else 1
+    args, num_arg_runs = _run_args(fallback, runs)
+    meta = {"D": d, "BD": bd, "NUM_ARG_RUNS": num_arg_runs}
+    return grid, args, {**meta, "num_warps": num_warps, **_OPTIONS}
 
 
 def forward(
@@ -289,10 +299,8 @@ def forward(
     (``arg_runs``)."""
     num_tokens, d = inputs_embeds.shape
     out = torch.empty_like(inputs_embeds)
-    grid, args, meta = _launch(num_tokens, d, inputs_embeds, runs)
-    _forward_kernel[grid](
-        inputs_embeds, vision_embeds, out, *args[:2], num_tokens, *args[2:], **meta
-    )
+    grid, args, meta = _forward_launch(num_tokens, d, inputs_embeds, runs)
+    _forward_kernel[grid](inputs_embeds, vision_embeds, out, *args, **meta)
     return out
 
 

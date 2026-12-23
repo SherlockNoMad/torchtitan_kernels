@@ -217,6 +217,31 @@ details > summary::marker { color: var(--text-secondary); }
 .slower { color: var(--div-slower); }
 .gbar { display: inline-block; width: 80px; height: 8px; border-radius: 4px; background: var(--grid); vertical-align: middle; overflow: hidden; }
 .gbar > span { display: block; height: 100%; border-radius: 4px; }
+/* attribution from the profiles: a summary line, a thin bar of the gains by override (one hue, largest first), the table */
+.aline { font-size: 13px; line-height: 1.8; margin: 0 0 2px; }
+.abar-wrap { max-width: 760px; margin: 6px 0 12px; }
+.abar { position: relative; height: 8px; margin: 8px 0; }
+.abar .track { position: absolute; inset: 0; border-radius: 4px; overflow: hidden; background: var(--grid); }
+.abar .part { position: absolute; top: 0; bottom: 0; box-sizing: border-box; border-right: 2px solid var(--abar-gap, var(--surface-1)); background: var(--kernel); }
+.abar .part:hover, .abar .part:focus { filter: brightness(1.2); outline: none; }
+.legend .sw.part { background: var(--kernel); }
+.abar .part.other, .legend .sw.other { background: color-mix(in oklab, var(--kernel) 45%, var(--surface-1)); }
+.abar .part.noise, .legend .sw.noise { background: var(--axis); }
+.abar .gap, .legend .sw.gap { background: repeating-linear-gradient(45deg, var(--text-secondary) 0 1px, transparent 1px 4px); }
+.abar .gap { position: absolute; top: 0; bottom: 0; pointer-events: none; }
+.abar .mark { position: absolute; top: -5px; bottom: -5px; width: 10px; margin-left: -5px; background: linear-gradient(to right, transparent 4px, var(--text-primary) 4px 6px, transparent 6px); }
+.legend .sw.sq { border-radius: 2px; }
+.expand .abar { --abar-gap: var(--page); }
+.atable td.num { white-space: nowrap; }
+/* an override's kernels by phase, below its row of the attribution table */
+.kexpand > td { background: var(--page); padding: 4px 8px 10px 24px; }
+.expand .kexpand > td { background: var(--surface-1); }
+.ktable { width: auto; min-width: 60%; }
+.ktable th, .ktable td { font-size: 12px; padding: 2px 8px; border-bottom: 0; }
+.ktable tr.kphase > td { border-top: 1px solid var(--grid); padding-top: 6px; }
+.ktable tr.kside > td { padding-top: 6px; }
+.ktable td.kph { font-weight: 600; }
+.ktable td.kname { overflow-wrap: anywhere; }
 .kv { width: auto; }
 .kv th { font-weight: 400; font-size: 13px; color: var(--text-secondary); white-space: normal; vertical-align: top; min-width: 180px; }
 .kv td { vertical-align: top; }
@@ -520,6 +545,18 @@ function fmtGain(v) {
   const s = Math.abs(v).toFixed(1);
   return (v < 0 && Number(s) !== 0 ? MINUS : "") + s + "%";
 }
+// Profiled gains run to hundredths of a point: "3.43%", and negative ones with a minus sign.
+function fmtPct2(v) {
+  if (v == null || !isFinite(v)) return "";
+  const s = Math.abs(v).toFixed(2);
+  return (v < 0 && Number(s) !== 0 ? MINUS : "") + s + "%";
+}
+// Device time to a tenth of a ms: "1,234.5"; a dash when unknown.
+function fmtMs1(v) {
+  if (v == null || !isFinite(v)) return "\u2013";
+  const s = Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  return (v < 0 && Number(s.replace(/,/g, "")) !== 0 ? MINUS : "") + s;
+}
 // A difference with its sign: "+1.31", "−0.14", "0.00".
 function fmtDelta(v, digits) {
   if (v == null || !isFinite(v)) return "";
@@ -616,7 +653,9 @@ function e2eOverrides(E) {
     return out.get(name);
   };
   for (const c of E.cases || []) {
-    for (const r of e2eAttribution(E, c)) entry(r.name).uses.push({ case: c, calls: r.calls, row: r.missing ? null : r, fallback: r.fallback });
+    // (a row not run yet keeps its profiled figures, if any)
+    for (const r of e2eAttribution(E, c))
+      entry(r.name).uses.push({ case: c, calls: r.calls, row: r.missing && r.attributed_pct == null ? null : r, fallback: r.fallback });
     // (declared_without_kernel_called is null when unknown)
     for (const name of c.declared_without_kernel_called || []) entry(name).uses.push({ case: c, calls: null, row: null });
   }
@@ -656,11 +695,10 @@ function e2eCallsKnown(c) {
 // A case's noise (collect.py): its noise floor, the larger relative spread of
 // its native pair and its all pair on one GPU (percent; null for older data or
 // a single run each), whether it drifted (floor above 1%), how native and all
-// paired ("same_gpu", "cross_gpu", "unpaired") and the GPU's index.
+// paired ("same_gpu", "cross_gpu", "unpaired").
 function e2eNoise(c) {
   const floor = c.noise_floor_pct != null && isFinite(c.noise_floor_pct) ? c.noise_floor_pct : null;
-  return { floor, drift: !!c.drift, pairing: c.pairing || null,
-    gpu: c.gpu_index != null ? String(c.gpu_index) : null, text: floor != null ? fmtNoise(floor) : null };
+  return { floor, drift: !!c.drift, pairing: c.pairing || null, text: floor != null ? fmtNoise(floor) : null };
 }
 // "±0.35%", "±1.2%".
 function fmtNoise(v) { return "\u00b1" + v.toFixed(v < 1 ? 2 : 1) + "%"; }
@@ -703,11 +741,91 @@ function e2eNoOverride(c) {
   if (!e2eCallsKnown(c)) return false;
   return c.no_override_called != null ? !!c.no_override_called : !Object.keys(c.overrides_called || {}).length;
 }
+// collect.py's NOISE_MULT: a gain within this many times its noise is noise.
+const E2E_NOISE_MULT = 2;
+// A row's profiled gain (attributed_pct) within its noise, the larger spread
+// of its device time between the two runs of a side. (A one-override row's
+// within_noise is its run's, against the case's floor.)
+function e2eAttributedWithinNoise(r) {
+  return r.attributed_pct != null && r.attribution_noise_pct != null
+    && Math.abs(r.attributed_pct) < E2E_NOISE_MULT * r.attribution_noise_pct;
+}
+// A row whose profiled gain counts: it has one and the profiles can attribute
+// it (collect.py's untrusted: why they can't, e.g. a host sync).
+const e2eAttributed = r => r.attributed_pct != null && !r.untrusted;
+// The attribution bar shows this many overrides, then the rest as one.
+const E2E_BAR_SEGMENTS = 5;
+// A case's attribution from its timing runs' profiles, or null for a case
+// without one (older data): its rows (e2eAttribution), the largest profiled
+// saving first; the attributed sum over the rows that count (ms, % of the
+// native step); the measured gain, every override together (A/B/A; null
+// without both step times); the gap, measured minus attributed (points); how
+// the device time no override's tags cover changed (ms, all minus native)
+// and its largest changes by kernel; the bar's segments (the largest
+// positive attributed gains, then "other overrides"); whether the rows split
+// the kernel's time by phase, and whether they list their kernels.
+function e2eAttributionSummary(E, c) {
+  const p = c.profile;
+  if (!p) return null;
+  const saved = r => (r.attributed_ms != null ? r.attributed_ms : -Infinity);
+  const rows = e2eAttribution(E, c).sort((a, b) => saved(b) - saved(a));
+  const counted = rows.filter(e2eAttributed);
+  const sum = k => counted.reduce((a, r) => a + r[k], 0);
+  const measured = c.speedup != null && !e2eNoOverride(c) && c.gain_pct != null;
+  const pos = counted.filter(r => r.attributed_pct > 0);
+  const seg = rs => ({ names: rs.map(r => r.name), rows: rs, pct: rs.reduce((a, r) => a + r.attributed_pct, 0),
+    ms: rs.reduce((a, r) => a + r.attributed_ms, 0), muted: rs.every(e2eAttributedWithinNoise), other: rs.length > 1 });
+  // A lone leftover keeps its own segment.
+  const head = pos.length > E2E_BAR_SEGMENTS + 1 ? pos.slice(0, E2E_BAR_SEGMENTS) : pos;
+  const segments = head.map(r => seg([r]));
+  if (head.length < pos.length) segments.push(seg(pos.slice(head.length)));
+  const out = {
+    rows, counted: counted.length, untrusted: rows.filter(r => r.attributed_pct != null && r.untrusted).length,
+    sumMs: counted.length ? sum("attributed_ms") : null, sumPct: counted.length ? sum("attributed_pct") : null,
+    measuredPct: measured ? c.gain_pct : null,
+    measuredMs: measured && c.native.step_ms != null && c.kernels.step_ms != null ? c.native.step_ms - c.kernels.step_ms : null,
+    change: p.unattributed_change_ms != null ? p.unattributed_change_ms : null,
+    top: Object.entries(p.unattributed_delta_ms || {}),
+    hostSyncPct: p.host_sync_pct != null ? p.host_sync_pct : null,
+    segments, phases: rows.some(r => r.kernel_fwd_ms != null), kernels: rows.some(r => r.kernels && r.kernels.length),
+  };
+  out.gapPct = out.measuredPct != null && out.sumPct != null ? out.measuredPct - out.sumPct : null;
+  return out;
+}
+// A kernel's name for display (attribute.py stores it in full): without
+// "void ", "(anonymous namespace)::", template arguments and the parameter
+// list. A template keeps its first argument that names something, as an
+// identifier (the functor of an elementwise kernel, the kernel inside
+// cutlass's wrapper), so native's elementwise kernels tell apart:
+// "at::native::vectorized_elementwise_kernel<…, BinaryFunctor, …>".
+function shortKernelName(name) {
+  const s = String(name).replace(/^void /, "").replace(/\(anonymous namespace\)::/g, "");
+  let base = "", depth = 0, parens = 0, cur = "", prev = "";
+  const args = [];
+  for (const ch of s) {
+    if (!depth && ch === "(" && /[\w>\]]/.test(prev)) break;  // the parameter list
+    prev = ch;
+    if (depth) parens += ch === "(" ? 1 : ch === ")" ? -1 : 0;
+    if (ch === "<") { if (depth++) cur += ch; continue; }
+    if (ch === ">" && depth) { if (--depth) cur += ch; else { args.push(cur.trim()); cur = ""; } continue; }
+    if (ch === "," && depth === 1 && !parens) { args.push(cur.trim()); cur = ""; continue; }
+    if (depth) cur += ch; else base += ch;
+  }
+  base = base.trim();
+  // a number, a bool or a scalar type names nothing
+  const plain = a => /^-?[\d.]+[a-z]*$|^(true|false)$/i.test(a)
+    || /^(const )?((un)?signed )?(char|short|int|long( long)?|float|double|bool|void|half|__half|__nv_bfloat16|c10::\w+|at::\w+)\s*\**$/.test(a);
+  const i = args.findIndex(a => a && !plain(a));
+  if (i < 0) return base;
+  const id = shortKernelName(args[i]).replace(/<.*$/, "").split("::").pop();
+  return id ? `${base}<${i ? "\u2026, " : ""}${id}${i < args.length - 1 ? ", \u2026" : ""}>` : base;
+}
 
 if (typeof module !== "undefined") {
   module.exports = { makeModel, fmtTokens, fmtX, fmtUs, geomean, median, fmtRoof, fmtBytes, STD_TOKENS, RL_TOKENS, MODES,
     fmtMs, fmtGain, fmtDelta, e2eBitwise, e2eBitwisePair, e2eAttribution, e2eOverrides, e2eSizeFields, e2eTimed, e2eSpread, e2eCallsKnown, e2eNoOverride, e2eModels,
-    e2eFallback, e2eFallbackNames, e2eFallbackText, e2eSignatureText, e2eNoise, e2eWithinNoise, e2eNoiseTip, fmtNoise, e2eGainSource };
+    e2eFallback, e2eFallbackNames, e2eFallbackText, e2eSignatureText, e2eNoise, e2eWithinNoise, e2eNoiseTip, fmtNoise, e2eGainSource,
+    e2eAttributedWithinNoise, e2eAttributionSummary, fmtPct2, fmtMs1, shortKernelName };
 }
 
 // ===========================================================================
@@ -850,9 +968,20 @@ function ceilingOf(src) {
 }
 
 // -- sources ---------------------------------------------------------------
+// torch.backends.cudnn.version() as "9.29.0" (92900).
+function fmtCudnn(v) { return `${Math.floor(v / 10000)}.${Math.floor(v % 10000 / 100)}.${v % 100}`; }
+// The cuDNN versions of the cases: "cuDNN 9.29.0", or each version with its
+// case count when they differ ("not recorded" for older runs).
+function e2eCudnnText(cases) {
+  const n = new Map();
+  for (const c of cases) { const k = c.cudnn != null ? fmtCudnn(c.cudnn) : "not recorded"; n.set(k, (n.get(k) || 0) + 1); }
+  if (!n.size) return null;
+  if (n.size === 1) return "cuDNN " + [...n.keys()][0];
+  return "cuDNN " + [...n].map(([k, m]) => `${k} (${m} case${m === 1 ? "" : "s"})`).join(", ");
+}
 function envText(env) {
   if (!env) return "";
-  return [env.gpu, env.torch && "torch " + env.torch, env.triton && "Triton " + env.triton,
+  return [env.gpu, env.torch && "torch " + env.torch, env.cudnn != null && "cuDNN " + fmtCudnn(env.cudnn), env.triton && "Triton " + env.triton,
           env.commit && "commit " + env.commit].filter(Boolean).join(", ");
 }
 function srcLabel(src) {
@@ -872,7 +1001,8 @@ function parseHash() {
   const h = location.hash.replace(/^#\/?/, "");
   const [path, query] = h.split("?");
   const qs = new URLSearchParams(query || "");
-  if (qs.has("pass")) state.pass = qs.get("pass");
+  // fwd or bwd (an older link's fwd+bwd, or anything else, shows fwd).
+  if (qs.has("pass")) state.pass = qs.get("pass") === "bwd" ? "bwd" : "fwd";
   state.shapes = qs.get("shapes") === "rl" ? "rl" : "train";
   if (state.shapes === "rl") state.pass = "fwd";  // the generator runs no backward
   if (qs.has("base")) state.base = MODES.includes(qs.get("base")) ? qs.get("base") : "compile";
@@ -982,7 +1112,7 @@ function renderFilters() {
   f.replaceChildren(...[
     el("div", { class: "filter" }, el("span", {}, "Model"), modelSel),
     hasRlShapes() ? seg("Shapes", "shapes", [["train", "training"], ["rl", "RL generator"]]) : null,
-    seg("Pass", "pass", state.shapes === "rl" ? [["fwd", "fwd"]] : [["fwd", "fwd"], ["bwd", "bwd"], ["fwd+bwd", "fwd + bwd"]]),
+    seg("Pass", "pass", state.shapes === "rl" ? [["fwd", "fwd"]] : [["fwd", "fwd"], ["bwd", "bwd"]]),
     seg("Kernel vs", "base", [["compile", "torch.compile"], ["native", "native (eager)"], [ROOFLINE, "roofline"]]),
     seg("Tokens", "tokens", toks.map(t => [t, fmtTokens(t)])),
     el("div", { class: "filter" }, search)].filter(Boolean));
@@ -1192,7 +1322,7 @@ function kernelSection(kernel, used, qMatchOp) {
         el("span", { class: "spacer" }), scaleLegend(capFor(base))),
       el("p", { class: "muted small", style: "margin:0 0 8px" },
         (who ? `Interfaces ${who} runs, and only the cases on its shapes. ` : "")
-        + `Geomean over the model cases (each model's real dims, rank-local) the newest run measured at that token count; below it the slowest–fastest case and the case count. ${state.pass === "fwd+bwd" ? "fwd + bwd sums each case's two times. " : ""}Click a row for every shape, case and run.`),
+        + `Geomean over the model cases (each model's real dims, rank-local) the newest run measured at that token count; below it the slowest–fastest case and the case count. Click a row for every shape, case and run.`),
       table));
 }
 function roofCard(kernel, table, who) {
@@ -1203,7 +1333,7 @@ function roofCard(kernel, table, who) {
     el("div", { class: "card-head" },
       el("p", { class: "muted small", style: "margin:0;flex:1" },
         (who ? `Interfaces ${who} runs, and only the cases on its shapes. ` : "")
-        + `Geomean over the model cases the newest run measured at that token count of each case's share of the DRAM roofline; below it the lowest–highest case and the case count. ${state.pass === "fwd+bwd" ? "fwd + bwd: both passes' bytes over both passes' time. " : ""}Click a row for every backend's share.`),
+        + `Geomean over the model cases the newest run measured at that token count of each case's share of the DRAM roofline; below it the lowest–highest case and the case count. Click a row for every backend's share.`),
       seg("Order", "sort", [["", "interface"], ["headroom", `most headroom first (${fmtTokens(state.tokens)})`]])),
     roofCaveat(null),
     table);
@@ -1630,8 +1760,7 @@ function casesCard(op) {
   const src = res.src;
   const cases = [...new Set(M.byOp[op].records.filter(r => r.src === src && r.tokens === tokens).map(r => r.case))]
     .filter(cs => M.caseAllowed(op, cs, filtFor(op)));
-  // fwd+bwd: both passes' bytes over both passes' time. The roofline view
-  // has a column per backend instead.
+  // The roofline view has a column per backend instead.
   const roof = cs => M.roof(op, src, cs, tokens, K, pass);
   const hasRoof = !roofMode && cases.some(cs => roof(cs) != null);
   const hostSeries = SERIES_ORDER.filter(s => cases.some(cs => M.metric(op, src, cs, tokens, s, "fwd", "host_us") != null));
@@ -1684,7 +1813,7 @@ function casesCard(op) {
   const thead = el("thead", {}, el("tr", {},
     ...cols.map(([h], i) => el("th", { class: "sortable" + (i ? " num" : ""), title: roofMode && i && i <= shown.length ? `${h}'s % of the DRAM roofline · sort` : "Sort",
       onclick: () => { sortState = { i, dir: sortState.i === i ? -sortState.dir : (i ? -1 : 1) }; drawRows(); } }, h)),
-    hasRoof ? el("th", { class: "num", title: `${K}'s minimum bytes moved over its GPU time, as a share of the DRAM roofline` + (pass === "fwd+bwd" ? " (both passes' bytes over both passes' time)" : "") }, "kernel % roofline") : null,
+    hasRoof ? el("th", { class: "num", title: `${K}'s minimum bytes moved over its GPU time, as a share of the DRAM roofline` }, "kernel % roofline") : null,
     hostSeries.length ? el("th", { class: "num", title: "Host time per forward call, µs: " + hostSeries.join(" / ") }, "host fwd µs") : null,
     el("th", {}, seriesLegend(shown))));
   drawRows();
@@ -1746,10 +1875,10 @@ function measurementsCard(op) {
   }
   return card;
 }
-const METRIC_NAME = { gpu_us: "GPU µs", host_us: "host µs", pct_roofline: "% roofline" };
-const METRIC_SUFFIX = { host_us: " host µs", pct_roofline: " % roofline" };
+const METRIC_NAME = { gpu_us: "GPU µs", host_us: "host µs", pct_roofline: "% roofline", kernel_us: "kernel µs", kernel_pct_roofline: "kernel % roofline" };
+const METRIC_SUFFIX = { host_us: " host µs", pct_roofline: " % roofline", kernel_us: " kernel µs", kernel_pct_roofline: " kernel % roofline" };
 function fmtPct(v) { return v == null ? "" : v.toFixed(0) + "%"; }
-function fmtMetric(r) { return r.metric === "pct_roofline" ? fmtPct(r.value) : fmtUs(r.value); }
+function fmtMetric(r) { return r.metric.endsWith("pct_roofline") ? fmtPct(r.value) : fmtUs(r.value); }
 function pivot(items, colOf, valOf) {
   const cols = [...new Set(items.map(colOf))];
   const rows = new Map();
@@ -1794,17 +1923,16 @@ function gainBar(pct, maxPct, noisy) {
   return el("span", { class: "gbar", "aria-hidden": "true" },
     el("span", { style: `width:${w.toFixed(1)}%;background:var(${noisy ? "--axis" : pct < 0 ? "--div-slower" : "--kernel"})` }));
 }
-// A case's noise floor and GPU (the cases table, the step card); the floor in
-// red with a drift flag above 1%; a comparison not on one GPU says so.
+// A case's noise floor (the cases table, the step card); the floor in red
+// with a drift flag above 1%; a comparison not on one GPU says so.
 function noiseCell(c) {
   const n = e2eNoise(c);
-  const gpu = n.gpu != null ? el("div", { class: "small muted", title: "The GPU (its index) the case's native and kernel-override runs ran on" }, "GPU " + n.gpu) : null;
   if (n.floor == null) {
     const why = PAIRING_WHY[n.pairing] || "No repeats on one GPU to estimate the noise from";
-    return [el("span", { class: n.pairing === "cross_gpu" ? "bad" : "muted", title: why }, PAIRING_TEXT[n.pairing] || "–"), gpu];
+    return [el("span", { class: n.pairing === "cross_gpu" ? "bad" : "muted", title: why }, PAIRING_TEXT[n.pairing] || "–")];
   }
   return [el("span", { class: n.drift ? "bad" : null, title: noiseWhy(c) }, n.text),
-    n.drift ? el("div", { class: "small bad", title: driftWhy(c) }, "\u26a0 drift") : null, gpu];
+    n.drift ? el("div", { class: "small bad", title: driftWhy(c) }, "\u26a0 drift") : null];
 }
 function noiseWhy(c) {
   const pct = v => (v != null && isFinite(v) ? fmtNoise(v).slice(1) : null);
@@ -1821,13 +1949,12 @@ function driftWhy(c) {
 const gainText = (text, v, c, row) => e2eWithinNoise(row)
   ? el("span", { class: "muted", title: [e2eNoiseTip(c), e2eGainSource(row)].filter(Boolean).join(". ") }, text)
   : el("span", { class: v < 0 ? "slower" : null, title: e2eGainSource(row) }, text);
-// An attribution row's cells after its calls: the step with only it, the gain
-// (ms, % of the native step) and its bar. A profiled row has no step of its own.
+// A one-override row's cells after its calls (older data, without the
+// profiles): the gain (ms, % of the native step) and its bar.
 function attributionCells(r, c, maxPct) {
-  if (r.error || (r.source !== "profile" && r.step_ms == null))
-    return [el("td", { class: "bad reason", colspan: 4, title: e2eGainSource(r) }, r.error || "no step time")];
-  return [r.source === "profile" ? el("td", { class: "num muted", title: e2eGainSource(r) }, "profiled") : el("td", { class: "num" }, fmtMs(r.step_ms)),
-    el("td", { class: "num" }, gainText(fmtMs(r.gain_ms), r.gain_ms, c, r)),
+  if (r.error || r.step_ms == null)
+    return [el("td", { class: "bad reason", colspan: 3, title: e2eGainSource(r) }, r.error || "no step time")];
+  return [el("td", { class: "num" }, gainText(fmtMs(r.gain_ms), r.gain_ms, c, r)),
     el("td", { class: "num" }, gainText(fmtGain(r.gain_pct), r.gain_pct, c, r)), el("td", {}, gainBar(r.gain_pct, maxPct, e2eWithinNoise(r)))];
 }
 // "diverged at step N (kernels run: <error>)", the error's first line.
@@ -1988,6 +2115,7 @@ function e2eHeader() {
           + "(varlen attention needs one), then without graphs, and the case's other runs use the mode it ended with. A case lists the attempts that failed."))),
     el("div", { class: "small muted" }, ...joined([commit("torchtitan", E.torchtitan_commit, TORCHTITAN_GH),
       commit("torchtitan_kernels", E.torchtitan_kernels_commit, GH), envText({ gpu: E.gpu, torch: E.torch, triton: E.triton }) || null,
+      e2eCudnnText(E.cases || []),
       E.generated ? "collected " + E.generated.slice(0, 10) : null,
       `${nk} kernel override${nk === 1 ? "" : "s"}, ${nn} declared point${nn === 1 ? "" : "s"} without a kernel`], " · ")));
 }
@@ -2062,9 +2190,15 @@ function e2eCasesCard(V, priority) {
       return [el("span", { title: Object.keys(c.overrides_called || {}).join(", ") }, String(nOver(c))),
         fell.length ? el("div", { class: "small bad", title: fell.map(n => `${n}: ${e2eFallbackText(e2eFallback(c, n))}`).join("\n") },
           `${fell.length} fell back to native`) : null,
-        miss.length ? el("div", { class: "small muted", title: miss.join(", ") }, `+${miss.length} without kernel`) : null];
-    }, "num", "Kernel overrides the model calls; below, those whose kernel fell back to native's code for some calls, and declared points it calls that have no bitwise kernel yet"],
+        miss.length ? el("div", { class: "small muted", title: miss.join(", ") }, `+${miss.length} without kernel`) : null,
+        c.profile && nOver(c) ? el("div", {}, el("button", { class: "link small", "aria-expanded": String(open.has(c.case)),
+          title: "Where the gain comes from: each override's saved time, from the profiled step of the timing runs",
+          onclick: e => { e.stopPropagation(); if (!open.delete(c.case)) open.add(c.case); draw(); } },
+          (open.has(c.case) ? "\u25be" : "\u25b8") + " by override")) : null];
+    }, "num", "Kernel overrides the model calls; below, those whose kernel fell back to native's code for some calls, and declared points it calls that have no bitwise kernel yet"
+      + (cases.some(c => c.profile) ? "; \u25b8 by override: where the gain comes from" : "")],
   ];
+  const open = new Set();  // the cases whose attribution shows below their row
   let sortState = { i: -1, dir: 1 };
   const grouped = () => !priority && sortState.i < 0;
   const tbody = el("tbody");
@@ -2095,7 +2229,8 @@ function e2eCasesCard(V, priority) {
         // No override called: the step times differ by noise; no speedup.
         if (e2eNoOverride(c) && h === "Speedup") return [el("td", { class: "num muted small", style: "white-space:nowrap", title: NO_OVERRIDE_WHY }, "no override called")];
         return [el("td", { class: cls || null }, cell(c))];
-      }))]).filter(Boolean));
+      })),
+      open.has(c.case) ? el("tr", { class: "expand" }, el("td", { colspan: cols.length }, ...e2eAttributionDetail(c))) : null]).filter(Boolean));
   };
   const thead = el("thead", {}, el("tr", {}, cols.map(([h, , , cls, title], i) => el("th", {
     class: "sortable" + (cls ? " " + cls : ""), title: (title ? title + " · " : "") + "sort",
@@ -2115,22 +2250,29 @@ function e2eCasesCard(V, priority) {
 function useChip(u) {
   const r = u.row, label = caseLabel(u.case);
   const fell = u.fallback ? el("span", { class: "bad", title: e2eFallbackText(u.fallback) }, " · fell back to native") : null;
-  if (!r) return el("span", { class: "chip muted", title: `${label}: no one-override run` }, label, " · not measured", fell);
+  if (!r || r.missing) return el("span", { class: "chip muted", title: `${label}: no one-override run` }, label, " · not measured", fell);
+  const calls = u.calls != null ? `; ${u.calls} calls per step` : "";
+  if (e2eAttributed(r))  // the profiled gain, with its noise
+    return el("span", { class: "chip", title: `${label} (${u.case.layout}): ${attributedTip(r)}${calls}` }, label, " ",
+      el("strong", { class: e2eAttributedWithinNoise(r) ? "muted" : r.attributed_pct < 0 ? "slower" : null }, `${fmtMs(r.attributed_ms)} ms · ${fmtPct2(r.attributed_pct)}`),
+      r.attribution_noise_pct != null ? el("span", { class: "muted" }, " " + fmtNoisePts(r.attribution_noise_pct)) : null, fell);
   if (r.error || r.gain_ms == null) return el("span", { class: "chip bad", title: r.error || "no step time" }, label, " · ", truncate(r.error || "no step time", 40), fell);
-  const how = r.source === "profile" ? e2eGainSource(r)
-    : `native ${fmtMs(r.native_step_ms != null ? r.native_step_ms : u.case.native.step_ms)} ms, with only this override ${fmtMs(r.step_ms)} ms`;
-  return el("span", { class: "chip", title: `${label} (${u.case.layout}): ${how}` + (u.calls != null ? `; ${u.calls} calls per step` : "") },
+  const how = `native ${fmtMs(r.native_step_ms != null ? r.native_step_ms : u.case.native.step_ms)} ms, with only this override ${fmtMs(r.step_ms)} ms`;
+  return el("span", { class: "chip", title: `${label} (${u.case.layout}): ${how}${calls}` },
     label, " ", el("strong", {}, gainText(`${fmtMs(r.gain_ms)} ms · ${fmtGain(r.gain_pct)}`, r.gain_ms, u.case, r)), fell);
 }
 function e2eOverridesCard(V) {
   const all = [...e2eOverrides(V).values()];
-  const best = o => Math.max(-Infinity, ...o.uses.map(u => (u.row && u.row.gain_pct != null ? u.row.gain_pct : -Infinity)));
+  const shown = r => (!r || r.missing ? null : e2eAttributed(r) ? r.attributed_pct : r.gain_pct);  // as useChip shows it
+  const best = o => Math.max(-Infinity, ...o.uses.map(u => (shown(u.row) != null ? shown(u.row) : -Infinity)));
   const kern = all.filter(o => !o.noKernel).sort((a, b) => best(b) - best(a) || b.uses.length - a.uses.length || a.name.localeCompare(b.name));
   const nok = all.filter(o => o.noKernel).sort((a, b) => b.uses.length - a.uses.length || a.name.localeCompare(b.name));
   const unused = Object.keys(V.kernels || {}).filter(n => !all.some(o => o.name === n)).sort();
   const card = el("section", { class: "card" },
     el("div", { class: "card-head" }, el("h2", {}, "By override"),
-      el("span", { class: "muted small" }, "each kernel override the models call, its op, and its gain alone in each case (ms and share of the native step saved)")));
+      el("span", { class: "muted small" }, V.cases.some(c => c.profile)
+        ? "each kernel override the models call, its op, and its gain in each case (ms and share of the native step saved): profiled, with its noise, or from a one-override run; hover a gain for its source"
+        : "each kernel override the models call, its op, and its gain alone in each case (ms and share of the native step saved)")));
   if (kern.length) card.appendChild(el("table", {},
     el("thead", {}, el("tr", {}, el("th", {}, "Override"), el("th", {}, "Op"), el("th", { class: "num" }, "Cases"), el("th", {}, "Gain alone, per case"))),
     el("tbody", {}, kern.map(o => el("tr", { class: "clickable", onclick: () => { go(overrideRoute(o.name)); window.scrollTo(0, 0); } },
@@ -2197,9 +2339,7 @@ function e2eConfigCard(c) {
       ...e2eSizeFields(t).map(([key, v]) => [el("span", { class: "mono" }, "training." + key), fmtInt(v)]),
       steps != null ? ["Steps per run", `${steps}` + (timedN ? ` (the step time is the median of the last ${timedN}`
         + ((n.step_ms_runs || []).length > 1 ? "; with repeats, the mean of the runs' medians)" : ")") : "")] : null,
-      c.gpu_index != null || c.pairing ? ["GPU", c.gpu_index != null ? `index ${c.gpu_index}` : "–",
-        el("span", { class: c.pairing === "cross_gpu" ? "bad" : "muted" }, c.pairing === "same_gpu" ? " · native and the kernel overrides on this GPU"
-          : c.pairing ? " · " + PAIRING_WHY[c.pairing] : "")] : null,
+      ["cuDNN", c.cudnn != null ? fmtCudnn(c.cudnn) : el("span", { class: "muted" }, "not recorded (an older run)")],
       ["Trainer", el("span", { class: "mono" }, c.trainer || "–")],
       ["Accelerator graphs", graphsSummary(c),
         recipeGraphs(c) ? el("span", { class: "muted" }, ` · the recipe's setting: ${recipeGraphs(c)}`) : null,
@@ -2212,11 +2352,11 @@ function e2eConfigCard(c) {
     c.parallelism ? el("details", { class: "small" }, el("summary", { class: "muted" }, "All parallelism settings"), scalars(c.parallelism)) : null,
     Object.keys(t).length ? el("details", { class: "small" }, el("summary", { class: "muted" }, "All training settings"), scalars(t)) : null);
 }
-// The step card's line on noise: the floor, the GPU, a drift flag.
+// The step card's line on noise: the floor, a drift flag.
 function noiseLine(c) {
   const n = e2eNoise(c);
-  if (n.floor == null && !n.pairing && n.gpu == null) return null;
-  const parts = joined([n.gpu != null ? `GPU ${n.gpu}` : null,
+  if (n.floor == null && !n.pairing) return null;
+  const parts = joined([
     n.floor != null ? el("span", { class: n.drift ? "bad" : null, title: noiseWhy(c) }, `noise floor ${n.text}`) : null,
     n.drift ? el("span", { class: "bad", title: driftWhy(c) }, "\u26a0 drift") : null,
     n.pairing && n.pairing !== "same_gpu" ? el("span", { class: n.pairing === "cross_gpu" ? "bad" : "muted", title: PAIRING_WHY[n.pairing] }, PAIRING_TEXT[n.pairing]) : null], " · ");
@@ -2328,18 +2468,223 @@ function pairingNote(r) {
   if (!r || !PAIRING_TEXT[r.pairing]) return null;
   return el("div", { class: "small " + (r.pairing === "cross_gpu" ? "bad" : "muted"), title: PAIRING_WHY[r.pairing] }, "compared " + PAIRING_TEXT[r.pairing]);
 }
+// -- attribution from the timing runs' profiles (a case's "profile")
+const PHASES = ["fwd", "bwd", "rc"];
+const fmtNoisePts = v => "\u00b1" + v.toFixed(2);
+// A row's profiled gain, for a hover: the figures, then where they come from.
+function attributedTip(r) {
+  return [`${r.name}: saves ${fmtMs1(r.attributed_ms)} ms per step, ${fmtPct2(r.attributed_pct)} of the native step`
+    + (r.attribution_noise_pct != null ? ` ${fmtNoisePts(r.attribution_noise_pct)}` : ""),
+    e2eAttributedWithinNoise(r) ? "within its noise (smaller than twice it)" : null,
+    r.untrusted ? `not used: the profiles can't attribute it here (${r.untrusted}), so its one-override run gives its gain` : null,
+    r.source !== "profile" && r.gain_pct != null ? `one-override run: ${fmtDelta(r.gain_pct, 2)}%` : null].filter(Boolean).join("; ")
+    + ".\n" + e2eGainSource(Object.assign({}, r, { source: "profile" }));
+}
+// One side's device time by phase, "fwd / bwd / recompute"; the kernel's
+// total alone where the data has no phases (older JSON).
+function phasesText(r, side) {
+  const v = PHASES.map(p => r[`${side}_${p}_ms`]);
+  if (v.every(x => x != null)) return v.map(fmtMs1).join(" / ");
+  return side === "kernel" ? fmtMs1(r.kernel_ms) : "\u2013";
+}
+// A row's one-override run: its gain (gray within the case's noise), red
+// where the profiles can't attribute the override and it hasn't run, a dash
+// where none is needed.
+function oneOverrideCell(r, c) {
+  if (r.source === "profile" || ((r.missing || r.error === "not run") && !r.untrusted)) return el("td", { class: "num muted" }, "\u2013");
+  if (r.missing || r.error === "not run")
+    return el("td", { class: "num bad", title: `Needed: the profiles can't attribute it (${r.untrusted}); not run yet` }, "not run");
+  if (r.error || r.gain_pct == null) return el("td", { class: "num bad", title: r.error || "no step time" }, "failed");
+  return el("td", { class: "num" }, gainText(fmtDelta(r.gain_pct, 2) + "%", r.gain_pct, c, r), pairingNote(r));
+}
+// A row's profiled cells (native's and the kernel's device time by phase, the
+// saved time, its share of the native step with its noise; gray within the
+// noise or where the profiles can't attribute it), then its one-override run.
+function attributedCells(r, c) {
+  if (r.attributed_pct == null)
+    return [el("td", { class: "muted", colspan: 4, title: r.untrusted || null }, "not in the profiles"), oneOverrideCell(r, c)];
+  const gray = e2eAttributedWithinNoise(r) || !!r.untrusted;
+  return [el("td", { class: "num" }, phasesText(r, "native")), el("td", { class: "num" }, phasesText(r, "kernel")),
+    el("td", { class: "num" + (gray ? " muted" : "") }, fmtMs1(r.attributed_ms)),
+    el("td", { class: "num" }, el("span", { class: gray ? "muted" : r.attributed_pct < 0 ? "slower" : null, title: attributedTip(r) }, fmtPct2(r.attributed_pct)),
+      r.attribution_noise_pct != null ? el("span", { class: "small muted" }, " " + fmtNoisePts(r.attribution_noise_pct)) : null,
+      r.untrusted ? el("div", { class: "small muted", title: `The profiles can't attribute it here: ${r.untrusted}` }, "not used: " + r.untrusted.split(":")[0]) : null),
+    oneOverrideCell(r, c)];
+}
+// -- the kernels behind an override's figures (attribute.py's per-kernel list)
+const PHASE_LABEL = { fwd: "fwd", bwd: "bwd", rc: "recompute" };
+// The overrides whose kernels show below their row ("<case>\u0000<name>"),
+// kept when the cases list redraws.
+const kernelsOpen = new Set();
+// ms per step: a kernel under 1 ms to the hundredth ("0.07").
+const fmtKernelMs = v => (v != null && isFinite(v) && Math.abs(v) < 1 ? v.toFixed(2) : fmtMs1(v));
+// An override's kernels by phase (fwd, bwd, recompute), native's then the
+// kernel's in each: name (shortened; in full on hover), ms and calls per
+// step, the longest first, the tail as "other kernels (k)".
+function kernelBreakdown(r) {
+  const ks = r.kernels || [], backend = (E.kernel_backends || {})[r.name];
+  const sides = [["native", "Native's code for this point, in the native runs"],
+    ["kernel", `The kernel override${backend ? ` (${backend})` : ""}, in the kernel-overrides runs`]];
+  const rows = [];
+  for (const p of PHASES) {
+    const lists = sides.map(([side]) => ks.filter(k => k.side === side && k.phase === p));
+    if (!lists.some(l => l.length)) continue;
+    sides.forEach(([side, why], si) => (lists[si].length ? lists[si] : [null]).forEach((k, i) => {
+      const head = !si && !i;
+      rows.push(el("tr", { class: head ? "kphase" : !i ? "kside" : null },
+        el("td", { class: "kph" }, head ? PHASE_LABEL[p] : null),
+        el("td", { class: "muted", title: !i ? why : null }, !i ? side : null),
+        ...(!k ? [el("td", { class: "muted", colspan: 3 }, "no kernels")]
+          : [k.other ? el("td", { class: "muted", title: `The ${plural(k.other, "other kernel")} of this phase, summed` }, k.name)
+            : el("td", { class: "kname" }, el("span", { class: "mono", title: k.name }, truncate(shortKernelName(k.name), 90))),
+          el("td", { class: "num" }, fmtKernelMs(k.ms)), el("td", { class: "num" }, fmtInt(k.calls))])));
+    }));
+  }
+  return el("table", { class: "ktable" },
+    el("thead", {}, el("tr", {}, el("th", {}, "Phase"), el("th", {}, "Side"), el("th", {}, "Kernel"),
+      el("th", { class: "num", title: "Device time per step, the mean over the profiled step of the side's two runs" }, "ms / step"),
+      el("th", { class: "num", title: "Launches per step (a replayed graph's kernel counts once per replay)" }, "calls / step"))),
+    el("tbody", {}, rows));
+}
+// An override's row of the attribution table; with its kernels, a toggle
+// below its name that shows them in a row under it.
+function attributionRow(c, r, ncols) {
+  const has = !!(r.kernels && r.kernels.length), key = c.case + "\u0000" + r.name;
+  const detail = () => el("tr", { class: "kexpand" }, el("td", { colspan: ncols }, kernelBreakdown(r)));
+  let open = has && kernelsOpen.has(key) ? detail() : null;
+  const label = () => (open ? "\u25be" : "\u25b8") + " kernels";
+  const toggle = has ? el("button", { class: "link small", "aria-expanded": String(!!open),
+    title: "The kernels behind its figures: native's and the kernel's, forward, backward and recompute",
+    onclick: e => {
+      e.stopPropagation();
+      if (open) { open.remove(); open = null; kernelsOpen.delete(key); }
+      else { open = detail(); row.after(open); kernelsOpen.add(key); }
+      toggle.setAttribute("aria-expanded", String(!!open));
+      toggle.textContent = label();
+    } }, label()) : null;
+  const row = el("tr", {},
+    el("td", {}, el("span", { title: joined([r.op, (E.kernel_backends || {})[r.name], r.calls != null ? `${fmtInt(r.calls)} calls per step` : null], " \u00b7 ").join("") || null },
+      routeLink(overrideRoute(r.name), r.name, "mono")), fallbackNote(r.fallback), toggle ? el("div", {}, toggle) : null),
+    ...attributedCells(r, c));
+  return [row, open];
+}
+const ATTRIBUTED_HEADS = phases => [
+  ["Native fwd / bwd / recompute (ms)", "Device time per step of native's code for this point: forward, backward, and recompute under activation remat"],
+  [phases ? "Kernel fwd / bwd / recompute (ms)" : "Kernel (ms)", "The same for the kernel override"],
+  ["Saved (ms)", "Native's device time minus the kernel's, per step"],
+  ["Attributed (% of step)", "The saved time over the native step time; \u00b1: its noise, the larger spread between the two runs of a side; gray within twice the noise"],
+  ["One-override run", "The native step time minus the step time with only this override, where that run was made (needed where the profiles can't attribute the override)"],
+].map(([h, title]) => el("th", { class: "num", title }, h));
+// The line above the table: the measured gain and the case's noise floor, the
+// attributed sum, the gap (the kernels that changed, on hover), the host
+// sync, the bitwise verdict.
+function attributionSummaryLine(c, S) {
+  const n = e2eNoise(c), b = e2eBitwise(c.bitwise), p = c.profile;
+  const untrusted = S.rows.find(r => r.untrusted && r.attributed_pct != null);
+  const gapTip = () => [`The step gained ${Math.abs(S.gapPct).toFixed(2)} points ${S.gapPct < 0 ? "less" : "more"} than the overrides' own kernels save`
+    + (S.change != null ? `. The device time no override's tags cover changed by ${fmtDelta(S.change, 1)} ms per step, kernel overrides minus native: `
+      + (S.change >= 0 ? "the other kernels slowed (the power-capped GPU lowers its clock once memory-bound kernels are gone)" : "the other kernels sped up") : ""),
+    ...(S.top.length ? ["Largest changes (ms per step):", ...S.top.map(([k, v]) => `${fmtDelta(v, 1).padStart(7)}  ${truncate(k, 90)}`)] : [])].join("\n");
+  const parts = joined([
+    S.measuredPct != null ? el("span", { title: "Every override together: the native step time minus the kernel overrides' (A/B/A on one GPU), and the case's noise floor" },
+      "measured ", el("strong", { class: e2eWithinNoise(c) ? "muted" : null }, fmtPct2(S.measuredPct)), n.text ? el("span", { class: "muted" }, " " + n.text) : null)
+      : el("span", { class: "muted" }, "measured: \u2013"),
+    S.sumPct != null ? el("span", { title: "The sum of the profiled gains that count, over the native step" }, "attributed ", el("strong", {}, fmtPct2(S.sumPct)),
+      el("span", { class: "muted" }, ` (${plural(S.counted, "override")}${S.untrusted ? `; ${S.untrusted} more the profiles can't attribute` : ""})`))
+      : el("span", { class: "muted", title: untrusted ? untrusted.untrusted : null }, untrusted
+        ? `attributed: not used (${untrusted.untrusted.split(":")[0]}: the profiles can't attribute these gains; the one-override runs give them)` : "attributed: \u2013"),
+    S.gapPct != null ? el("span", { class: Math.abs(S.gapPct) < E2E_NOISE_MULT * (n.floor || 0) ? "muted" : null, title: gapTip() },
+      `unattributed ${fmtDelta(S.gapPct, 2)} points`, S.change != null
+        ? el("span", { class: "muted" }, S.change >= 0 ? ": the other kernels slowed (clock under the power cap)" : ": the other kernels sped up") : null) : null,
+    S.hostSyncPct != null ? el("span", { class: S.hostSyncPct > 1 && p.graphs === false ? "bad" : "muted",
+      title: "Host time per step blocked on the device (synchronize calls, copies to or from pageable memory), of native's device-busy step; above 1% with CUDA graphs off the host bounds the step, and the profiles can't attribute gains" },
+      `host sync ${S.hostSyncPct.toFixed(S.hostSyncPct < 1 ? 2 : 1)}%`) : null,
+    // an unchecked verdict says why: its root cause's first line (collect.py's
+    // "<root> (raised as: ...)"), and why the deterministic runs decide
+    el("span", {}, bitwiseTag(c.bitwise), b.kind === "unchecked"
+      ? el("span", { class: "small muted", title: b.reason }, " " + truncate(b.reason.split("\n")[0].replace(/ \(raised as:.*$/, "").replace(/\.$/, ""), 120)
+        + (b.modeReason ? "; " + truncate(b.modeReason, 120) : "")) : null),
+  ], " \u00b7 ");
+  return el("div", { class: "aline" }, ...parts);
+}
+// The attributed gains as one thin bar, largest first (the tail as "other
+// overrides"; gray within their noise), a mark at the measured gain, and
+// the gap between them striped.
+function attributionBar(S) {
+  const pos = S.segments.reduce((a, s) => a + s.pct, 0);
+  const top = Math.max(pos, S.measuredPct || 0, S.sumPct || 0);
+  if (!S.segments.length || !(top > 0)) return null;
+  const x = v => (100 * Math.max(0, v) / top).toFixed(2) + "%";
+  let at = 0;
+  const tip = s => s.other
+    ? `${s.rows.length} other overrides: ${fmtMs1(s.ms)} ms, ${fmtPct2(s.pct)} of the native step\n` + s.rows.map(r => `${r.name} ${fmtPct2(r.attributed_pct)}`).join("\n")
+    : attributedTip(s.rows[0]);
+  const parts = S.segments.map(s => {
+    const left = at;
+    at += s.pct;
+    return el("span", { class: "part" + (s.muted ? " noise" : s.other ? " other" : ""), style: `left:${x(left)};width:${x(s.pct)}`, title: tip(s), tabindex: "0" });
+  });
+  const lo = Math.max(0, Math.min(S.sumPct, S.measuredPct)), hi = Math.max(S.sumPct, S.measuredPct);
+  const gap = S.gapPct && hi > lo ? el("span", { class: "gap", "aria-hidden": "true", style: `left:${x(lo)};width:${x(hi - lo)}` }) : null;
+  const mark = S.measuredPct != null ? el("span", { class: "mark", style: `left:${x(S.measuredPct)}`, tabindex: "0",
+    title: `Measured: every override together saves ${fmtPct2(S.measuredPct)} of the native step (A/B/A on one GPU)` }) : null;
+  const sw = (cls, text) => el("span", {}, el("span", { class: "sw sq " + cls }), text);
+  return el("div", { class: "abar-wrap" },
+    el("div", { class: "abar", role: "img", "aria-label": `Attributed gains by override, largest first: ${S.segments.map(s => (s.other ? `${s.rows.length} others` : s.names[0]) + " " + fmtPct2(s.pct)).join(", ")}`
+      + (S.measuredPct != null ? `; measured gain ${fmtPct2(S.measuredPct)}` : "") },
+      el("span", { class: "track" }, ...parts, gap), mark),
+    el("div", { class: "legend" }, sw("part", "saved per override, largest first (hover one)"),
+      S.segments.some(s => s.other && !s.muted) ? sw("part other", "other overrides") : null,
+      S.segments.some(s => s.muted) ? sw("part noise", "within its noise") : null,
+      gap ? sw("gap", "unattributed gap") : null,
+      mark ? el("span", {}, el("span", { class: "ln", style: "background:var(--text-primary);width:2px;height:12px;vertical-align:-2px" }), "measured gain") : null));
+}
+// The table: a row per override the case calls, by saved time, then the sum
+// of the gains that count and the measured gain.
+function attributionTable(c, S) {
+  const counted = S.rows.filter(e2eAttributed), runs = S.rows.filter(r => r.source !== "profile" && r.gain_pct != null && !r.error);
+  const sum = (rs, k) => rs.reduce((a, r) => a + (r[k] || 0), 0);
+  const sumPhases = side => {
+    if (!counted.length) return "\u2013";
+    if (side === "kernel" && !S.phases) return fmtMs1(sum(counted, "kernel_ms"));
+    return PHASES.map(p => fmtMs1(sum(counted, `${side}_${p}_ms`))).join(" / ");
+  };
+  const n = e2eNoise(c);
+  return el("table", { class: "atable" },
+    el("thead", {}, el("tr", {}, el("th", {}, "Override"), ...ATTRIBUTED_HEADS(S.phases))),
+    el("tbody", {}, S.rows.flatMap(r => attributionRow(c, r, 6)),
+    el("tr", { class: "total" }, el("td", {}, counted.length ? `Sum of ${plural(counted.length, "attributed override")}` : "Sum",
+      S.untrusted ? el("div", { class: "small muted" }, `${S.untrusted} not used: the profiles can't attribute ${S.untrusted === 1 ? "it" : "them"}`) : null),
+      el("td", { class: "num" }, sumPhases("native")), el("td", { class: "num" }, sumPhases("kernel")),
+      el("td", { class: "num" }, counted.length ? fmtMs1(S.sumMs) : "\u2013"), el("td", { class: "num" }, counted.length ? fmtPct2(S.sumPct) : "\u2013"),
+      el("td", { class: "num", title: runs.length ? `The ${plural(runs.length, "one-override gain")} summed; standalone gains need not add up to the total` : null },
+        runs.length ? fmtDelta(sum(runs, "gain_pct"), 2) + "%" : "\u2013")),
+    S.measuredPct != null ? el("tr", { class: "total" }, el("td", {}, "Measured: every override together",
+      el("div", { class: "small muted", style: "font-weight:400" }, "the step times, A/B/A on one GPU")), el("td", { class: "num muted" }, "\u2013"), el("td", { class: "num muted" }, "\u2013"),
+      el("td", { class: "num" }, gainText(fmtMs1(S.measuredMs), S.measuredPct, c, c)),
+      el("td", { class: "num" }, gainText(fmtPct2(S.measuredPct), S.measuredPct, c, c), n.text ? el("span", { class: "small muted", style: "font-weight:400" }, " " + n.text) : null),
+      el("td", { class: "num muted" }, "\u2013")) : null));
+}
+// A case's attribution from its profiles: the summary line, the bar, the
+// table (the case page; a case's expanded row in the list).
+function e2eAttributionDetail(c) {
+  const S = e2eAttributionSummary(E, c);
+  if (!S.rows.length) return [el("div", { class: "empty-note" }, "This model calls no kernel override.")];
+  return [attributionSummaryLine(c, S), attributionBar(S), attributionTable(c, S),
+    el("div", { class: "src" }, "Attributed: the device time each override's tagged kernels save per step (forward, backward and recompute; the mean over the profiled step of the two native and the two kernel-overrides runs"
+      + (c.profile.graphs != null ? (c.profile.graphs ? ", a replay of the CUDA graph" : ", CUDA graphs off") : "")
+      + "), over the timed native step. An upper bound: with memory-bound kernels gone, the power-capped GPU lowers its clock and the other kernels slow down. "
+      + "One-override run: the native step time minus the step time with only that override, made where the profiles can't attribute it."
+      + (S.kernels ? " \u25b8 kernels: the kernels behind an override's figures, native's and the kernel's, by phase (the longest per side and phase, the rest summed; hover a name for it in full)." : ""))];
+}
 function e2eAttributionCard(c) {
+  if (c.profile) return e2eProfiledAttributionCard(c);
+  // Older data: one-override runs alone.
   const rows = e2eAttribution(E, c), ns = c.native.step_ms;
   const maxPct = Math.max(0, ...rows.map(r => Math.abs(r.gain_pct || 0)), Math.abs(c.gain_pct || 0));
-  const miss = c.declared_without_kernel_called || [];
-  const profiled = rows.some(r => r.source === "profile");
   const card = el("section", { class: "card" },
-    el("div", { class: "card-head" }, el("h2", {}, profiled ? "Attribution" : "Attribution: one override at a time"),
-      el("span", { class: "muted small" }, (profiled
-        ? "the device time each override's kernels save per step, from the profiled step of the timing runs"
-          + (c.profile && c.profile.graphs != null ? (c.profile.graphs ? " (CUDA graphs on)" : " (CUDA graphs off)") : "")
-          + ", and its share of the native step (an upper bound; gains within twice their noise in gray); a one-override run where the profiles can't attribute it; hover a gain for its source"
-        : "the native step time minus the step time with only that override, and its share of the native step")
+    el("div", { class: "card-head" }, el("h2", {}, "Attribution: one override at a time"),
+      el("span", { class: "muted small" }, "the native step time minus the step time with only that override, and its share of the native step"
         + (e2eNoise(c).floor != null ? `; one-override gains within twice the case's noise floor (${e2eNoise(c).text}) in gray` : ""))));
   if (!rows.length) card.appendChild(el("div", { class: "empty-note" }, e2eCallsKnown(c) ? "This model calls no kernel override."
     : "Unknown: the kernel-overrides run, where the calls are counted, ran no step."));
@@ -2347,20 +2692,27 @@ function e2eAttributionCard(c) {
     const done = rows.filter(r => r.gain_ms != null && !r.error);
     const sum = done.reduce((a, r) => a + r.gain_ms, 0);
     const total = c.speedup != null && !e2eNoOverride(c) ? el("tr", { class: "total" }, el("td", {}, "Every override together"), el("td"), el("td"),
-      el("td", { class: "num" }, fmtMs(c.kernels.step_ms)), el("td", { class: "num" }, gainText(fmtMs(ns - c.kernels.step_ms), c.gain_pct, c, c)),
+      el("td", { class: "num" }, gainText(fmtMs(ns - c.kernels.step_ms), c.gain_pct, c, c)),
       el("td", { class: "num" }, gainText(fmtGain(c.gain_pct), c.gain_pct, c, c)), el("td", {}, gainBar(c.gain_pct, maxPct, e2eWithinNoise(c)))) : null;
     card.appendChild(el("table", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Override"), el("th", {}, "Op"), el("th", { class: "num" }, "Calls / step"),
-        el("th", { class: "num" }, "Step with only it, ms"), el("th", { class: "num" }, "Gain, ms"), el("th", { class: "num" }, "% of native step"), el("th", {}))),
+        el("th", { class: "num" }, "Gain, ms"), el("th", { class: "num" }, "% of native step"), el("th", {}))),
       el("tbody", {}, rows.map(r => el("tr", {},
         el("td", {}, routeLink(overrideRoute(r.name), r.name, "mono"), fallbackNote(r.fallback), pairingNote(r)), el("td", {}, e2eOpCell(r.name, r.op)),
         el("td", { class: "num" }, fmtInt(r.calls)),
-        ...(r.missing ? [el("td", { class: "muted", colspan: 4, title: r.untrusted ? `the profiles can't attribute it: ${r.untrusted}` : null }, "not measured: no one-override run")]
+        ...(r.missing ? [el("td", { class: "muted", colspan: 3, title: r.untrusted ? `the profiles can't attribute it: ${r.untrusted}` : null }, "not measured: no one-override run")]
           : attributionCells(r, c, maxPct)))), total)));
     if (done.length > 1 && ns) card.appendChild(el("div", { class: "src" },
       `The ${done.length} standalone gains sum to ${fmtMs(sum)} ms (${fmtGain(100 * sum / ns)})`
       + (c.speedup != null && !e2eNoOverride(c) ? `; every override together saves ${fmtMs(ns - c.kernels.step_ms)} ms (${fmtGain(c.gain_pct)}).` : ".")));
   }
+  attributionNotes(c, card);
+  return card;
+}
+// The attribution card's notes: the kernels that fell back to native, those
+// left out, the declared points without a kernel.
+function attributionNotes(c, card) {
+  const miss = c.declared_without_kernel_called || [];
   const fell = e2eFallbackNames(c);
   if (fell.length) card.appendChild(el("div", { style: "margin-top:14px" },
     el("h3", { class: "bad" }, `Kernels that fell back to native (${fell.length})`),
@@ -2378,6 +2730,17 @@ function e2eAttributionCard(c) {
   card.appendChild(el("div", { style: "margin-top:14px" }, el("h3", {}, "Declared points it calls with no bitwise kernel yet"),
     miss.length ? el("div", { class: "chips" }, miss.map(n => el("span", { class: "chip mono" }, n)))
       : el("div", { class: "muted small" }, e2eCallsKnown(c) ? "None." : "Unknown (see above).")));
+}
+// With the timing runs' profiles: each override's profiled gain.
+function e2eProfiledAttributionCard(c) {
+  const card = el("section", { class: "card" },
+    el("div", { class: "card-head" }, el("h2", {}, "Attribution"),
+      el("span", { class: "muted small" }, "where the gain comes from: each override's saved device time per step, from the profiled step of the timing runs"
+        + (c.profile.graphs != null ? (c.profile.graphs ? " (CUDA graphs on)" : " (CUDA graphs off)") : "")
+        + ", as a share of the native step; hover a figure for its source")),
+    ...(e2eCallsKnown(c) || c.attribution.length ? e2eAttributionDetail(c)
+      : [el("div", { class: "empty-note" }, "Unknown: the kernel-overrides run, where the calls are counted, ran no step.")]));
+  attributionNotes(c, card);
   return card;
 }
 
@@ -2415,17 +2778,30 @@ function e2eOverridePage(name) {
     o.noKernel ? null : el("span", { class: "muted small" }, "its gain alone: the device time its kernels save per step (profiled), or the native step time minus the step time with only this override; hover a gain for its source")));
   if (!o.uses.length) card.appendChild(el("div", { class: "empty-note" }, "No case calls it."));
   else if (o.noKernel) card.appendChild(el("div", { class: "chips" }, o.uses.map(u => routeLink(caseRoute(u.case), caseLabel(u.case), "chip"))));
-  else {
+  else if (o.uses.some(u => u.row && u.row.attributed_pct != null)) {
+    // the profiled gains, as on a case's page
+    const phases = o.uses.some(u => u.row && u.row.kernel_fwd_ms != null);
+    card.appendChild(el("table", { class: "atable" },
+      el("thead", {}, el("tr", {}, el("th", {}, "Model · layout"), el("th", { class: "num" }, "Calls / step"), el("th", { class: "num" }, "Native step, ms"),
+        ...ATTRIBUTED_HEADS(phases))),
+      el("tbody", {}, o.uses.map(u => {
+        const r = u.row;
+        return el("tr", { class: "clickable", onclick: () => { go(caseRoute(u.case)); window.scrollTo(0, 0); } },
+          el("td", {}, routeLink(caseRoute(u.case), caseLabel(u.case), "opname"), el("div", { class: "small muted" }, u.case.layout), fallbackNote(u.fallback)),
+          el("td", { class: "num" }, fmtInt(u.calls)), el("td", { class: "num" }, fmtMs(u.case.native.step_ms)),
+          ...(!r ? [el("td", { class: "muted", colspan: 5 }, "not measured")] : attributedCells(r, u.case)));
+      }))));
+  } else {
     const maxPct = Math.max(0, ...o.uses.map(u => Math.abs((u.row && u.row.gain_pct) || 0)));
     card.appendChild(el("table", {},
       el("thead", {}, el("tr", {}, el("th", {}, "Model · layout"), el("th", { class: "num" }, "Calls / step"), el("th", { class: "num" }, "Native step, ms"),
-        el("th", { class: "num" }, "Step with only it, ms"), el("th", { class: "num" }, "Gain, ms"), el("th", { class: "num" }, "% of native step"), el("th", {}))),
+        el("th", { class: "num" }, "Gain, ms"), el("th", { class: "num" }, "% of native step"), el("th", {}))),
       el("tbody", {}, o.uses.map(u => {
         const r = u.row;
         return el("tr", { class: "clickable", onclick: () => { go(caseRoute(u.case)); window.scrollTo(0, 0); } },
           el("td", {}, routeLink(caseRoute(u.case), caseLabel(u.case), "opname"), el("div", { class: "small muted" }, u.case.layout), fallbackNote(u.fallback), pairingNote(r)),
           el("td", { class: "num" }, fmtInt(u.calls)), el("td", { class: "num" }, fmtMs(r && r.native_step_ms != null ? r.native_step_ms : u.case.native.step_ms)),
-          ...(!r ? [el("td", { class: "muted", colspan: 4 }, "not measured: no one-override run")] : attributionCells(r, u.case, maxPct)));
+          ...(!r ? [el("td", { class: "muted", colspan: 3 }, "not measured: no one-override run")] : attributionCells(r, u.case, maxPct)));
       }))));
   }
   return [header, card];

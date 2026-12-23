@@ -27,8 +27,19 @@ from triton import knobs
 from triton.runtime import driver
 
 # Launch shape: routes per program and warps (the best of a sweep over the
-# models' top-k at 4k to 256k tokens). The bits don't depend on it.
-_BLOCK = 2048
+# models' top-k at 16 to 256k tokens). The forward's 512-route blocks give
+# 4x the programs of 2048 (320 at 16k tokens and K = 10, where 2048 left 80
+# of 152 SMs busy); up to _FORWARD_SMALL_ROUTES routes (128 tokens at K =
+# 16, 256 at K = 8) it takes 128-route blocks, one route a lane: 0.07 to
+# 0.23 us less than 512 at 16 and 64 tokens, of 1.6 to 1.9. The backward
+# keeps 2048 past _BACKWARD_SMALL_ROUTES routes, where 512 is up to 6%
+# slower. The bits don't depend on it.
+_FORWARD_BLOCK = 512
+_FORWARD_SMALL_BLOCK = 128
+_FORWARD_SMALL_ROUTES = 2048
+_BACKWARD_BLOCK = 2048
+_BACKWARD_SMALL_BLOCK = 512
+_BACKWARD_SMALL_ROUTES = 2**17
 _NUM_WARPS = 4
 _OPTIONS = dict(num_warps=_NUM_WARPS, enable_fp_fusion=False, enable_reflect_ftz=False)
 
@@ -116,8 +127,8 @@ def _backward_kernel(
 
 
 # Kernels compiled for 16-byte aligned tensors, by kernel, device, top-k,
-# score dtype and index width: everything else Triton specializes them on is
-# fixed (the other dtypes, the alignment of the fresh outputs).
+# block, score dtype and index width: everything else Triton specializes them
+# on is fixed (the other dtypes, the alignment of the fresh outputs).
 _COMPILED: dict[tuple, triton.compiler.CompiledKernel] = {}
 
 
@@ -126,6 +137,7 @@ def _launch(
     tensors: tuple[torch.Tensor, ...],
     num_routes: int,
     top_k: int,
+    block: int,
     aligned: bool,
 ) -> None:
     """Launch ``kernel`` on ``tensors`` (the pointers, inputs first; the last
@@ -136,10 +148,10 @@ def _launch(
     kernel takes on the GPU at 16k tokens. Aligned tensors launch the kernel
     compiled for them directly, as ``JITFunction.run`` does after its lookup.
     """
-    num_blocks = (num_routes + _BLOCK - 1) // _BLOCK
-    args = (*tensors, num_routes, top_k, _BLOCK)
+    num_blocks = (num_routes + block - 1) // block
+    args = (*tensors, num_routes, top_k, block)
     device = torch.cuda.current_device()
-    key = (kernel, device, top_k, tensors[-1].dtype, num_routes > 2**31 - 1)
+    key = (kernel, device, top_k, block, tensors[-1].dtype, num_routes > 2**31 - 1)
     compiled = _COMPILED.get(key) if aligned else None
     # With a launch hook (a profiler's), JITFunction.run's path, which builds
     # the launch metadata the hook reads.
@@ -212,6 +224,11 @@ def forward(
             ),
             num_routes,
             topk_expert_ids_TK.shape[1],
+            (
+                _FORWARD_SMALL_BLOCK
+                if num_routes <= _FORWARD_SMALL_ROUTES
+                else _FORWARD_BLOCK
+            ),
             (topk_expert_ids_TK.data_ptr() | topk_scores_TK.data_ptr()) % 16 == 0,
         )
     return ids_out_TK, scores_out_TK
@@ -228,6 +245,11 @@ def backward(grad_TK: torch.Tensor, padding_mask_T: torch.Tensor) -> torch.Tenso
             (grad_TK, padding_mask_T, grad_out_TK),
             num_routes,
             grad_TK.shape[1],
+            (
+                _BACKWARD_SMALL_BLOCK
+                if num_routes <= _BACKWARD_SMALL_ROUTES
+                else _BACKWARD_BLOCK
+            ),
             grad_TK.data_ptr() % 16 == 0,
         )
     return grad_out_TK

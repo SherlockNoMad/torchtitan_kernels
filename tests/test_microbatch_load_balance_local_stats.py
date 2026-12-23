@@ -13,6 +13,10 @@ from unittest import mock
 import torch
 
 from contract import forward_backward, OpContract
+from ticket_graphs import (
+    check_new_pool_ordered_across_streams,
+    check_tickets_in_cuda_graphs,
+)
 from torchtitan_kernels.interfaces import microbatch_load_balance_local_stats as op
 
 # Each flavor's router: (top_k, score function).
@@ -28,6 +32,17 @@ CASES = [
     (t, model, padded)
     for model in op.MODEL_DIMS
     for t, padded in ((256, True), (256, False), (129, True), (2, True))
+] + [
+    # The forward's other launch shapes (kernels._chains_config): one
+    # program over 4 chains taking 32 steps per load, a program per chain
+    # with 16 or 32, a program per ATen CTA, and the two kernels past
+    # _CHAINS_MAX_CTAS.
+    (100, "DeepSeek-V3 16B", True),
+    (40, "DeepSeek-V3 236B", True),
+    (1000, "DeepSeek-V3 671B", True),
+    *((1024, model, False) for model in op.MODEL_DIMS),
+    (2048, "DeepSeek-V3 16B", True),
+    (32768, "DeepSeek-V3 16B", False),
 ]
 
 
@@ -113,6 +128,42 @@ class TestMicrobatchLoadBalanceLocalStats(OpContract, unittest.TestCase):
                 got = forward_backward(self._op, primals, grads, backend="triton")
                 self.assertEqual(spy.called, uses_native)
                 self.assert_bitwise(got, forward_backward(native, primals, grads))
+
+    def test_forward_in_cuda_graphs(self):
+        # The forward's ticket counters (kernels._tickets, a TicketPool) in
+        # CUDA graphs, on several streams, and a new pool's first calls on two
+        # streams (tests/ticket_graphs.py).
+        from torchtitan_kernels.kernels.triton.microbatch_load_balance_local_stats import (
+            kernels,
+        )
+
+        native = op.native_microbatch_load_balance_local_stats
+        # A program per chain of ATen's one CTA, and a program per CTA: both
+        # take a ticket.
+        for case in [(256, "DeepSeek-V3 236B", True), (2048, "DeepSeek-V3 16B", True)]:
+            sets = []
+            for seed in range(3):
+                primals, _ = self.make_inputs(case, seed=seed)
+                sets.append([primals[0].detach(), *primals[1:]])
+            with self.subTest(case), torch.no_grad():
+                wants = [list(native(*x)) for x in sets]
+            with self.subTest(case):
+                check_tickets_in_cuda_graphs(
+                    self,
+                    kernels,
+                    "_tickets",
+                    lambda x: list(self._op(*x, backend="triton")),
+                    sets,
+                    wants,
+                )
+                check_new_pool_ordered_across_streams(
+                    self,
+                    kernels,
+                    "_tickets",
+                    lambda x: list(self._op(*x, backend="triton")),
+                    sets,
+                    wants,
+                )
 
     def torchtitan_reference(self):
         from torchtitan.models.common.moe.moe import (

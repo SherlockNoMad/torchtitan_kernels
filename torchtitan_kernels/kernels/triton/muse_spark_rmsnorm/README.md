@@ -20,7 +20,14 @@ weight's dtype. These kernels:
   rows per SM and at bf16 without a weight the programs take the rows last
   first: in a training step the rows the kernel before wrote last are still
   in L2, and the rows written last here are the ones the next kernel reads
-  first.
+  first. Each thread reads the weight with its loads in flight together:
+  with x, before the sum, at few rows per SM (fp32 below 10, bf16 below
+  2); otherwise after the sum, two vectors at a time (four in the
+  one-group bf16 shape below), each group's loads before its outputs'
+  stores. A load can't be issued ahead of an earlier store, so reading one
+  vector at a time between the output's stores made each wait for the one
+  before: up to 3 us at 1k rows. bf16 with a weight from 128 rows per SM
+  still reads it so.
 - Backward without a weight: a program per row writes `grad_x`.
 - Backward with a weight: native's persistent grid. Program `b` takes rows
   `b, b + programs, ...`, writes their `grad_x` and adds the weight's
@@ -33,11 +40,15 @@ weight's dtype. These kernels:
 
 A program spreads its row over groups of warps, group `h` holding a
 contiguous run of each lane's vectors. At the models' D:
-- forward: at fp32 from 10 rows per SM, two groups (8 of a lane's 16
-  vectors per thread) with registers capped at 48 per thread, so that five
-  rows fit per SM; below that, as at bf16 with a weight, four of a lane's
-  vectors per thread (four groups at fp32, two at bf16); at bf16 without a
-  weight one group;
+- forward: at fp32 two groups (8 of a lane's 16 vectors per thread), from
+  10 rows per SM with registers capped at 48 per thread, so that five rows
+  fit per SM; at bf16 with a weight two groups (four of a lane's vectors
+  per thread), from 2 to 128 rows per SM with a cap of 40 registers (six
+  rows per SM at D = 8192, twelve at D = 4096), except where the rows are
+  more than one wave of that shape (its rows per SM on every SM) but fit
+  one wave of one group capped at 72 registers, which takes one group
+  (D = 8192 at 913 to 1064 rows, D = 4096 at 1825 to 2128 on GB300); at
+  bf16 without a weight one group;
 - input gradient without a weight: two groups (bf16) or four (fp32);
 - weighted backward: two where the row fits in registers.
 
@@ -136,8 +147,14 @@ L2 and runs each kernel alone, sees neither effect:
   (native 58.7), and the norms without a weight (with one 128-thread group
   per row) from 29.7 to 26.7 us; in order they took 29.1. pre_expert_norm
   reads a matmul's output, which fits in L2; there last first took 16.5 us
-  and in order 15.8, so bf16 with a weight keeps the rows in order (and its
-  launch shape, which a register cap didn't speed up).
+  and in order 15.8, so bf16 with a weight keeps the rows in order.
+
+These step measurements predate the forward's weight reads in flight
+together and bf16's cap of 40 registers below 128 rows per SM. Right after
+~30 ms of GEMMs, which puts the GPU at its power cap as in a step, one call
+now takes 16.7 us for pre_expert_norm at 4k rows (18.4 with the weight read
+one vector at a time and no cap), 45.0 at 16k (47.1); norm 28.7 (30.7) and
+90.1 (94.2); attention_norm 43.0 and 155.7, as before.
 
 In Muse Spark 816B-A42B, its Dist-MoE SPMD 512 and its LoRA CP16 128k configs
 the op takes 28.2, 40.7 and 50.1 ms per step, native's 28.2, 40.7 and 48.9.
@@ -155,48 +172,62 @@ tokens:
 
 | Use | x, weight | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|---|
-| tok_embeddings.norm | bf16 [T, 8192], none | 82.8 / 133.6 | 82.5 / 119.0 | 82.5 / 121.4 |
-| attention_norm/ffn_norm | fp32 [T, 8192], bf16 | 160.4 / 246.7 | 162.4 / 298.8 | 159.7 / 243.3 |
-| post_attention_norm | bf16 [T, 8192], none | 83.1 / 133.7 | 82.7 / 119.4 | 82.6 / 121.5 |
-| pre_expert_norm | bf16 [T, 4096], bf16 | 48.7 / 101.1 | 45.6 / 93.1 | 46.9 / 82.6 |
-| norm | bf16 [T, 8192], bf16 | 85.7 / 135.4 | 84.4 / 171.0 | 84.5 / 132.6 |
+| tok_embeddings.norm | bf16 [T, 8192], none | 82.7 / 133.9 | 83.0 / 119.5 | 83.2 / 121.6 |
+| attention_norm/ffn_norm | fp32 [T, 8192], bf16 | 162.2 / 247.5 | 162.6 / 299.1 | 159.0 / 243.2 |
+| post_attention_norm | bf16 [T, 8192], none | 82.9 / 133.7 | 82.7 / 119.5 | 83.3 / 121.6 |
+| pre_expert_norm | bf16 [T, 4096], bf16 | 48.5 / 101.3 | 45.8 / 93.4 | 46.8 / 82.7 |
+| norm | bf16 [T, 8192], bf16 | 86.4 / 135.3 | 84.2 / 170.7 | 84.3 / 132.7 |
 
 Over every use at 4k, 16k and 64k tokens (15 cases):
-- forward: 0.997x to 1.122x native's speed (geomean 1.022x), and 1.015x
-  `torch.compile`'s time (geomean; 0.984x to 1.093x, worst for
+- forward: 0.994x to 1.110x native's speed (geomean 1.026x), and 1.008x
+  `torch.compile`'s time (geomean; 0.941x to 1.087x, worst for
   pre_expert_norm at 4k tokens);
-- backward: 0.986x to 1.243x native's speed (geomean 1.091x), and 0.912x
-  `torch.compile`'s time (geomean; 0.775x to 1.061x, worst for
-  post_attention_norm at 4k tokens).
+- backward: 1.003x to 1.243x native's speed (geomean 1.091x), and 0.908x
+  `torch.compile`'s time (geomean; 0.777x to 1.057x, worst for the norms
+  without a weight at 4k tokens).
+
+Kernels this short move by up to 2 us between runs in `bench.py`'s time
+(pre_expert_norm's forward at 4k tokens: 17.4 to 19.2 us). By the kernels'
+device time (CUPTI), with L2 flushed, the weighted forwards take 0.92x to
+0.97x the time they took with the weight read one vector at a time at 4k
+tokens and 0.99x at 16k (attention_norm 41.1 against 42.6 us,
+pre_expert_norm 12.9 against 13.5, norm 22.7 against 24.7 at 4k), and the
+same at 64k (fp32's 0.997x; bf16 takes the same launch there).
 
 The RL generator's forward (`--regime rl`, under inference mode, 16 to 8192
-tokens, 30 cases): 0.941x to 1.373x native's speed (geomean 1.069x), and
-0.993x `torch.compile`'s time (geomean; 0.559x to 1.291x, worst for
-pre_expert_norm at 64 tokens). Up to 1k tokens a call takes 7 to 21 us,
-mostly launch and latency, and repeated runs differ by up to 30% there.
+tokens, 30 cases), by the kernels' device time (`fwd_kernel_us`, CUPTI):
+1.006x to 1.756x native's speed (geomean 1.211x), and 0.912x
+`torch.compile`'s time (geomean; 0.303x to 1.133x, worst for pre_expert_norm
+at 64 tokens: 2.81 against 2.48 us). The weighted uses take 0.65x to 1.00x
+(geomean 0.83x) the time of the forward that read the weight one vector at
+a time: 2.62 against 4.07 us for pre_expert_norm at 16 tokens, 7.62 against
+10.30 us for norm at 1k, 12.79 against 14.50 us for attention_norm at 1k.
+`bench.py`'s `fwd_us`, which adds the graph launch, moves in steps of about
+2 us below 1k tokens.
 
 Native's forward already reaches 88% to 90% of the bench's DRAM roofline at
 64k tokens, so these kernels tie it there. Alone, the fp32 forward's shape
-picked for the training step streams a little slower at many rows than
-four groups of warps with 36 registers per thread (three 512-thread rows
-per SM, 86% and 90% of the roofline at 16k and 64k tokens): 1.3% to 1.4%
-there; from 1.5k to 8k rows, the rows per rank of the models, they tie, and
-below 10 rows per SM, where it was up to 2 us slower, the forward keeps
-four groups. The case under native's speed, attention_norm's backward at 4k
-tokens (0.986x; 0.979x in another run), runs native's persistent grid with
-one 512-thread program per SM; its launch shape was the fastest of those
-tried (one or two groups of warps, the next row in registers or prefetched
-into L2, one or two rows ahead).
+picked for the training step streams a little slower at many rows than four
+groups of warps with 36 registers per thread (three 512-thread rows per SM,
+86% and 90% of the roofline at 16k and 64k tokens): 1.3% to 1.4% there; from
+1.5k to 8k rows, the rows per rank of the models, they tie, and below 10
+rows per SM, where it was up to 2 us slower, the forward takes the few-rows
+shape above. attention_norm's backward at 4k tokens, which has run under
+native's speed (0.975x to 0.986x in some runs, 1.003x above), runs native's
+persistent grid with one 512-thread program per SM; its launch shape was the
+fastest of those tried (one or two groups of warps, the next row in
+registers or prefetched into L2, one or two rows ahead).
 
-`torch.compile` doesn't add in native's order, and is faster in a few
-cases. The forward takes 1.03x to 1.09x its time for pre_expert_norm and
-1.08x for norm at 4k tokens, and is within 3.5% of it or faster elsewhere.
-The backward takes 1.06x its time for the norms without a weight at 4k
-tokens (1.02x at 16k). Native's order makes each lane's sum a sequential
-chain of fmas (64 per lane in pre_expert_norm's forward) where
-`torch.compile` sums a tree, which is the likely cost at 4k tokens, where
-the kernels don't fill the GPU. The weighted backward takes native's
-persistent grid (304 programs on GB300), which the weight gradient's order
-fixes; each program walks its rows one at a time. `torch.compile`'s
-backward for attention_norm/ffn_norm and norm at 64k tokens takes 1078 us
-and 591 us.
+`torch.compile` doesn't add in native's order, and is faster in a few cases.
+The forward takes up to 1.09x its time at 4k to 64k tokens (pre_expert_norm
+at 4k, 1.02x at 16k and 64k), and at the RL generator's token counts up to
+1.13x (pre_expert_norm at 16 to 256 tokens and norm at 256 to 8192 tokens:
+0.2 to 0.9 us; the norms without a weight up to 1.06x, 0.1 to 0.4 us). The
+backward takes 1.06x its time for the norms without a weight at 4k tokens
+(1.02x at 16k). Native's order makes each lane's sum a sequential chain of
+fmas (64 per lane in pre_expert_norm's forward) where `torch.compile` sums a
+tree, which is the likely cost at 4k tokens, where the kernels don't fill
+the GPU. The weighted backward takes native's persistent grid (304 programs
+on GB300), which the weight gradient's order fixes; each program walks its
+rows one at a time. `torch.compile`'s backward for attention_norm/ffn_norm
+and norm at 64k tokens takes 1078 us and 591 us.

@@ -19,6 +19,38 @@ over dim 0 adds. The kernels:
   (short rows keep only the threads that hold values), then the output in a
   plain coalesced layout. Writes each row's mean and rstd, which the custom
   op saves with `x` and the weight.
+- Forward of few rows (RL token counts: up to 2048 rows of 512 < D <= 2048
+  with a weight, 1024 for D 1028 to 1280; up to 256 rows of 2048 < D <=
+  4096 without, Flux's last layer): a kernel of its own with the same
+  order, one row per program of 2 warps (4 without a weight; 2 rows per
+  one-warp program from 1025 rows at D <= 1024). It loads `x`, the weight
+  and the bias together on the statistics' tiles and computes the output
+  from those registers, so the launch waits on one round of loads (the
+  general kernel reads the weight and bias, and `x` again, after the
+  statistics), and a partial last chunk is a whole chunk's tile, masked,
+  so its states never move between lanes or warps. CUPTI kernel time
+  after an L2 flush on GB300 (the general kernel, this one, torch.compile):
+  D = 768 at 16 rows 3.9, 2.3, 2.3 us; D = 1152 at 16 rows 3.6, 2.4, 2.5
+  us; D = 1536 at 16 rows 6.7, 2.4, 2.5 us and at 2048 rows 7.3, 5.4,
+  6.7 us. From 2049 rows (1025 at D 1028 to 1280) the general kernel
+  takes less time in 100 calls in one CUDA graph, so it runs there.
+- Forward at D = 128 (Kimi K3.1's indexer key norm, Qwen3.8's debug
+  vision): a kernel of its own, one warp per program, each lane's part one
+  asm block from its 16-byte loads to its stores. A row takes 4 lanes (8
+  rows per program), or 8 lanes (4 rows) up to 8192 rows, where the launch
+  waits on a lane's chain more than on instructions per row. Lane j holds
+  ATen's threads `8 i + 2 j + e` (or `16 i + 2 j + e`): each pair of threads
+  (e = 0, 1) runs Welford's update as packed f32x2 ops, the combine tree's
+  levels by i add in registers, by j by butterfly shuffles (both lanes of a
+  pair combine in the same order), and level 1 in registers; the output
+  comes from the loaded values (`x - mean` as `sub.f32.bf16`), and the
+  weight and bias load with `x`, so a launch after an L2 flush waits on one
+  round of loads. About 60% of the general kernel's instructions per row
+  (362 against 605 per warp of 8 rows), which bound it from 64k rows and
+  after GEMMs, when clocks drop. It takes 16-byte aligned rows, weight and
+  bias (else the general kernel runs), and launches as the compiled kernel
+  after the first call, without `JITFunction.run`'s per-call specialization
+  (about 20 us less host time).
 - Input gradient: a few rows per program, ATen's two row sums
   (`layernorm_order`), then `dx`; rows over 512 values go one at a time,
   keeping the row's `dy * weight` and `x - mean` in registers from the sums
@@ -81,6 +113,16 @@ a weight, contiguous and sliced `x`, normal inputs and inputs offset by 50
 and scaled by 1e4; and D in {32, 64, 128, 192, 256, 384, 512, 640, 768,
 1024, 1152, 1280, 1536, 2048, 2304} at 65537, 70001, 131072, 262147 and
 416952 rows (with a weight; also Kimi's `[T / 4, 4, D]` projector view and
-subnormal output gradients), in default and deterministic mode. `tests/test_layer_norm.py` checks each claim at every
+subnormal output gradients), in default and deterministic mode. The D = 128
+forward also on every bf16 value of `x` (Inf and NaN too, bit for bit), of
+the weight and of the bias, on rows of subnormal, constant, signed zero and
+1e37-scale values, at 1 to 65537 rows, with and without a weight, and on
+strided, sliced and 8-byte aligned `x`. The few-rows forward (its output,
+mean and rstd) also on each of its launch shapes at D in {768, 1024, 1152,
+1536, 3072} at 1 to 9000 rows (every count to 64, then every 97th and each
+side of the launch switches) and D in {516, 640, 1028, 1280, 1792, 2048,
+2052, 4096} at up to 8193 rows, with and without a weight, normal and
+offset and scaled inputs, contiguous 2-D and 3-D, sliced and row-strided
+`x`. `tests/test_layer_norm.py` checks each claim at every
 call site's dims, every call site at 4096 tokens, and each of the weight
 gradients' row-count regimes.

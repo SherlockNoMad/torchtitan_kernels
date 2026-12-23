@@ -127,9 +127,10 @@ def _f32(v):
     # bf16 -> fp32, exact (a bf16 is an fp32's high half), two per asm: the
     # low element shifted up, the high one masked. The compiler's conversion
     # spends an instruction more on the high one.
+    # Outputs are early-clobber (=&): the asm writes outputs before it has read all inputs.
     return tl.inline_asm_elementwise(
         "shl.b32 $0, $2, 16;\n\tand.b32 $1, $2, -65536;",
-        "=r,=r,r",
+        "=&r,=&r,r",
         [v],
         dtype=tl.float32,
         is_pure=True,
