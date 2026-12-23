@@ -340,11 +340,17 @@ def covers(x_THV, gate_THV, weight_V) -> bool:
     )
 
 
+def _aligned(t: torch.Tensor) -> torch.Tensor:
+    """``t``, or a copy of it if it isn't 4-byte aligned: the forward loads
+    bf16 pairs as int32 (a misaligned tensor faulted the kernel)."""
+    return t.clone() if t.data_ptr() % 4 else t
+
+
 def forward(x_THV, gate_THV, weight_V, *, eps):
     """``out_THV`` (bf16) and ``rstd_M`` (fp32, one per row of V)."""
-    x_MV = x_THV.contiguous().view(-1, V)
-    gate_MV = gate_THV.contiguous().view(-1, V)
-    weight_V = weight_V.contiguous()
+    x_MV = _aligned(x_THV.contiguous()).view(-1, V)
+    gate_MV = _aligned(gate_THV.contiguous()).view(-1, V)
+    weight_V = _aligned(weight_V.contiguous())
     num_rows = x_MV.shape[0]
     out_MV = torch.empty_like(x_MV)
     rstd_M = torch.empty(num_rows, device=x_MV.device, dtype=torch.float32)

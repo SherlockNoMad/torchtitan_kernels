@@ -48,7 +48,8 @@ The kernels (their launch shapes never change the bits):
 
 - Forward: per row, rstd and the score, the row held in registers between
   its two sums (one read); per token and block of columns, the softmax and
-  the output.
+  the output. From ``fused.MIN_TOKENS`` tokens on (and D a multiple of 1024),
+  ``fused.py``'s Gluon kernel instead, which reads each value once.
 - Backward: per row, grad_probs; per row, the softmax backward, grad_rstd
   and grad_var, written with rstd and probs as one 16-byte record per row;
   then the column sum, which visits each (row, column) once and so also
@@ -72,6 +73,7 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
+from torchtitan_kernels.kernels.triton.attention_residual import fused
 from torchtitan_kernels.kernels.triton.column_sum_order import (
     column_sum_config,
     combine,
@@ -508,20 +510,26 @@ def _grad_columns_kernel(
     BH: tl.constexpr,
     CB: tl.constexpr,
     HAS_PARTIAL: tl.constexpr,
+    CONTIG: tl.constexpr,
+    ROWS32: tl.constexpr,
     ALIGN: tl.constexpr,
     STAGES: tl.constexpr,
 ):
     # One CTA z of ATen's column sum over R rows (from row0) of the fp32
     # product grad_scores * (v * rstd): warp y adds rows y + z * BH +
     # (4 j + i) * stride into accumulator i. It visits each (row, column)
-    # once, so it computes and stores the values' gradient there too. The
-    # entry count is a constant, so a row's token and entry cost a multiply.
-    # Equal row pieces run in one launch: piece program_id(2) starts at row0
-    # + program_id(2) * R and has its own partial sums. The steps whose rows
-    # are all below R run unmasked; the last, partial one masked.
+    # once, so it computes and stores the values' gradient there too. Each
+    # step loads its four row blocks before any math, so the loads of a step
+    # never wait on its stores. Equal row pieces run in one launch: piece
+    # program_id(2) starts at row0 + program_id(2) * R and has its own
+    # partial sums. The steps whose rows are all below R run unmasked; the
+    # last, partial one masked.
     cols = tl.program_id(0) * CB + tl.arange(0, CB)
     z = tl.program_id(1)
-    row0 += tl.program_id(2) * R
+    if ROWS32:  # every row index fits in 32 bits (checked on the host)
+        row0 += tl.program_id(2) * R
+    else:
+        row0 = tl.cast(row0, tl.int64) + tl.program_id(2).to(tl.int64) * R
     OUTPART += tl.program_id(2).to(tl.int64) * part_strides[0]
     EVEN: tl.constexpr = D % CB == 0
     cmask = cols < D
@@ -534,237 +542,249 @@ def _grad_columns_kernel(
     a1 = tl.zeros([BH, CB], tl.float32)
     a2 = tl.zeros([BH, CB], tl.float32)
     a3 = tl.zeros([BH, CB], tl.float32)
+    rows_ok = start >= 0
     # the steps j whose rows start + (4 j + i) stride are all below R
     full = tl.maximum((R - 3 * stride - BH * (z + 1) + 4 * stride) // (4 * stride), 0)
     for j in tl.range(0, full, num_stages=STAGES):
         r = row0 + start + 4 * j * stride
+        x0, g0, e0, d0 = _load_rows(
+            BRES,
+            pdelta,
+            GRAD,
+            ROWD,
+            gdelta,
+            r,
+            rows_ok,
+            cols,
+            cmask,
+            M,
+            N,
+            sb_t,
+            sb_m,
+            sp_t,
+            D,
+            HAS_PARTIAL,
+            CONTIG,
+            ROWS32,
+            ALIGN,
+            not EVEN,
+            False,
+        )
+        x1, g1, e1, d1 = _load_rows(
+            BRES,
+            pdelta,
+            GRAD,
+            ROWD,
+            gdelta,
+            r + stride,
+            rows_ok,
+            cols,
+            cmask,
+            M,
+            N,
+            sb_t,
+            sb_m,
+            sp_t,
+            D,
+            HAS_PARTIAL,
+            CONTIG,
+            ROWS32,
+            ALIGN,
+            not EVEN,
+            False,
+        )
+        x2, g2, e2, d2 = _load_rows(
+            BRES,
+            pdelta,
+            GRAD,
+            ROWD,
+            gdelta,
+            r + 2 * stride,
+            rows_ok,
+            cols,
+            cmask,
+            M,
+            N,
+            sb_t,
+            sb_m,
+            sp_t,
+            D,
+            HAS_PARTIAL,
+            CONTIG,
+            ROWS32,
+            ALIGN,
+            not EVEN,
+            False,
+        )
+        x3, g3, e3, d3 = _load_rows(
+            BRES,
+            pdelta,
+            GRAD,
+            ROWD,
+            gdelta,
+            r + 3 * stride,
+            rows_ok,
+            cols,
+            cmask,
+            M,
+            N,
+            sb_t,
+            sb_m,
+            sp_t,
+            D,
+            HAS_PARTIAL,
+            CONTIG,
+            ROWS32,
+            ALIGN,
+            not EVEN,
+            False,
+        )
         a0 = _add(
             a0,
-            _product_and_grad(
-                BRES,
-                pdelta,
-                GRAD,
-                sw,
-                ROWD,
-                GBRES,
-                gdelta,
-                r,
-                r,
-                cols,
-                cmask,
-                M,
-                N,
-                sb_t,
-                sb_m,
-                sp_t,
-                D,
-                HAS_PARTIAL,
-                ALIGN,
-                not EVEN,
-                False,
+            _grad_and_product(
+                GBRES, sw, x0, g0, e0, d0, rows_ok, cols, cmask, not EVEN, False
             ),
         )
-        r += stride
         a1 = _add(
             a1,
-            _product_and_grad(
-                BRES,
-                pdelta,
-                GRAD,
-                sw,
-                ROWD,
-                GBRES,
-                gdelta,
-                r,
-                r,
-                cols,
-                cmask,
-                M,
-                N,
-                sb_t,
-                sb_m,
-                sp_t,
-                D,
-                HAS_PARTIAL,
-                ALIGN,
-                not EVEN,
-                False,
+            _grad_and_product(
+                GBRES, sw, x1, g1, e1, d1, rows_ok, cols, cmask, not EVEN, False
             ),
         )
-        r += stride
         a2 = _add(
             a2,
-            _product_and_grad(
-                BRES,
-                pdelta,
-                GRAD,
-                sw,
-                ROWD,
-                GBRES,
-                gdelta,
-                r,
-                r,
-                cols,
-                cmask,
-                M,
-                N,
-                sb_t,
-                sb_m,
-                sp_t,
-                D,
-                HAS_PARTIAL,
-                ALIGN,
-                not EVEN,
-                False,
+            _grad_and_product(
+                GBRES, sw, x2, g2, e2, d2, rows_ok, cols, cmask, not EVEN, False
             ),
         )
-        r += stride
         a3 = _add(
             a3,
-            _product_and_grad(
-                BRES,
-                pdelta,
-                GRAD,
-                sw,
-                ROWD,
-                GBRES,
-                gdelta,
-                r,
-                r,
-                cols,
-                cmask,
-                M,
-                N,
-                sb_t,
-                sb_m,
-                sp_t,
-                D,
-                HAS_PARTIAL,
-                ALIGN,
-                not EVEN,
-                False,
+            _grad_and_product(
+                GBRES, sw, x3, g3, e3, d3, rows_ok, cols, cmask, not EVEN, False
             ),
         )
     for j in range(full, tl.cdiv(R, 4 * stride)):
         r = start + 4 * j * stride
+        x, g, e, d = _load_rows(
+            BRES,
+            pdelta,
+            GRAD,
+            ROWD,
+            gdelta,
+            row0 + r,
+            r < R,
+            cols,
+            cmask,
+            M,
+            N,
+            sb_t,
+            sb_m,
+            sp_t,
+            D,
+            HAS_PARTIAL,
+            CONTIG,
+            ROWS32,
+            ALIGN,
+            not EVEN,
+            True,
+        )
         a0 = _add(
             a0,
-            _product_and_grad(
-                BRES,
-                pdelta,
-                GRAD,
-                sw,
-                ROWD,
-                GBRES,
-                gdelta,
-                row0 + r,
-                r < R,
-                cols,
-                cmask,
-                M,
-                N,
-                sb_t,
-                sb_m,
-                sp_t,
-                D,
-                HAS_PARTIAL,
-                ALIGN,
-                not EVEN,
-                True,
-            ),
+            _grad_and_product(GBRES, sw, x, g, e, d, r < R, cols, cmask, False, True),
         )
         r += stride
+        x, g, e, d = _load_rows(
+            BRES,
+            pdelta,
+            GRAD,
+            ROWD,
+            gdelta,
+            row0 + r,
+            r < R,
+            cols,
+            cmask,
+            M,
+            N,
+            sb_t,
+            sb_m,
+            sp_t,
+            D,
+            HAS_PARTIAL,
+            CONTIG,
+            ROWS32,
+            ALIGN,
+            not EVEN,
+            True,
+        )
         a1 = _add(
             a1,
-            _product_and_grad(
-                BRES,
-                pdelta,
-                GRAD,
-                sw,
-                ROWD,
-                GBRES,
-                gdelta,
-                row0 + r,
-                r < R,
-                cols,
-                cmask,
-                M,
-                N,
-                sb_t,
-                sb_m,
-                sp_t,
-                D,
-                HAS_PARTIAL,
-                ALIGN,
-                not EVEN,
-                True,
-            ),
+            _grad_and_product(GBRES, sw, x, g, e, d, r < R, cols, cmask, False, True),
         )
         r += stride
+        x, g, e, d = _load_rows(
+            BRES,
+            pdelta,
+            GRAD,
+            ROWD,
+            gdelta,
+            row0 + r,
+            r < R,
+            cols,
+            cmask,
+            M,
+            N,
+            sb_t,
+            sb_m,
+            sp_t,
+            D,
+            HAS_PARTIAL,
+            CONTIG,
+            ROWS32,
+            ALIGN,
+            not EVEN,
+            True,
+        )
         a2 = _add(
             a2,
-            _product_and_grad(
-                BRES,
-                pdelta,
-                GRAD,
-                sw,
-                ROWD,
-                GBRES,
-                gdelta,
-                row0 + r,
-                r < R,
-                cols,
-                cmask,
-                M,
-                N,
-                sb_t,
-                sb_m,
-                sp_t,
-                D,
-                HAS_PARTIAL,
-                ALIGN,
-                not EVEN,
-                True,
-            ),
+            _grad_and_product(GBRES, sw, x, g, e, d, r < R, cols, cmask, False, True),
         )
         r += stride
+        x, g, e, d = _load_rows(
+            BRES,
+            pdelta,
+            GRAD,
+            ROWD,
+            gdelta,
+            row0 + r,
+            r < R,
+            cols,
+            cmask,
+            M,
+            N,
+            sb_t,
+            sb_m,
+            sp_t,
+            D,
+            HAS_PARTIAL,
+            CONTIG,
+            ROWS32,
+            ALIGN,
+            not EVEN,
+            True,
+        )
         a3 = _add(
             a3,
-            _product_and_grad(
-                BRES,
-                pdelta,
-                GRAD,
-                sw,
-                ROWD,
-                GBRES,
-                gdelta,
-                row0 + r,
-                r < R,
-                cols,
-                cmask,
-                M,
-                N,
-                sb_t,
-                sb_m,
-                sp_t,
-                D,
-                HAS_PARTIAL,
-                ALIGN,
-                not EVEN,
-                True,
-            ),
+            _grad_and_product(GBRES, sw, x, g, e, d, r < R, cols, cmask, False, True),
         )
     store_partials(OUTPART, a0, a1, a2, a3, z, cols, cmask, part_strides, BH, CB)
 
 
 @triton.jit
-def _product_and_grad(
+def _load_rows(
     BRES,
     pdelta,
     GRAD,
-    sw,
     ROWD,
-    GBRES,
     gdelta,
     rows,
     row_mask,
@@ -777,48 +797,86 @@ def _product_and_grad(
     sp_t,
     D: tl.constexpr,
     HAS_PARTIAL: tl.constexpr,
+    CONTIG: tl.constexpr,
+    ROWS32: tl.constexpr,
     ALIGN: tl.constexpr,
+    COL_MASK: tl.constexpr,
+    ROW_MASK: tl.constexpr,
+):
+    # The rows' values, grad rows and records (rstd, grad_score, prob,
+    # grad_var: one 16-byte load per row), and the offsets of their values'
+    # gradients. A partial block's row is addressed from the block
+    # residual's base (pdelta, gdelta: the distances in elements from the
+    # block residual and its gradient to the partial block and its gradient),
+    # so each value takes one load and one store. A select hides the offsets'
+    # divisibility from the compiler, which then loads one value at a time;
+    # ALIGN (checked on the host) restores it. With ROWS32 (the host checked
+    # that every row index is below ROWS32_LIMIT = 2^31) a row's token and
+    # entry are 32-bit math, each product widened to 64 bits; without, all of
+    # it is 64-bit. With CONTIG (a contiguous block residual) a block row's
+    # value and gradient sit at the same offset, (t N + m) D = (row - t) D
+    # with a partial block (M = N + 1), row D without.
+    if ROWS32:
+        t = (rows.to(tl.uint32) // M).to(tl.int32)
+    else:
+        t = rows.to(tl.int64) // M
+    t64 = t.to(tl.int64)
+    tD = t64 * D
+    if HAS_PARTIAL:
+        m = rows - t * M
+        doffs = (rows - t).to(tl.int64) * D
+        if CONTIG:
+            offs = doffs
+        else:
+            offs = t64 * sb_t + m.to(tl.int64) * sb_m
+        in_part = m == N
+        offs = tl.multiple_of(tl.where(in_part, pdelta + t64 * sp_t, offs), ALIGN)
+        doffs = tl.multiple_of(tl.where(in_part, gdelta + tD, doffs), ALIGN)
+    else:
+        doffs = rows.to(tl.int64) * D
+        if CONTIG:
+            offs = doffs
+        else:
+            m = rows - t * M
+            offs = tl.multiple_of(t64 * sb_t + m.to(tl.int64) * sb_m, ALIGN)
+    xp = BRES + offs[:, None] + cols[None, :]
+    gp = GRAD + tD[:, None] + cols[None, :]
+    rp = ROWD + rows[:, None].to(tl.int64) * 4 + tl.arange(0, 4)[None, :]
+    if ROW_MASK:
+        mask = row_mask[:, None] & cmask[None, :]
+        rec = tl.load(rp, mask=row_mask[:, None], other=0.0)
+        x = tl.load(xp, mask=mask, other=0.0)
+        g = tl.load(gp, mask=mask, other=0.0)
+    else:
+        rec = tl.load(rp)
+        if COL_MASK:
+            mask = cmask[None, :] & row_mask[:, None]
+            x = tl.load(xp, mask=mask, other=0.0)
+            g = tl.load(gp, mask=mask, other=0.0)
+        else:
+            x = tl.load(xp)
+            g = tl.load(gp)
+    return x, g, rec, doffs
+
+
+@triton.jit
+def _grad_and_product(
+    GBRES,
+    sw,
+    x,
+    g,
+    rec,
+    doffs,
+    row_mask,
+    cols,
+    cmask,
     COL_MASK: tl.constexpr,
     ROW_MASK: tl.constexpr,
 ):
     # The rows' values' gradient, stored, adding autograd's three
     # contributions in the order they arrive; returns native's
     # score-weight-gradient product grad_scores * keys, keys = v * rstd.
-    t = (rows // M).to(tl.int64)
-    m = rows % M
-    # One load and one store per value: a partial block's row is addressed
-    # from the block residual's base (pdelta, gdelta: the distances in
-    # elements from the block residual and its gradient to the partial block
-    # and its gradient). A select hides the offsets' divisibility from the
-    # compiler, which then loads one value at a time; ALIGN (checked on the
-    # host) restores it.
-    offs = t * sb_t + m.to(tl.int64) * sb_m  # m * sb_m can pass 32 bits
-    doffs = (t * N + m) * D
-    if HAS_PARTIAL:
-        in_part = m == N
-        offs = tl.multiple_of(tl.where(in_part, pdelta + t * sp_t, offs), ALIGN)
-        doffs = tl.multiple_of(tl.where(in_part, gdelta + t * D, doffs), ALIGN)
-    xp = BRES + offs[:, None] + cols[None, :]
-    gp = GRAD + t[:, None] * D + cols[None, :]
-    dp = GBRES + doffs[:, None] + cols[None, :]
-    # the rows' records, (rstd, grad_score, prob, grad_var): one 16-byte load
-    # per row
-    rp = ROWD + rows[:, None].to(tl.int64) * 4 + tl.arange(0, 4)[None, :]
-    if ROW_MASK:
-        mask = row_mask[:, None] & cmask[None, :]
-        x = tl.load(xp, mask=mask, other=0.0)
-        rec = tl.load(rp, mask=row_mask[:, None], other=0.0)
-        g = tl.load(gp, mask=mask, other=0.0)
-    else:
-        rec = tl.load(rp)
-        if COL_MASK:
-            mask = cmask[None, :] & (rows >= 0)[:, None]
-            x = tl.load(xp, mask=mask, other=0.0)
-            g = tl.load(gp, mask=mask, other=0.0)
-        else:
-            x = tl.load(xp)
-            g = tl.load(gp)
-    rstd_prob, gscore_gvar = tl.split(tl.reshape(rec, [rows.shape[0], 2, 2]))
+    rstd_prob, gscore_gvar = tl.split(tl.reshape(rec, [rec.shape[0], 2, 2]))
     rstd, prob = tl.split(rstd_prob)
     gscore, gvar = tl.split(gscore_gvar)
     shape: tl.constexpr = x.shape
@@ -829,8 +887,9 @@ def _product_and_grad(
     g2 = _mul(_mul(gscore, tl.broadcast_to(sw[None, :], shape)), rstd)
     g3 = _mul(tl.broadcast_to(gvar[:, None], shape), _add(x, x))  # x * 2, exactly
     dv = _add(_add(g1, g2), g3).to(tl.bfloat16)
+    dp = GBRES + doffs[:, None] + cols[None, :]
     if ROW_MASK or COL_MASK:
-        tl.store(dp, dv, mask=mask)
+        tl.store(dp, dv, mask=row_mask[:, None] & cmask[None, :])
     else:
         tl.store(dp, dv)
     return _mul(gscore, _mul(x, rstd))
@@ -876,6 +935,9 @@ def _output_block(entries: int) -> tuple[int, int]:
 
 # (columns per program, warps, pipeline stages) of the column kernel
 COLUMN_BLOCK = (128, 2, 3)
+# Below this many rows (T * entries) the column kernel's row index math is
+# 32-bit; from it on, 64-bit.
+ROWS32_LIMIT = 2**31
 # Up to this many rows the forward's rows kernel computes the score weight
 # itself, saving a launch; past it, a kernel computes it once.
 FUSE_SW_ROWS = 4096
@@ -957,6 +1019,9 @@ def forward(
     # runs it
     proj_D = _unit_stride(projection_weight_1D.reshape(dim))
     norm_D = _unit_stride(norm_weight_D)
+    if fused.takes(bres, part, sp_t, lanes):
+        factor = mean_factor(rows, dim)
+        return fused.forward(bres, part, has_partial, proj_D, norm_D, factor, eps)
     sw_D = torch.empty(dim, device=dev, dtype=torch.float32)
     fuse_sw = rows <= FUSE_SW_ROWS
     if not fuse_sw:
@@ -1147,6 +1212,8 @@ def _columns(
     gdelta = _distance(grad_bres, grad_part)
     offsets = (bres.stride(0), bres.stride(1), sp_t, dim, pdelta, gdelta)
     align = 8 if all(o % 8 == 0 for o in offsets) else 1
+    contig = bres.stride(1) == dim and bres.stride(0) == num_blocks * dim
+    rows32 = rows < ROWS32_LIMIT
     sums = torch.empty(len(pieces), dim, device=bres.device, dtype=torch.float32)
     k = 0
     for row0, n, count in groups:
@@ -1174,6 +1241,8 @@ def _columns(
             BH=height,
             CB=cols,
             HAS_PARTIAL=has_partial,
+            CONTIG=contig,
+            ROWS32=rows32,
             ALIGN=align,
             STAGES=stages,
             num_warps=warps,

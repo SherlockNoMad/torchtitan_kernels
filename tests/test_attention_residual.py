@@ -34,6 +34,9 @@ CASES = [
         (129, 1, True),
         (129, 2, False),
         (2, 4, True),
+        # From 2048 tokens the forward runs fused.py's kernel.
+        (2048, 4, True),
+        (2048, 3, False),
     )
 ]
 
@@ -136,6 +139,35 @@ class TestAttentionResidual(OpContract, unittest.TestCase):
                     self._op, primals, tangents, backend="triton", **kw
                 )
                 self.assertEqual(spy.called, uses_native)
+                self.assert_bitwise(
+                    got, forward_backward(native, primals, tangents, **kw)
+                )
+
+    def test_triton_64bit_row_index(self):
+        # The backward's column kernel does its row index math in 32 bits only
+        # below ROWS32_LIMIT rows; with the limit at 0 its 64-bit path runs,
+        # bit for bit with native.
+        from torchtitan_kernels.kernels.triton.attention_residual import kernels
+
+        (partial_TD, residual_TND, proj_1D, norm_D), tangents = self.make_inputs(
+            CASES[0]
+        )
+        (_, residual_only_TND, _, _), _ = self.make_inputs(CASES[1])
+        native = op.native_attention_residual
+        kw = self.scalars(CASES[0])
+        strided_TND = residual_TND.transpose(0, 1).contiguous().transpose(0, 1)
+        for name, primals in [
+            ("partial block", [partial_TD, residual_TND, proj_1D, norm_D]),
+            ("no partial block", [None, residual_only_TND, proj_1D, norm_D]),
+            (
+                "block residual [N, T, D] in memory, partial block",
+                [partial_TD, strided_TND, proj_1D, norm_D],
+            ),
+        ]:
+            with self.subTest(name), mock.patch.object(kernels, "ROWS32_LIMIT", 0):
+                got = forward_backward(
+                    self._op, primals, tangents, backend="triton", **kw
+                )
                 self.assert_bitwise(
                     got, forward_backward(native, primals, tangents, **kw)
                 )

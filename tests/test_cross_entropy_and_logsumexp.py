@@ -156,29 +156,61 @@ class TestCrossEntropyAndLogsumexp(OpContract, unittest.TestCase):
                         )
                         self.assert_bitwise(got, want)
 
+    def test_forward_without_grad(self):
+        # A call autograd won't record skips the softmax's row sum, which only
+        # the backward reads: the outputs still match native byte for byte,
+        # on each forward path (a row split over programs at 16 and 17 rows,
+        # aligned or not; a program per row at 1024), with non-finite rows.
+        if "triton" not in self._accelerated_backends():
+            self.skipTest("no triton backend")
+        inf, nan = float("inf"), float("nan")
+        dims = op.MODEL_DIMS
+        for case in [
+            (16, dims["Qwen3.5 397B-A17B"], torch.bfloat16),
+            (17, dims["Inkling2 2-small"], torch.float32),
+            (300, dims["Kimi K3.1 Kimi-K3.1-Pro"], torch.bfloat16),
+            (1024, dims["Kimi K3.1 Kimi-K3.1-Pro"], torch.bfloat16),
+        ]:
+            (pred_TV, labels_T), _ = self.make_inputs(case)
+            pred_TV = pred_TV.detach()
+            pred_TV[3, 5] = inf
+            pred_TV[4, 6] = nan
+            pred_TV[5] = -inf
+            labels_T[3:6] = torch.tensor([5, 6, 0])
+            want = type(self).NATIVE(pred_TV, labels_T)
+            for mode in (torch.no_grad, torch.inference_mode):
+                with self.subTest(case=case, mode=mode.__name__), mode():
+                    got = self._op(pred_TV, labels_T, backend="triton")
+                    self.assert_bitwise(got, want)
+
     def test_out_of_range_label_asserts(self):
         # The triton kernels assert that each label is in [0, V) or
         # IGNORE_INDEX, as native's gather does, rather than read outside the
         # row. A device assert ends the CUDA context: run in a subprocess.
-        code = (
-            "import torch\n"
-            "from torchtitan_kernels.interfaces import "
-            "cross_entropy_and_logsumexp as op\n"
-            "pred_TV = torch.zeros(4, 16384, device='cuda')\n"
-            "labels_T = torch.tensor([0, 16384, 1, op.IGNORE_INDEX], device='cuda')\n"
-            "op.cross_entropy_and_logsumexp(pred_TV, labels_T, backend='triton')\n"
-            "torch.cuda.synchronize()\n"
-        )
-        result = subprocess.run(
-            [sys.executable, "-c", code],
-            cwd=Path(__file__).resolve().parents[1],
-            capture_output=True,
-            text=True,
-            timeout=600,
-        )
-        # Without the assert, label V reads the next row and the call passes.
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("device-side assert triggered", result.stderr)
+        # A program per row (V = 16384), and rows split over programs.
+        for vocab_size in (16384, 248320):
+            code = (
+                "import torch\n"
+                "from torchtitan_kernels.interfaces import "
+                "cross_entropy_and_logsumexp as op\n"
+                f"pred_TV = torch.zeros(4, {vocab_size}, device='cuda')\n"
+                f"labels_T = torch.tensor([0, {vocab_size}, 1, op.IGNORE_INDEX], "
+                "device='cuda')\n"
+                "op.cross_entropy_and_logsumexp(pred_TV, labels_T, backend='triton')\n"
+                "torch.cuda.synchronize()\n"
+            )
+            result = subprocess.run(
+                [sys.executable, "-c", code],
+                cwd=Path(__file__).resolve().parents[1],
+                capture_output=True,
+                text=True,
+                timeout=600,
+            )
+            # Without the assert, label V reads the next row and the call
+            # passes.
+            with self.subTest(vocab_size=vocab_size):
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("device-side assert triggered", result.stderr)
 
     def torchtitan_reference(self):
         from torchtitan.components.loss import cross_entropy_and_logsumexp
