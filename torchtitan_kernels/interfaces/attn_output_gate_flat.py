@@ -18,7 +18,16 @@ Backends:
     - NATIVE: eager PyTorch, the reference. Reproduces torchtitan's function.
       Default.
     - INDUCTOR_TRITON: Inductor's Triton kernels for the native reference,
-      frozen (``kernels/inductor_triton/attn_output_gate_flat``).
+      frozen (``kernels/inductor_triton/attn_output_gate_flat``), with
+      ATen's sigmoid backward (its product order) decomposed in the recipe,
+      so bitwise with native.
+    - TRITON: hand-written Triton kernels
+      (``kernels/triton/attn_output_gate_flat``) that round as native's bf16
+      ops do, with ATen's fp32 sigmoid bit for bit
+      (``kernels/triton/exact_div.py``) and its sigmoid backward's product
+      order (which shows in subnormal gate gradients). Bitwise with native on
+      GB300 (sm_103) with torch 2.17.0.dev20261215+cu132 and Triton 3.9.0.
+      Inputs the kernels don't take (see ``kernels.covers``) run native.
 """
 
 import enum
@@ -28,6 +37,10 @@ import torch
 from torchtitan_kernels.interfaces.numerics import Numerics
 from torchtitan_kernels.kernels.inductor_triton.attn_output_gate_flat import (
     REGION as _INDUCTOR_TRITON_REGION,
+)
+from torchtitan_kernels.kernels.triton.attn_output_gate_flat import (
+    covers as _triton_covers,
+    run as _triton_run,
 )
 
 IN_UPSTREAM_TORCHTITAN = True  # see README.md
@@ -42,6 +55,7 @@ MODEL_DIMS: dict[str, dict[str, int]] = {
 class Backend(enum.Enum):
     NATIVE = "native"
     INDUCTOR_TRITON = "inductor_triton"
+    TRITON = "triton"
 
 
 _DEFAULT_BACKEND: str = Backend.NATIVE.value
@@ -51,6 +65,9 @@ _NUMERICS: dict[str, Numerics] = {
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
     Backend.INDUCTOR_TRITON.value: Numerics(
+        is_deterministic=True, is_bitwise=True, is_batch_invariant=True
+    ),
+    Backend.TRITON.value: Numerics(
         is_deterministic=True, is_bitwise=True, is_batch_invariant=True
     ),
 }
@@ -79,7 +96,7 @@ def attn_output_gate_flat(
     Args:
         out_THV: The inner attention output, ``[T, H, V]``.
         gate_TD: The output gate, ``[T, H * V]``.
-        backend: ``"native"`` or ``"inductor_triton"``.
+        backend: ``"native"``, ``"inductor_triton"`` or ``"triton"``.
 
     Returns:
         ``out_THV.flatten(-2) * sigmoid(gate_TD)``, ``[T, H * V]``, forward and
@@ -94,5 +111,11 @@ def attn_output_gate_flat(
     if backend == Backend.NATIVE.value:
         return native_attn_output_gate_flat(out_THV, gate_TD)
     _NUMERICS[backend].check()
+    if backend == Backend.TRITON.value:
+        if not _triton_covers(out_THV, gate_TD):
+            # Inputs the kernels don't take: native, which is bitwise with
+            # itself.
+            return native_attn_output_gate_flat(out_THV, gate_TD)
+        return _triton_run(out_THV, gate_TD)
     (out_TD,) = _INDUCTOR_TRITON_REGION(out_THV, gate_TD)
     return out_TD

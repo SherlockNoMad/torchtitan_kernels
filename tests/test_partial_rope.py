@@ -12,7 +12,7 @@ import unittest
 
 import torch
 
-from contract import OpContract
+from contract import forward_backward, OpContract
 from rope_inputs import (
     cos_sin_cache,
     MAX_CONTEXT_LENGTH,
@@ -21,6 +21,7 @@ from rope_inputs import (
 )
 from torchtitan_kernels.interfaces import partial_rope as op
 from torchtitan_kernels.kernels.inductor_triton.partial_rope import REGION
+from torchtitan_kernels.kernels.triton.partial_rope import kernels
 
 MROPE_SECTION = (11, 11, 10)
 
@@ -81,14 +82,112 @@ class TestPartialRoPE(OpContract, unittest.TestCase):
             (64, dims, "text")
         )[0]
         positions_T4 = torch.zeros(64, 4, device="cuda", dtype=torch.int64)
-        return [
+        unsupported = [
             [query_TND, key_TKD, None, cache_PC],
             [query_TND, key_TKD, positions_T4, cache_PC],
             [query_TND, key_TKD, positions_T.int(), cache_PC],
             [query_TND.half(), key_TKD.half(), positions_T, cache_PC],
-            # Inductor compiles each symbolic size as >= 2.
-            self.make_inputs((1, dims, "text"))[0],
         ]
+        if backend == "inductor_triton":
+            # Inductor compiles each symbolic size as >= 2.
+            return unsupported + [self.make_inputs((1, dims, "text"))[0]]
+        return unsupported + [
+            # A gradient the kernel would drop.
+            [query_TND, key_TKD, positions_T, cache_PC.detach().requires_grad_(True)],
+            [query_TND, key_TKD, positions_T, cache_PC.double()],
+            [query_TND, key_TKD[1:], positions_T, cache_PC],
+            [query_TND, key_TKD[..., 2:], positions_T, cache_PC],
+            # A rotary width past the head dim.
+            [query_TND[..., :32], key_TKD[..., :32], positions_T, cache_PC],
+        ]
+
+    def test_triton_layouts_in_place(self):
+        # Every model's query and key are read in place (no copy).
+        for model, dims in op.MODEL_DIMS.items():
+            query_TND, key_TKD, _, _ = self.make_inputs((64, dims, "text"))[0]
+            for x in (query_TND, key_TKD):
+                with self.subTest(model=model):
+                    self.assertIs(kernels.in_place(x, 2), x)
+
+    def test_triton_misaligned_strided_and_negative(self):
+        # A query one element into its storage (no 16-byte vectors), a key
+        # whose heads sit at an odd stride, a key whose elements aren't
+        # contiguous (copied first), output gradients that aren't contiguous,
+        # and negative positions (from the cache's end, as eager indexing),
+        # text and multimodal, give native's results.
+        dims = op.MODEL_DIMS["Qwen3.5 4B"]
+        for kind in ("text", "multimodal"):
+            (query_TND, key_TKD, positions, cache_PC), tangents = self.make_inputs(
+                (129, dims, kind)
+            )
+
+            def shifted(t):
+                out = torch.empty(t.numel() + 1, dtype=t.dtype, device=t.device)
+                return out[1:].view(t.shape).copy_(t)
+
+            key = key_TKD.detach()
+            odd_rows = torch.empty(129, 4, 257, dtype=torch.bfloat16, device="cuda")
+            odd_rows = odd_rows[..., 1:].copy_(key)
+            columns = key.transpose(1, 2).contiguous().transpose(1, 2)
+            grad_query = tangents[0].transpose(0, 1).contiguous().transpose(0, 1)
+            negative = positions - MAX_CONTEXT_LENGTH * (positions % 2)
+            self.assertTrue((negative < 0).any())
+            for name, query, key, pos, grads in [
+                (
+                    "misaligned",
+                    shifted(query_TND.detach()),
+                    key_TKD,
+                    positions,
+                    tangents,
+                ),
+                ("odd stride", query_TND, odd_rows, positions, tangents),
+                ("strided columns", query_TND, columns, positions, tangents),
+                (
+                    "strided tangents",
+                    query_TND,
+                    key_TKD,
+                    positions,
+                    [grad_query, shifted(tangents[1])],
+                ),
+                ("negative positions", query_TND, key_TKD, negative, tangents),
+            ]:
+                with self.subTest(kind=kind, name=name):
+                    primals = [
+                        query.detach().requires_grad_(True),
+                        key.detach().requires_grad_(True),
+                        pos,
+                        cache_PC,
+                    ]
+                    kw = self.scalars(None)
+                    self.assert_bitwise(
+                        forward_backward(
+                            self._op, primals, grads, backend="triton", **kw
+                        ),
+                        forward_backward(self.NATIVE, primals, grads, **kw),
+                    )
+
+    def test_triton_zero_gradients(self):
+        # Native's backward adds the zero-padded gradients of each head's two
+        # slices: every column of the gradient gets a + 0.0 (the rotated ones
+        # after their cast), so -0 output gradients give +0.
+        primals, tangents = self.make_inputs((129, op.MODEL_DIMS["Qwen3.5 4B"], "text"))
+        tangents = [torch.full_like(t, -0.0) for t in tangents]
+        kw = self.scalars(None)
+        got = forward_backward(self._op, primals, tangents, backend="triton", **kw)
+        want = forward_backward(self.NATIVE, primals, tangents, **kw)
+        self.assertTrue(all((g.view(torch.int16) == 0).all() for g in want[2:]))
+        self.assert_bitwise(got, want)
+
+    def test_triton_saved_tensors(self):
+        # The backward reads only the positions and the cache (no copies): the
+        # inputs and outputs need not stay alive for it.
+        primals = self.make_inputs((64, op.MODEL_DIMS["Qwen3.5 4B"], "text"))[0]
+        query_out, _ = op.partial_rope(*primals, backend="triton", **self.scalars(None))
+        positions, cache = query_out.grad_fn.saved_tensors
+        self.assertEqual(
+            [positions.data_ptr(), cache.data_ptr()],
+            [primals[2].data_ptr(), primals[3].data_ptr()],
+        )
 
     def test_int64_indexing(self):
         # Shapes only: meta tensors. The specializations index with int64, so
