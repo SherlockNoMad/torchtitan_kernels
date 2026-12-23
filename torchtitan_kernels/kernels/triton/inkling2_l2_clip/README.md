@@ -19,7 +19,10 @@ sum over tokens. These kernels:
 - Forward: one program per block of rows. It reads each row once, adds its
   squares in ATen's order, and writes the output and, when autograd records
   the call, the row's fp32 norm, which the backward reads (as
-  `torch.compile`'s training kernel does).
+  `torch.compile`'s training kernel does). On few rows (up to 6144 at W =
+  128, 49152 at W <= 32: an RL generator's decode and small prefill batches)
+  a program takes half as many rows, so twice as many programs share a
+  launch that doesn't fill the GPU.
 - Backward without a scale (the keys): the same layout; it adds each row's
   `g * y` in ATen's order and writes x's gradient.
 - Backward with a scale: one pass in the order of ATen's sum over dim 0 of
@@ -69,7 +72,10 @@ parameter through the same cast node as native. Bitwise per call holds either
 way, but in the model the graph decides how the gradients of a scale used by
 several calls add up. In Inkling 2 Mini's recurrent layers, under FSDP, the
 kernels' gradients summed in another order and precision when the op took the
-parameter directly.
+parameter directly. A call autograd won't record (inference: an RL
+generator's forward) has no gradient to route, so it skips the cast and hands
+the bf16 scale straight to the forward, which reads the same bf16 values
+either way: one launch instead of two, the same bits.
 
 ## Numerics
 
@@ -112,23 +118,43 @@ backward (out, x's and scale's gradients), on the target:
 
 | Call site | native fwd / bwd | torch.compile fwd / bwd | triton fwd / bwd |
 |---|---|---|---|
-| 2-small queries, H=48 W=128 | 831.2 / 2179.9 | 64.0 / 246.4 | 64.0 / 127.5 |
-| 2-small relative states, H=48 W=16 | 157.3 / 368.6 | 14.9 / 37.4 | 14.9 / 30.2 |
-| keys (both flavors), H=8 W=128 | 103.7 / 293.4 | 16.9 / 21.3 | 16.9 / 21.9 |
-| 2-mini queries, H=24 W=128 | 428.2 / 1129.2 | 35.7 / 126.0 | 36.0 / 79.3 |
-| 2-mini relative states, H=24 W=16 | 86.8 / 200.4 | 10.7 / 25.1 | 10.7 / 21.0 |
+| 2-small queries, H=48 W=128 | 832.2 / 2181.6 | 64.6 / 246.3 | 64.1 / 130.2 |
+| 2-small relative states, H=48 W=16 | 156.7 / 371.5 | 14.8 / 36.5 | 14.8 / 32.3 |
+| keys (both flavors), H=8 W=128 | 103.4 / 293.9 | 16.9 / 21.6 | 16.9 / 22.8 |
+| 2-mini queries, H=24 W=128 | 426.7 / 1128.6 | 35.8 / 125.4 | 35.9 / 81.4 |
+| 2-mini relative states, H=24 W=16 | 86.5 / 200.8 | 10.7 / 25.1 | 10.7 / 23.0 |
 
 At 4k, 16k, 64k and 256k tokens (20 cases per direction):
-- forward: 4.3x to 20.7x native's speed (geomean 10.6x), and 0.90x to
-  1.01x `torch.compile`'s time (geomean 0.99x; the cases above 1.00x are
-  within 0.7 us). Both read x and write the output once, at 79% to 90% of
+- forward: 4.3x to 20.7x native's speed (geomean 10.5x), and 0.96x to
+  1.10x `torch.compile`'s time (geomean 1.01x; the cases above 1.00x are
+  within 1.2 us). Both read x and write the output once, at 79% to 90% of
   DRAM bandwidth at 256k tokens (a plain elementwise kernel reaches 88%).
   The bench times a forward without autograd, where neither writes the
   norms.
-- backward: 6.8x to 22.0x native's speed (geomean 13.9x), and 0.44x to
-  1.03x `torch.compile`'s time (geomean 0.70x). With a scale,
-  `torch.compile` writes fp32 `g_y` and reads it back with x for the
-  scale's gradient; these kernels read x and dy once. The keys' backward (no
-  scale) is the one slower case, 1.02x to 1.03x from 16k tokens: both read
+- backward: 5.1x to 21.8x native's speed (geomean 13.4x), and 0.44x to
+  1.13x `torch.compile`'s time (geomean 0.73x; the 1.13x is the 2-mini
+  relative states at 4k, 16.7 vs 14.8 us, one of the bench timer's ~2 us
+  steps). With a scale, `torch.compile` writes fp32 `g_y` and reads it back
+  with x for the scale's gradient; these kernels read x and dy once. The
+  keys' backward (no scale) is 1.02x to 1.06x from 16k tokens: both read
   and write the same bytes, and the exact `y / norm` costs more
   instructions than Inductor's approximate division.
+
+An RL generator's forward (`--regime rl`: inference mode, few tokens), as
+CUPTI kernel time per call, triton / `torch.compile`, microseconds:
+
+| Call site | 16 | 64 | 256 | 1k | 2k | 8k |
+|---|---|---|---|---|---|---|
+| 2-small queries | 2.1 / 2.1 | 2.3 / 3.2 | 3.1 / 7.9 | 6.1 / 7.6 | 9.8 / 9.8 | 31.3 / 31.4 |
+| 2-small relative states | 1.9 / 2.1 | 2.0 / 2.1 | 2.2 / 7.8 | 2.6 / 2.6 | 3.2 / 3.1 | 6.3 / 6.2 |
+| keys (both flavors) | 1.9 / 2.4 | 2.0 / 2.0 | 2.2 / 2.6 | 2.8 / 5.7 | 3.4 / 9.8 | 7.3 / 7.6 |
+| 2-mini queries | 2.0 / 2.0 | 2.2 / 2.8 | 2.6 / 4.7 | 4.2 / 4.6 | 6.1 / 7.6 | 17.0 / 20.1 |
+| 2-mini relative states | 1.9 / 2.0 | 1.9 / 2.3 | 2.0 / 4.7 | 2.4 / 2.3 | 2.6 / 2.6 | 4.1 / 4.0 |
+
+Without autograd the scaled calls launch one kernel, as `torch.compile`
+does (the fp32 cast of a bf16 scale only runs when autograd records the
+call), and on few rows the forward's programs take half as many rows. The
+cells above `torch.compile`'s time are within 0.11 us. Over 100
+back-to-back calls in one CUDA graph (L2 warm after the first call) the
+forward takes 0.24x to 1.02x `torch.compile`'s time per call, except the
+2-small relative states at 8k tokens, 1.10x (4.7 vs 4.3 us).

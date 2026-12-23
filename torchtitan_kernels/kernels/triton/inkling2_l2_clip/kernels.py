@@ -408,6 +408,11 @@ def _fp32(v: float) -> float:
 # they don't change the bits.
 # Forward and unscaled backward: (rows per program, warps).
 _FORWARD = {True: (32, 4), False: (128, 4)}
+# The forward on few rows (an RL generator's decode and small prefill
+# batches): half the rows per program, so twice the programs share the
+# latency of a launch that doesn't fill the GPU. (rows per program, warps, up
+# to this many rows)
+_FORWARD_FEW = {True: (16, 4, 6144), False: (64, 4, 49152)}
 _BACKWARD_ROWS = {True: (8, 2), False: (64, 2)}
 # Scaled backward: (columns per program, at most C; warps; pipeline stages,
 # which keep several steps' loads in flight)
@@ -423,7 +428,9 @@ def forward(
     num_rows = num_tokens * num_heads
     out = torch.empty_like(x)
     norm = x.new_empty(num_rows if save_norm else 0, dtype=torch.float32)
-    rows, warps = _FORWARD[width == 128]
+    rows, warps, few = _FORWARD_FEW[width == 128]
+    if num_rows > few:
+        rows, warps = _FORWARD[width == 128]
     _forward_kernel[(triton.cdiv(num_rows, rows),)](
         x,
         x if scale is None else scale,
