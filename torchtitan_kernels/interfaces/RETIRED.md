@@ -312,3 +312,32 @@ Each entry gives:
 - **Reconsider if:**
   - a model runs it at a much larger share of the step;
   - another backend needs the op. Restore the interface and tests.
+
+## `residual_sum_and_rmsnorm`
+
+- **Retired:** 2026-12-23, #489.
+- **Code:** last at d8c9549. Restore the files with
+  `git checkout d8c9549 -- torchtitan_kernels/interfaces/residual_sum_and_rmsnorm.py torchtitan_kernels/kernels/triton/residual_sum_and_rmsnorm tests/test_residual_sum_and_rmsnorm.py`.
+  Then put back these entries:
+  - its row in `interfaces/README.md`;
+  - `"residual_sum_and_rmsnorm": ("weight_D",)` in `FSDP_BF16_PARAMETERS` in `tests/contract.py`;
+  - `"residual_sum_and_rmsnorm": "residual_sum_and_rmsnorm"` in `_OPS` in `benchmarks/e2e/e2e_kernels.py`, removed from `_NO_OP`;
+
+  Reverting #489's merge commit does all of this at once.
+- **What it was:**
+  - The op: the residual add followed by a weighted RMSNorm, `h = residual + delta; rms_norm(h, weight)`, returning both.
+  - The torchtitan point: the fork's `residual_sum_and_rmsnorm` override point. It covers an RMSNorm with a weight inside upstream's `residual_sum_and_norm` region, in DeepSeek V3, gpt-oss, Kimi K2.7, Llama 3, Qwen3 and others.
+  - The kernels: a hand-written Triton backend, bitwise with native.
+- **Why:** its best end-to-end gain is under 0.3% of the step, the retirement threshold. On the d2e40da0 profiles:
+  - **Training:** in the six priority configs, native is 0.25-1.07% of the step, but the fused kernel saves little of it. The best is DeepSeek V3 671B, first PP stage: 4.89 ms native, 4.29 ms kernel, 0.129% of the step. Llama 3 405B saved 0.017%, Qwen3 235B 0.053%.
+  - **Why the ceiling is low:** the fused forward moves 8 bytes per element against native's 10, so it can't beat native by more than 1.25x. It landed under a gate exception (forward 1.2x native, backward 1.55x).
+  - **RL:** at RL sizes the forward was 1.22x native, about 2 us per call (0e7b2f36 sweep).
+- **History:**
+  - #310: the Triton backend.
+  - #417: rereads h and the weight at D = 16384.
+  - #435: the backward prefetches the next row into L2.
+  - #443 and #457: bitwise at D in (3072, 4096) and D <= 512, including with a frozen weight.
+  - #456: native's backward on an output gradient that isn't 16-byte aligned.
+- **Reconsider if:**
+  - a model runs it at a much larger share of the step;
+  - another backend needs the op. Restore the interface and tests.
